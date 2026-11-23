@@ -114,5 +114,6 @@ was the one the released decoder rejected.
 StickS3 receiving another's handshake reply on 2026-11-20. Its pulses dim the
 reading by only 10 to 26 cycles and often split across two measurements. The
 receiver then calibrated an 11-cycle allowance, inflated by its own polling,
-and rejected the packet. Replayed at the 5-cycle allowance both Sticks
-calibrate to now, it decodes as `fa 02 f0 91 f3 c0`.
+and rejected the packet. With flanked split-pulse combining, it now decodes as
+`fa 02 f0 91 f3 c0` at both its original recorded 11-cycle allowance and the
+5-cycle allowance.

@@ -99,6 +99,14 @@ impl PathModel {
                 Self::Bright => 0.9913,
             }
     }
+
+    pub fn recovery_tail(self) -> (f64, f64) {
+        match self {
+            // Fitted to the physical close-range DS capture (17% start, 300-cycle decay).
+            Self::Bright => (0.17, 300.0),
+            _ => (0.0, 300.0),
+        }
+    }
 }
 
 pub enum TornWrite {
@@ -155,6 +163,10 @@ pub struct Optics {
     pub missed_probes: u32,
     pub lose_shutdown: bool,
     pub lost_shutdown: bool,
+    pub self_echo: bool,
+    pub corrupt_before_commit: bool,
+    pub injected_corrupt_commit: bool,
+    last_pulse_off: Option<u64>,
 }
 
 impl Optics {
@@ -194,6 +206,10 @@ impl Optics {
             missed_probes: 0,
             lose_shutdown: false,
             lost_shutdown: false,
+            self_echo: false,
+            corrupt_before_commit: false,
+            injected_corrupt_commit: false,
+            last_pulse_off: None,
         }
     }
 
@@ -287,12 +303,17 @@ impl Optics {
             .front()
             .is_some_and(|(_, end)| *end <= self.pad_time)
         {
-            self.incoming.pop_front();
+            if let Some((_, end)) = self.incoming.pop_front() {
+                self.last_pulse_off = Some(self.last_pulse_off.map_or(end, |prev| prev.max(end)));
+            }
         }
         if let Some(high) = self.drive {
             self.voltage = if high { 3.3 } else { 0.0 };
         } else {
-            // Piecewise constant current during and between SIR pulses.
+            let (tail_share, tail_cycles) = self.path.recovery_tail();
+            let light = self.path.light_ua();
+            // Piecewise constant current during and between SIR pulses,
+            // including the photodiode's decaying recovery tail on strong links.
             let mut start = self.pad_time;
             let ambient = self.path.ambient_ua(start)
                 + if self.stress_seed != 0 {
@@ -303,22 +324,53 @@ impl Optics {
                 } else {
                     0.0
                 };
+            let mut tail_off = self.last_pulse_off;
+            let discharge_gap = |voltage: f64, from: u64, to: u64, tail_off: Option<u64>| -> f64 {
+                if to <= from {
+                    return voltage;
+                }
+                let Some(off) = tail_off.filter(|_| tail_share > 0.0) else {
+                    return self.path.discharge(voltage, to - from, ambient, pull);
+                };
+                if from.saturating_sub(off) as f64 > tail_cycles * 10.0 {
+                    return self.path.discharge(voltage, to - from, ambient, pull);
+                }
+                let mut v = voltage;
+                let mut cursor = from;
+                while cursor < to {
+                    let step_end = to.min(cursor + 60);
+                    let since = (cursor + (step_end - cursor) / 2).saturating_sub(off) as f64;
+                    let tail = if since <= tail_cycles * 10.0 {
+                        light * tail_share * (-since / tail_cycles).exp()
+                    } else {
+                        0.0
+                    };
+                    v = self.path.discharge(v, step_end - cursor, ambient + tail, pull);
+                    cursor = step_end;
+                }
+                v
+            };
             for &(on, off) in self.incoming.iter().take_while(|(on, _)| *on < cycle) {
                 if start < on {
-                    self.voltage = self.path.discharge(self.voltage, on - start, ambient, pull);
+                    self.voltage = discharge_gap(self.voltage, start, on, tail_off);
                 }
                 let end = cycle.min(off);
-                self.voltage = self.path.discharge(
-                    self.voltage,
-                    end.saturating_sub(start.max(on)),
-                    ambient + self.path.light_ua(),
-                    pull,
-                );
+                let lit_start = start.max(on);
+                if end > lit_start {
+                    self.voltage = self.path.discharge(
+                        self.voltage,
+                        end - lit_start,
+                        ambient + light,
+                        pull,
+                    );
+                }
+                if off <= cycle {
+                    tail_off = Some(tail_off.map_or(off, |prev| prev.max(off)));
+                }
                 start = end;
             }
-            self.voltage = self
-                .path
-                .discharge(self.voltage, cycle - start, ambient, pull);
+            self.voltage = discharge_gap(self.voltage, start, cycle, tail_off);
+            self.last_pulse_off = tail_off;
         }
         self.pad_time = cycle;
     }
@@ -352,6 +404,15 @@ impl Optics {
         self.voltage + input_noise > self.path.trip_v()
     }
 
+    fn push_pulse(&mut self, on: u64, off: u64) {
+        if self.incoming.back().is_none_or(|&(last_on, _)| last_on <= on) {
+            self.incoming.push_back((on, off));
+        } else {
+            let pos = self.incoming.partition_point(|&(existing_on, _)| existing_on <= on);
+            self.incoming.insert(pos, (on, off));
+        }
+    }
+
     pub fn illuminate(&mut self, frame: &[u8], at: u64) {
         if self.lose_shutdown && frame.first() == Some(&(0xf4 ^ 0xaa)) {
             self.lost_shutdown = true;
@@ -373,14 +434,23 @@ impl Optics {
                         ((index * 10 + bit) as f64 * self.path.bit_cycles()).round() as i64;
                     let jitter = i64::from(self.rng % 49) - 24;
                     let start = at.saturating_add_signed(offset + jitter);
-                    self.incoming
-                        .push_back((start, start + self.path.pulse_cycles()));
+                    self.push_pulse(start, start + self.path.pulse_cycles());
                 }
             }
         }
     }
 
-    pub fn forward_symbol(&self, mut start: u64, word: u32, tick: u32) {
+    pub fn forward_symbol(&mut self, mut start: u64, word: u32, tick: u32) {
+        if self.self_echo {
+            let mut local_start = start;
+            for half in [word & 0xffff, word >> 16] {
+                let end = local_start + u64::from((half & 0x7fff) * tick);
+                if half & 0x8000 != 0 {
+                    self.push_pulse(local_start, end);
+                }
+                local_start = end;
+            }
+        }
         let Some(remote) = self.remote.as_ref().and_then(Weak::upgrade) else {
             return;
         };
@@ -396,7 +466,7 @@ impl Optics {
                     "Optical event at {start} arrived after receiver sample {}",
                     remote.pad_time
                 );
-                remote.incoming.push_back((start, end));
+                remote.push_pulse(start, end);
             }
             start = end;
         }
@@ -477,6 +547,17 @@ impl Optics {
                         let duration = (reply.len() as f64 * 10.0 * self.path.bit_cycles()) as u64;
                         if matches!(reply[0] ^ 0xaa, 0x38 | 0x4e | 0x5a) {
                             self.commit_received = true;
+                            if self.corrupt_before_commit && !self.injected_corrupt_commit {
+                                self.injected_corrupt_commit = true;
+                                // Inject a framing-corrupt 2-pulse burst ~400 us before the commit
+                                // packet (past the 4-tick frame gap) to ensure damaged bursts
+                                // never swallow the commit command.
+                                let glitch_at = at;
+                                let p = self.path.pulse_cycles();
+                                self.push_pulse(glitch_at, glitch_at + p);
+                                self.push_pulse(glitch_at + 1100, glitch_at + 1100 + p);
+                                at += 450 * CYCLES_PER_US;
+                            }
                         }
                         self.illuminate(&reply, at);
                         self.replies.push((at, reply));

@@ -224,11 +224,11 @@ int main(void)
     for (unsigned strength = 0; strength < 4; strength++)
     for (unsigned share = 0; share < 3; share++)
     for (unsigned length = 0; length < 3; length++)
-    for (unsigned variant = 0; variant < 4; variant++) {
+    for (unsigned variant = 0; variant < 6; variant++) {
         Channel strong = {.capacitance = 19, .resistance = 45, .trip = 1.55,
-            .ambient = variant & 1 ? 1.5 : 0.1, .signal = (double[]){160, 500, 2000, 10000}[strength],
+            .ambient = (double[]){0.1, 1.5, 20.0}[variant % 3], .signal = (double[]){160, 500, 2000, 10000}[strength],
             .tail = (double[]){0.08, 0.17, 0.34}[share], .tail_cycles = (double[]){200, 300, 450}[length],
-            .bit = variant & 2 ? 2100 : 2065, .width = variant & 1 ? 390 : 350,
+            .bit = variant >= 3 ? 2100 : 2065, .width = variant & 1 ? 390 : 350,
             .stalls = 1, .seed = 0x7f4a7c15u + cases};
         // The current that ends a 12-block floating phase by itself, in uA.
         double saturating = strong.capacitance * (3.3 - strong.trip) * 240 / ((12 * 36 + 18) * 1000) * 1000;

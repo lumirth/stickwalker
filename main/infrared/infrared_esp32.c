@@ -37,7 +37,15 @@
 #define OBSERVATION_CAPACITY INFRARED_CAPTURE_RING_CAPACITY
 #define PUBLISH_INTERVAL INFRARED_CAPTURE_BATCH
 #define DMA_SYMBOL_CAPACITY 1536u
-#define TRANSMIT_RECOVERY_CYCLES 480u
+// The Stick's own flashes can saturate its diode, which then recovers over
+// several microseconds. Hold GPIO5 charged until both 20 us after the last
+// flash and 10 us after the stop bit, well before the fastest reply at 140 us.
+#define TRANSMIT_RECOVERY_CYCLES 4800u
+#define TRANSMIT_FRAME_TAIL_CYCLES 2400u
+// Pace empty polls on CPU0 using CCOUNT so idle waiting does not contend with
+// CPU1's sampler over shared DRAM. 3600 cycles (15 us) is shorter than one
+// 8-sample capture batch (~18 us) and far below the 140 us reply gap.
+#define EMPTY_POLL_PACE_CYCLES 3600u
 #define MODE_CHANGE_TIMEOUT_US 25000u
 // Cover quiet ripple over several milliseconds, not just one locally quiet
 // portion. Short windows admitted false bytes on the physical Stick.
@@ -93,6 +101,9 @@ static uint32_t consumed_cycle;
 static uint64_t elapsed_cycles;
 static uint64_t epoch_us;
 static uint64_t last_event_us;
+static uint32_t last_empty_poll_cycle;
+static bool last_poll_empty;
+static bool listen_failed;
 
 #if CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t cpu_clock_lock;
@@ -187,7 +198,7 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
 
             if (acquire_word(&receiver.requested_mode) == RECEIVE_TRANSMIT) {
                 uint32_t first_pulse = cycle_count();
-                uint32_t rearm_after = receiver.last_transmit_pulse + TRANSMIT_RECOVERY_CYCLES;
+                uint32_t rearm_after = receiver.last_transmit_pulse;
                 publish_word(&receiver.transmit_started, 1);
                 while (cycle_count() - first_pulse < rearm_after) {
                     if (acquire_word(&receiver.requested_mode) != RECEIVE_TRANSMIT) {
@@ -347,6 +358,7 @@ static void rearm_receive_turn(uint32_t consumed)
 {
     publish_word(&receiver.read_count, consumed);
     publish_word(&receiver.receive_turn, receiver.receive_turn + 1u);
+    last_poll_empty = false;
     infrared_decoder_rearm(&decoder);
 }
 
@@ -461,6 +473,8 @@ bool infrared_open(void)
     consumed_cycle = receiver.epoch_cycle;
     elapsed_cycles = 0;
     last_event_us = epoch_us;
+    last_poll_empty = false;
+    listen_failed = false;
     measure_receiver_noise();
     opened = true;
     return true;
@@ -543,7 +557,9 @@ bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us)
         return false;
     }
 
-    receiver.last_transmit_pulse = last_pulse * 3u;
+    uint32_t after_last_pulse = last_pulse * 3u + TRANSMIT_RECOVERY_CYCLES;
+    uint32_t after_frame = total_ticks * 3u + TRANSMIT_FRAME_TAIL_CYCLES;
+    receiver.last_transmit_pulse = after_last_pulse > after_frame ? after_last_pulse : after_frame;
     receiver.transmit_started = 0;
     publish_word(&receiver.requested_mode, RECEIVE_TRANSMIT);
     xTaskNotifyGive(worker_task);
@@ -569,13 +585,29 @@ bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us)
     if (acquire_word(&receiver.transmit_started) != 1) {
         return false;
     }
-    *ended_us = transmit_ended_us;
-    return *ended_us && wait_for_mode(RECEIVE_LISTEN, MODE_CHANGE_TIMEOUT_US);
+    /* The packet has left the emitter, so the peer may act on it: a final
+     * acknowledgement commits a transfer on the cartridge. Report it as sent
+     * even if the receiver is slow to listen again; the next receive turn
+     * fails instead. */
+    *ended_us = transmit_ended_us ? transmit_ended_us : pw_host_now_us();
+    listen_failed = !wait_for_mode(RECEIVE_LISTEN, MODE_CHANGE_TIMEOUT_US);
+    return true;
 }
 
 bool infrared_receive(InfraredEvent *event)
 {
     if (!opened || !event) {
+        return false;
+    }
+    if (listen_failed) {
+        listen_failed = false;
+        *event = (InfraredEvent){.time_us = pw_host_now_us(), .errors = INFRARED_ERROR_OVERRUN,
+                                 .kind = INFRARED_EVENT_BYTE};
+        last_event_us = event->time_us;
+        return true;
+    }
+    if (last_poll_empty &&
+        (uint32_t)(cycle_count() - last_empty_poll_cycle) < EMPTY_POLL_PACE_CYCLES) {
         return false;
     }
     if (acquire_word(&receiver.overflow_turn) == receiver.receive_turn) {
@@ -591,6 +623,7 @@ bool infrared_receive(InfraredEvent *event)
     uint32_t read_count = receiver.read_count;
     uint32_t available = acquire_word(&receiver.write_count);
     uint32_t last_cycle = consumed_cycle;
+    bool progressed = read_count != available;
     while (read_count != available) {
         unsigned offset = read_count & (OBSERVATION_CAPACITY - 1u);
         unsigned count = available - read_count;
@@ -608,6 +641,7 @@ bool infrared_receive(InfraredEvent *event)
         last_cycle = observations[consumed - 1u].end_cycle;
         publish_word(&receiver.read_count, read_count);
         if (received) {
+            last_poll_empty = false;
             account_for_cycles(last_cycle);
             uint64_t completed = elapsed_cycles - (uint32_t)(last_cycle - decoded.completed_cycle);
             event->time_us = epoch_us + completed / 240u;
@@ -619,8 +653,9 @@ bool infrared_receive(InfraredEvent *event)
         }
     }
 
-    account_for_cycles(last_cycle);
-    publish_word(&receiver.read_count, read_count);
+    if (progressed) {
+        account_for_cycles(last_cycle);
+    }
     if (decoder.processed_cycle && !decoder.receiving_byte && !decoder.pulse.active) {
         uint32_t quiet_cycle = decoder.processed_cycle - INFRARED_MAX_PULSE_CYCLES -
                                INFRARED_RELEASE_LEAD_CYCLES;
@@ -628,12 +663,15 @@ bool infrared_receive(InfraredEvent *event)
         if (elapsed_cycles >= pending_cycles) {
             uint64_t quiet_us = epoch_us + (elapsed_cycles - pending_cycles) / 240u;
             if (quiet_us > last_event_us) {
+                last_poll_empty = false;
                 *event = (InfraredEvent){.time_us = quiet_us, .kind = INFRARED_EVENT_QUIET};
                 last_event_us = quiet_us;
                 return true;
             }
         }
     }
+    last_empty_poll_cycle = cycle_count();
+    last_poll_empty = true;
     return false;
 }
 
@@ -691,10 +729,10 @@ uint64_t pw_host_infrared_transmit(const uint8_t *bytes, size_t length)
 void infrared_yield(void)
 {
     static uint64_t last_yield;
-    uint64_t now = esp_timer_get_time();
+    uint64_t now = pw_host_now_us();
     if (now - last_yield >= 20000 && infrared_can_yield()) {
         vTaskDelay(1);
-        last_yield = esp_timer_get_time();
+        last_yield = pw_host_now_us();
     }
 }
 

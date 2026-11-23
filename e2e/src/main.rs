@@ -759,7 +759,7 @@ impl BoardModel for Stick {
 
     fn rmt_symbol_started(&mut self, at: u64, pin: u8, word: u32, tick: u32) {
         if pin == 46 && self.pm.borrow().rail_mv() >= 4500 {
-            self.optics.borrow().forward_symbol(at, word, tick);
+            self.optics.borrow_mut().forward_symbol(at, word, tick);
         }
     }
 
@@ -1269,7 +1269,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("Unknown STICK_IR_PATH".into()),
     };
     rig.optics.borrow_mut().path = path;
-    if env::var_os("STICK_CONNECTION").is_some() {
+    if matches!(path, PathModel::Bright) || env::var_os("STICK_SELF_ECHO").is_some() {
+        rig.optics.borrow_mut().self_echo = true;
+        rig.machine.bus.periph.rmt.stream_symbols = true;
+    }
+    if env::var_os("STICK_CORRUPT_BEFORE_COMMIT").is_some() {
+        rig.optics.borrow_mut().corrupt_before_commit = true;
+    }
+    if env::var_os("STICK_CONNECTION").is_some() || env::var_os("STICK_SEED").is_some() {
         rig.optics.borrow_mut().stress_seed =
             env::var("STICK_SEED").unwrap_or("1".into()).parse()?;
     }
@@ -2204,6 +2211,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if story == "delayed" && (optics.missed_probes == 0 || !optics.lost_shutdown) {
                 return Err("Delayed alignment or lost final shutdown was not exercised".into());
+            }
+            if optics.corrupt_before_commit && !optics.injected_corrupt_commit {
+                return Err("Pre-commit corrupt burst was never injected".into());
             }
             if story == "hot" && optics.sent.iter().filter(|wire| wire.as_slice() == [0xfc ^ 0xaa]).count() != 1 {
                 return Err("Hot startup did not accept the first discovery reply".into());

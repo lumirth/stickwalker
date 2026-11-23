@@ -13,7 +13,7 @@
 enum {
     INFRARED_OBSERVATION_RECONFIGURE = 0x40u,
     INFRARED_OBSERVATION_REARM = 0x80u,
-    INFRARED_LOOKAHEAD_OBSERVATIONS = 32
+    INFRARED_LOOKAHEAD_OBSERVATIONS = 64
 };
 
 typedef struct {
@@ -65,6 +65,8 @@ typedef struct {
     bool receiving_byte;
     // After a saturating flash, light that only fades is the diode recovering.
     bool recovering;
+    uint8_t framing_errors;
+    uint8_t consecutive_lit;
     int32_t previous_depth;
     bool quiet_ready;
     uint32_t quiet_bound;

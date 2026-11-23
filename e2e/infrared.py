@@ -150,8 +150,10 @@ int main(int argc, char **argv) {
     bool split_failed = decoded != 2 || damaged;
 
     bool close_failed = replay_state("Close-range DS capture", argv[6], 0, (const unsigned[]){0xfa, 0x01}, 2);
-    bool peer_failed = replay_state("Weak Stick-to-Stick capture", argv[7], 5 * 256,
+    bool peer_failed = replay_state("Weak Stick-to-Stick capture (recorded allowance)", argv[7], 0,
                                     (const unsigned[]){0xfa, 0x02, 0xf0, 0x91, 0xf3, 0xc0}, 6);
+    peer_failed |= replay_state("Weak Stick-to-Stick capture (5-cycle allowance)", argv[7], 5 * 256,
+                                (const unsigned[]){0xfa, 0x02, 0xf0, 0x91, 0xf3, 0xc0}, 6);
     return total_failed || split_failed || close_failed || peer_failed ? 1 : 0;
 }
 ''')

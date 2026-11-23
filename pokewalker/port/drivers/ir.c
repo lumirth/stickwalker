@@ -40,11 +40,12 @@ uint PacketChecksum(u8 *bytes, u32 length)
   return (u16)checksum;
 }
 
-typedef enum { IR_BACKOFF, IR_LISTEN, IR_BURST } IrTurn;
+typedef enum { IR_BACKOFF, IR_LISTEN, IR_BURST, IR_BURST_CORRUPT } IrTurn;
 static IrTurn ir_turn;
 static uint64_t ir_turn_deadline;
-static bool ir_burst_corrupt;
 static bool ir_completion_sent;
+static uint8_t link_last_command;
+static uint16_t link_packets, link_damaged;
 static uint64_t ir_probe_deadline;
 static uint64_t ir_transmit_ended;
 static uint64_t ir_reference_us;
@@ -127,6 +128,14 @@ void SendPacket(u8 payloadLength, u8 command, u8 argument)
   u16 checksum = PacketChecksum((u8 *)&packet, packet_length);
   packet.header.checksumLo = checksum;
   packet.header.checksumHi = checksum >> 8;
+  /* Give half-duplex peers (including another StickS3) a brief turnaround
+   * guard after their last byte before sending our reply. */
+  uint64_t now = pw_host_now_us();
+  if (ir_reference_us && ir_reference_us + 300 > now && ir_reference_us + 300 - now <= 400) {
+    uint64_t ready_us = ir_reference_us + 300;
+    while (pw_host_now_us() < ready_us) {
+    }
+  }
   ir_transmit_ended = pw_host_infrared_transmit((u8 *)&packet, packet_length);
   if (ir_transmit_ended == UINT64_MAX) {
     ir_failed = true;
@@ -151,7 +160,10 @@ void IrHardwareStart(void)
 {
   ir_failed = false;
   ir_completion_sent = false;
+  link_last_command = 0;
+  link_packets = link_damaged = 0;
   ir_turn = IR_LISTEN;
+  ir_probe_deadline = 0;
   ir_has_byte = false;
   ir_observed_us = 0;
   if (!pw_host_communication(true)) {
@@ -190,10 +202,10 @@ static void ir_begin_turn(void)
   ir_reference_us = ir_transmit_ended && ir_transmit_ended != UINT64_MAX
       ? ir_transmit_ended : pw_host_now_us();
   ir_transmit_ended = 0;
+  ir_probe_deadline = 0;
   ir_turn_deadline = ir_reference_us +
       ((uint64_t)PW_IR_INACTIVITY_TICKS * 1000000 + 32767) / 32768;
   ir_turn = IR_LISTEN;
-  ir_burst_corrupt = false;
   g_state.irTimerReference = ir_ticks_at(ir_reference_us);
   g_state.irReceivedBytes = 0;
 }
@@ -380,7 +392,11 @@ static void ir_schedule_probe(uint64_t now)
   u16 jitter = (((RandomNext() >> 5) & PW_IR_RETRY_JITTER_MASK) *
                 PW_IR_RETRY_JITTER_TICKS);
   ir_probe_deadline = now + ((uint64_t)jitter * 1000000 + 32767) / 32768;
+  ir_turn_deadline = ir_probe_deadline;
   ir_turn = IR_BACKOFF;
+  ir_reference_us = now;
+  g_state.irTimerReference = ir_ticks_at(now);
+  g_state.irReceivedBytes = 0;
 }
 
 static void ir_turn_timeout(uint64_t now);
@@ -434,32 +450,47 @@ void IrProtocolTick(void)
   }
   uint64_t now = pw_host_now_us();
   if (ir_turn == IR_BACKOFF) {
-    if (now >= ir_probe_deadline) ir_send_probe();
-    return;
-  }
-  // Capture timestamps delimit bursts; elapsed host time bounds the turn even
-  // if the decoder cannot produce a quiet horizon. One in-flight frame may drain.
-  if (now > ir_turn_deadline + (ir_turn == IR_BURST ? 12000 : 0)) {
+    if (now >= ir_probe_deadline) {
+      ir_send_probe();
+      return;
+    }
+    /* Keep draining the receiver ring during discovery backoff so observations
+     * never overflow and a peer's probe or reply is answered immediately. */
+  } else if (now > ir_turn_deadline + (ir_turn == IR_BURST ? 12000 : 0)) {
+    // Capture timestamps delimit bursts; elapsed host time bounds the turn even
+    // if the decoder cannot produce a quiet horizon. One in-flight frame may drain.
     ir_has_byte = false;
-    ir_turn_timeout(now);
+    if (ir_probe_deadline) {
+      ir_send_probe();
+    } else {
+      ir_turn_timeout(now);
+    }
     return;
   }
   if (!ir_has_byte && pw_host_infrared_receive(&ir_event)) {
     ir_observed_us = ir_event.time_us;
     ir_has_byte = ir_event.byte;
   }
-  u8 receivedBytes = g_state.irReceivedBytes;
   if (ir_has_byte) {
     if (ir_event.time_us <= ir_reference_us) {
       ir_has_byte = false;
       return;
     }
     u16 gap = (u16)(ir_ticks_at(ir_event.time_us) - g_state.irTimerReference);
-    if (!receivedBytes || gap <= PW_IR_FRAME_GAP_TICKS) {
+    /* A damaged burst ends once a fresh byte arrives past the frame gap so it
+     * can never swallow the next packet. */
+    if (ir_turn == IR_BURST_CORRUPT && gap > PW_IR_FRAME_GAP_TICKS) {
+      if (link_damaged < UINT16_MAX) link_damaged++;
+      g_state.irReceivedBytes = 0;
+      ir_turn = ir_probe_deadline ? IR_BACKOFF : IR_LISTEN;
+    }
+    if (ir_turn == IR_LISTEN || ir_turn == IR_BACKOFF || gap <= PW_IR_FRAME_GAP_TICKS) {
       ir_has_byte = false;
-      ir_turn = IR_BURST;
-      ir_burst_corrupt |= ir_event.errors != 0 || receivedBytes >= PW_IR_RX_WINDOW_CAPACITY;
-      if (!ir_burst_corrupt) {
+      if (ir_event.errors != 0 || ir_turn == IR_BURST_CORRUPT ||
+          g_state.irReceivedBytes >= PW_IR_RX_WINDOW_CAPACITY) {
+        ir_turn = IR_BURST_CORRUPT;
+      } else {
+        ir_turn = IR_BURST;
         g_work.irc.packet[g_state.irReceivedBytes++] = ir_event.value;
       }
       ir_reference_us = ir_event.time_us;
@@ -470,12 +501,15 @@ void IrProtocolTick(void)
   if (ir_observed_us <= ir_reference_us) return;
   u16 elapsedTicks = (u16)(ir_ticks_at(ir_observed_us) - g_state.irTimerReference);
   if (elapsedTicks <= PW_IR_FRAME_GAP_TICKS) return;
-  ir_turn = IR_LISTEN;
-  if (ir_burst_corrupt) {
-    ir_burst_corrupt = false;
+  if (ir_turn == IR_BACKOFF) return;
+  if (ir_turn == IR_BURST_CORRUPT) {
+    if (link_damaged < UINT16_MAX) link_damaged++;
     g_state.irReceivedBytes = 0;
+    ir_turn = ir_probe_deadline ? IR_BACKOFF : IR_LISTEN;
     return;
   }
+  ir_turn = ir_probe_deadline ? IR_BACKOFF : IR_LISTEN;
+  u8 receivedBytes = g_state.irReceivedBytes;
   if (!receivedBytes) return;
   g_state.irReceivedBytes = 0;
   g_work.irc.work.sessionFlags.bits.receivedBurst = 1;
@@ -512,6 +546,7 @@ void IrProtocolTick(void)
   computedChecksum = PacketChecksum(g_work.irc.packet, receivedBytes);
   if (receivedChecksum != computedChecksum) {
     g_work.irc.work.checksumFailureCount++;
+    if (link_damaged < UINT16_MAX) link_damaged++;
     if (g_work.irc.work.checksumFailureCount < PW_IR_CHECKSUM_FAIL_LIMIT) {
       return;
     }
@@ -535,6 +570,8 @@ void IrProtocolTick(void)
   if (!packet_payload_valid(command, argument, payload, payloadLength)) {
     return;
   }
+  link_last_command = command;
+  if (link_packets < UINT16_MAX) link_packets++;
   pw_host_infrared_detected();
   ir_turn = IR_LISTEN;
   switch (command) {
@@ -1228,6 +1265,7 @@ packetDone:
 void IrFinish(void)
 {
   pw_host_infrared_close();
+  pw_host_link_report(g_state.irResult, g_work.irc.work.handshakePhase, link_last_command, link_packets, link_damaged);
   if (!ir_completion_sent) g_work.irc.work.completionAction = IR_ACTION_NONE;
   if (g_work.irc.work.completionAction != IR_ACTION_NONE) {
     IrComplete();

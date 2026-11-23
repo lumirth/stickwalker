@@ -12,6 +12,7 @@
 #define MAXIMUM_BIT_CYCLES 2105u
 #define PULSE_SAMPLES 8u
 #define PULSE_GAP_CYCLES 14u
+#define QUIET_WEAK_CANDIDATE 255u
 
 static inline bool later(uint32_t first, uint32_t second)
 {
@@ -136,6 +137,9 @@ void INFRARED_FAST_CODE infrared_decoder_rearm(InfraredDecoder *decoder)
     decoder->processed_cycle = 0;
     decoder->receiving_byte = false;
     decoder->recovering = false;
+    decoder->framing_errors = 0;
+    decoder->consecutive_lit = 0;
+    decoder->previous_depth = 0;
     decoder->quiet_ready = false;
     decoder->pulse.active = false;
     decoder->delayed_head = 0;
@@ -150,7 +154,20 @@ void INFRARED_FAST_CODE infrared_decoder_rearm(InfraredDecoder *decoder)
 static bool INFRARED_FAST_CODE __attribute__((noinline)) reject(InfraredDecoder *decoder, uint32_t cycle,
                                      uint8_t error, InfraredDecodedByte *byte)
 {
-    reset_decoder(decoder);
+    if (error == INFRARED_ERROR_FRAMING && decoder->consecutive_lit < 4u &&
+        ++decoder->framing_errors < 2u) {
+        /* Keep the calibrated background and lookahead queue intact on an
+         * isolated framing error so there is no blind re-acquisition gap.
+         * Continuously lit observations or back-to-back framing errors with no
+         * intervening quiet sample indicate a stale background after a rapid
+         * ambient jump and trigger a full reset. */
+        decoder->receiving_byte = false;
+        decoder->recovering = false;
+        decoder->quiet_ready = false;
+        decoder->pulse.active = false;
+    } else {
+        reset_decoder(decoder);
+    }
     byte->completed_cycle = cycle;
     byte->value = 0;
     byte->errors = error;
@@ -227,6 +244,14 @@ static bool INFRARED_FAST_CODE __attribute__((noinline)) decode_observation(Infr
         decoder->recovering = true;
     }
     uint32_t crossing = observation->end_cycle - CAPTURE_TIMESTAMP_TRAIL_CYCLES;
+    if (illuminated) {
+        if (decoder->consecutive_lit < 255u) {
+            decoder->consecutive_lit++;
+        }
+    } else if (!recovery) {
+        decoder->framing_errors = 0;
+        decoder->consecutive_lit = 0;
+    }
     if (!illuminated && !recovery && observation->duration >= INFRARED_MIN_PULSE_CYCLES) {
         decoder->quiet_bound = crossing - INFRARED_MIN_PULSE_CYCLES -
                                INFRARED_INPUT_JITTER_CYCLES;
@@ -270,6 +295,7 @@ static bool INFRARED_FAST_CODE __attribute__((noinline)) decode_observation(Infr
         byte->value = (uint8_t)(~(decoder->zero_bits >> 1) ^ 0xaau);
         byte->errors = 0;
         decoder->receiving_byte = false;
+        decoder->framing_errors = 0;
         completed = true;
     }
 
@@ -310,13 +336,15 @@ static bool INFRARED_FAST_CODE __attribute__((noinline)) decode_observation(Infr
             }
         }
         /* Bright room light alone can end the floating phase. A saturated
-         * measurement marks a flash only while the background's own signal
-         * outlasts the floating phase, which calibration measured unless the
-         * line ended it every time. */
+         * measurement marks a flash while the background outlasts the floating
+         * phase, or when the flash itself cuts the discharge time at least in
+         * half even under bright ambient light. */
         bool line_saturated = !decoder->floating_minimum ||
                               decoder->background_lower / BACKGROUND_SCALE + CAPTURE_TIMESTAMP_TRAIL_CYCLES <=
                               (int32_t)decoder->floating_minimum;
-        if (!observation->floating_cycles && !line_saturated && !decoder->pulse.saturated) {
+        bool strong_flash = (!observation->floating_cycles && !line_saturated) ||
+                            (decoder->background_lower > 0 && depth >= decoder->background_lower / 2);
+        if (strong_flash && !decoder->pulse.saturated) {
             decoder->pulse.saturated = true;
             decoder->pulse.saturated_crossing = crossing;
         }
@@ -381,9 +409,8 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t future_key, int32_t newes
     }
     const int32_t input_variation = (int32_t)(decoder->jitter_allowance_q8 * (BACKGROUND_SCALE / 256));
     bool all_quiet = decoder->prior_count && !decoder->ready_count &&
-        maximum <= (int32_t)decoder->prior_upper_minimum + (int32_t)(decoder->jitter_allowance_q8 >> 8) &&
-        decoder->background_lower <= ((int32_t)decoder->prior_upper_minimum - CAPTURE_TIMESTAMP_TRAIL_CYCLES) * BACKGROUND_SCALE +
-                                     input_variation;
+        maximum <= (int32_t)decoder->prior_upper_minimum &&
+        decoder->background_lower <= ((int32_t)decoder->prior_upper_minimum - CAPTURE_TIMESTAMP_TRAIL_CYCLES) * BACKGROUND_SCALE;
     if (all_quiet) {
         unsigned last = (decoder->delayed_head + decoder->prior_count - 1u) %
                         INFRARED_LOOKAHEAD_OBSERVATIONS;
@@ -400,6 +427,7 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t future_key, int32_t newes
         int32_t ceiling = decoder->background_lower + (int32_t)elapsed;
         decoder->background_lower = lower < ceiling ? lower : ceiling;
         decoder->background_cycle = release;
+        prior->depth = 0;
         prior->quiet_count = 1;
         goto prepared;
     }
@@ -455,13 +483,18 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t future_key, int32_t newes
         int32_t ceiling = initial_lower + (int32_t)(release - initial_cycle);
         if (prior->preceding_lower > ceiling) prior->preceding_lower = ceiling;
         prior->depth = prior->preceding_lower - measured_upper;
-        if (prior->preceding_lower > measured_upper + input_variation) {
+        if (prior->depth > input_variation) {
             quiet_count = 0;
             all_quiet = false;
+            prior->quiet_count = 0;
+        } else if (prior->depth > 0) {
+            quiet_count = 0;
+            all_quiet = false;
+            prior->quiet_count = QUIET_WEAK_CANDIDATE;
         } else {
-            quiet_count++;
+            if (quiet_count < QUIET_WEAK_CANDIDATE - 1u) quiet_count++;
+            prior->quiet_count = quiet_count;
         }
-        prior->quiet_count = quiet_count;
     }
 prepared:
     decoder->background_q8 = decoder->background_lower > 0
@@ -549,16 +582,40 @@ static inline __attribute__((always_inline)) bool observe(InfraredDecoder *decod
     }
     decoder->current_count++;
 
+    const int32_t input_variation = (int32_t)(decoder->jitter_allowance_q8 * (BACKGROUND_SCALE / 256));
+    const int32_t pair_threshold = input_variation + (input_variation >> 2) + (input_variation >> 3);
     while (decoder->ready_count) {
-        unsigned quiet_count = decoder->delayed[decoder->delayed_head].quiet_count;
+        unsigned head = decoder->delayed_head;
+        unsigned quiet_count = decoder->delayed[head].quiet_count;
+        if (quiet_count == QUIET_WEAK_CANDIDATE) {
+            if (decoder->ready_count < 3u) {
+                break;
+            }
+            unsigned next1 = (head + 1u) % INFRARED_LOOKAHEAD_OBSERVATIONS;
+            unsigned next2 = (head + 2u) % INFRARED_LOOKAHEAD_OBSERVATIONS;
+            int32_t dl = decoder->previous_depth;
+            int32_t d0 = decoder->delayed[head].depth;
+            int32_t d1 = decoder->delayed[next1].depth;
+            int32_t d2 = decoder->delayed[next2].depth;
+            int32_t flank = (dl > 0 ? dl : 0) + (d2 > 0 ? d2 : 0);
+            if (d1 > 0 && d1 <= input_variation && d0 + d1 - flank > pair_threshold) {
+                /* A weak flash split across two adjacent measurements carries
+                 * combined energy well above local quiet flanking samples. */
+                decoder->delayed[head].quiet_count = 0;
+                decoder->delayed[next1].quiet_count = 0;
+                quiet_count = 0;
+            } else {
+                quiet_count = 1u;
+            }
+        }
         unsigned retired = quiet_count ? quiet_count : 1u;
-        unsigned last = (decoder->delayed_head + retired - 1u) % INFRARED_LOOKAHEAD_OBSERVATIONS;
+        unsigned last = (head + retired - 1u) % INFRARED_LOOKAHEAD_OBSERVATIONS;
         InfraredObservation ready = decoder->delayed[last].observation;
-        decoder->delayed_head = (decoder->delayed_head + retired) % INFRARED_LOOKAHEAD_OBSERVATIONS;
+        int32_t depth = decoder->delayed[last].depth;
+        decoder->delayed_head = (head + retired) % INFRARED_LOOKAHEAD_OBSERVATIONS;
         decoder->ready_count -= retired;
         decoder->processed_cycle = ready.end_cycle;
-        if (decode_observation(decoder, &ready, quiet_count == 0,
-                               decoder->delayed[last].depth, byte)) {
+        if (decode_observation(decoder, &ready, quiet_count == 0, depth, byte)) {
             return true;
         }
     }

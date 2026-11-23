@@ -59,6 +59,7 @@ def scenario(work, path, story):
             STICK_IR_PATH=path,
             STICK_PEER_EEPROM=str(trainer), STICK_COURSE_EEPROM=str(args.course))
         if story == 'hot': environment['STICK_FAST_REPLY'] = '1'
+        if story == 'glitch' and direction == 'return': environment['STICK_CORRUPT_BEFORE_COMMIT'] = '1'
         try:
             with (out / 'run.log').open('w') as log:
                 subprocess.run([ROOT / 'e2e/run', args.rom, args.firmware, seed,

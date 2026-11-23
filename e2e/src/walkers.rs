@@ -1,8 +1,9 @@
 //! Two compiled StickWalker instances exchange their actual RMT light pulses.
+use crate::optics::PathModel;
 use crate::{Rig, CYCLES_PER_MS};
 use emu_core::Bus;
 use esp_soc::{SocBus, Stop};
-use std::{error::Error, fs, path::Path, rc::Rc};
+use std::{env, error::Error, fs, path::Path, rc::Rc};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -46,18 +47,29 @@ impl Walkers {
         Ok(())
     }
 
-    fn center(&mut self) -> Result<()> {
-        for rig in &mut self.0 {
-            rig.switch("front", true);
+    fn center(&mut self, stagger_ms: u64) -> Result<()> {
+        if stagger_ms == 0 {
+            for rig in &mut self.0 {
+                rig.switch("front", true);
+            }
+            self.run(200)?;
+            for rig in &mut self.0 {
+                rig.switch("front", false);
+            }
+            self.run(180)
+        } else {
+            self.0[0].switch("front", true);
+            self.run(stagger_ms)?;
+            self.0[1].switch("front", true);
+            self.run(200u64.saturating_sub(stagger_ms))?;
+            self.0[0].switch("front", false);
+            self.run(stagger_ms)?;
+            self.0[1].switch("front", false);
+            self.run(180)
         }
-        self.run(200)?;
-        for rig in &mut self.0 {
-            rig.switch("front", false);
-        }
-        self.run(180)
     }
 
-    fn connect(&mut self) -> Result<()> {
+    fn connect(&mut self, stagger_ms: u64) -> Result<()> {
         for rig in &mut self.0 {
             rig.center()?;
             rig.run(1000)?;
@@ -72,7 +84,7 @@ impl Walkers {
                 return Err("Peer Connect was not selected from the game menu".into());
             }
         }
-        self.center()?;
+        self.center(stagger_ms)?;
         let link = [
             address(&self.0[0], "eeprom_owner")?,
             address(&self.0[1], "eeprom_owner")?,
@@ -111,6 +123,30 @@ pub fn run(
     second_image[..crate::SAVE].copy_from_slice(&first.machine.bus.flash[..crate::SAVE]);
     let mut second = Rig::new(rom, &second_image, true, false, 3910)?;
     second.machine.add_symbols(elf)?;
+    let path_b = match env::var("STICK_IR_PATH_B").as_deref() {
+        Ok("weak") => PathModel::Weak,
+        Ok("weak-low-trip") => PathModel::WeakLowTrip,
+        Ok("wide-pad") => PathModel::WidePad,
+        Ok("slow-pad") => PathModel::SlowPad,
+        Ok("bright") => PathModel::Bright,
+        Ok("nominal") => PathModel::Nominal,
+        Err(env::VarError::NotPresent) => first.optics.borrow().path,
+        _ => return Err("Unknown STICK_IR_PATH_B".into()),
+    };
+    let stagger_ms: u64 = env::var("STICK_PEER_STAGGER_MS")
+        .ok()
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(0);
+    {
+        let first_optics = first.optics.borrow();
+        let mut second_optics = second.optics.borrow_mut();
+        second_optics.path = path_b;
+        second_optics.self_echo = first_optics.self_echo || matches!(path_b, PathModel::Bright);
+        if first_optics.stress_seed != 0 {
+            second_optics.stress_seed = first_optics.stress_seed ^ 0x9e37_79b9;
+        }
+    }
     first.run(2200)?;
     second.run(2200)?;
     first.optics.borrow_mut().timed = true;
@@ -131,7 +167,7 @@ pub fn run(
     if identities[0] == identities[1] {
         return Err("Peer fixtures have the same device identity".into());
     }
-    pair.connect()?;
+    pair.connect(stagger_ms)?;
     let mut gifts = Vec::new();
     for index in 0..2 {
         let rig = &mut pair.0[index];
@@ -172,7 +208,7 @@ pub fn run(
         .iter()
         .map(|rig| rig.optics.borrow().sent.len())
         .collect();
-    pair.connect()?;
+    pair.connect(stagger_ms)?;
     for (index, rig) in pair.0.iter_mut().enumerate() {
         let state = address(rig, "g_state")?;
         if rig
@@ -203,7 +239,7 @@ pub fn run(
         }
         rig.run(1000)?;
     }
-    pair.connect()?;
+    pair.connect(stagger_ms)?;
     for (index, rig) in pair.0.iter_mut().enumerate() {
         if bytes(rig, eeprom[index] + 0xde24 + 8, 40)? != identities[1 - index]
             || bytes(rig, eeprom[index] + 0xcecc, 2)? == [0, 0]

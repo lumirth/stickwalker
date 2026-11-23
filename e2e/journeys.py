@@ -183,19 +183,24 @@ def run(args, output: Path) -> None:
                            STICK_PEER_EEPROM=str(trainer))
         assert flags(finished) == 1 and finished[PAIRING] == sent[PAIRING]
 
-    def peers():
-        first, second = output / "peer-a.bin", output / "peer-b.bin"
-        peer_identity = bytearray(sent[0x83:0xab])
-        peer_identity[-1] ^= 1
-        expedition(sent_flash, first, daily=4500, hourly=4000, random_state=0x12345678, midnight=True)
-        expedition(sent_flash, second, daily=3500, hourly=3000, random_state=0x71654321,
-                   identity=peer_identity, midnight=True)
-        subprocess.run([ROOT / "e2e/run", args.rom, args.firmware, first, "walkers", output / "peers", second],
-                       cwd=ROOT, env=os.environ | {"STICK_TIMING": args.timing}, check=True)
-        print("peers", flush=True)
+    def peers(name="peers", **extra):
+        def journey():
+            first, second = output / f"{name}-a.bin", output / f"{name}-b.bin"
+            peer_identity = bytearray(sent[0x83:0xab])
+            peer_identity[-1] ^= 1
+            expedition(sent_flash, first, daily=4500, hourly=4000, random_state=0x12345678, midnight=True)
+            expedition(sent_flash, second, daily=3500, hourly=3000, random_state=0x71654321,
+                       identity=peer_identity, midnight=True)
+            subprocess.run([ROOT / "e2e/run", args.rom, args.firmware, first, "walkers", output / name, second],
+                           cwd=ROOT, env=os.environ | {"STICK_TIMING": args.timing} | extra, check=True)
+            print(name, flush=True)
+        return journey
 
     stage(
-        pocket_walk, gameplay, peers, muted_input, depleted,
+        pocket_walk, gameplay, peers(),
+        peers("peers-hard", STICK_IR_PATH="bright", STICK_IR_PATH_B="weak",
+              STICK_SEED="1", STICK_SELF_ECHO="1", STICK_PEER_STAGGER_MS="27"),
+        muted_input, depleted,
         checked_send("retry", seed=output / "cut-during-publication/flash.bin", STICK_IR_PATH="wide-pad"),
         *(plain(name) for name in ("connect-noise", "wake-audio", "controls-and-settings", "settings-focus",
                                    "stationary", "sleep-wake", "low-battery-audio", "sound-and-colors")),
