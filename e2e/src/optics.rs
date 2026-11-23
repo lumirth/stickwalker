@@ -40,9 +40,16 @@ impl PathModel {
         }
     }
 
-    fn discharge(self, voltage: f64, cycles: u64, current: f64, pull: bool) -> f64 {
+    fn discharge(self, voltage: f64, cycles: u64, current: f64, pull: bool, nonlinear: bool) -> f64 {
         let ns = cycles as f64 * (1000.0 / CYCLES_PER_US as f64);
-        let capacitance = self.capacitance_pf();
+        let capacitance = if nonlinear {
+            // BPV10NF datasheet: Cj(0V) = 11 pF, Cj(3.3V) ~= 4.5 pF. Anchor to nominal at 3.3 V.
+            let cj_3v3 = 11.0 / (1.0 + 3.3_f64 / 0.75).powf(0.42);
+            let cj_v = 11.0 / (1.0 + voltage.max(0.0) / 0.75).powf(0.42);
+            (self.capacitance_pf() - cj_3v3 + cj_v).max(5.0)
+        } else {
+            self.capacitance_pf()
+        };
         let resistance = self.resistance_kohm();
         let remaining = if pull {
             let offset = current * resistance / 1000.0;
@@ -166,8 +173,13 @@ pub struct Optics {
     pub self_echo: bool,
     pub corrupt_before_commit: bool,
     pub injected_corrupt_commit: bool,
+    pub nonlinear_cap: bool,
+    pub clock_skew_ppm: i32,
+    pub tx_stretch_cycles: i64,
+    pub hand_wobble: bool,
     pub min_turnaround_us: Option<u64>,
     last_tx_end: Option<u64>,
+    last_reply_end: Option<u64>,
     last_pulse_off: Option<u64>,
 }
 
@@ -211,23 +223,41 @@ impl Optics {
             self_echo: false,
             corrupt_before_commit: false,
             injected_corrupt_commit: false,
+            nonlinear_cap: true,
+            clock_skew_ppm: 0,
+            tx_stretch_cycles: 0,
+            hand_wobble: false,
             min_turnaround_us: None,
             last_tx_end: None,
+            last_reply_end: None,
             last_pulse_off: None,
         }
     }
 
+    fn effective_bit_cycles(&self) -> f64 {
+        if self.clock_skew_ppm != 0 {
+            CYCLES_PER_BIT * (1.0 + f64::from(self.clock_skew_ppm) / 1_000_000.0)
+        } else {
+            self.path.bit_cycles()
+        }
+    }
+
     pub fn advance_peer(&mut self, cycle: u64) -> Result<(), String> {
+        if cycle < self.aligned_after {
+            return Ok(());
+        }
+        let bit_cycles = self.effective_bit_cycles();
         if let Some(peer) = &mut self.peer {
             let replies = peer
                 .advance(cycle / CYCLES_PER_US)
                 .map_err(|e| e.to_string())?;
             let mut at = cycle + 380 * CYCLES_PER_US;
             for reply in replies {
+                let duration = (reply.len() as f64 * 10.0 * bit_cycles) as u64;
                 self.illuminate(&reply, at);
+                self.last_reply_end = Some(at + duration);
                 self.replies.push((at, reply.clone()));
-                at += (reply.len() as f64 * 10.0 * self.path.bit_cycles()) as u64
-                    + 380 * CYCLES_PER_US;
+                at += duration + 380 * CYCLES_PER_US;
             }
         }
         Ok(())
@@ -314,8 +344,20 @@ impl Optics {
         if let Some(high) = self.drive {
             self.voltage = if high { 3.3 } else { 0.0 };
         } else {
-            let (tail_share, tail_cycles) = self.path.recovery_tail();
-            let light = self.path.light_ua();
+            let light = if self.hand_wobble {
+                // Smoothly sweep distance/alignment between 5 uA and 500 uA on a 250 ms period.
+                let phase = (self.pad_time as f64 / (250_000.0 * CYCLES_PER_US as f64))
+                    * std::f64::consts::TAU;
+                5.0 * 100.0_f64.powf(0.5 * (1.0 + phase.sin()))
+            } else {
+                self.path.light_ua()
+            };
+            let (tail_share, tail_cycles) = if self.hand_wobble && light >= 100.0 {
+                (0.17, 300.0)
+            } else {
+                self.path.recovery_tail()
+            };
+            let nonlinear = self.nonlinear_cap;
             // Piecewise constant current during and between SIR pulses,
             // including the photodiode's decaying recovery tail on strong links.
             let mut start = self.pad_time;
@@ -334,10 +376,10 @@ impl Optics {
                     return voltage;
                 }
                 let Some(off) = tail_off.filter(|_| tail_share > 0.0) else {
-                    return self.path.discharge(voltage, to - from, ambient, pull);
+                    return self.path.discharge(voltage, to - from, ambient, pull, nonlinear);
                 };
                 if from.saturating_sub(off) as f64 > tail_cycles * 10.0 {
-                    return self.path.discharge(voltage, to - from, ambient, pull);
+                    return self.path.discharge(voltage, to - from, ambient, pull, nonlinear);
                 }
                 let mut v = voltage;
                 let mut cursor = from;
@@ -349,7 +391,7 @@ impl Optics {
                     } else {
                         0.0
                     };
-                    v = self.path.discharge(v, step_end - cursor, ambient + tail, pull);
+                    v = self.path.discharge(v, step_end - cursor, ambient + tail, pull, nonlinear);
                     cursor = step_end;
                 }
                 v
@@ -366,6 +408,7 @@ impl Optics {
                         end - lit_start,
                         ambient + light,
                         pull,
+                        nonlinear,
                     );
                 }
                 if off <= cycle {
@@ -423,6 +466,7 @@ impl Optics {
             return;
         }
         let mut drop = self.drop_frame_pulse == Some(self.replies.len());
+        let bit_cycles = self.effective_bit_cycles();
         for (index, &byte) in frame.iter().enumerate() {
             let serial = 0x200u16 | (u16::from(byte) << 1);
             for bit in 0..10 {
@@ -434,8 +478,7 @@ impl Optics {
                     self.rng ^= self.rng << 13;
                     self.rng ^= self.rng >> 17;
                     self.rng ^= self.rng << 5;
-                    let offset =
-                        ((index * 10 + bit) as f64 * self.path.bit_cycles()).round() as i64;
+                    let offset = ((index * 10 + bit) as f64 * bit_cycles).round() as i64;
                     let jitter = i64::from(self.rng % 49) - 24;
                     let start = at.saturating_add_signed(offset + jitter);
                     self.push_pulse(start, start + self.path.pulse_cycles());
@@ -445,12 +488,14 @@ impl Optics {
     }
 
     pub fn forward_symbol(&mut self, mut start: u64, word: u32, tick: u32) {
+        let stretch = self.tx_stretch_cycles;
         if self.self_echo {
             let mut local_start = start;
             for half in [word & 0xffff, word >> 16] {
                 let end = local_start + u64::from((half & 0x7fff) * tick);
                 if half & 0x8000 != 0 {
-                    self.push_pulse(local_start, end);
+                    let optical_end = (end as i64 + stretch).max(local_start as i64 + 120) as u64;
+                    self.push_pulse(local_start, optical_end);
                 }
                 local_start = end;
             }
@@ -460,7 +505,8 @@ impl Optics {
         };
         let mut remote = remote.borrow_mut();
         // A 256-cycle channel latency permits causal 128-cycle VM slices.
-        // Pulse widths and spacing come directly from the transmitting RMT.
+        // Pulse widths and spacing come directly from the transmitting RMT,
+        // plus any configured optical turn-off stretch.
         start += 256;
         for half in [word & 0xffff, word >> 16] {
             let end = start + u64::from((half & 0x7fff) * tick);
@@ -479,7 +525,8 @@ impl Optics {
                     }
                     remote.last_tx_end = None;
                 }
-                remote.push_pulse(start, end);
+                let optical_end = (end as i64 + stretch).max(start as i64 + 120) as u64;
+                remote.push_pulse(start, optical_end);
             }
             start = end;
         }
@@ -491,6 +538,7 @@ impl Optics {
             self.missed = Some(format!("RMT emitted {} symbols", words.len()));
             return;
         }
+        let is_retail_walker = self.peer.as_ref().is_some_and(|p| p.is_retail_walker());
         let mut wire = Vec::new();
         for char_bits in characters {
             let mut serial = 0u16;
@@ -499,9 +547,15 @@ impl Optics {
                 let second = (word >> 16) & 0x7fff;
                 let period = f64::from((first + second) * tick);
                 let high = word & 0x8000 != 0;
+                // ROHM RPM841-H16 (retail Pokéwalker transceiver) optical window: 1.42..2.02 us (341..485 cycles).
+                let width_ok = if is_retail_walker {
+                    (341..=485).contains(&(first * tick))
+                } else {
+                    (350..=430).contains(&(first * tick))
+                };
                 if (period - CYCLES_PER_BIT).abs() > 9.0
                     || word & 0x8000_0000 != 0
-                    || (high && !(350..=430).contains(&(first * tick)))
+                    || (high && !width_ok)
                 {
                     self.missed = Some(format!("Invalid RMT symbol {word:08x}, tick {tick}"));
                     return;
@@ -519,6 +573,17 @@ impl Optics {
         if wire.len() > 1 && !valid_packet(&wire) {
             self.missed = Some("Invalid walker packet checksum".into());
             return;
+        }
+        if is_retail_walker && wire.len() >= 8 {
+            let tx_duration = (characters.len() as f64 * 10.0 * CYCLES_PER_BIT) as u64;
+            let tx_start = ended.saturating_sub(tx_duration);
+            if let Some(reply_end) = self.last_reply_end {
+                if tx_start > reply_end && tx_start - reply_end < 50_000 * CYCLES_PER_US {
+                    let gap_us = (tx_start - reply_end) / CYCLES_PER_US;
+                    self.min_turnaround_us =
+                        Some(self.min_turnaround_us.map_or(gap_us, |prev| prev.min(gap_us)));
+                }
+            }
         }
         if self.startup_interference {
             // The unpaired sender behind the hot-start traffic falls silent
@@ -550,15 +615,22 @@ impl Optics {
             if wire == [0xfc ^ 0xaa] { self.missed_probes += 1; }
             return;
         }
+        let bit_cycles = self.effective_bit_cycles();
         if let Some(peer) = &mut self.peer {
             match peer.receive(ended / CYCLES_PER_US, &wire) {
                 Ok(replies) => {
                     // Vary the start phase over one microsecond between replies.
                     let phase = (self.replies.len() as u64 * 73) % CYCLES_PER_US;
-                    let turnaround = if std::env::var_os("STICK_FAST_REPLY").is_some() { 140 } else { 380 };
+                    let turnaround = if peer.is_retail_walker() {
+                        peer.reply_delay_us()
+                    } else if std::env::var_os("STICK_FAST_REPLY").is_some() {
+                        140
+                    } else {
+                        380
+                    };
                     let mut at = ended + turnaround * CYCLES_PER_US + phase;
                     for reply in replies {
-                        let duration = (reply.len() as f64 * 10.0 * self.path.bit_cycles()) as u64;
+                        let duration = (reply.len() as f64 * 10.0 * bit_cycles) as u64;
                         if matches!(reply[0] ^ 0xaa, 0x38 | 0x4e | 0x5a) {
                             self.commit_received = true;
                             if self.corrupt_before_commit && !self.injected_corrupt_commit {
@@ -574,6 +646,7 @@ impl Optics {
                             }
                         }
                         self.illuminate(&reply, at);
+                        self.last_reply_end = Some(at + duration);
                         self.replies.push((at, reply));
                         at += duration + 380 * CYCLES_PER_US;
                     }

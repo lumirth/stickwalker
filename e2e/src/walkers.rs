@@ -123,6 +123,11 @@ pub fn run(
     second_image[..crate::SAVE].copy_from_slice(&first.machine.bus.flash[..crate::SAVE]);
     let mut second = Rig::new(rom, &second_image, true, false, 3910)?;
     second.machine.add_symbols(elf)?;
+    let receiver_b = address(&second, "receiver")?;
+    second
+        .machine
+        .bus
+        .set_watch_sram_range(receiver_b, receiver_b + 40);
     let path_b = match env::var("STICK_IR_PATH_B").as_deref() {
         Ok("weak") => PathModel::Weak,
         Ok("weak-low-trip") => PathModel::WeakLowTrip,
@@ -143,6 +148,8 @@ pub fn run(
         let mut second_optics = second.optics.borrow_mut();
         second_optics.path = path_b;
         second_optics.self_echo = first_optics.self_echo || matches!(path_b, PathModel::Bright);
+        second_optics.tx_stretch_cycles = first_optics.tx_stretch_cycles;
+        second_optics.clock_skew_ppm = first_optics.clock_skew_ppm;
         if first_optics.stress_seed != 0 {
             second_optics.stress_seed = first_optics.stress_seed ^ 0x9e37_79b9;
         }
@@ -242,6 +249,8 @@ pub fn run(
     pair.connect(stagger_ms)?;
     let mut turnarounds = Vec::new();
     let mut apb_ops = Vec::new();
+    let mut sram_reads = Vec::new();
+    let mut sram_writes = Vec::new();
     for (index, rig) in pair.0.iter_mut().enumerate() {
         let receiver_addr = address(rig, "receiver")?;
         // overflow_turn is at word offset 8 (byte offset 32) in Receiver.
@@ -253,6 +262,24 @@ pub fn run(
         if overflow_turn != 0 {
             return Err(format!("Walker {index} suffered an IR ring overflow (turn {overflow_turn})").into());
         }
+        if rig.machine.bus.ir_sampling_cycles >= 24_000_000 {
+            let writes_per_sec = rig.machine.bus.cpu0_shared_sram_writes
+                .saturating_mul(240_000_000)
+                / rig.machine.bus.ir_sampling_cycles;
+            if writes_per_sec > 150_000 {
+                return Err(format!(
+                    "Walker {index} CPU0 shared-SRAM write rate during IR sampling ({writes_per_sec}/s) exceeded 150000/s contention budget"
+                ).into());
+            }
+            let apb_per_sec = rig.machine.bus.cpu0_apb_ops
+                .saturating_mul(240_000_000)
+                / rig.machine.bus.ir_sampling_cycles;
+            if apb_per_sec > 250_000 {
+                return Err(format!(
+                    "Walker {index} CPU0 APB access rate during IR sampling ({apb_per_sec}/s) exceeded 250000/s bus-quietness budget"
+                ).into());
+            }
+        }
         let min_turn = rig.optics.borrow().min_turnaround_us;
         if let Some(us) = min_turn {
             if us < 250 {
@@ -261,6 +288,8 @@ pub fn run(
         }
         turnarounds.push(min_turn);
         apb_ops.push(rig.machine.bus.cpu0_apb_ops);
+        sram_reads.push(rig.machine.bus.cpu0_shared_sram_reads);
+        sram_writes.push(rig.machine.bus.cpu0_shared_sram_writes);
         if bytes(rig, eeprom[index] + 0xde24 + 8, 40)? != identities[1 - index]
             || bytes(rig, eeprom[index] + 0xcecc, 2)? == [0, 0]
         {
@@ -284,6 +313,6 @@ pub fn run(
             &rig.machine.console.all,
         )?;
     }
-    fs::write(output.join("peers.txt"), format!("first_exchange_frames={first_frames:?}\nmin_turnaround_us={turnarounds:?}\ncpu0_apb_ops={apb_ops:?}\nmutual_history=true\ngift_wrap=true\nsame_day_suppressed=true\nmidnight_reset=true\n"))?;
+    fs::write(output.join("peers.txt"), format!("first_exchange_frames={first_frames:?}\nmin_turnaround_us={turnarounds:?}\ncpu0_apb_ops={apb_ops:?}\ncpu0_sram_reads={sram_reads:?}\ncpu0_sram_writes={sram_writes:?}\nmutual_history=true\ngift_wrap=true\nsame_day_suppressed=true\nmidnight_reset=true\n"))?;
     Ok(())
 }

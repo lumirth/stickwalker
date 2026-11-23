@@ -987,7 +987,10 @@ impl Rig {
                 .write(0x08, (rtc.slow_ticks >> 32) as u32 | (1 << 16));
         }
         let end = self.machine.bus.cycles() + ms * CYCLES_PER_MS;
-        let clocked = env::var_os("STICK_CONNECTION").is_some();
+        let clocked = env::var_os("STICK_CONNECTION").is_some() || {
+            let o = self.optics.borrow();
+            o.timed && o.peer.as_ref().is_some_and(|p| p.is_retail_walker())
+        };
         self.machine.max_cycles = if clocked {
             end.min(self.machine.bus.cycles() + CYCLES_PER_MS)
         } else {
@@ -1276,11 +1279,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if env::var_os("STICK_CORRUPT_BEFORE_COMMIT").is_some() {
         rig.optics.borrow_mut().corrupt_before_commit = true;
     }
+    if let Ok(skew) = env::var("STICK_CLOCK_SKEW_PPM") {
+        rig.optics.borrow_mut().clock_skew_ppm = skew.parse()?;
+    }
+    if let Ok(stretch) = env::var("STICK_TX_STRETCH_CYCLES") {
+        rig.optics.borrow_mut().tx_stretch_cycles = stretch.parse()?;
+    }
+    if env::var_os("STICK_HAND_WOBBLE").is_some() {
+        rig.optics.borrow_mut().hand_wobble = true;
+    }
     if env::var_os("STICK_CONNECTION").is_some() || env::var_os("STICK_SEED").is_some() {
         rig.optics.borrow_mut().stress_seed =
             env::var("STICK_SEED").unwrap_or("1".into()).parse()?;
     }
-    if matches!(journey, "send" | "return") {
+    if matches!(journey, "send" | "return" | "retail-peer") {
         let course = if journey == "send" {
             let data = fs::read(env::var("STICK_COURSE_EEPROM")?)?;
             if data.len() != 65536 {
@@ -1306,7 +1318,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         };
         let peer = peer::Peer::open(
-            if journey == "send" { "put" } else { "back" },
+            match journey {
+                "send" => "put",
+                "return" => "back",
+                _ => "retail-peer",
+            },
             status,
             course.as_ref().map(|image| &image[0x8f00..0x8f00 + 10430]),
         )?;
@@ -1328,6 +1344,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     rig.machine
         .add_symbols(&fs::read(firmware.join("stickwalker.elf"))?)?;
+    if let Some((&receiver_addr, _)) = rig
+        .machine
+        .symbols
+        .iter()
+        .find(|(_, name)| name.as_str() == "receiver")
+    {
+        rig.machine
+            .bus
+            .set_watch_sram_range(receiver_addr, receiver_addr + 40);
+    }
     if journey == "walkers" {
         return walkers::run(
             rig,
@@ -1936,10 +1962,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
-        if matches!(journey, "connect" | "pair" | "send" | "return") {
+        if matches!(journey, "connect" | "pair" | "send" | "return" | "retail-peer") {
             let reboots_before_link = rig.machine.reboots;
             let story = env::var("STICK_CONNECTION").unwrap_or_default();
-            rig.optics.borrow_mut().timed = story.is_empty();
+            rig.optics.borrow_mut().timed = story.is_empty() && journey != "retail-peer";
             let link_address = *rig
                 .machine
                 .symbols
@@ -2200,11 +2226,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(peer) = &optics.peer {
                 if peer.result != 15 || optics.missed.is_some() {
+                    let result = peer.result;
+                    let frames = optics.sent.len();
+                    let missed = optics.missed.clone();
+                    drop(optics);
+                    let mut diag = String::new();
+                    if let Some((&dec, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "decoder") {
+                        let bg = rig.machine.bus.read32(dec + 20).unwrap_or(0);
+                        let allow = rig.machine.bus.read32(dec + 24).unwrap_or(0);
+                        let fmin = rig.machine.bus.read32(dec + 28).unwrap_or(0);
+                        diag.push_str(&format!(" bg_q8={bg} allow_q8={allow} fmin={fmin}"));
+                    }
+                    if let Some((&dmg, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "link_damaged") {
+                        let d = rig.machine.bus.read16(dmg).unwrap_or(0);
+                        diag.push_str(&format!(" damaged={d}"));
+                    }
+                    if let Some((&pkts, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "link_packets") {
+                        let p = rig.machine.bus.read16(pkts).unwrap_or(0);
+                        diag.push_str(&format!(" packets={p}"));
+                    }
+                    if let Some((&rx, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "receiver") {
+                        let ovf = rig.machine.bus.read32(rx + 32).unwrap_or(0);
+                        let wc = rig.machine.bus.read32(rx + 12).unwrap_or(0);
+                        let rc = rig.machine.bus.read32(rx + 16).unwrap_or(0);
+                        diag.push_str(&format!(" ovf={ovf} wc={wc} rc={rc}"));
+                    }
+                    if let Some((&gw, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "g_work") {
+                        let mut head = [0u8; 16];
+                        for (i, b) in head.iter_mut().enumerate() {
+                            *b = rig.machine.bus.read8(gw + i as u32).unwrap_or(0);
+                        }
+                        diag.push_str(&format!(" pkt={:02x?}", head));
+                    }
                     return Err(format!(
-                        "HGSS {journey} ended with result {} after {} frames. {:?}",
-                        peer.result,
-                        optics.sent.len(),
-                        optics.missed
+                        "HGSS {journey} ended with result {result} after {frames} frames.{diag} {missed:?}"
                     )
                     .into());
                 }
@@ -2229,6 +2284,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map_err(|e| format!("{e:?}"))?;
                 if overflow_turn != 0 {
                     return Err(format!("IR ring overflowed during {journey} (turn {overflow_turn})").into());
+                }
+                if rig.machine.bus.ir_sampling_cycles >= 24_000_000 {
+                    let writes_per_sec = rig.machine.bus.cpu0_shared_sram_writes
+                        .saturating_mul(240_000_000)
+                        / rig.machine.bus.ir_sampling_cycles;
+                    if writes_per_sec > 150_000 {
+                        return Err(format!(
+                            "CPU0 shared-SRAM write rate during IR sampling ({writes_per_sec}/s) exceeded 150000/s contention budget"
+                        ).into());
+                    }
+                    let apb_per_sec = rig.machine.bus.cpu0_apb_ops
+                        .saturating_mul(240_000_000)
+                        / rig.machine.bus.ir_sampling_cycles;
+                    if apb_per_sec > 250_000 {
+                        return Err(format!(
+                            "CPU0 APB access rate during IR sampling ({apb_per_sec}/s) exceeded 250000/s bus-quietness budget"
+                        ).into());
+                    }
+                }
+            }
+            if journey == "retail-peer" {
+                let min_turn = rig.optics.borrow().min_turnaround_us;
+                if let Some(us) = min_turn {
+                    if us < 250 {
+                        return Err(format!("Retail peer turnaround was only {us} us (< 250 us ROHM RPM841 guard)").into());
+                    }
+                }
+                let eeprom_addr = *rig
+                    .machine
+                    .symbols
+                    .iter()
+                    .find(|(_, name)| name.as_str() == "eeprom")
+                    .ok_or("Missing EEPROM")?
+                    .0;
+                let peer_eeprom = fs::read(env::var("STICK_PEER_EEPROM")?)?;
+                let mut history = [0u8; 40];
+                for (i, byte) in history.iter_mut().enumerate() {
+                    *byte = rig
+                        .machine
+                        .bus
+                        .read8(eeprom_addr + 0xde24 + 8 + i as u32)
+                        .map_err(|e| format!("{e:?}"))?;
+                }
+                if history != peer_eeprom[0x83..0x83 + 40] {
+                    return Err("StickWalker did not record retail Pokéwalker peer history".into());
                 }
             }
             let optics = rig.optics.borrow();
@@ -2439,12 +2539,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(
         output.join("optical.txt"),
         format!(
-            "turns={} remaining={} frames={} power_cut={} cpu0_apb_ops={} failure={:?}\n",
+            "turns={} remaining={} frames={} power_cut={} ir_ms={} cpu0_apb_ops={} cpu0_sram_reads={} cpu0_sram_writes={} min_turnaround_us={:?} failure={:?}\n",
             optics.exchanges,
             optics.remaining(),
             optics.sent.len(),
             optics.power_cut,
+            rig.machine.bus.ir_sampling_cycles / CYCLES_PER_MS,
             rig.machine.bus.cpu0_apb_ops,
+            rig.machine.bus.cpu0_shared_sram_reads,
+            rig.machine.bus.cpu0_shared_sram_writes,
+            optics.min_turnaround_us,
             optics.missed
         ),
     )?;

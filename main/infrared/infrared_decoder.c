@@ -8,8 +8,10 @@
 #define NOMINAL_INPUT_VARIATION (2u * INFRARED_INPUT_JITTER_CYCLES)
 #define MAXIMUM_QUIET_VARIATION INFRARED_MAX_QUIET_VARIATION
 #define LOOKAHEAD_CYCLES INFRARED_BIT_CYCLES
-#define MINIMUM_BIT_CYCLES 2062u
-#define MAXIMUM_BIT_CYCLES 2105u
+// Accept +/-1.6% peer UART clock error (beyond IrDA SIR's +/-0.87% and ceramic
+// resonator tolerances) while staying well inside the half-bit symbol boundary.
+#define MINIMUM_BIT_CYCLES 2050u
+#define MAXIMUM_BIT_CYCLES 2117u
 #define PULSE_SAMPLES INFRARED_PULSE_TRIM_SAMPLES
 #define PULSE_GAP_CYCLES 14u
 #define QUIET_WEAK_CANDIDATE 255u
@@ -119,6 +121,15 @@ static inline unsigned signal_upper(const InfraredDecoder *decoder,
 {
     unsigned extra = observation->floating_cycles > decoder->floating_minimum
         ? observation->floating_cycles - decoder->floating_minimum : 0;
+    if (extra && observation->sample_gap_cycles > INFRARED_POLL_PAIR_CYCLES &&
+        decoder->background_ready &&
+        decoder->background_lower <=
+            (int32_t)(decoder->floating_minimum + INFRARED_INPUT_JITTER_CYCLES) * BACKGROUND_SCALE) {
+        /* When bright ambient light already brings quiet crossings to the end
+         * of the floating phase, a stalled mux write whose first pulled read is
+         * already low only bounds the crossing at or before that read. */
+        return observation->signal_duration + extra;
+    }
     return observation->signal_duration + ((extra * decoder->floating_compensation_q8 + 255) >> 8);
 }
 
@@ -419,19 +430,18 @@ static bool INFRARED_FAST_CODE __attribute__((noinline)) decode_observation(Infr
     }
 
     if (decoder->receiving_byte && !decoder->byte_saturated && !recovery && !decoder->recovering && depth > 0) {
-        int32_t rel_start = (int32_t)(release - decoder->start_reference);
-        int32_t rel_end = (int32_t)(crossing - decoder->start_reference);
-        if (rel_start >= 680 && rel_end <= 1650 && depth > decoder->bit_guard[0]) {
+        int32_t rel_mid = (int32_t)((release + (crossing - release) / 2u) - decoder->start_reference);
+        if (rel_mid > 700 && rel_mid < 1803 && depth > decoder->bit_guard[0]) {
             decoder->bit_guard[0] = depth;
         }
         for (unsigned bit = 1u; bit <= 8u; bit++) {
             int32_t slot = (int32_t)(bit * INFRARED_BIT_CYCLES);
-            if (rel_start <= slot + 460 && rel_end >= slot - 240) {
+            if (rel_mid >= slot - 280 && rel_mid <= slot + 700) {
                 decoder->bit_energy[bit] += depth;
                 if (depth > decoder->bit_peak[bit]) {
                     decoder->bit_peak[bit] = depth;
                 }
-            } else if (rel_start >= slot + 680 && rel_end <= slot + 1650) {
+            } else if (rel_mid > slot + 700 && rel_mid < slot + 1803) {
                 if (depth > decoder->bit_guard[bit]) {
                     decoder->bit_guard[bit] = depth;
                 }
@@ -802,11 +812,11 @@ size_t infrared_encode_frame(const uint8_t *bytes, size_t length, uint32_t *symb
             }
 
             if ((serial_bits & (1u << bit_index)) == 0) {
-                /* 142 ticks = 1.775 us: centers the optical pulse inside ROHM
-                 * RPM841-H16's 1.42-2.02 us window after LED turn-on lag while
-                 * adding ~9% integrated charge for Stick-to-Stick links. */
-                symbols[symbol_count++] = 142u | (1u << 15) | ((bit_ticks - 142u) << 16);
-                last_light = elapsed_ticks + 142u;
+                /* 130 ticks = 1.625 us = exact 3/16 IrDA SIR bit width so any
+                 * LED-driver turn-off stretch stays inside ROHM RPM841-H16's
+                 * 1.42-2.02 us optical spec. */
+                symbols[symbol_count++] = 130u | (1u << 15) | ((bit_ticks - 130u) << 16);
+                last_light = elapsed_ticks + 130u;
             } else {
                 uint32_t first_half = bit_ticks / 2;
                 symbols[symbol_count++] = first_half | ((bit_ticks - first_half) << 16);

@@ -17,6 +17,7 @@ const DONE: i32 = 15;
 enum Request {
     Send = 0x52,
     Return = 0x40,
+    RetailPeer = 0x10,
 }
 
 enum Transfer {
@@ -33,6 +34,9 @@ pub struct Peer {
     walker: [u8; 104],
     records: Vec<u8>,
     course: Vec<u8>,
+    retail_eeprom: Vec<u8>,
+    next_probe_us: Option<u64>,
+    reply_delay_us: u64,
     session: u32,
     handshake_started: bool,
     active: bool,
@@ -51,6 +55,7 @@ impl Peer {
         let request = match mode {
             "put" => Request::Send,
             "back" => Request::Return,
+            "retail-peer" => Request::RetailPeer,
             _ => return Err(io::Error::other(format!("Unknown HGSS request {mode}"))),
         };
         // The game's identity carries the trainer's pairing, language and version.
@@ -59,17 +64,27 @@ impl Peer {
             identity.copy_within(0..4, 4);
             identity.copy_within(8..10, 10);
         }
-        identity[0x60..0x64].copy_from_slice(&RTC_SECONDS.to_be_bytes());
+        if request != Request::RetailPeer {
+            identity[0x60..0x64].copy_from_slice(&RTC_SECONDS.to_be_bytes());
+        }
         let course = course.map(<[u8]>::to_vec).unwrap_or_default();
         if request == Request::Send && course.len() != COURSE.1 {
             return Err(io::Error::other("Sending needs the 10430-byte course"));
         }
+        let retail_eeprom = if request == Request::RetailPeer {
+            eeprom.to_vec()
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             request,
             identity,
             walker: [0; 104],
             records: eeprom[0xcc00..0xcc00 + RECORDS.1].to_vec(),
             course,
+            retail_eeprom,
+            next_probe_us: None,
+            reply_delay_us: 380,
             session: TOKEN,
             handshake_started: false,
             active: false,
@@ -82,6 +97,14 @@ impl Peer {
             result: NOT_CONNECTED,
             connected: false,
         })
+    }
+
+    pub fn is_retail_walker(&self) -> bool {
+        self.request == Request::RetailPeer
+    }
+
+    pub fn reply_delay_us(&self) -> u64 {
+        self.reply_delay_us
     }
 
     pub fn receive(&mut self, at_us: u64, wire: &[u8]) -> io::Result<Vec<Vec<u8>>> {
@@ -97,6 +120,17 @@ impl Peer {
             return Err(io::Error::other("Peer clock moved backwards"));
         }
         self.now = at_us;
+        if self.request == Request::RetailPeer
+            && !self.finished()
+            && !self.active
+            && !self.handshake_started
+        {
+            let due = *self.next_probe_us.get_or_insert(at_us + 23_000);
+            if at_us >= due {
+                self.outbox.push(vec![0xfc ^ 0xaa]);
+                self.next_probe_us = Some(at_us + 50_000);
+            }
+        }
         if !self.finished()
             && (self.active || self.handshake_started)
             && self.now - self.last_receive >= TIMEOUT_US
@@ -138,10 +172,29 @@ impl Peer {
         }
         self.last_receive = self.now;
         let command = packet[0];
+        let argument = packet.get(1).copied().unwrap_or(0);
         let session = (packet.len() >= 8)
             .then(|| u32::from_le_bytes(packet[4..8].try_into().unwrap()))
             .unwrap_or(0);
         if command < 0xf0 && (!self.active || session != self.session) {
+            return;
+        }
+        if self.request == Request::RetailPeer {
+            match command {
+                0xfa if !self.active && argument == 2 => {
+                    self.session = session ^ TOKEN;
+                    self.active = true;
+                    self.closing = false;
+                    self.handshake_started = false;
+                    self.error = 0;
+                    self.reply_delay_us = 450;
+                    self.packet(&[], 0xf8, 2, TOKEN);
+                }
+                0xf6 => self.closing = true,
+                0xf0.. => {}
+                _ if !self.closing => self.on_retail_receive(command, argument, &packet[8..]),
+                _ => {}
+            }
             return;
         }
         match command {
@@ -163,11 +216,58 @@ impl Peer {
                 self.active = true;
                 self.closing = false;
                 self.handshake_started = false;
-                self.connect(packet[1]);
+                self.connect(argument);
             }
             0xf6 => self.closing = true,
             0xf0.. => {}
             _ if !self.closing => self.on_receive(command, &packet[8..]),
+            _ => {}
+        }
+    }
+
+    fn on_retail_receive(&mut self, command: u8, argument: u8, data: &[u8]) {
+        match command {
+            0x10 if data.len() >= 104 => {
+                self.walker.copy_from_slice(&data[..104]);
+                let status = self.identity;
+                self.reply_delay_us = 650;
+                self.send(&status, 0x12, 2);
+            }
+            0x02 | 0x82 => {
+                let addr = (usize::from(argument) << 8) | usize::from(command & 0x80);
+                if addr + data.len() <= self.retail_eeprom.len() {
+                    self.retail_eeprom[addr..addr + data.len()].copy_from_slice(data);
+                }
+                // Real M95512 EEPROM page-program turnaround on H8/38606R.
+                self.reply_delay_us = 1100;
+                self.send(&[], 0x04, argument);
+            }
+            0x0c if data.len() >= 3 => {
+                let addr = usize::from(u16::from_be_bytes([data[0], data[1]]));
+                let len = usize::from(data[2]);
+                if addr + len <= self.retail_eeprom.len() {
+                    let chunk = self.retail_eeprom[addr..addr + len].to_vec();
+                    self.reply_delay_us = 550;
+                    self.send(&chunk, 0x0e, 2);
+                }
+            }
+            0x14 => {
+                let mut info = [0u8; 56];
+                info[0..4].copy_from_slice(&3500u32.to_be_bytes());
+                info[4..6].copy_from_slice(&3000u16.to_be_bytes());
+                info[8..12].copy_from_slice(&self.retail_eeprom[0x00ed..0x00ed + 4]);
+                info[12..14].copy_from_slice(&self.retail_eeprom[0x00ed + 8..0x00ed + 10]);
+                info[14..16].copy_from_slice(&self.retail_eeprom[0x8f00..0x8f02]);
+                info[38..54].copy_from_slice(&self.retail_eeprom[0x00ed + 0x48..0x00ed + 0x58]);
+                self.reply_delay_us = 650;
+                self.send(&info, 0x14, 2);
+            }
+            0x16 => {
+                self.reply_delay_us = 450;
+                self.send(&[], 0x16, 2);
+                self.fail_and_close(DONE);
+            }
+            0x1c => self.fail_and_close(DONE),
             _ => {}
         }
     }
@@ -192,6 +292,7 @@ impl Peer {
                     self.send(&[], 0x4e, 1);
                     self.fail_and_close(DONE);
                 }
+                Request::RetailPeer => {}
             },
             0x28 => self.fail_and_close(3),
             0x9c | 0x9e => self.fail_and_close(PROTOCOL),
@@ -228,6 +329,7 @@ impl Peer {
                 .or((walker[4..8] != own[4..8]).then_some(8))
                 .or((u16_at(walker, 10) >> 2 != u16_at(own, 10) >> 2).then_some(9))
                 .or(newer_walker.then_some(10)),
+            Request::RetailPeer => None,
         };
         let request = self.request as u8;
         match failure {
@@ -315,7 +417,7 @@ impl Peer {
     }
 
     fn close(&mut self, timed_out: bool) {
-        if self.active && !timed_out {
+        if self.active && !timed_out && self.request != Request::RetailPeer {
             self.packet(&[], 0xf4, 1, self.session);
         }
         self.active = false;

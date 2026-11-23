@@ -123,6 +123,7 @@ def run(args, output: Path) -> None:
         checked_send("unplugged-send", STICK_UNPLUG_ON_SEND="1"),
         checked_send("lost-commit-reply", STICK_LOSE_COMMIT_REPLY="1", STICK_IR_PATH="slow-pad", STICK_FAST_REPLY="1"),
         checked_send("usb-insertion", STICK_PLUG_ON_SEND="1", STICK_POWER="battery", STICK_IR_PATH="bright"),
+        checked_send("hand-wobble", STICK_HAND_WOBBLE="1", STICK_CLOCK_SKEW_PPM="-15000", STICK_SEED="1"),
     )
     assert other != identity
     sent_course(sent)
@@ -196,10 +197,24 @@ def run(args, output: Path) -> None:
             print(name, flush=True)
         return journey
 
+    def retail_peer():
+        peer_a = output / "retail-peer-a.bin"
+        expedition(sent_flash, peer_a, daily=4500, hourly=4000, random_state=0x12345678, midnight=False)
+        retail_eep = bytearray(retail)
+        for off in (0x83, 0x183, STATUS + 16, STATUS + 0x100 + 16, 0xCC00 + 8):
+            retail_eep[off + 39] ^= 0x55
+        retail_path = output / "retail-peer.eeprom"
+        retail_path.write_bytes(retail_eep)
+        boot("retail-peer", "retail-peer", peer_a, STICK_PEER_EEPROM=str(retail_path),
+             STICK_IR_PATH="weak", STICK_CLOCK_SKEW_PPM="15000", STICK_SEED="1")
+
     stage(
         pocket_walk, gameplay, peers(),
         peers("peers-hard", STICK_IR_PATH="bright", STICK_IR_PATH_B="weak",
               STICK_SEED="1", STICK_SELF_ECHO="1", STICK_PEER_STAGGER_MS="27"),
+        peers("peers-stretch", STICK_IR_PATH="slow-pad", STICK_IR_PATH_B="wide-pad",
+              STICK_SEED="1", STICK_TX_STRETCH_CYCLES="120", STICK_PEER_STAGGER_MS="44"),
+        retail_peer,
         muted_input, depleted,
         checked_send("retry", seed=output / "cut-during-publication/flash.bin", STICK_IR_PATH="wide-pad"),
         *(plain(name) for name in ("connect-noise", "wake-audio", "controls-and-settings", "settings-focus",

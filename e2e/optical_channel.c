@@ -16,6 +16,10 @@ typedef struct {
     // After a strong flash the diode keeps conducting briefly: a fraction of
     // the flash's current that decays with this time constant, in cycles.
     double tail, tail_cycles;
+    // Optional PWM room-lighting interference (e.g. dimmed LEDs / monitors).
+    double pwm_hz, pwm_ua;
+    // Optional voltage-dependent BPV10NF PIN junction capacitance Cj(V).
+    bool nonlinear_cap;
     // Set when the tail alone keeps the pin saturated until the next bit.
     bool undecodable;
     Pulse pulses[MAX_PULSES];
@@ -36,24 +40,41 @@ static double ambient_at(const Channel *c, double at)
     // Room-light ripple plus a hand moving into and then out of the light.
     double ramp = fmax(0, 1 - fabs((at - c->traffic_start) / 480000 - 1));
     double drift = c->shift_cycles ? fmin(1, fmax(0, (at - c->shift_start) / c->shift_cycles)) : 0;
+    double pwm = 0;
+    if (c->pwm_hz > 0 && c->pwm_ua > 0) {
+        double phase = fmod(at * c->pwm_hz / 240000000.0, 1.0);
+        if (phase < 0.5) pwm = c->pwm_ua;
+    }
     return c->ambient * (1 + c->shift * drift) + (c->ambient >= 15 ? 2.5 : 0.3) * (1 + sin(at * (6.28318530718 * 120 / 240000000)))
-        + 0.4 * ramp;
+        + 0.4 * ramp + pwm;
+}
+
+static double node_capacitance(const Channel *c, double v)
+{
+    if (!c->nonlinear_cap) return c->capacitance;
+    // BPV10NF datasheet: Cj(0V) = 11 pF, Cj(3.3V) ~= 4.5 pF. Anchor total
+    // node capacitance to c->capacitance at 3.3 V so pad+header stays fixed.
+    double cj_3v3 = 11.0 / pow(1.0 + 3.3 / 0.75, 0.42);
+    double cj_v = 11.0 / pow(1.0 + fmax(0.0, v) / 0.75, 0.42);
+    return fmax(5.0, c->capacitance - cj_3v3 + cj_v);
 }
 
 static double discharge(const Channel *c, double v, double cycles, double current, bool pull)
 {
+    double cap = node_capacitance(c, v);
     double ns = cycles * (1000.0 / 240);
-    if (!pull) return v - current * ns / (c->capacitance * 1000);
+    if (!pull) return v - current * ns / (cap * 1000);
     double offset = current * c->resistance / 1000;
-    return (v + offset) * exp(-ns / (c->resistance * c->capacitance)) - offset;
+    return (v + offset) * exp(-ns / (c->resistance * cap)) - offset;
 }
 
 static double crossing(const Channel *c, double v, double current, bool pull, double trip)
 {
     if (v <= trip) return 0;
-    if (!pull) return (v - trip) * c->capacitance * 240 / current;
+    double cap = node_capacitance(c, (v + trip) * 0.5);
+    if (!pull) return (v - trip) * cap * 240 / current;
     double offset = current * c->resistance / 1000;
-    return log((v + offset) / (trip + offset)) * c->resistance * c->capacitance * 0.24;
+    return log((v + offset) / (trip + offset)) * c->resistance * cap * 0.24;
 }
 
 static InfraredObservation measure(Channel *c, unsigned blocks)
@@ -79,6 +100,11 @@ static InfraredObservation measure(Channel *c, unsigned blocks)
             end = fmin(end, at + c->tail_cycles / 8);
             double since = at + (end - at) / 2 - c->pulses[cursor - 1].off;
             current += c->signal * c->tail * exp(-since / c->tail_cycles);
+        }
+        if (c->pwm_hz > 0 && c->pwm_ua > 0) {
+            double half_period = 120000000.0 / c->pwm_hz;
+            double next_edge = (floor(at / half_period) + 1.0) * half_period;
+            if (next_edge > at) end = fmin(end, next_edge);
         }
         double delta = crossing(c, voltage, current, pull, trip);
         if (at + delta <= end) { crossed = at + delta; break; }
@@ -237,6 +263,48 @@ int main(void)
             strong.tail_cycles * log(tail_start / saturating) + strong.width > strong.bit - 26;
         undecodable += strong.undecodable;
         if (!run(strong, cases++)) failures++;
+    }
+    // Sweep peer UART baud skew (+/-1.5%), stretched/narrowed optical pulses
+    // (1.35..2.35 us), and nonlinear BPV10NF junction capacitance Cj(V).
+    const double widths[] = {324, 390, 480, 564}, bauds[] = {2052, 2083, 2114};
+    for (unsigned wi = 0; wi < 4; wi++)
+    for (unsigned bi = 0; bi < 3; bi++)
+    for (unsigned si = 0; si < 3; si++) {
+        Channel extreme = {.capacitance = 19, .resistance = 45, .trip = 1.55,
+            .ambient = si == 2 ? 15.0 : 1.5,
+            .signal = (double[]){3.5, 28.5, 500.0}[si],
+            .tail = si == 2 ? 0.17 : 0.0, .tail_cycles = 300,
+            .bit = bauds[bi], .width = widths[wi],
+            .nonlinear_cap = true, .stalls = 1, .seed = 0x3c6ef372u + cases};
+        if (!run(extreme, cases++)) failures++;
+    }
+    // Sweep 1..20 kHz PWM-dimmed room LED / monitor lighting interference.
+    const double pwm_freqs[] = {1000, 4000, 10000, 20000}, pwm_amps[] = {0.5, 1.5};
+    for (unsigned fi = 0; fi < 4; fi++)
+    for (unsigned ai = 0; ai < 2; ai++)
+    for (unsigned si = 0; si < 3; si++) {
+        double weak_sig = ai == 0 ? 6.0 : 15.0;
+        Channel lit = {.capacitance = 19, .resistance = 45, .trip = 1.55,
+            .ambient = 1.5, .signal = (double[]){weak_sig, 28.5, 500.0}[si],
+            .tail = si == 2 ? 0.17 : 0.0, .tail_cycles = 300,
+            .pwm_hz = pwm_freqs[fi], .pwm_ua = pwm_amps[ai],
+            .bit = (fi & 1) ? 2114 : 2052, .width = 390,
+            .nonlinear_cap = true, .stalls = 1, .seed = 0xa54ff53au + cases};
+        if (!run(lit, cases++)) failures++;
+    }
+    // Crossed silicon corners (C x R x V_trip) at 15 uA (all 36 corners) and
+    // 6 uA (all 35 non-Nyquist-capped corners, excluding C=50 R=80 trip=1.1).
+    const double corner_c[] = {10, 19, 35, 50};
+    for (unsigned ci = 0; ci < 4; ci++)
+    for (unsigned ri = 0; ri < 3; ri++)
+    for (unsigned ti = 0; ti < 3; ti++) {
+        bool nyquist_extreme = (ci == 3 && ri == 2 && ti == 0);
+        Channel corner = {.capacitance = corner_c[ci], .resistance = resistance[ri],
+            .trip = (double[]){1.1, 1.55, 2.0}[ti], .ambient = 1.5,
+            .signal = nyquist_extreme ? 15.0 : 6.0,
+            .bit = (ci ^ ri ^ ti) & 1 ? 2114 : 2052, .width = 390,
+            .nonlinear_cap = true, .stalls = 1, .seed = 0x510e527fu + cases};
+        if (!run(corner, cases++)) failures++;
     }
     printf("Optical circuit sweep: %u cases, %u failed (%u physically undecodable, checked for false bytes)\n",
            cases, failures, undecodable);
