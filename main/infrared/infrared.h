@@ -29,6 +29,8 @@ typedef struct {
     uint64_t time_us;
     uint8_t value;
     uint8_t errors;
+    uint8_t weak_bit;
+    uint16_t weak_margin;
     InfraredEventKind kind;
 } InfraredEvent;
 

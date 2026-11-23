@@ -6,13 +6,14 @@
 // minimum-width SIR flash. Circuit sweeps include 120 Hz ripple and shadows.
 #define BACKGROUND_SCALE 4096
 #define NOMINAL_INPUT_VARIATION (2u * INFRARED_INPUT_JITTER_CYCLES)
-#define MAXIMUM_QUIET_VARIATION 32u
+#define MAXIMUM_QUIET_VARIATION INFRARED_MAX_QUIET_VARIATION
 #define LOOKAHEAD_CYCLES INFRARED_BIT_CYCLES
 #define MINIMUM_BIT_CYCLES 2062u
 #define MAXIMUM_BIT_CYCLES 2105u
-#define PULSE_SAMPLES 8u
+#define PULSE_SAMPLES INFRARED_PULSE_TRIM_SAMPLES
 #define PULSE_GAP_CYCLES 14u
 #define QUIET_WEAK_CANDIDATE 255u
+#define LIVE_NOISE_WINDOWS 64u
 
 static inline bool later(uint32_t first, uint32_t second)
 {
@@ -25,6 +26,7 @@ void INFRARED_FAST_CODE infrared_decoder_init(InfraredDecoder *decoder)
     // Allow for the synchronizer uncertainty at both ends of a comparison.
     decoder->jitter_allowance_q8 = NOMINAL_INPUT_VARIATION * 256u;
     decoder->floating_compensation_q8 = 256;
+    decoder->quiet_window_valid = true;
 }
 
 void infrared_decoder_measure_noise(InfraredDecoder *decoder,
@@ -146,6 +148,9 @@ void INFRARED_FAST_CODE infrared_decoder_rearm(InfraredDecoder *decoder)
     decoder->ready_count = 0;
     decoder->prior_count = 0;
     decoder->current_count = 0;
+    decoder->quiet_window_samples = 0;
+    decoder->quiet_window_highest_lower = 0;
+    decoder->quiet_window_valid = true;
     if (!decoder->background_ready) {
         decoder->sample_count = 0;
     }
@@ -171,7 +176,74 @@ static bool INFRARED_FAST_CODE __attribute__((noinline)) reject(InfraredDecoder 
     byte->completed_cycle = cycle;
     byte->value = 0;
     byte->errors = error;
+    byte->weak_bit = 0;
+    byte->weak_margin = UINT16_MAX;
     return true;
+}
+
+static void INFRARED_FAST_CODE reset_quiet_window(InfraredDecoder *decoder)
+{
+    decoder->quiet_window_samples = 0;
+    decoder->quiet_window_highest_lower = 0;
+    decoder->quiet_window_valid = true;
+}
+
+/* Update the noise allowance during confirmed quiet stretches covering a full
+ * 100/120 Hz mains cycle (4096 samples) so transient startup contention never
+ * permanently blinds weak links and rising room noise is tracked live. */
+static void INFRARED_FAST_CODE track_quiet_noise(InfraredDecoder *decoder,
+                                                 const InfraredObservation *sample)
+{
+    if (sample->flags || !sample->sample_gap_cycles ||
+        sample->signal_duration <= sample->sample_gap_cycles ||
+        sample->duration > INFRARED_MAX_OBSERVATION_CYCLES) {
+        decoder->quiet_window_valid = false;
+    } else if (decoder->quiet_window_valid) {
+        uint16_t sig = sample->signal_duration;
+        uint16_t lower = sig - sample->sample_gap_cycles;
+        unsigned kept = decoder->quiet_window_samples < PULSE_SAMPLES + 1u
+            ? decoder->quiet_window_samples : PULSE_SAMPLES + 1u;
+        unsigned j = kept;
+        for (; j && decoder->quiet_window_lowest[j - 1] > sig; --j) {
+            if (j <= PULSE_SAMPLES) {
+                decoder->quiet_window_lowest[j] = decoder->quiet_window_lowest[j - 1];
+            }
+        }
+        if (j <= PULSE_SAMPLES) {
+            decoder->quiet_window_lowest[j] = sig;
+        }
+        if (lower > decoder->quiet_window_highest_lower) {
+            decoder->quiet_window_highest_lower = lower;
+        }
+    }
+    if (++decoder->quiet_window_samples < 64u) {
+        return;
+    }
+    if (decoder->quiet_window_valid) {
+        uint32_t lowest_upper = decoder->quiet_window_lowest[PULSE_SAMPLES] -
+                                decoder->quiet_window_lowest[0] >= PULSE_GAP_CYCLES
+            ? decoder->quiet_window_lowest[PULSE_SAMPLES]
+            : decoder->quiet_window_lowest[0];
+        unsigned span = decoder->quiet_window_highest_lower > lowest_upper
+            ? decoder->quiet_window_highest_lower - lowest_upper : 0;
+        if (span <= MAXIMUM_QUIET_VARIATION) {
+            decoder->live_spans[span]++;
+            if (++decoder->live_windows >= LIVE_NOISE_WINDOWS) {
+                unsigned cumulative = 0;
+                for (unsigned s = 0; s <= MAXIMUM_QUIET_VARIATION; s++) {
+                    cumulative += decoder->live_spans[s];
+                    if (cumulative * 4u < LIVE_NOISE_WINDOWS * 3u) continue;
+                    unsigned variation = s + NOMINAL_INPUT_VARIATION;
+                    if (variation > MAXIMUM_QUIET_VARIATION) variation = MAXIMUM_QUIET_VARIATION;
+                    decoder->jitter_allowance_q8 = variation * 256u;
+                    break;
+                }
+                memset(decoder->live_spans, 0, sizeof(decoder->live_spans));
+                decoder->live_windows = 0;
+            }
+        }
+    }
+    reset_quiet_window(decoder);
 }
 
 /* Each illuminated observation bounds when its pulse could have begun.
@@ -189,6 +261,10 @@ static bool INFRARED_FAST_CODE finish_pulse(InfraredDecoder *decoder)
         decoder->start_latest = pulse_latest;
         decoder->start_reference = pulse->earliest + (pulse->latest - pulse->earliest) / 2u;
         decoder->zero_bits = 1u;
+        decoder->byte_saturated = pulse->saturated;
+        memset(decoder->bit_energy, 0, sizeof(decoder->bit_energy));
+        memset(decoder->bit_peak, 0, sizeof(decoder->bit_peak));
+        memset(decoder->bit_guard, 0, sizeof(decoder->bit_guard));
         decoder->receiving_byte = true;
         return true;
     }
@@ -212,6 +288,10 @@ static bool INFRARED_FAST_CODE finish_pulse(InfraredDecoder *decoder)
     if (later(decoder->start_latest, latest)) {
         decoder->start_latest = latest;
     }
+    // Track the narrowed byte-grid phase across the 3-6 pulses in each byte.
+    decoder->start_reference = decoder->start_earliest +
+                               (decoder->start_latest - decoder->start_earliest) / 2u;
+    decoder->byte_saturated |= pulse->saturated;
     decoder->zero_bits |= 1u << bit;
     return true;
 }
@@ -268,8 +348,14 @@ static bool INFRARED_FAST_CODE __attribute__((noinline)) decode_observation(Infr
         decoder->quiet_ready = false;
     }
     if (!illuminated && !decoder->receiving_byte && !decoder->pulse.active) {
+        if (!recovery) {
+            track_quiet_noise(decoder, observation);
+        } else {
+            reset_quiet_window(decoder);
+        }
         return false;
     }
+    reset_quiet_window(decoder);
     uint32_t latest = crossing + INFRARED_INPUT_JITTER_CYCLES;
     if (illuminated && decoder->quiet_ready) {
         /* The final minimum-width portion of a background observation
@@ -291,12 +377,66 @@ static bool INFRARED_FAST_CODE __attribute__((noinline)) decode_observation(Infr
         (!decoder->pulse.active || later(decoder->pulse.earliest,
             decoder->start_latest + 9u * MAXIMUM_BIT_CYCLES +
             INFRARED_PULSE_JITTER_CYCLES))) {
+        const int32_t iv = (int32_t)(decoder->jitter_allowance_q8 * (BACKGROUND_SCALE / 256));
+        const int32_t matched_threshold = iv + (iv >> 3);
+        uint8_t weak_bit = 0;
+        uint16_t weak_margin = UINT16_MAX;
+        for (unsigned bit = 1u; bit <= 8u; bit++) {
+            int32_t flank_guard = decoder->bit_guard[bit - 1u] + decoder->bit_guard[bit];
+            int32_t net = decoder->bit_energy[bit] - 2 * flank_guard;
+            int32_t margin = -1;
+            if ((decoder->zero_bits & (1u << bit)) == 0) {
+                if (!decoder->byte_saturated && flank_guard <= (iv >> 1) && net > matched_threshold) {
+                    /* Synchronous matched-filter promotion on unsaturated weak links:
+                     * integrated charge concentrated on bit k's grid between dark guards. */
+                    decoder->zero_bits |= 1u << bit;
+                    margin = net - matched_threshold;
+                } else if (!decoder->byte_saturated && flank_guard <= (iv >> 1) && net > (iv >> 2)) {
+                    /* Borderline analog energy below threshold (soft erasure). */
+                    margin = matched_threshold - net;
+                }
+            } else if (!decoder->byte_saturated && decoder->bit_peak[bit] < iv + (iv >> 1)) {
+                /* Barely-crossing pulse (borderline zero bit). */
+                margin = net > matched_threshold ? net - matched_threshold : 0;
+            }
+            if (margin >= 0) {
+                uint32_t scaled = (uint32_t)margin / (BACKGROUND_SCALE / 16);
+                if (scaled < weak_margin) {
+                    weak_margin = (uint16_t)scaled;
+                    weak_bit = (uint8_t)(bit - 1u);
+                }
+            }
+        }
         byte->completed_cycle = stop_end;
         byte->value = (uint8_t)(~(decoder->zero_bits >> 1) ^ 0xaau);
         byte->errors = 0;
+        byte->weak_bit = weak_bit;
+        byte->weak_margin = weak_margin;
         decoder->receiving_byte = false;
+        decoder->byte_saturated = false;
         decoder->framing_errors = 0;
         completed = true;
+    }
+
+    if (decoder->receiving_byte && !decoder->byte_saturated && !recovery && !decoder->recovering && depth > 0) {
+        int32_t rel_start = (int32_t)(release - decoder->start_reference);
+        int32_t rel_end = (int32_t)(crossing - decoder->start_reference);
+        if (rel_start >= 680 && rel_end <= 1650 && depth > decoder->bit_guard[0]) {
+            decoder->bit_guard[0] = depth;
+        }
+        for (unsigned bit = 1u; bit <= 8u; bit++) {
+            int32_t slot = (int32_t)(bit * INFRARED_BIT_CYCLES);
+            if (rel_start <= slot + 460 && rel_end >= slot - 240) {
+                decoder->bit_energy[bit] += depth;
+                if (depth > decoder->bit_peak[bit]) {
+                    decoder->bit_peak[bit] = depth;
+                }
+            } else if (rel_start >= slot + 680 && rel_end <= slot + 1650) {
+                if (depth > decoder->bit_guard[bit]) {
+                    decoder->bit_guard[bit] = depth;
+                }
+            }
+        }
     }
 
     if (decoder->pulse.active &&
@@ -662,8 +802,11 @@ size_t infrared_encode_frame(const uint8_t *bytes, size_t length, uint32_t *symb
             }
 
             if ((serial_bits & (1u << bit_index)) == 0) {
-                symbols[symbol_count++] = 130u | (1u << 15) | ((bit_ticks - 130u) << 16);
-                last_light = elapsed_ticks + 130u;
+                /* 142 ticks = 1.775 us: centers the optical pulse inside ROHM
+                 * RPM841-H16's 1.42-2.02 us window after LED turn-on lag while
+                 * adding ~9% integrated charge for Stick-to-Stick links. */
+                symbols[symbol_count++] = 142u | (1u << 15) | ((bit_ticks - 142u) << 16);
+                last_light = elapsed_ticks + 142u;
             } else {
                 uint32_t first_half = bit_ticks / 2;
                 symbols[symbol_count++] = first_half | ((bit_ticks - first_half) << 16);

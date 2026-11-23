@@ -2215,6 +2215,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if optics.corrupt_before_commit && !optics.injected_corrupt_commit {
                 return Err("Pre-commit corrupt burst was never injected".into());
             }
+            drop(optics);
+            if let Some((&receiver_addr, _)) = rig
+                .machine
+                .symbols
+                .iter()
+                .find(|(_, n)| n.as_str() == "receiver")
+            {
+                let overflow_turn = rig
+                    .machine
+                    .bus
+                    .read32(receiver_addr + 32)
+                    .map_err(|e| format!("{e:?}"))?;
+                if overflow_turn != 0 {
+                    return Err(format!("IR ring overflowed during {journey} (turn {overflow_turn})").into());
+                }
+            }
+            let optics = rig.optics.borrow();
             if story == "hot" && optics.sent.iter().filter(|wire| wire.as_slice() == [0xfc ^ 0xaa]).count() != 1 {
                 return Err("Hot startup did not accept the first discovery reply".into());
             }
@@ -2422,11 +2439,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(
         output.join("optical.txt"),
         format!(
-            "turns={} remaining={} frames={} power_cut={} failure={:?}\n",
+            "turns={} remaining={} frames={} power_cut={} cpu0_apb_ops={} failure={:?}\n",
             optics.exchanges,
             optics.remaining(),
             optics.sent.len(),
             optics.power_cut,
+            rig.machine.bus.cpu0_apb_ops,
             optics.missed
         ),
     )?;

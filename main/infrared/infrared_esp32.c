@@ -32,6 +32,7 @@
 #endif
 
 #define RECEIVE_PIN GPIO_NUM_5
+#define GUARD_PIN GPIO_NUM_4
 #define TRANSMIT_PIN GPIO_NUM_46
 #define RECEIVE_PIN_MASK (1u << 5)
 #define OBSERVATION_CAPACITY INFRARED_CAPTURE_RING_CAPACITY
@@ -104,6 +105,7 @@ static uint64_t last_event_us;
 static uint32_t last_empty_poll_cycle;
 static bool last_poll_empty;
 static bool listen_failed;
+static bool guard_pin_active;
 
 #if CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t cpu_clock_lock;
@@ -352,6 +354,34 @@ static void release_receive_pin(void)
 {
     gpio_set_direction(RECEIVE_PIN, GPIO_MODE_DISABLE);
     gpio_set_pull_mode(RECEIVE_PIN, GPIO_FLOATING);
+    if (guard_pin_active) {
+        gpio_set_direction(GUARD_PIN, GPIO_MODE_DISABLE);
+        gpio_set_pull_mode(GUARD_PIN, GPIO_FLOATING);
+        guard_pin_active = false;
+    }
+}
+
+/* On the StickS3 Hat2 header, GPIO4 sits immediately beside EXT_5V and GPIO5.
+ * When GPIO4 is verified open/unconnected, ground it during IR as a passive
+ * shield trace; never drive it if anything external pulls it high or low. */
+static void enable_guard_pin(void)
+{
+    if (REG_READ(GPIO_ENABLE_REG) & (1u << GUARD_PIN)) {
+        return;
+    }
+    gpio_set_direction(GUARD_PIN, GPIO_MODE_INPUT);
+    gpio_set_pull_mode(GUARD_PIN, GPIO_PULLDOWN_ONLY);
+    esp_rom_delay_us(50);
+    bool pulls_low = !gpio_get_level(GUARD_PIN);
+    gpio_set_pull_mode(GUARD_PIN, GPIO_PULLUP_ONLY);
+    esp_rom_delay_us(50);
+    bool pulls_high = gpio_get_level(GUARD_PIN);
+    gpio_set_pull_mode(GUARD_PIN, GPIO_FLOATING);
+    if (pulls_low && pulls_high) {
+        gpio_set_level(GUARD_PIN, 0);
+        gpio_set_direction(GUARD_PIN, GPIO_MODE_OUTPUT);
+        guard_pin_active = true;
+    }
 }
 
 static void rearm_receive_turn(uint32_t consumed)
@@ -438,6 +468,7 @@ bool infrared_open(void)
         gpio_set_level(RECEIVE_PIN, 1) != ESP_OK) {
         goto failed;
     }
+    enable_guard_pin();
     if (!initialize_transmitter() || rmt_enable(transmit_channel) != ESP_OK) {
         goto failed;
     }
@@ -602,7 +633,7 @@ bool infrared_receive(InfraredEvent *event)
     if (listen_failed) {
         listen_failed = false;
         *event = (InfraredEvent){.time_us = pw_host_now_us(), .errors = INFRARED_ERROR_OVERRUN,
-                                 .kind = INFRARED_EVENT_BYTE};
+                                 .weak_margin = UINT16_MAX, .kind = INFRARED_EVENT_BYTE};
         last_event_us = event->time_us;
         return true;
     }
@@ -614,6 +645,8 @@ bool infrared_receive(InfraredEvent *event)
         discard_observations();
         event->value = 0;
         event->errors = INFRARED_ERROR_OVERRUN;
+        event->weak_bit = 0;
+        event->weak_margin = UINT16_MAX;
         event->kind = INFRARED_EVENT_BYTE;
         event->time_us = epoch_us + elapsed_cycles / 240u;
         last_event_us = event->time_us;
@@ -647,6 +680,8 @@ bool infrared_receive(InfraredEvent *event)
             event->time_us = epoch_us + completed / 240u;
             event->value = decoded.value;
             event->errors = decoded.errors;
+            event->weak_bit = decoded.weak_bit;
+            event->weak_margin = decoded.weak_margin;
             event->kind = INFRARED_EVENT_BYTE;
             last_event_us = event->time_us;
             return true;
@@ -691,6 +726,7 @@ bool pw_host_infrared_open(void)
     // A panel awaiting power-up or retry keeps its own future deadline.
     while (display_tick() <= (uint64_t)esp_timer_get_time()) {}
     if (!probe.receive_safe || !board_ir_power(true)) return false;
+    display_backlight_dc(true);
     if (!infrared_open()) {
         infrared_stop();
         return false;
@@ -703,6 +739,7 @@ void infrared_stop(void)
 {
     pw_host_cycle_clock(false);
     infrared_close();
+    display_backlight_dc(false);
     board_ir_power(false);
 }
 
@@ -716,7 +753,9 @@ bool pw_host_infrared_receive(PwInfraredEvent *event)
     InfraredEvent sample;
     if (!infrared_receive(&sample)) return false;
     *event = (PwInfraredEvent){.time_us = sample.time_us, .value = sample.value,
-                              .errors = sample.errors, .byte = sample.kind == INFRARED_EVENT_BYTE};
+                              .errors = sample.errors, .weak_bit = sample.weak_bit,
+                              .weak_margin = sample.weak_margin,
+                              .byte = sample.kind == INFRARED_EVENT_BYTE};
     return true;
 }
 

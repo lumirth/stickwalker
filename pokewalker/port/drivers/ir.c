@@ -53,6 +53,8 @@ static uint64_t ir_observed_us;
 static PwInfraredEvent ir_event;
 static bool ir_has_byte;
 static bool ir_failed;
+static uint8_t ir_weak_bit[IR_HEADER_BYTES + IR_PAYLOAD_BYTES];
+static uint16_t ir_weak_margin[IR_HEADER_BYTES + IR_PAYLOAD_BYTES];
 
 static u16 ir_ticks_at(uint64_t us)
 {
@@ -387,6 +389,101 @@ static bool packet_payload_valid(u8 command, u8 argument, const u8 *payload,
     return true;
   }
 }
+static bool erasure_candidate_valid(u8 receivedBytes, u16 expectedChecksum)
+{
+  if (PacketChecksum(g_work.irc.packet, receivedBytes) != expectedChecksum) {
+    return false;
+  }
+  if (pw_read_be32(g_work.irc.packet + 4) != g_work.irc.work.sessionToken) {
+    return false;
+  }
+  const IrcHeader *header = (const IrcHeader *)g_work.irc.packet;
+  return header->command < IR_ACK &&
+         packet_payload_valid(header->command, header->argument,
+                              g_work.irc.packet + IR_HEADER_BYTES,
+                              (u8)(receivedBytes - IR_HEADER_BYTES));
+}
+
+static void toggle_erasure_bit(u8 index, u16 *checksum)
+{
+  uint8_t bit = ir_weak_bit[index];
+  if (index == 2) {
+    *checksum ^= (u16)(1u << bit);
+  } else if (index == 3) {
+    *checksum ^= (u16)(1u << (8u + bit));
+  } else {
+    g_work.irc.packet[index] ^= (u8)(1u << bit);
+  }
+}
+
+/* On post-handshake packets where the 32-bit session token is known, recover
+ * 1 or 2 genuinely analog-borderline bits verified simultaneously by the
+ * 16-bit checksum, 32-bit session token, and strict payload validator. */
+static bool try_erasure_recovery(u8 receivedBytes, u16 originalChecksum)
+{
+  if (g_work.irc.work.handshakePhase < IR_PHASE_INITIATOR ||
+      receivedBytes < IR_HEADER_BYTES) {
+    return false;
+  }
+  enum { MAX_SINGLE = 8, MAX_PAIR = 4 };
+  u8 candidates[MAX_SINGLE];
+  unsigned count = 0;
+  for (u8 i = 0; i < receivedBytes; i++) {
+    uint16_t m = ir_weak_margin[i];
+    if (m >= 128u) continue;
+    unsigned pos = count < MAX_SINGLE ? count++ : MAX_SINGLE;
+    while (pos > 0 && ir_weak_margin[candidates[pos - 1]] > m) {
+      if (pos < MAX_SINGLE) candidates[pos] = candidates[pos - 1];
+      pos--;
+    }
+    if (pos < MAX_SINGLE) candidates[pos] = i;
+  }
+  if (!count) return false;
+
+  unsigned matches = 0;
+  u8 best_a = 0, best_b = 0;
+  bool is_pair = false;
+  for (unsigned a = 0; a < count; a++) {
+    u16 sum = originalChecksum;
+    toggle_erasure_bit(candidates[a], &sum);
+    if (erasure_candidate_valid(receivedBytes, sum)) {
+      matches++;
+      best_a = candidates[a];
+    }
+    toggle_erasure_bit(candidates[a], &sum);
+  }
+  if (matches == 1) {
+    u16 sum = originalChecksum;
+    toggle_erasure_bit(best_a, &sum);
+    return true;
+  }
+  if (matches > 1 || count < 2) return false;
+
+  unsigned limit = count < MAX_PAIR ? count : MAX_PAIR;
+  for (unsigned a = 0; a < limit; a++) {
+    for (unsigned b = a + 1; b < limit; b++) {
+      u16 sum = originalChecksum;
+      toggle_erasure_bit(candidates[a], &sum);
+      toggle_erasure_bit(candidates[b], &sum);
+      if (erasure_candidate_valid(receivedBytes, sum)) {
+        matches++;
+        best_a = candidates[a];
+        best_b = candidates[b];
+        is_pair = true;
+      }
+      toggle_erasure_bit(candidates[b], &sum);
+      toggle_erasure_bit(candidates[a], &sum);
+    }
+  }
+  if (matches == 1 && is_pair) {
+    u16 sum = originalChecksum;
+    toggle_erasure_bit(best_a, &sum);
+    toggle_erasure_bit(best_b, &sum);
+    return true;
+  }
+  return false;
+}
+
 static void ir_schedule_probe(uint64_t now)
 {
   u16 jitter = (((RandomNext() >> 5) & PW_IR_RETRY_JITTER_MASK) *
@@ -491,7 +588,10 @@ void IrProtocolTick(void)
         ir_turn = IR_BURST_CORRUPT;
       } else {
         ir_turn = IR_BURST;
-        g_work.irc.packet[g_state.irReceivedBytes++] = ir_event.value;
+        u8 index = g_state.irReceivedBytes++;
+        g_work.irc.packet[index] = ir_event.value;
+        ir_weak_bit[index] = ir_event.weak_bit;
+        ir_weak_margin[index] = ir_event.weak_margin;
       }
       ir_reference_us = ir_event.time_us;
       g_state.irTimerReference = ir_ticks_at(ir_reference_us);
@@ -544,7 +644,8 @@ void IrProtocolTick(void)
   header->checksumLo = 0;
   header->checksumHi = 0;
   computedChecksum = PacketChecksum(g_work.irc.packet, receivedBytes);
-  if (receivedChecksum != computedChecksum) {
+  if (receivedChecksum != computedChecksum &&
+      !try_erasure_recovery(receivedBytes, receivedChecksum)) {
     g_work.irc.work.checksumFailureCount++;
     if (link_damaged < UINT16_MAX) link_damaged++;
     if (g_work.irc.work.checksumFailureCount < PW_IR_CHECKSUM_FAIL_LIMIT) {

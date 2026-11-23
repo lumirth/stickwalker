@@ -166,6 +166,8 @@ pub struct Optics {
     pub self_echo: bool,
     pub corrupt_before_commit: bool,
     pub injected_corrupt_commit: bool,
+    pub min_turnaround_us: Option<u64>,
+    last_tx_end: Option<u64>,
     last_pulse_off: Option<u64>,
 }
 
@@ -209,6 +211,8 @@ impl Optics {
             self_echo: false,
             corrupt_before_commit: false,
             injected_corrupt_commit: false,
+            min_turnaround_us: None,
+            last_tx_end: None,
             last_pulse_off: None,
         }
     }
@@ -466,6 +470,15 @@ impl Optics {
                     "Optical event at {start} arrived after receiver sample {}",
                     remote.pad_time
                 );
+                if let Some(tx_end) = remote.last_tx_end {
+                    let is_packet_turn = remote.sent.last().is_some_and(|w| w.len() >= 8);
+                    if is_packet_turn && start > tx_end && start - tx_end < 50_000 * CYCLES_PER_US {
+                        let gap_us = (start - tx_end) / CYCLES_PER_US;
+                        remote.min_turnaround_us =
+                            Some(remote.min_turnaround_us.map_or(gap_us, |prev| prev.min(gap_us)));
+                    }
+                    remote.last_tx_end = None;
+                }
                 remote.push_pulse(start, end);
             }
             start = end;
@@ -517,6 +530,7 @@ impl Optics {
             self.startup_interference = false;
         }
         self.sent.push(wire.clone());
+        self.last_tx_end = Some(ended);
         if self.remote.is_some() {
             return;
         }

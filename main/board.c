@@ -307,6 +307,7 @@ Battery board_battery(void)
 
 void board_power_tick(bool linking, bool screen_asleep)
 {
+    if (linking) return;
     uint64_t now = now_us();
     if (!linking && !power.ready && pm && now >= power.next_retry) {
         power.ready = configure_pm();
@@ -348,7 +349,7 @@ void board_power_tick(bool linking, bool screen_asleep)
         }
         power.next_read = now + (screen_asleep && !battery->low ? 30000000 : 1000000);
     }
-    if (now >= power.next_watchdog && pm) {
+    if (!linking && now >= power.next_watchdog && pm) {
         if (!power.watchdog) {
             power.watchdog = write_reg(pm, PM_WATCHDOG, WATCHDOG_SECONDS);
         }
@@ -400,7 +401,7 @@ bool board_ir_power(bool on)
     do {
         uint8_t voltage[2];
         if (read_reg(pm, 0x26, voltage, sizeof(voltage)) &&
-            ((unsigned)voltage[0] | ((unsigned)voltage[1] << 8)) >= 4500) {
+            ((unsigned)voltage[0] | ((unsigned)voltage[1] << 8)) >= 4850) {
             return true;
         }
         delay_ms(20);

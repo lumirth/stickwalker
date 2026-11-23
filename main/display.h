@@ -16,3 +16,4 @@ void display_power(bool on);
 uint64_t display_tick(void);
 
 void display_diode(DiodeIcon icon);
+void display_backlight_dc(bool dc);

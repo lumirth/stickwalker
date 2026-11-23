@@ -240,7 +240,27 @@ pub fn run(
         rig.run(1000)?;
     }
     pair.connect(stagger_ms)?;
+    let mut turnarounds = Vec::new();
+    let mut apb_ops = Vec::new();
     for (index, rig) in pair.0.iter_mut().enumerate() {
+        let receiver_addr = address(rig, "receiver")?;
+        // overflow_turn is at word offset 8 (byte offset 32) in Receiver.
+        let overflow_turn = rig
+            .machine
+            .bus
+            .read32(receiver_addr + 32)
+            .map_err(|e| format!("{e:?}"))?;
+        if overflow_turn != 0 {
+            return Err(format!("Walker {index} suffered an IR ring overflow (turn {overflow_turn})").into());
+        }
+        let min_turn = rig.optics.borrow().min_turnaround_us;
+        if let Some(us) = min_turn {
+            if us < 250 {
+                return Err(format!("Walker {index} saw peer turnaround of only {us} us (< 250 us guard)").into());
+            }
+        }
+        turnarounds.push(min_turn);
+        apb_ops.push(rig.machine.bus.cpu0_apb_ops);
         if bytes(rig, eeprom[index] + 0xde24 + 8, 40)? != identities[1 - index]
             || bytes(rig, eeprom[index] + 0xcecc, 2)? == [0, 0]
         {
@@ -264,6 +284,6 @@ pub fn run(
             &rig.machine.console.all,
         )?;
     }
-    fs::write(output.join("peers.txt"), format!("first_exchange_frames={first_frames:?}\nmutual_history=true\ngift_wrap=true\nsame_day_suppressed=true\nmidnight_reset=true\n"))?;
+    fs::write(output.join("peers.txt"), format!("first_exchange_frames={first_frames:?}\nmin_turnaround_us={turnarounds:?}\ncpu0_apb_ops={apb_ops:?}\nmutual_history=true\ngift_wrap=true\nsame_day_suppressed=true\nmidnight_reset=true\n"))?;
     Ok(())
 }

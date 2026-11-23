@@ -13,7 +13,9 @@
 enum {
     INFRARED_OBSERVATION_RECONFIGURE = 0x40u,
     INFRARED_OBSERVATION_REARM = 0x80u,
-    INFRARED_LOOKAHEAD_OBSERVATIONS = 64
+    INFRARED_LOOKAHEAD_OBSERVATIONS = 64,
+    INFRARED_MAX_QUIET_VARIATION = 32,
+    INFRARED_PULSE_TRIM_SAMPLES = 8
 };
 
 typedef struct {
@@ -31,6 +33,11 @@ typedef struct {
     uint32_t completed_cycle;
     uint8_t value;
     uint8_t errors;
+    // Soft-decision metadata for checksum-verified erasure recovery: the data
+    // bit index (0..7) with the narrowest decision margin, in 1/16-cycle units
+    // (UINT16_MAX when all 8 data bits were high-confidence).
+    uint8_t weak_bit;
+    uint16_t weak_margin;
 } InfraredDecodedByte;
 
 typedef struct {
@@ -63,6 +70,7 @@ typedef struct {
     unsigned sample_count;
     bool background_ready;
     bool receiving_byte;
+    bool byte_saturated;
     // After a saturating flash, light that only fades is the diode recovering.
     bool recovering;
     uint8_t framing_errors;
@@ -75,6 +83,15 @@ typedef struct {
     uint32_t start_latest;
     uint32_t start_reference;
     uint16_t zero_bits;
+    int32_t bit_energy[9];
+    int32_t bit_peak[9];
+    int32_t bit_guard[9];
+    uint8_t live_spans[INFRARED_MAX_QUIET_VARIATION + 1];
+    uint8_t live_windows;
+    uint8_t quiet_window_samples;
+    uint16_t quiet_window_lowest[INFRARED_PULSE_TRIM_SAMPLES + 1];
+    uint16_t quiet_window_highest_lower;
+    bool quiet_window_valid;
     unsigned delayed_head;
     unsigned ready_count;
     unsigned prior_count;

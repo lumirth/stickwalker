@@ -45,6 +45,7 @@ static const uint16_t diode_icons[4][16] = {
 
 static bool orientation_pending;
 static bool pwm;
+static bool backlight_dc;
 static unsigned selected;
 static unsigned intensity = 100;
 static uint8_t picture[SCREEN_H][SCREEN_W];
@@ -136,18 +137,28 @@ static bool write_rows(unsigned y, unsigned count)
 
 static void backlight(void)
 {
+    uint32_t duty = backlight_dc ? (1u << LEDC_TIMER_8_BIT) : intensity;
     if (!pwm) {
         ledc_timer_config_t timer = {.speed_mode = LEDC_LOW_SPEED_MODE, .timer_num = LEDC_TIMER_0,
                                      .duty_resolution = LEDC_TIMER_8_BIT, .freq_hz = 5000,
                                      .clk_cfg = LEDC_USE_XTAL_CLK};
         ledc_channel_config_t channel = {.gpio_num = BACKLIGHT, .speed_mode = LEDC_LOW_SPEED_MODE,
                                          .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0,
-                                         .duty = intensity};
+                                         .duty = duty};
         pwm = ledc_timer_config(&timer) == ESP_OK && ledc_channel_config(&channel) == ESP_OK;
     }
     if (pwm) {
-        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, intensity);
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
         ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    }
+}
+
+void display_backlight_dc(bool dc)
+{
+    if (backlight_dc == dc) return;
+    backlight_dc = dc;
+    if (state == PANEL_LIT) {
+        backlight();
     }
 }
 
