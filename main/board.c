@@ -397,11 +397,15 @@ bool board_ir_power(bool on)
     if (!read_reg(pm, PM_SOURCE, &source, 1)) return false;
     bool boost = !(source & EXT_5V_INPUT);
     if (!update_pm(PM_RAILS, BOOST, boost ? BOOST : 0)) return false;
+    /* Legal USB/Grove 5 V rails can sag to ~4.45 V under hub/cable/diode drop
+     * while still driving >300 mA through IR928-6C/F1; on battery require
+     * >= 4.70 V (well above LiPo 4.20 V) to confirm SY7088 boost startup. */
+    const unsigned min_mv = (source & 3u) ? 4450u : 4700u;
     uint64_t deadline = now_us() + 1200000;
     do {
         uint8_t voltage[2];
         if (read_reg(pm, 0x26, voltage, sizeof(voltage)) &&
-            ((unsigned)voltage[0] | ((unsigned)voltage[1] << 8)) >= 4850) {
+            ((unsigned)voltage[0] | ((unsigned)voltage[1] << 8)) >= min_mv) {
             return true;
         }
         delay_ms(20);

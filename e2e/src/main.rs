@@ -22,7 +22,7 @@ use esp_periph::i2c::I2cDevice;
 use esp_soc::board::{BoardEdge, BoardModel, SpiPins};
 use esp_soc::devices::dcs_panel::DcsPanel;
 use esp_soc::{SocBus, Stop};
-use optics::{Optics, PathModel, TornWrite};
+use optics::{DiodeFault, Optics, PathModel, TornWrite};
 
 const CYCLES_PER_MS: u64 = 240_000;
 const FLASH_BYTES: usize = 8 << 20;
@@ -36,6 +36,8 @@ struct Pm {
     battery_sample_mv: u16,
     next_battery_sample: u64,
     usb: bool,
+    usb_mv: u16,
+    boost_mv: u16,
     external_5v: bool,
     boost_conflict: bool,
     boost_started: Option<u64>,
@@ -81,6 +83,8 @@ impl Pm {
             battery_sample_mv: battery_mv,
             next_battery_sample: 0,
             usb,
+            usb_mv: 5000,
+            boost_mv: 5000,
             external_5v: false,
             boost_conflict: false,
             boost_started: None,
@@ -121,7 +125,7 @@ impl Pm {
             0x22..=0x23 => self.battery_sample_mv.to_le_bytes()[usize::from(register - 0x22)],
             0x24..=0x25 => {
                 if self.usb {
-                    [0x88, 0x13][usize::from(register - 0x24)]
+                    self.usb_mv.to_le_bytes()[usize::from(register - 0x24)]
                 } else {
                     0
                 }
@@ -314,10 +318,11 @@ impl Pm {
 
     fn rail_mv(&self) -> u16 {
         if self.external_5v {
-            return 5000;
+            return self.usb_mv;
         }
+        let target = u64::from(self.boost_mv);
         self.boost_started.map_or(0, |start| {
-            ((self.now - start) * 5000 / (100 * CYCLES_PER_MS)).min(5000) as u16
+            ((self.now - start) * target / (100 * CYCLES_PER_MS)).min(target) as u16
         })
     }
 
@@ -753,19 +758,29 @@ impl BoardModel for Stick {
         }
     }
 
+    fn pad_mux_at(&mut self, cycle: u64, pin: u8, mux: u32) {
+        if pin == 5 {
+            self.optics.borrow_mut().set_mux(cycle, mux);
+        }
+    }
+
     fn pad_input_at(&mut self, cycle: u64, pin: u8, pull: bool) -> Option<bool> {
         (pin == 5).then(|| self.optics.borrow_mut().high(cycle, pull))
     }
 
+    fn pad_voltage_at(&mut self, cycle: u64, pin: u8) -> Option<f32> {
+        (pin == 5).then(|| self.optics.borrow_mut().pad_voltage(cycle) as f32)
+    }
+
     fn rmt_symbol_started(&mut self, at: u64, pin: u8, word: u32, tick: u32) {
-        if pin == 46 && self.pm.borrow().rail_mv() >= 4500 {
+        if pin == 46 && self.pm.borrow().rail_mv() >= 4450 {
             self.optics.borrow_mut().forward_symbol(at, word, tick);
         }
     }
 
     fn rmt_symbols(&mut self, end: u64, pin: u8, words: &[u32], tick: u32) {
         let pm = self.pm.borrow();
-        if pin == 46 && pm.rail_mv() >= 4500 {
+        if pin == 46 && pm.rail_mv() >= 4450 {
             self.optics.borrow_mut().transmit(end, words, tick);
         }
     }
@@ -1262,6 +1277,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     rig.pm.borrow_mut().external_5v = external_5v;
+    if let Ok(mv) = env::var("STICK_USB_MV") {
+        let mv: u16 = mv.parse()?;
+        let mut pm = rig.pm.borrow_mut();
+        pm.usb_mv = mv;
+        pm.boost_mv = mv;
+    }
+    if let Ok(mv) = env::var("STICK_BOOST_MV") {
+        rig.pm.borrow_mut().boost_mv = mv.parse()?;
+    }
+    let diode_fault = match env::var("STICK_DIODE_FAULT").as_deref() {
+        Ok("short") => DiodeFault::ShortGnd,
+        Ok("reversed") => DiodeFault::Reversed,
+        Err(env::VarError::NotPresent) => DiodeFault::None,
+        _ => return Err("Unknown STICK_DIODE_FAULT".into()),
+    };
+    rig.optics.borrow_mut().diode_fault = diode_fault;
+    if env::var_os("STICK_DS_VBLANK_JITTER").is_some() {
+        rig.optics.borrow_mut().ds_vblank_jitter = true;
+    }
+    if let Ok(ms) = env::var("STICK_APPROACH_MS") {
+        rig.optics.borrow_mut().approach_ms = ms.parse()?;
+    }
     let path = match env::var("STICK_IR_PATH").as_deref() {
         Ok("weak") => PathModel::Weak,
         Ok("weak-low-trip") => PathModel::WeakLowTrip,
@@ -1328,7 +1365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into(),
             ),
         };
-        let peer = peer::Peer::open(
+        let mut peer = peer::Peer::open(
             match journey {
                 "send" => "put",
                 "return" => "back",
@@ -1337,6 +1374,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             status,
             course.as_ref().map(|image| &image[0x8f00..0x8f00 + 10430]),
         )?;
+        if env::var_os("STICK_RETAIL_RESPONDER").is_some() {
+            peer.retail_responder = true;
+        }
         let mut optics = rig.optics.borrow_mut();
         optics.peer = Some(peer);
         optics.cut = match env::var("STICK_TEAR_COMMIT").as_deref() {
@@ -2101,7 +2141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         rig.optics.borrow().peer.as_ref().unwrap().result
                     );
                 }
-                if !story.is_empty()
+                if (!story.is_empty() || diode_fault != DiodeFault::None)
                     && rig
                         .machine
                         .bus
@@ -2213,6 +2253,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             rig.snapshot(&output, "result")?;
             let optics = rig.optics.borrow();
+            if optics.diode_fault != DiodeFault::None {
+                if !optics.sent.is_empty() {
+                    return Err("Diode fault was not rejected before opening IR".into());
+                }
+                if optics.strong_drive_into_fault {
+                    return Err("Firmware applied full drive strength into a diode fault".into());
+                }
+                if rig.pm.borrow().boost_on() {
+                    return Err("IR boost rail stayed on after diode fault rejection".into());
+                }
+                return Ok(());
+            }
             if !story.is_empty() && optics.pad_stalls == 0 {
                 return Err("Connection stress did not delay peripheral writes".into());
             }

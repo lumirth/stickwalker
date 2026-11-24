@@ -232,6 +232,12 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
 
             capture.previous_release = 0;
             next_flags |= INFRARED_OBSERVATION_REARM;
+            uint32_t target_blocks = acquire_word(&receiver.requested_floating_blocks);
+            if (calibration.ready && calibration.floating_blocks != target_blocks) {
+                calibration.floating_blocks = target_blocks;
+                set_capture_window(&capture, calibration.floating_blocks);
+                next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
+            }
             publish_word(&receiver.actual_mode, RECEIVE_LISTEN);
             continue;
         }
@@ -424,6 +430,11 @@ static void rearm_receive_turn(uint32_t consumed)
     publish_word(&receiver.read_count, consumed);
     publish_word(&receiver.receive_turn, receiver.receive_turn + 1u);
     last_poll_empty = false;
+    live_calibration.ready = true;
+    live_calibration.dark_streak = 0;
+    live_calibration.dark_longest = 0;
+    live_calibration.bright_streak = 0;
+    live_calibration.bright_longest = 0;
     infrared_decoder_rearm(&decoder);
 }
 
@@ -720,12 +731,23 @@ bool infrared_receive(InfraredEvent *event)
         read_count += consumed;
         last_cycle = observations[consumed - 1u].end_cycle;
         publish_word(&receiver.read_count, read_count);
-        if (!received || (decoded.errors & INFRARED_ERROR_ACQUISITION_GAP)) {
+        for (unsigned i = 0; i < consumed; ++i) {
+            if (observations[i].flags & INFRARED_OBSERVATION_RECONFIGURE) {
+                live_calibration.ready = true;
+                live_calibration.dark_streak = 0;
+                live_calibration.dark_longest = 0;
+                live_calibration.bright_streak = 0;
+                live_calibration.bright_longest = 0;
+            }
+        }
+        if (live_calibration.ready &&
+            (!received || (decoded.errors & INFRARED_ERROR_ACQUISITION_GAP))) {
             bool idle = !decoder.receiving_byte && !decoder.pulse.active;
             for (unsigned i = 0; i < consumed; ++i) {
                 bool timed_out = (observations[i].flags & INFRARED_ERROR_ACQUISITION_GAP) != 0;
                 if (infrared_calibration_adapt(&live_calibration, observations[i].duration,
                                                timed_out, idle)) {
+                    live_calibration.ready = false;
                     uint32_t expected = RECEIVE_LISTEN;
                     publish_word(&receiver.requested_floating_blocks,
                                  live_calibration.floating_blocks);

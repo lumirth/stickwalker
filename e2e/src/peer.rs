@@ -35,6 +35,12 @@ pub struct Peer {
     records: Vec<u8>,
     course: Vec<u8>,
     retail_eeprom: Vec<u8>,
+    pub retail_responder: bool,
+    retail_retries: u32,
+    retail_phase: u8,
+    retail_src: usize,
+    retail_dst: usize,
+    retail_rem: usize,
     next_probe_us: Option<u64>,
     reply_delay_us: u64,
     session: u32,
@@ -83,6 +89,12 @@ impl Peer {
             records: eeprom[0xcc00..0xcc00 + RECORDS.1].to_vec(),
             course,
             retail_eeprom,
+            retail_responder: false,
+            retail_retries: 0,
+            retail_phase: 0,
+            retail_src: 0,
+            retail_dst: 0,
+            retail_rem: 0,
             next_probe_us: None,
             reply_delay_us: 380,
             session: TOKEN,
@@ -121,6 +133,7 @@ impl Peer {
         }
         self.now = at_us;
         if self.request == Request::RetailPeer
+            && !self.retail_responder
             && !self.finished()
             && !self.active
             && !self.handshake_started
@@ -135,8 +148,19 @@ impl Peer {
             && (self.active || self.handshake_started)
             && self.now - self.last_receive >= TIMEOUT_US
         {
-            self.close(true);
-            self.fail(TIMED_OUT);
+            if self.request == Request::RetailPeer
+                && !self.active
+                && self.handshake_started
+                && self.retail_retries < 20
+            {
+                // Real Pokewalker H8 returns from IR_PHASE_REPLY_SENT to probing
+                // for up to 20 retries instead of aborting on the first unanswered 0xFA.
+                self.retail_retries += 1;
+                self.handshake_started = false;
+            } else {
+                self.close(true);
+                self.fail(TIMED_OUT);
+            }
         }
         Ok(self.flush())
     }
@@ -183,6 +207,21 @@ impl Peer {
         }
         if self.request == Request::RetailPeer {
             match command {
+                0xfc if !self.active && !self.handshake_started && self.retail_responder => {
+                    self.handshake_started = true;
+                    self.reply_delay_us = 450;
+                    self.packet(&[], 0xfa, 2, TOKEN);
+                }
+                0xf8 if self.handshake_started && argument == 2 => {
+                    self.session = session ^ TOKEN;
+                    self.active = true;
+                    self.closing = false;
+                    self.handshake_started = false;
+                    self.error = 0;
+                    let status = self.identity;
+                    self.reply_delay_us = 650;
+                    self.send(&status, 0x10, 2);
+                }
                 0xfa if !self.active && argument == 2 => {
                     self.session = session ^ TOKEN;
                     self.active = true;
@@ -227,6 +266,36 @@ impl Peer {
         }
     }
 
+    fn retail_send_chunk(&mut self) {
+        let chunk = self.retail_rem.min(128);
+        let data = self.retail_eeprom[self.retail_src..self.retail_src + chunk].to_vec();
+        let cmd = ((self.retail_dst & 0x80) as u8) | 0x02;
+        let arg = (self.retail_dst >> 8) as u8;
+        self.retail_src += chunk;
+        self.retail_dst += chunk;
+        self.retail_rem -= chunk;
+        self.reply_delay_us = 550;
+        self.send(&data, cmd, arg);
+    }
+
+    fn retail_request_chunk(&mut self) {
+        let chunk = self.retail_rem.min(128) as u8;
+        let req = [(self.retail_src >> 8) as u8, self.retail_src as u8, chunk];
+        self.reply_delay_us = 550;
+        self.send(&req, 0x0c, 2);
+    }
+
+    fn retail_build_info(&self) -> [u8; 56] {
+        let mut info = [0u8; 56];
+        info[0..4].copy_from_slice(&3500u32.to_be_bytes());
+        info[4..6].copy_from_slice(&3000u16.to_be_bytes());
+        info[8..12].copy_from_slice(&self.retail_eeprom[0x00ed..0x00ed + 4]);
+        info[12..14].copy_from_slice(&self.retail_eeprom[0x00ed + 8..0x00ed + 10]);
+        info[14..16].copy_from_slice(&self.retail_eeprom[0x8f00..0x8f02]);
+        info[38..54].copy_from_slice(&self.retail_eeprom[0x00ed + 0x48..0x00ed + 0x58]);
+        info
+    }
+
     fn on_retail_receive(&mut self, command: u8, argument: u8, data: &[u8]) {
         match command {
             0x10 if data.len() >= 104 => {
@@ -234,6 +303,77 @@ impl Peer {
                 let status = self.identity;
                 self.reply_delay_us = 650;
                 self.send(&status, 0x12, 2);
+            }
+            0x12 if data.len() >= 104 => {
+                self.walker.copy_from_slice(&data[..104]);
+                self.retail_phase = 1;
+                self.retail_src = 0x91be;
+                self.retail_dst = 0xf400;
+                self.retail_rem = 384;
+                self.retail_send_chunk();
+            }
+            0x04 => {
+                if self.retail_rem == 0 {
+                    match self.retail_phase {
+                        1 => {
+                            self.retail_phase = 2;
+                            self.retail_src = 0x993e;
+                            self.retail_dst = 0xf580;
+                            self.retail_rem = 320;
+                            self.retail_send_chunk();
+                        }
+                        2 => {
+                            self.retail_phase = 3;
+                            self.retail_src = 0xcc00;
+                            self.retail_dst = 0xdc00;
+                            self.retail_rem = 548;
+                            self.retail_send_chunk();
+                        }
+                        3 => {
+                            self.retail_phase = 4;
+                            self.retail_src = 0x91be;
+                            self.retail_dst = 0xf400;
+                            self.retail_rem = 384;
+                            self.retail_request_chunk();
+                        }
+                        _ => {}
+                    }
+                } else {
+                    self.retail_send_chunk();
+                }
+            }
+            0x0e => {
+                let n = data.len().min(self.retail_rem);
+                self.retail_src += n;
+                self.retail_dst += n;
+                self.retail_rem -= n;
+                if self.retail_rem == 0 {
+                    match self.retail_phase {
+                        4 => {
+                            self.retail_phase = 5;
+                            self.retail_src = 0x993e;
+                            self.retail_dst = 0xf580;
+                            self.retail_rem = 320;
+                            self.retail_request_chunk();
+                        }
+                        5 => {
+                            self.retail_phase = 6;
+                            self.retail_src = 0xcc00;
+                            self.retail_dst = 0xdc00;
+                            self.retail_rem = 548;
+                            self.retail_request_chunk();
+                        }
+                        6 => {
+                            self.retail_phase = 7;
+                            let info = self.retail_build_info();
+                            self.reply_delay_us = 650;
+                            self.send(&info, 0x14, 2);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    self.retail_request_chunk();
+                }
             }
             0x02 | 0x82 => {
                 let addr = (usize::from(argument) << 8) | usize::from(command & 0x80);
@@ -254,20 +394,24 @@ impl Peer {
                 }
             }
             0x14 => {
-                let mut info = [0u8; 56];
-                info[0..4].copy_from_slice(&3500u32.to_be_bytes());
-                info[4..6].copy_from_slice(&3000u16.to_be_bytes());
-                info[8..12].copy_from_slice(&self.retail_eeprom[0x00ed..0x00ed + 4]);
-                info[12..14].copy_from_slice(&self.retail_eeprom[0x00ed + 8..0x00ed + 10]);
-                info[14..16].copy_from_slice(&self.retail_eeprom[0x8f00..0x8f02]);
-                info[38..54].copy_from_slice(&self.retail_eeprom[0x00ed + 0x48..0x00ed + 0x58]);
-                self.reply_delay_us = 650;
-                self.send(&info, 0x14, 2);
+                if self.retail_phase == 7 {
+                    self.retail_phase = 8;
+                    self.reply_delay_us = 450;
+                    self.send(&[], 0x16, 2);
+                } else {
+                    let info = self.retail_build_info();
+                    self.reply_delay_us = 650;
+                    self.send(&info, 0x14, 2);
+                }
             }
             0x16 => {
-                self.reply_delay_us = 450;
-                self.send(&[], 0x16, 2);
-                self.fail_and_close(DONE);
+                if self.retail_phase == 8 {
+                    self.fail_and_close(DONE);
+                } else {
+                    self.reply_delay_us = 450;
+                    self.send(&[], 0x16, 2);
+                    self.fail_and_close(DONE);
+                }
             }
             0x1c => self.fail_and_close(DONE),
             _ => {}

@@ -128,6 +128,10 @@ def run(args, output: Path) -> None:
         checked_send("daylight-send", STICK_IR_PATH="daylight", STICK_SEED="1"),
         checked_send("aim-lamp-to-dark", STICK_IR_PATH="slow-pad", STICK_STARTUP_AMBIENT_UA="35", STICK_SEED="1"),
         checked_send("self-sat-fast-reply", STICK_IR_PATH="weak", STICK_SELF_ECHO="1", STICK_FAST_REPLY="1", STICK_SEED="1"),
+        checked_send("saggy-usb-send", STICK_POWER="usb", STICK_USB_MV="4550", STICK_IR_PATH="weak", STICK_SEED="1"),
+        checked_send("ds-vblank-jitter", STICK_DS_VBLANK_JITTER="1", STICK_IR_PATH="weak", STICK_SEED="1"),
+        faulted("diode-short-reject", {"STICK_DIODE_FAULT": "short", "STICK_IR_PATH": "daylight"}),
+        faulted("diode-reversed-reject", {"STICK_DIODE_FAULT": "reversed", "STICK_IR_PATH": "bright"}),
     )
     assert other != identity
     sent_course(sent)
@@ -188,13 +192,14 @@ def run(args, output: Path) -> None:
                            STICK_PEER_EEPROM=str(trainer))
         assert flags(finished) == 1 and finished[PAIRING] == sent[PAIRING]
 
-    def peers(name="peers", **extra):
+    def peers(name="peers", *, same_seed=False, **extra):
         def journey():
             first, second = output / f"{name}-a.bin", output / f"{name}-b.bin"
             peer_identity = bytearray(sent[0x83:0xab])
             peer_identity[-1] ^= 1
             expedition(sent_flash, first, daily=4500, hourly=4000, random_state=0x12345678, midnight=True)
-            expedition(sent_flash, second, daily=3500, hourly=3000, random_state=0x71654321,
+            expedition(sent_flash, second, daily=3500, hourly=3000,
+                       random_state=0x12345678 if same_seed else 0x71654321,
                        identity=peer_identity, midnight=True)
             subprocess.run([ROOT / "e2e/run", args.rom, args.firmware, first, "walkers", output / name, second],
                            cwd=ROOT, env=os.environ | {"STICK_TIMING": args.timing} | extra, check=True)
@@ -220,9 +225,12 @@ def run(args, output: Path) -> None:
               STICK_SEED="1", STICK_SELF_ECHO="1", STICK_PEER_STAGGER_MS="27"),
         peers("peers-stretch", STICK_IR_PATH="slow-pad", STICK_IR_PATH_B="wide-pad",
               STICK_SEED="1", STICK_TX_STRETCH_CYCLES="120", STICK_PEER_STAGGER_MS="44"),
+        peers("peers-cloned-seed", same_seed=True, STICK_IR_PATH="nominal", STICK_SEED="1"),
         retail_peer(),
         retail_peer("retail-peer-stretched", STICK_TX_STRETCH_CYCLES="115"),
         retail_peer("retail-peer-heavy-stretch", STICK_TX_STRETCH_CYCLES="170"),
+        retail_peer("retail-peer-initiator", STICK_RETAIL_RESPONDER="1", STICK_APPROACH_MS="400",
+                    STICK_TX_STRETCH_CYCLES="115"),
         muted_input, depleted,
         checked_send("retry", seed=output / "cut-during-publication/flash.bin", STICK_IR_PATH="wide-pad"),
         *(plain(name) for name in ("connect-noise", "wake-audio", "controls-and-settings", "settings-focus",

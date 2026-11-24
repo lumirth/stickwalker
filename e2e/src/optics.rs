@@ -138,6 +138,13 @@ pub enum TornWrite {
     Publish,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DiodeFault {
+    None,
+    ShortGnd,
+    Reversed,
+}
+
 impl TornWrite {
     pub fn matches(&self, after_commit: bool, data: &[u8]) -> bool {
         match self {
@@ -196,6 +203,13 @@ pub struct Optics {
     pub hand_wobble: bool,
     pub startup_ambient_ua: Option<f64>,
     pub startup_ambient_until: u64,
+    pub diode_fault: DiodeFault,
+    pub strong_drive_into_fault: bool,
+    pull_up: bool,
+    drive_cap: u8,
+    pub ds_vblank_jitter: bool,
+    pub approach_ms: u64,
+    approach_started: Option<u64>,
     pub min_turnaround_us: Option<u64>,
     last_tx_end: Option<u64>,
     last_reply_end: Option<u64>,
@@ -249,6 +263,13 @@ impl Optics {
             hand_wobble: false,
             startup_ambient_ua: None,
             startup_ambient_until: 0,
+            diode_fault: DiodeFault::None,
+            strong_drive_into_fault: false,
+            pull_up: false,
+            drive_cap: 2,
+            ds_vblank_jitter: false,
+            approach_ms: 0,
+            approach_started: None,
             min_turnaround_us: None,
             last_tx_end: None,
             last_reply_end: None,
@@ -359,6 +380,66 @@ impl Optics {
         self.pending_pull = Some((cycle, pull));
     }
 
+    pub fn set_mux(&mut self, cycle: u64, mux: u32) {
+        self.pull_up = (mux & (1 << 8)) != 0;
+        self.drive_cap = ((mux >> 10) & 3) as u8;
+        if !self.timed {
+            self.pull = (mux & (1 << 7)) != 0;
+            self.pending_pull = None;
+            self.pad_time = self.pad_time.max(cycle);
+        }
+    }
+
+    pub fn pad_voltage(&mut self, cycle: u64) -> f64 {
+        let base_ambient = match self.startup_ambient_ua {
+            Some(ua) if cycle < self.startup_ambient_until => ua,
+            _ => self.path.ambient_ua(cycle),
+        };
+        match self.diode_fault {
+            DiodeFault::ShortGnd => {
+                if self.drive == Some(true) && self.drive_cap > 0 {
+                    self.strong_drive_into_fault = true;
+                }
+                0.02
+            }
+            DiodeFault::Reversed => {
+                if self.drive == Some(true) {
+                    if self.drive_cap > 0 {
+                        self.strong_drive_into_fault = true;
+                    }
+                    0.78
+                } else if self.pull_up && !self.pull {
+                    0.58
+                } else if self.pull_up && self.pull {
+                    0.565
+                } else if self.pull {
+                    if base_ambient >= 20.0 { 0.38 } else { 0.01 }
+                } else if base_ambient >= 20.0 {
+                    0.42
+                } else {
+                    0.0
+                }
+            }
+            DiodeFault::None => {
+                if let Some(high) = self.drive {
+                    if high { 3.3 } else { 0.0 }
+                } else if self.pull_up {
+                    let r_kohm = self.path.resistance_kohm();
+                    if self.pull {
+                        (1.65 - base_ambient * r_kohm / 2000.0).max(0.0)
+                    } else {
+                        (3.3 - base_ambient * r_kohm / 1000.0).max(0.0)
+                    }
+                } else if !self.timed && self.pull {
+                    0.0
+                } else {
+                    self.integrate(cycle);
+                    self.voltage
+                }
+            }
+        }
+    }
+
     fn integrate(&mut self, cycle: u64) {
         if let Some((at, pull)) = self.pending_pull.filter(|(at, _)| *at <= cycle) {
             self.integrate_until(at);
@@ -395,6 +476,18 @@ impl Optics {
                 let phase = (self.pad_time as f64 / (250_000.0 * CYCLES_PER_US as f64))
                     * std::f64::consts::TAU;
                 5.0 * 100.0_f64.powf(0.5 * (1.0 + phase.sin()))
+            } else if self.approach_ms > 0 {
+                // Asymmetric closing distance: Stick's 940 nm TX reaches the peer
+                // immediately while the peer's weaker RX current ramps from 0.8 uA
+                // up to nominal over approach_ms after the first probe leaves.
+                if self.sent.is_empty() {
+                    0.8
+                } else {
+                    let start_at = *self.approach_started.get_or_insert(self.pad_time);
+                    let span = self.approach_ms as f64 * 1000.0 * CYCLES_PER_US as f64;
+                    let frac = (self.pad_time.saturating_sub(start_at) as f64 / span).clamp(0.0, 1.0);
+                    0.8 + frac * (self.path.light_ua() - 0.8)
+                }
             } else {
                 self.path.light_ua()
             };
@@ -501,6 +594,9 @@ impl Optics {
     }
 
     pub fn drive(&mut self, cycle: u64, value: Option<bool>) {
+        if value == Some(true) && self.diode_fault != DiodeFault::None && self.drive_cap > 0 {
+            self.strong_drive_into_fault = true;
+        }
         if value != self.drive {
             self.integrate(cycle);
             self.drive = value;
@@ -512,6 +608,12 @@ impl Optics {
 
     pub fn high(&mut self, cycle: u64, _pull: bool) -> bool {
         self.last_sample_cycle = cycle;
+        if self.diode_fault != DiodeFault::None
+            || self.pull_up
+            || (!self.timed && self.drive.is_some())
+        {
+            return self.pad_voltage(cycle) > self.path.trip_v();
+        }
         self.integrate(cycle);
         if self.sent.is_empty()
             && self
@@ -740,6 +842,11 @@ impl Optics {
                     let phase = (self.replies.len() as u64 * 73) % CYCLES_PER_US;
                     let turnaround = if peer.is_retail_walker() {
                         peer.reply_delay_us()
+                    } else if self.ds_vblank_jitter {
+                        // DS NTR-031 AUXSPI / VBlank polling jitter spanning 140 us..34 ms
+                        // (crossing main.c's 20 ms service_until / infrared_yield boundary).
+                        const JITTER_US: [u64; 8] = [140, 1_200, 16_500, 24_000, 34_000, 380, 12_000, 28_000];
+                        JITTER_US[self.replies.len() & 7]
                     } else if std::env::var_os("STICK_FAST_REPLY").is_some() {
                         140
                     } else {

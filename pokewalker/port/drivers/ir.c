@@ -53,6 +53,7 @@ static uint64_t ir_observed_us;
 static PwInfraredEvent ir_event;
 static bool ir_has_byte;
 static bool ir_failed;
+static uint8_t ir_backoff_salt;
 static uint8_t ir_weak_bit[IR_HEADER_BYTES + IR_PAYLOAD_BYTES];
 static uint16_t ir_weak_margin[IR_HEADER_BYTES + IR_PAYLOAD_BYTES];
 
@@ -216,7 +217,10 @@ static void ir_begin_turn(void)
  * and send the one-byte connection probe. */
 void IrBegin(void)
 {
+  uint8_t host_id[40];
   IrHardwareStart();
+  pw_host_device_id(host_id);
+  ir_backoff_salt = host_id[38] ^ host_id[39] ^ EepromReadByte(EEPROM_ID_PRIMARY + 39);
   g_state.irResult = IR_RESULT_NONE;
   g_work.irc.work.localHandshakeToken = g_state.randomState;
   g_work.irc.work.sessionToken = g_work.irc.work.localHandshakeToken;
@@ -486,8 +490,10 @@ static bool try_erasure_recovery(u8 receivedBytes, u16 originalChecksum)
 
 static void ir_schedule_probe(uint64_t now)
 {
-  u16 jitter = (((RandomNext() >> 5) & PW_IR_RETRY_JITTER_MASK) *
-                PW_IR_RETRY_JITTER_TICKS);
+  /* Mix hardware-unique MAC/ID salt and live time into retry backoff so two
+   * Sticks sharing a cloned/imported EEPROM save never collide in lockstep. */
+  u32 draw = (RandomNext() >> 5) ^ ir_backoff_salt ^ (u32)(now >> 6);
+  u16 jitter = ((draw & PW_IR_RETRY_JITTER_MASK) * PW_IR_RETRY_JITTER_TICKS);
   ir_probe_deadline = now + ((uint64_t)jitter * 1000000 + 32767) / 32768;
   ir_turn_deadline = ir_probe_deadline;
   ir_turn = IR_BACKOFF;
@@ -501,10 +507,10 @@ static void ir_turn_timeout(uint64_t now);
 static void ir_send_probe(void)
 {
   /* Sweep 80 MHz RMT pulse width across unanswered discovery probes within
-   * IrDA SIR / ROHM RPM841-H16 bounds (1.625, 1.625, 1.475, 1.775, 1.275 us)
-   * so optical stretch, close-range peer TIA overload, or narrowing is
-   * calibrated away automatically and locked once a peer answers. */
-  static const uint16_t probe_widths[8] = {130u, 130u, 118u, 142u, 102u, 130u, 118u, 142u};
+   * IrDA SIR / ROHM RPM841-H16 bounds (1.625, 1.475, 1.775, 1.275 us) every
+   * 4 retries (5 full sweeps across 20 probes) so optical stretch, close-range
+   * peer TIA overload, or narrowing is calibrated away automatically. */
+  static const uint16_t probe_widths[8] = {130u, 118u, 142u, 102u, 130u, 118u, 142u, 102u};
   if (g_work.irc.work.timeoutRetryCount >= PW_IR_TIMEOUT_RETRY_LIMIT) {
     ir_turn_timeout(pw_host_now_us());
     return;
