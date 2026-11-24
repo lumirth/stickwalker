@@ -501,15 +501,15 @@ static void ir_turn_timeout(uint64_t now);
 static void ir_send_probe(void)
 {
   /* Sweep 80 MHz RMT pulse width across unanswered discovery probes within
-   * IrDA SIR / ROHM RPM841-H16 bounds (1.625, 1.625, 1.475, 1.775 us) so any
-   * optical stretch or narrowing is calibrated away automatically and locked
-   * once a peer answers. */
-  static const uint16_t probe_widths[4] = {130u, 130u, 118u, 142u};
+   * IrDA SIR / ROHM RPM841-H16 bounds (1.625, 1.625, 1.475, 1.775, 1.275 us)
+   * so optical stretch, close-range peer TIA overload, or narrowing is
+   * calibrated away automatically and locked once a peer answers. */
+  static const uint16_t probe_widths[8] = {130u, 130u, 118u, 142u, 102u, 130u, 118u, 142u};
   if (g_work.irc.work.timeoutRetryCount >= PW_IR_TIMEOUT_RETRY_LIMIT) {
     ir_turn_timeout(pw_host_now_us());
     return;
   }
-  pw_host_infrared_tx_width(probe_widths[g_work.irc.work.timeoutRetryCount & 3u]);
+  pw_host_infrared_tx_width(probe_widths[g_work.irc.work.timeoutRetryCount & 7u]);
   g_work.irc.work.timeoutRetryCount++;
   ir_turn = IR_LISTEN;
   g_work.irc.work.handshakePhase = IR_PHASE_PROBING;

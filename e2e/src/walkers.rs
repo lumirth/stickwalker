@@ -134,6 +134,7 @@ pub fn run(
         Ok("wide-pad") => PathModel::WidePad,
         Ok("slow-pad") => PathModel::SlowPad,
         Ok("bright") => PathModel::Bright,
+        Ok("daylight") => PathModel::Daylight,
         Ok("nominal") => PathModel::Nominal,
         Err(env::VarError::NotPresent) => first.optics.borrow().path,
         _ => return Err("Unknown STICK_IR_PATH_B".into()),

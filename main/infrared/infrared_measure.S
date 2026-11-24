@@ -49,6 +49,7 @@ infrared_capture_batch:
 .Lfloat_poll_aligned:
     ee.get_gpio_in a10
     bbci a10, 0, .Lfirst_floating_crossing
+    rsr.ccount a7
     loop a4, .Lfloating_end
 .Lfloating:
     bbci a10, 0, .Lfloating_crossing

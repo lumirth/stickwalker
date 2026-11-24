@@ -1,10 +1,12 @@
 /* Electrical input to the production decoder. The full firmware journeys
  * execute the Xtensa sampler; this faster sweep explores the circuit separately. */
+#include "infrared.h"
 #include "infrared_decoder.h"
 #include "infrared_calibration.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum { PAYLOAD = 136, CALIBRATION = 4096, MAX_PULSES = 2048 };
 typedef struct { double on, off; } Pulse;
@@ -218,6 +220,267 @@ static bool run(Channel c, unsigned number)
     return false;
 }
 
+typedef struct { double on, off, scale; } ScaledPulse;
+
+typedef struct {
+    double capacitance, resistance, trip, ambient, startup_ambient, signal, bit, width;
+    double poll_noise_rms, pfm_spike_v, tail1, tau1, tail2, tau2;
+    double self_tx_ua, self_tx_gap_us, battery_droop, hum_60hz_ua;
+    bool use_startup_ambient, bursty_stalls, check_no_false_only;
+    unsigned seed;
+    bool in_burst, cal_phase;
+    ScaledPulse pulses[MAX_PULSES];
+    unsigned count, cursor;
+    double now, traffic_start;
+} SiliconChannel;
+
+static double frand_u(unsigned *s)
+{
+    *s ^= *s << 13;
+    *s ^= *s >> 17;
+    *s ^= *s << 5;
+    return (double)(*s & 0xffffffu) / 16777216.0;
+}
+
+static unsigned sil_rng(SiliconChannel *c)
+{
+    c->seed ^= c->seed << 13;
+    c->seed ^= c->seed >> 17;
+    c->seed ^= c->seed << 5;
+    return c->seed;
+}
+
+static double sil_gauss(SiliconChannel *c)
+{
+    double u1 = ((sil_rng(c) & 0xffffffu) + 1.0) / 16777217.0;
+    double u2 = ((sil_rng(c) & 0xffffffu) + 1.0) / 16777217.0;
+    return sqrt(-2.0 * log(u1)) * cos(6.28318530718 * u2);
+}
+
+static double sil_cap(const SiliconChannel *c, double v)
+{
+    double cj_3v3 = 11.0 / pow(1.0 + 3.3 / 0.75, 0.42);
+    double cj_v = 11.0 / pow(1.0 + fmax(0.0, v) / 0.75, 0.42);
+    return fmax(5.0, c->capacitance - cj_3v3 + cj_v);
+}
+
+static double sil_step_v(const SiliconChannel *c, double v, double cycles, double current_ua, bool pull)
+{
+    double cap = sil_cap(c, v);
+    double ns = cycles * (1000.0 / 240.0);
+    if (!pull) return v - current_ua * ns / (cap * 1000.0);
+    double offset = current_ua * c->resistance / 1000.0;
+    return (v + offset) * exp(-ns / (c->resistance * cap)) - offset;
+}
+
+static double sil_current(const SiliconChannel *c, double at, unsigned *hint)
+{
+    double base = (c->cal_phase && c->use_startup_ambient) ? c->startup_ambient : c->ambient;
+    double ripple = (base >= 15.0 ? 2.5 : 0.3) * (1.0 + sin(at * (6.28318530718 * 120.0 / 240000000.0)));
+    double hum = c->hum_60hz_ua * sin(at * (6.28318530718 * 60.0 / 240000000.0) + 0.7);
+    double cur = fmax(0.02, base + ripple + hum);
+    unsigned idx = *hint;
+    while (idx < c->count && c->pulses[idx].off <= at) idx++;
+    *hint = idx;
+    if (idx < c->count && at >= c->pulses[idx].on && at < c->pulses[idx].off) {
+        cur += c->signal * c->pulses[idx].scale;
+    }
+    for (int k = (int)idx - 1; k >= 0 && k >= (int)idx - 6; k--) {
+        double since = at - c->pulses[k].off;
+        if (since >= 0.0) {
+            double pk = c->signal * c->pulses[k].scale;
+            if (c->tail1 > 0.0 && since < c->tau1 * 12.0) cur += pk * c->tail1 * exp(-since / c->tau1);
+            if (c->tail2 > 0.0 && since < c->tau2 * 10.0) cur += pk * c->tail2 * exp(-since / c->tau2);
+        }
+    }
+    return cur;
+}
+
+/* Poll-by-poll model of infrared_measure.S on real ESP32-S3 silicon:
+ * 14-cycle 80 MHz APB write latency quantized to 3-cycle APB clock, LX7 gap=3,
+ * Gilbert-Elliott multi-ms burst stalls, per-poll noise + 51 kHz PFM spikes. */
+static InfraredObservation measure_silicon(SiliconChannel *c, unsigned blocks)
+{
+    if (c->bursty_stalls) {
+        if (!c->in_burst && sil_rng(c) % 2000u == 0u) c->in_burst = true;
+        else if (c->in_burst && sil_rng(c) % 900u == 0u) c->in_burst = false;
+    }
+    unsigned stall_rel = 0, stall_pull = 0, stall_loop = 0, stall_rech = 0;
+    if (c->bursty_stalls) {
+        if (c->in_burst) {
+            if (sil_rng(c) % 3u == 0u) stall_rel = 3u + sil_rng(c) % 22u;
+            if (sil_rng(c) % 2u == 0u) stall_pull = 4u + sil_rng(c) % 25u;
+            if (sil_rng(c) % 4u == 0u) stall_loop = 1u + sil_rng(c) % 6u;
+            if (sil_rng(c) % 3u == 0u) stall_rech = 4u + sil_rng(c) % 22u;
+        } else {
+            if (sil_rng(c) % 25u == 0u) stall_pull = sil_rng(c) % 14u;
+            if (sil_rng(c) % 20u == 0u) stall_loop = sil_rng(c) % 4u;
+        }
+    }
+    double a7 = c->now;
+    double release = ceil((a7 + 14.0 + stall_rel) / 3.0) * 3.0;
+    unsigned flt_reads = blocks ? blocks * 18u - 1u : 0u;
+    unsigned pull_reads = (40u - blocks) * 18u - 3u;
+    while (c->cursor < c->count && c->pulses[c->cursor].off + 40000.0 < release) c->cursor++;
+    unsigned hint = c->cursor;
+    double voltage = 3.3, at = release;
+
+    if (blocks > 0) {
+        unsigned total_flt = flt_reads + 1u;
+        for (unsigned p = 0; p < total_flt; p++) {
+            double poll_t = release + 6.0 + p * 2.0 + (p == flt_reads ? stall_loop : 0.0);
+            if (poll_t > at) {
+                double dt = poll_t - at;
+                double cur = sil_current(c, at + dt * 0.5, &hint);
+                voltage = sil_step_v(c, voltage, dt, cur, false);
+                at = poll_t;
+            }
+            double nv = c->poll_noise_rms > 0.0 ? c->poll_noise_rms * sil_gauss(c) : 0.0;
+            if (c->pfm_spike_v > 0.0 && fmod(poll_t, 4695.0) < 120.0) nv += c->pfm_spike_v;
+            if (voltage + nv <= c->trip) {
+                double a9 = poll_t + 4.0 + (p > 0 && p < flt_reads ? 1.0 : 0.0);
+                unsigned dur = (unsigned)llround(a9 - release);
+                unsigned gap = p == 0 ? (unsigned)llround((a9 - a7) - 4.0)
+                    : p == flt_reads ? 5u : 3u + stall_loop;
+                if (gap < 2u) gap = 2u;
+                if (gap > 255u) gap = 255u;
+                c->now = fmax(release + 224.0, a9 + 52.0 + stall_rech);
+                return (InfraredObservation){
+                    .end_cycle = (uint32_t)llround(a9), .duration = (uint16_t)dur,
+                    .flags = 0, .sample_gap_cycles = (uint8_t)gap,
+                    .signal_duration = (uint16_t)dur, .floating_cycles = 0
+                };
+            }
+        }
+    }
+
+    double a7_pull = at + 2.0;
+    double pull_at = ceil((a7_pull + 14.0 + stall_pull) / 3.0) * 3.0;
+    while (at < pull_at) {
+        double step = fmin(pull_at - at, 8.0);
+        double cur = sil_current(c, at + step * 0.5, &hint);
+        voltage = sil_step_v(c, voltage, step, cur, false);
+        at += step;
+    }
+    unsigned floating = (unsigned)llround(pull_at - release);
+    for (unsigned p = 0; p <= pull_reads; p++) {
+        double poll_t = pull_at + 4.0 + p * 2.0 + (p > 0 ? stall_loop : 0.0);
+        if (poll_t > at) {
+            double dt = poll_t - at;
+            double cur = sil_current(c, at + dt * 0.5, &hint);
+            voltage = sil_step_v(c, voltage, dt, cur, true);
+            at = poll_t;
+        }
+        double nv = c->poll_noise_rms > 0.0 ? c->poll_noise_rms * sil_gauss(c) : 0.0;
+        if (c->pfm_spike_v > 0.0 && fmod(poll_t, 4695.0) < 120.0) nv += c->pfm_spike_v;
+        if (voltage + nv <= c->trip) {
+            double a9 = poll_t + 4.0 + (p > 0 ? 1.0 : 0.0);
+            unsigned dur = (unsigned)llround(a9 - release);
+            int g = p == 0 ? (int)llround((a9 - a7_pull) - (blocks ? 2.0 : 4.0)) : (int)(3u + stall_loop);
+            unsigned gap = g < 2 ? 2u : (g > 255 ? 255u : (unsigned)g);
+            unsigned sig = dur - floating + flt_reads * 2u;
+            c->now = fmax(release + 224.0, a9 + 52.0 + stall_rech);
+            return (InfraredObservation){
+                .end_cycle = (uint32_t)llround(a9), .duration = (uint16_t)dur,
+                .flags = 0, .sample_gap_cycles = (uint8_t)gap,
+                .signal_duration = (uint16_t)sig, .floating_cycles = (uint16_t)floating
+            };
+        }
+    }
+    double a9 = pull_at + 4.0 + pull_reads * 2.0 + 6.0;
+    unsigned dur = (unsigned)llround(a9 - release);
+    unsigned sig = dur - floating + flt_reads * 2u;
+    c->now = a9 + 52.0 + stall_rech;
+    return (InfraredObservation){
+        .end_cycle = (uint32_t)llround(a9), .duration = (uint16_t)dur,
+        .flags = INFRARED_ERROR_ACQUISITION_GAP, .sample_gap_cycles = 0,
+        .signal_duration = (uint16_t)sig, .floating_cycles = (uint16_t)floating
+    };
+}
+
+static unsigned run_silicon(SiliconChannel c, unsigned payload_len, uint16_t *min_margin_out)
+{
+    unsigned char bytes[PAYLOAD];
+    for (unsigned i = 0; i < payload_len; i++) bytes[i] = (unsigned char)(i * 73 + c.seed);
+    c.now = 10000.0;
+    c.cal_phase = true;
+    c.count = c.cursor = 0;
+
+    InfraredCalibration cal = {.floating_blocks = INFRARED_INITIAL_FLOAT_BLOCKS};
+    while (!cal.ready) {
+        unsigned longest = 0;
+        for (unsigned i = 0; i < 8; i++) {
+            InfraredObservation o = measure_silicon(&c, cal.floating_blocks);
+            if (o.duration > longest) longest = o.duration;
+        }
+        infrared_calibration_observe(&cal, longest);
+    }
+    InfraredObservation startup[CALIBRATION];
+    for (unsigned i = 0; i < CALIBRATION; i++) startup[i] = measure_silicon(&c, cal.floating_blocks);
+    InfraredDecoder dec;
+    infrared_decoder_init(&dec);
+    infrared_decoder_measure_noise(&dec, startup, CALIBRATION);
+    for (unsigned at = 0; at < CALIBRATION;) {
+        unsigned consumed;
+        InfraredDecodedByte b;
+        infrared_decoder_consume(&dec, startup + at, CALIBRATION - at, &consumed, &b);
+        at += consumed;
+    }
+    infrared_decoder_rearm(&dec);
+
+    c.cal_phase = false;
+    c.count = c.cursor = 0;
+    if (c.self_tx_ua > 0.0) {
+        double tx_end = c.now - 12000.0;
+        for (int k = 0; k < 20; k++) {
+            double on = tx_end - (20 - k) * 2083.0;
+            c.pulses[c.count++] = (ScaledPulse){on, on + 390.0, c.self_tx_ua / c.signal};
+        }
+        c.traffic_start = tx_end + c.self_tx_gap_us * 240.0;
+    } else {
+        c.traffic_start = c.now + (c.use_startup_ambient ? 240000.0 * 8.0 : 80000.0) + (c.seed % 2083u);
+    }
+    for (unsigned i = 0; i < payload_len; i++) {
+        double scale = 1.0 - c.battery_droop * ((double)i / (double)(payload_len > 1 ? payload_len - 1 : 1));
+        unsigned serial = 0x200u | (bytes[i] << 1);
+        for (unsigned bit = 0; bit < 10; bit++) {
+            if (!(serial & (1u << bit)) && c.count < MAX_PULSES) {
+                double on = c.traffic_start + (10 * i + bit) * c.bit + (int)(sil_rng(&c) % 49u) - 24;
+                c.pulses[c.count++] = (ScaledPulse){on, on + c.width, scale};
+            }
+        }
+    }
+    double end = c.traffic_start + payload_len * 10 * c.bit + 300000.0;
+    unsigned rx = 0, errors = 0, wrong = 0;
+    uint16_t min_margin = UINT16_MAX;
+    uint8_t pending_flags = 0;
+    while (c.now < end) {
+        InfraredObservation o = measure_silicon(&c, cal.floating_blocks);
+        o.flags |= pending_flags;
+        pending_flags = 0;
+        InfraredDecodedByte b;
+        unsigned consumed;
+        bool got = infrared_decoder_consume(&dec, &o, 1, &consumed, &b);
+        if (!got || (b.errors & INFRARED_ERROR_ACQUISITION_GAP)) {
+            bool idle = !dec.receiving_byte && !dec.pulse.active;
+            bool timed_out = (o.flags & INFRARED_ERROR_ACQUISITION_GAP) != 0;
+            if (infrared_calibration_adapt(&cal, o.duration, timed_out, idle)) {
+                pending_flags |= INFRARED_OBSERVATION_RECONFIGURE;
+            }
+        }
+        if (got) {
+            if (c.now < c.traffic_start) continue;
+            if (b.weak_margin < min_margin) min_margin = b.weak_margin;
+            if (b.errors || rx >= payload_len || b.value != (bytes[rx] ^ 0xaa)) errors++;
+            if (!b.errors && rx < payload_len && b.value != (bytes[rx] ^ 0xaa)) wrong++;
+            rx++;
+        }
+    }
+    if (min_margin_out) *min_margin_out = min_margin;
+    if (c.check_no_false_only) return wrong;
+    return errors + (rx != payload_len ? (rx < payload_len ? payload_len - rx : rx - payload_len) : 0u);
+}
+
 int main(void)
 {
     const double capacitance[] = {10, 19, 50}, resistance[] = {30, 45, 80};
@@ -333,9 +596,166 @@ int main(void)
     }
     printf("Optical circuit sweep: %u cases, %u failed (%u physically undecodable, checked for false bytes)\n",
            cases, failures, undecodable);
+    if (failures) return 1;
+
+    /* Silicon-rough poll-by-poll adversarial suite + evolutionary falsifier. */
+    unsigned adv_cases = 0, adv_failures = 0;
+    const SiliconChannel base = {
+        .capacitance = 19, .resistance = 45, .trip = 1.55,
+        .ambient = 1.5, .signal = 28.5, .bit = 2083, .width = 390,
+        .bursty_stalls = true
+    };
+    // 1. Daylight with real 14-cycle APB release timing (20..160 uA ambient).
+    const double day_amb[] = {20, 40, 80, 150, 160};
+    for (unsigned i = 0; i < 5; i++) {
+        for (unsigned t = 0; t < 4; t++) {
+            SiliconChannel s = base;
+            s.ambient = day_amb[i]; s.signal = 60.0; s.seed = 0x1000u + adv_cases * 97u;
+            unsigned e = run_silicon(s, PAYLOAD, NULL);
+            if (e) { printf("FAIL daylight amb=%.0f t=%u err=%u\n", day_amb[i], t, e); adv_failures++; }
+            adv_cases++;
+        }
+    }
+    // 2. "Press Connect, then aim" frozen-calibration jumps (dark<->lamp on SlowPad & NomPad).
+    for (unsigned t = 0; t < 4; t++) {
+        SiliconChannel a = base;
+        a.capacitance = 50; a.resistance = 80; a.trip = 1.2;
+        a.use_startup_ambient = true; a.startup_ambient = 0.1; a.ambient = 15.0; a.signal = 10.0;
+        a.seed = 0x2000u + t * 131u;
+        if (run_silicon(a, PAYLOAD, NULL)) { printf("FAIL aim dark->room SlowPad t=%u\n", t); adv_failures++; }
+        adv_cases++;
+
+        SiliconChannel b = base;
+        b.capacitance = 50; b.resistance = 80; b.trip = 1.15;
+        b.use_startup_ambient = true; b.startup_ambient = 35.0; b.ambient = 0.1; b.signal = 28.5;
+        b.seed = 0x2100u + t * 131u;
+        if (run_silicon(b, PAYLOAD, NULL)) { printf("FAIL aim lamp->dark SlowPad t=%u\n", t); adv_failures++; }
+        adv_cases++;
+
+        SiliconChannel d = base;
+        d.use_startup_ambient = true; d.startup_ambient = 35.0; d.ambient = 0.5; d.signal = 5.5;
+        d.seed = 0x2200u + t * 131u;
+        if (run_silicon(d, PAYLOAD, NULL)) { printf("FAIL aim lamp->shadow NomPad t=%u\n", t); adv_failures++; }
+        adv_cases++;
+    }
+    // 3. Per-poll Gaussian noise + 51 kHz PFM spikes, dual-tau 940 nm tails, self-TX,
+    //    stretched close-range pulses (2.5..4.0 us), 60 Hz finger hum, and CR2032 droop.
+    for (unsigned t = 0; t < 4; t++) {
+        SiliconChannel pfm = base;
+        pfm.signal = 5.0; pfm.poll_noise_rms = 0.003; pfm.pfm_spike_v = 0.035;
+        pfm.seed = 0x3000u + t * 157u;
+        if (run_silicon(pfm, PAYLOAD, NULL)) { printf("FAIL per-poll noise+PFM t=%u\n", t); adv_failures++; }
+        adv_cases++;
+
+        SiliconChannel tail = base;
+        tail.signal = 5000.0; tail.tail1 = 0.17; tail.tau1 = 300.0; tail.tail2 = 0.05; tail.tau2 = 2400.0;
+        tail.seed = 0x3100u + t * 157u;
+        if (run_silicon(tail, PAYLOAD, NULL)) { printf("FAIL 940nm dual-tau tail t=%u\n", t); adv_failures++; }
+        adv_cases++;
+
+        SiliconChannel selftx = base;
+        selftx.signal = 6.0; selftx.tail1 = 0.17; selftx.tau1 = 300.0; selftx.tail2 = 0.06; selftx.tau2 = 3600.0;
+        selftx.self_tx_ua = 5000.0; selftx.self_tx_gap_us = 140.0;
+        selftx.seed = 0x3200u + t * 157u;
+        if (run_silicon(selftx, PAYLOAD, NULL)) { printf("FAIL self-TX 5mA -> 140us reply t=%u\n", t); adv_failures++; }
+        adv_cases++;
+
+        SiliconChannel stretch = base;
+        stretch.width = 960.0; stretch.signal = 500.0; stretch.tail1 = 0.17; stretch.tau1 = 300.0;
+        stretch.seed = 0x3300u + t * 157u;
+        if (run_silicon(stretch, PAYLOAD, NULL)) { printf("FAIL 4.0us stretched pulse t=%u\n", t); adv_failures++; }
+        adv_cases++;
+
+        SiliconChannel hum = base;
+        hum.signal = 5.0; hum.hum_60hz_ua = 1.2; hum.seed = 0x3400u + t * 157u;
+        if (run_silicon(hum, PAYLOAD, NULL)) { printf("FAIL 60Hz finger hum t=%u\n", t); adv_failures++; }
+        adv_cases++;
+
+        SiliconChannel droop = base;
+        droop.signal = 6.5; droop.battery_droop = 0.40; droop.seed = 0x3500u + t * 157u;
+        if (run_silicon(droop, PAYLOAD, NULL)) { printf("FAIL CR2032 droop t=%u\n", t); adv_failures++; }
+        adv_cases++;
+
+        // Beyond-cliff zero-silent-corruption invariant (blinding 500 uA sun).
+        SiliconChannel sun = base;
+        sun.ambient = 500.0; sun.signal = 60.0; sun.check_no_false_only = true;
+        sun.seed = 0x3600u + t * 157u;
+        if (run_silicon(sun, PAYLOAD, NULL)) { printf("FAIL silent corruption in 500uA sun t=%u\n", t); adv_failures++; }
+        adv_cases++;
+    }
+
+    // 4. Automated (mu+lambda) Evolutionary Falsifier hunting continuous worst-case seams
+    //    across the 11-dimensional physical envelope (200 adversarial trajectories).
+    typedef struct { double g[11]; double score; unsigned err; } Candidate;
+    enum { MU = 8, LAMBDA = 16, GENS = 12 };
+    Candidate pop[MU + LAMBDA];
+    unsigned fseed = 0xdeadbeefu;
+    unsigned falsifier_evals = 0, falsifier_hits = 0;
+    for (unsigned i = 0; i < MU; i++) {
+        for (unsigned j = 0; j < 11; j++) pop[i].g[j] = frand_u(&fseed);
+        pop[i].score = -1.0; pop[i].err = 0;
+    }
+    for (unsigned gen = 0; gen < GENS; gen++) {
+        unsigned start_idx = gen == 0 ? 0 : MU;
+        unsigned total = gen == 0 ? MU : MU + LAMBDA;
+        double sigma = 0.25 * (1.0 - 0.7 * ((double)gen / GENS));
+        for (unsigned i = start_idx; i < total; i++) {
+            if (gen > 0) {
+                unsigned parent = i % MU;
+                for (unsigned j = 0; j < 11; j++) {
+                    double r1 = frand_u(&fseed);
+                    double r2 = frand_u(&fseed);
+                    double v = pop[parent].g[j] + (r1 - r2) * sigma;
+                    if (v < 0.0) v = 0.0;
+                    if (v > 1.0) v = 1.0;
+                    pop[i].g[j] = v;
+                }
+            }
+            const double *g = pop[i].g;
+            SiliconChannel ev = base;
+            ev.capacitance = 10.0 + g[0] * 35.0;          // 10..45 pF
+            ev.resistance = 30.0 + g[1] * 50.0;           // 30..80 kOhm
+            ev.trip = 1.15 + g[2] * 0.80;                 // 1.15..1.95 V
+            ev.use_startup_ambient = true;
+            ev.startup_ambient = 0.1 * pow(400.0, g[3]);  // 0.1..40 uA startup
+            ev.ambient = 0.1 * pow(400.0, g[4]);          // 0.1..40 uA runtime
+            ev.signal = 25.0 * pow(80.0, g[5]);           // 25..2000 uA
+            ev.width = 345.0 + g[6] * 380.0;              // 1.44..3.02 us
+            ev.bit = 2056.0 + g[7] * 54.0;                // +/-1.3% baud
+            ev.poll_noise_rms = g[8] * 0.0025;            // 0..2.5 mVrms per poll
+            ev.pfm_spike_v = g[9] * 0.030;                // 0..30 mV PFM spike
+            if (ev.signal >= 160.0) {
+                ev.tail1 = 0.17; ev.tau1 = 300.0;
+                ev.tail2 = g[10] * 0.04; ev.tau2 = 1800.0;
+            }
+            ev.seed = 0x50000u + falsifier_evals * 263u;
+            uint16_t min_m = UINT16_MAX;
+            unsigned err = run_silicon(ev, 48, &min_m);
+            falsifier_evals++;
+            pop[i].err = err;
+            pop[i].score = (double)err * 100000.0 + (double)(UINT16_MAX - min_m);
+            if (err) {
+                falsifier_hits++;
+                printf("FALSIFIED eval %u: C=%.1f R=%.1f trip=%.2f amb=%.1f->%.1f sig=%.1f w=%.0f bit=%.0f nv=%.2fmV pfm=%.0fmV err=%u\n",
+                       falsifier_evals, ev.capacitance, ev.resistance, ev.trip,
+                       ev.startup_ambient, ev.ambient, ev.signal, ev.width, ev.bit,
+                       ev.poll_noise_rms * 1000.0, ev.pfm_spike_v * 1000.0, err);
+            }
+        }
+        // Keep top MU hardest candidates (highest score)
+        for (unsigned a = 0; a < total; a++) {
+            for (unsigned b = a + 1; b < total; b++) {
+                if (pop[b].score > pop[a].score) {
+                    Candidate tmp = pop[a]; pop[a] = pop[b]; pop[b] = tmp;
+                }
+            }
+        }
+    }
+    printf("Silicon-rough adversarial suite: %u cases, %u failed; evolutionary falsifier: %u trajectories, %u counterexamples\n",
+           adv_cases, adv_failures, falsifier_evals, falsifier_hits);
+    if (adv_failures || falsifier_hits) return 1;
+
     if (getenv("STICK_RANGE")) {
-        // IrDA SIR transmitters emit 40 to 500 mW/sr; the BPV10NF yields about
-        // 55 uA per mW/cm2. Irradiance falls with the square of distance.
         const double intensity[] = {40, 500}, distance[] = {0.5, 1, 2, 5, 10, 20, 30, 50, 70, 100};
         for (unsigned i = 0; i < 2; i++) {
             printf("%3.0f mW/sr:", intensity[i]);
@@ -355,5 +775,5 @@ int main(void)
             printf("\n");
         }
     }
-    return failures != 0;
+    return 0;
 }

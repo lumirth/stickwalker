@@ -925,7 +925,9 @@ void app_main(void)
         uint64_t now = pw_host_now_us();
         diagnostics_mark(eeprom_owner == OWNER_IR ? ACTIVITY_LINK : usb_owns_eeprom() ? ACTIVITY_USB
                          : screen_asleep ? ACTIVITY_SLEEP : ACTIVITY_GAME, now);
-        management_poll();
+        if (eeprom_owner != OWNER_IR || infrared_can_yield()) {
+            management_poll();
+        }
         // Fresh requests extend the transfer deadline. The USB SOF monitor can
         // briefly report disconnected during flash writes, even with a live host.
         if (usb_owns_eeprom() && now >= transfer.deadline) {

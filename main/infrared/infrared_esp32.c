@@ -39,11 +39,12 @@
 #define OBSERVATION_CAPACITY INFRARED_CAPTURE_RING_CAPACITY
 #define PUBLISH_INTERVAL INFRARED_CAPTURE_BATCH
 #define DMA_SYMBOL_CAPACITY 1536u
-// The Stick's own flashes can saturate its diode, which then recovers over
-// several microseconds. Hold GPIO5 charged until both 20 us after the last
-// flash and 10 us after the stop bit, well before the fastest reply at 140 us.
-#define TRANSMIT_RECOVERY_CYCLES 4800u
-#define TRANSMIT_FRAME_TAIL_CYCLES 2400u
+// The Stick's own 940 nm flashes can saturate its diode and inject deep-bulk
+// minority carriers that diffuse out over tens of microseconds. Hold GPIO5
+// reverse-biased at 3.3 V until both 70 us after the last flash and 35 us
+// after the stop bit, well before the fastest reply at 140 us.
+#define TRANSMIT_RECOVERY_CYCLES 16800u
+#define TRANSMIT_FRAME_TAIL_CYCLES 8400u
 // Pace empty polls on CPU0 using CCOUNT so idle waiting does not contend with
 // CPU1's sampler over shared DRAM. 3600 cycles (15 us) is shorter than one
 // 8-sample capture batch (~18 us) and far below the 140 us reply gap.
@@ -57,7 +58,8 @@
 typedef enum {
     RECEIVE_OFF,
     RECEIVE_LISTEN,
-    RECEIVE_TRANSMIT
+    RECEIVE_TRANSMIT,
+    RECEIVE_RECONFIGURE
 } ReceiveMode;
 
 _Static_assert(RECEIVE_LISTEN == INFRARED_CAPTURE_LISTEN_MODE, "Assembly listen mode");
@@ -73,6 +75,7 @@ typedef struct {
     volatile uint32_t transmit_started;
     volatile uint32_t receive_turn;  // Published by CPU0 after draining the ring.
     volatile uint32_t overflow_turn; // Published by CPU1 for the batch it dropped.
+    volatile uint32_t requested_floating_blocks;
     uint32_t floating_mux;
     InfraredCalibration calibration;
     uint32_t epoch_cycle;
@@ -99,6 +102,7 @@ static bool transmitter_enabled;
 static volatile uint64_t transmit_ended_us;
 static bool opened;
 static InfraredDecoder decoder;
+static InfraredCalibration live_calibration;
 static uint32_t consumed_cycle;
 static uint64_t elapsed_cycles;
 static uint64_t epoch_us;
@@ -184,6 +188,17 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
         if (requested == RECEIVE_OFF) {
             break;
         }
+        if (requested == RECEIVE_RECONFIGURE) {
+            calibration.floating_blocks = acquire_word(&receiver.requested_floating_blocks);
+            set_capture_window(&capture, calibration.floating_blocks);
+            capture.previous_release = 0;
+            next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
+            uint32_t expected = RECEIVE_RECONFIGURE;
+            __atomic_compare_exchange_n(&receiver.requested_mode, &expected, RECEIVE_LISTEN,
+                                        false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+            publish_word(&receiver.actual_mode, RECEIVE_LISTEN);
+            continue;
+        }
         if (requested == RECEIVE_TRANSMIT) {
             charge_node();
             publish_word(&receiver.write_count, write_count);
@@ -259,6 +274,9 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
             if (calibration.floating_blocks != previous_blocks) {
                 set_capture_window(&capture, calibration.floating_blocks);
                 next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
+            }
+            if (calibration.ready) {
+                publish_word(&receiver.requested_floating_blocks, calibration.floating_blocks);
             }
         }
     }
@@ -501,6 +519,7 @@ bool infrared_open(void)
     receiver.calibration = (InfraredCalibration){
         .floating_blocks = INFRARED_INITIAL_FLOAT_BLOCKS
     };
+    receiver.requested_floating_blocks = INFRARED_INITIAL_FLOAT_BLOCKS;
     receiver.floating_mux = REG_READ(IO_MUX_GPIO5_REG) & ~(FUN_PD | FUN_PU | FILTER_EN);
     infrared_decoder_init(&decoder);
 
@@ -525,6 +544,10 @@ bool infrared_open(void)
     last_poll_empty = false;
     listen_failed = false;
     measure_receiver_noise();
+    live_calibration = (InfraredCalibration){
+        .floating_blocks = acquire_word(&receiver.requested_floating_blocks),
+        .ready = true
+    };
     opened = true;
     return true;
 
@@ -697,6 +720,22 @@ bool infrared_receive(InfraredEvent *event)
         read_count += consumed;
         last_cycle = observations[consumed - 1u].end_cycle;
         publish_word(&receiver.read_count, read_count);
+        if (!received || (decoded.errors & INFRARED_ERROR_ACQUISITION_GAP)) {
+            bool idle = !decoder.receiving_byte && !decoder.pulse.active;
+            for (unsigned i = 0; i < consumed; ++i) {
+                bool timed_out = (observations[i].flags & INFRARED_ERROR_ACQUISITION_GAP) != 0;
+                if (infrared_calibration_adapt(&live_calibration, observations[i].duration,
+                                               timed_out, idle)) {
+                    uint32_t expected = RECEIVE_LISTEN;
+                    publish_word(&receiver.requested_floating_blocks,
+                                 live_calibration.floating_blocks);
+                    __atomic_compare_exchange_n(&receiver.requested_mode, &expected,
+                                                RECEIVE_RECONFIGURE, false,
+                                                __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                    break;
+                }
+            }
+        }
         if (received) {
             last_poll_empty = false;
             account_for_cycles(last_cycle);
@@ -737,7 +776,8 @@ bool infrared_receive(InfraredEvent *event)
 bool infrared_can_yield(void)
 {
     uint32_t pending = acquire_word(&receiver.write_count) - receiver.read_count;
-    return !opened || pending <= OBSERVATION_CAPACITY / 4u;
+    return !opened || (!decoder.receiving_byte && !decoder.pulse.active &&
+                       pending <= OBSERVATION_CAPACITY / 4u);
 }
 
 bool pw_host_infrared_open(void)

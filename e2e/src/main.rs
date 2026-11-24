@@ -380,7 +380,7 @@ impl Motion {
         while self.available_at <= now {
             self.output = self.sample;
             self.fresh = true;
-            if self.fifo_enabled && self.fifo_phase % (1 << self.fifo_downs) == 0 {
+            if self.fifo_enabled && self.fifo_phase.is_multiple_of(1 << self.fifo_downs) {
                 if self.fifo.len() + 6 > 2048 {
                     self.fifo_overflows += 1;
                     if !self.fifo_stop {
@@ -1268,6 +1268,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok("wide-pad") => PathModel::WidePad,
         Ok("slow-pad") => PathModel::SlowPad,
         Ok("bright") => PathModel::Bright,
+        Ok("daylight") => PathModel::Daylight,
         Ok("nominal") | Err(env::VarError::NotPresent) => PathModel::Nominal,
         _ => return Err("Unknown STICK_IR_PATH".into()),
     };
@@ -1288,6 +1289,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if env::var_os("STICK_HAND_WOBBLE").is_some() {
         rig.optics.borrow_mut().hand_wobble = true;
     }
+    let startup_ambient_ua: Option<f64> = env::var("STICK_STARTUP_AMBIENT_UA")
+        .ok()
+        .map(|v| v.parse())
+        .transpose()?;
     if env::var_os("STICK_CACHE_TIMING").is_some() {
         rig.machine
             .bus
@@ -2069,6 +2074,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             rig.center()?;
             rig.run(1000)?;
+            if let Some(ua) = startup_ambient_ua {
+                let now = rig.machine.bus.cycles();
+                let mut o = rig.optics.borrow_mut();
+                o.startup_ambient_ua = Some(ua);
+                // Press Connect under startup lighting, aim ~250 ms later, align at 320 ms.
+                o.startup_ambient_until = now + 250 * CYCLES_PER_MS;
+                o.aligned_after = o.aligned_after.max(now + 320 * CYCLES_PER_MS);
+            }
             rig.optics.borrow_mut().timed = true;
             rig.center()?;
             let mut unplug = env::var_os("STICK_UNPLUG_ON_SEND").is_some();

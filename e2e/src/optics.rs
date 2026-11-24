@@ -17,6 +17,7 @@ pub enum PathModel {
     WidePad,
     SlowPad,
     Bright,
+    Daylight,
 }
 
 impl PathModel {
@@ -66,12 +67,18 @@ impl PathModel {
             Self::Weak | Self::WeakLowTrip => 3.5,
             Self::WidePad | Self::SlowPad => 10.0,
             Self::Bright => 500.0,
+            Self::Daylight => 80.0,
         }
     }
 
     fn trip_v(self) -> f64 {
         match self {
-            Self::Nominal | Self::Weak | Self::WidePad | Self::SlowPad | Self::Bright => 1.55,
+            Self::Nominal
+            | Self::Weak
+            | Self::WidePad
+            | Self::SlowPad
+            | Self::Bright
+            | Self::Daylight => 1.55,
             Self::WeakLowTrip => 0.825,
         }
     }
@@ -85,12 +92,13 @@ impl PathModel {
             }
             Self::Nominal | Self::WidePad | Self::SlowPad => 1.5,
             Self::Bright => 20.0 + 5.0 * ((at as f64 / 240_000_000.0) * 2.0).sin(),
+            Self::Daylight => 160.0 + 10.0 * ((at as f64 / 240_000_000.0) * 2.0).sin(),
         }
     }
 
     fn pulse_cycles(self) -> u64 {
         match self {
-            Self::Nominal | Self::WidePad | Self::SlowPad | Self::Bright => 390,
+            Self::Nominal | Self::WidePad | Self::SlowPad | Self::Bright | Self::Daylight => 390,
             Self::Weak => 350,
             Self::WeakLowTrip => 390,
         }
@@ -103,7 +111,7 @@ impl PathModel {
                 Self::Weak => 0.994,
                 Self::WeakLowTrip => 1.006,
                 Self::WidePad | Self::SlowPad => 1.0087,
-                Self::Bright => 0.9913,
+                Self::Bright | Self::Daylight => 0.9913,
             }
     }
 
@@ -112,6 +120,15 @@ impl PathModel {
             // Fitted to the physical close-range DS capture (17% start, 300-cycle decay).
             Self::Bright => (0.17, 300.0),
             _ => (0.0, 300.0),
+        }
+    }
+
+    pub fn slow_diffusion_tail(self) -> (f64, f64) {
+        match self {
+            // Secondary neutral-bulk diffusion tail on close-range 870 nm DS links (~1.5%, 3 us);
+            // 940 nm self-echo TX reflections use a deeper (5%, 12.5 us) bulk tail below.
+            Self::Bright => (0.015, 720.0),
+            _ => (0.0, 720.0),
         }
     }
 }
@@ -139,7 +156,7 @@ pub struct Optics {
     pub path: PathModel,
     pub remote: Option<Weak<RefCell<Optics>>>,
     turns: VecDeque<Turn>,
-    incoming: VecDeque<(u64, u64)>,
+    incoming: VecDeque<(u64, u64, bool)>,
     voltage: f64,
     pad_time: u64,
     pull: bool,
@@ -177,10 +194,13 @@ pub struct Optics {
     pub clock_skew_ppm: i32,
     pub tx_stretch_cycles: i64,
     pub hand_wobble: bool,
+    pub startup_ambient_ua: Option<f64>,
+    pub startup_ambient_until: u64,
     pub min_turnaround_us: Option<u64>,
     last_tx_end: Option<u64>,
     last_reply_end: Option<u64>,
     last_pulse_off: Option<u64>,
+    last_pulse_ua: f64,
 }
 
 impl Optics {
@@ -227,10 +247,13 @@ impl Optics {
             clock_skew_ppm: 0,
             tx_stretch_cycles: 0,
             hand_wobble: false,
+            startup_ambient_ua: None,
+            startup_ambient_until: 0,
             min_turnaround_us: None,
             last_tx_end: None,
             last_reply_end: None,
             last_pulse_off: None,
+            last_pulse_ua: 0.0,
         }
     }
 
@@ -264,20 +287,38 @@ impl Optics {
     }
 
     pub fn stall(&mut self, cycle: u64) -> u32 {
-        if self.stress_seed == 0 || !self.timed {
+        if !self.timed {
             return 0;
         }
-        // Three contention events about 4 us apart, every 527 us. Charge each
-        // once, not again on every poll during the same event window.
+        // Real ESP32-S3 posted APB write latency quantized onto the 80 MHz
+        // (3-CPU-cycle) APB clock domain, matching silicon's ~66-cycle inter-sample
+        // blind overhead across the three posted pad writes per observation.
+        let apb_base = 4 + ((3 - (cycle % 3)) % 3) as u32;
+        if self.stress_seed == 0 {
+            return apb_base;
+        }
+        // Two-state Gilbert-Elliott bursty bus contention (2.5 ms bursts every
+        // ~18 ms, matching gpio5-timed-bus-load.bin) plus sparse isolated stalls.
+        let burst_slot = (cycle / (600_000)) ^ u64::from(self.stress_seed);
+        let in_burst = burst_slot.is_multiple_of(7);
         let slot = cycle / 997;
         let phase = (slot + u64::from(self.stress_seed)) % 127;
-        if phase < 3 && slot != self.last_stall_slot {
+        let extra = if in_burst && slot != self.last_stall_slot {
+            self.last_stall_slot = slot;
+            if !((cycle >> 4) ^ u64::from(self.stress_seed)).is_multiple_of(3) {
+                self.pad_stalls += 1;
+                4 + ((cycle ^ u64::from(self.stress_seed)) % 25) as u32
+            } else {
+                0
+            }
+        } else if phase < 3 && slot != self.last_stall_slot {
             self.last_stall_slot = slot;
             self.pad_stalls += 1;
             4 + ((cycle ^ u64::from(self.stress_seed)) % 27) as u32
         } else {
             0
-        }
+        };
+        apb_base + extra
     }
 
     pub fn trace(&mut self, path: &Path) -> Result<(), String> {
@@ -335,10 +376,15 @@ impl Optics {
         while self
             .incoming
             .front()
-            .is_some_and(|(_, end)| *end <= self.pad_time)
+            .is_some_and(|&(_, end, _)| end <= self.pad_time)
         {
-            if let Some((_, end)) = self.incoming.pop_front() {
+            if let Some((_, end, is_self)) = self.incoming.pop_front() {
                 self.last_pulse_off = Some(self.last_pulse_off.map_or(end, |prev| prev.max(end)));
+                self.last_pulse_ua = if is_self {
+                    2000.0
+                } else {
+                    self.path.light_ua()
+                };
             }
         }
         if let Some(high) = self.drive {
@@ -352,16 +398,29 @@ impl Optics {
             } else {
                 self.path.light_ua()
             };
-            let (tail_share, tail_cycles) = if self.hand_wobble && light >= 100.0 {
+            let (tail_share, tail_cycles) = if (self.hand_wobble && light >= 100.0)
+                || (self.self_echo && self.last_pulse_ua >= 1000.0)
+            {
                 (0.17, 300.0)
             } else {
                 self.path.recovery_tail()
             };
+            let (tail2_share, tail2_cycles) = if self.self_echo && self.last_pulse_ua >= 1000.0 {
+                (0.05, 3000.0)
+            } else if self.hand_wobble && light >= 100.0 {
+                (0.04, 1800.0)
+            } else {
+                self.path.slow_diffusion_tail()
+            };
             let nonlinear = self.nonlinear_cap;
             // Piecewise constant current during and between SIR pulses,
-            // including the photodiode's decaying recovery tail on strong links.
+            // including the photodiode's fast + slow bulk recovery tails.
             let mut start = self.pad_time;
-            let ambient = self.path.ambient_ua(start)
+            let base_ambient = match self.startup_ambient_ua {
+                Some(ua) if start < self.startup_ambient_until => ua,
+                _ => self.path.ambient_ua(start),
+            };
+            let ambient = base_ambient
                 + if self.stress_seed != 0 {
                     0.4 * (1.0
                         + (start as f64 / 240_000_000.0 * std::f64::consts::TAU * 120.0
@@ -371,53 +430,72 @@ impl Optics {
                     0.0
                 };
             let mut tail_off = self.last_pulse_off;
-            let discharge_gap = |voltage: f64, from: u64, to: u64, tail_off: Option<u64>| -> f64 {
-                if to <= from {
-                    return voltage;
-                }
-                let Some(off) = tail_off.filter(|_| tail_share > 0.0) else {
-                    return self.path.discharge(voltage, to - from, ambient, pull, nonlinear);
-                };
-                if from.saturating_sub(off) as f64 > tail_cycles * 10.0 {
-                    return self.path.discharge(voltage, to - from, ambient, pull, nonlinear);
-                }
-                let mut v = voltage;
-                let mut cursor = from;
-                while cursor < to {
-                    let step_end = to.min(cursor + 60);
-                    let since = (cursor + (step_end - cursor) / 2).saturating_sub(off) as f64;
-                    let tail = if since <= tail_cycles * 10.0 {
-                        light * tail_share * (-since / tail_cycles).exp()
-                    } else {
-                        0.0
-                    };
-                    v = self.path.discharge(v, step_end - cursor, ambient + tail, pull, nonlinear);
-                    cursor = step_end;
-                }
-                v
+            let mut tail_peak = if self.last_pulse_ua > 0.0 {
+                self.last_pulse_ua
+            } else {
+                light
             };
-            for &(on, off) in self.incoming.iter().take_while(|(on, _)| *on < cycle) {
+            let discharge_gap =
+                |voltage: f64, from: u64, to: u64, tail_off: Option<u64>, peak: f64| -> f64 {
+                    if to <= from {
+                        return voltage;
+                    }
+                    let Some(off) = tail_off.filter(|_| tail_share > 0.0 || tail2_share > 0.0)
+                    else {
+                        return self.path.discharge(voltage, to - from, ambient, pull, nonlinear);
+                    };
+                    let horizon = (tail_cycles * 10.0).max(tail2_cycles * 8.0);
+                    if from.saturating_sub(off) as f64 > horizon {
+                        return self.path.discharge(voltage, to - from, ambient, pull, nonlinear);
+                    }
+                    let mut v = voltage;
+                    let mut cursor = from;
+                    while cursor < to {
+                        let step_end = to.min(cursor + 60);
+                        let since = (cursor + (step_end - cursor) / 2).saturating_sub(off) as f64;
+                        let mut tail = 0.0;
+                        if tail_share > 0.0 && since <= tail_cycles * 10.0 {
+                            tail += peak * tail_share * (-since / tail_cycles).exp();
+                        }
+                        if tail2_share > 0.0 && since <= tail2_cycles * 8.0 {
+                            tail += peak * tail2_share * (-since / tail2_cycles).exp();
+                        }
+                        v = self.path.discharge(
+                            v,
+                            step_end - cursor,
+                            ambient + tail,
+                            pull,
+                            nonlinear,
+                        );
+                        cursor = step_end;
+                    }
+                    v
+                };
+            for &(on, off, is_self) in self.incoming.iter().take_while(|&&(on, _, _)| on < cycle) {
                 if start < on {
-                    self.voltage = discharge_gap(self.voltage, start, on, tail_off);
+                    self.voltage = discharge_gap(self.voltage, start, on, tail_off, tail_peak);
                 }
                 let end = cycle.min(off);
                 let lit_start = start.max(on);
+                let pulse_ua = if is_self { 2000.0 } else { light };
                 if end > lit_start {
                     self.voltage = self.path.discharge(
                         self.voltage,
                         end - lit_start,
-                        ambient + light,
+                        ambient + pulse_ua,
                         pull,
                         nonlinear,
                     );
                 }
                 if off <= cycle {
                     tail_off = Some(tail_off.map_or(off, |prev| prev.max(off)));
+                    tail_peak = pulse_ua;
                 }
                 start = end;
             }
-            self.voltage = discharge_gap(self.voltage, start, cycle, tail_off);
+            self.voltage = discharge_gap(self.voltage, start, cycle, tail_off, tail_peak);
             self.last_pulse_off = tail_off;
+            self.last_pulse_ua = tail_peak;
         }
         self.pad_time = cycle;
     }
@@ -439,19 +517,31 @@ impl Optics {
             && self
                 .incoming
                 .iter()
-                .any(|&(on, off)| on <= cycle && cycle < off)
+                .any(|&(on, off, _)| on <= cycle && cycle < off)
         {
             self.startup_light_samples += 1;
         }
-        // Comparator/pad noise + JW5712 (1.5 MHz buck into 132 uF MLCC) /
-        // SY7088 PFM supply-rail ripple (+/-7.5 mV = 15 mVpp, ~3x schematic ripple).
+        // Comparator/pad broadband per-poll noise (+/-1.0 mV) + sparse PFM spike (+2.5 mV) +
+        // JW5712 (1.5 MHz buck) / SY7088 PFM supply-rail ripple (+/-5.5 mV), totaling ~15.5 mVpp
+        // (~3x schematic DC-backlight ripple).
         let input_noise = if self.stress_seed != 0 {
             let t = cycle as f64 / 240_000_000.0;
             let phase = f64::from(self.stress_seed);
-            0.0075
+            let ripple = 0.0055
                 * (0.5 * (t * std::f64::consts::TAU * 1_500_000.0 + phase).sin()
                     + 0.35 * (t * std::f64::consts::TAU * 37_000.0 + phase * 1.7).sin()
-                    + 0.15 * (t * std::f64::consts::TAU * 120.0 + phase * 2.3).sin())
+                    + 0.15 * (t * std::f64::consts::TAU * 120.0 + phase * 2.3).sin());
+            let h = cycle
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add(u64::from(self.stress_seed));
+            let h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let broad = ((h >> 48) as f64 / 32768.0 - 1.0) * 0.001;
+            let pfm = if (cycle + u64::from(self.stress_seed) * 19) % 48_000 < 80 {
+                0.0025
+            } else {
+                0.0
+            };
+            ripple + broad + pfm
         } else {
             0.0
         };
@@ -459,11 +549,21 @@ impl Optics {
     }
 
     fn push_pulse(&mut self, on: u64, off: u64) {
-        if self.incoming.back().is_none_or(|&(last_on, _)| last_on <= on) {
-            self.incoming.push_back((on, off));
+        self.push_pulse_kind(on, off, false);
+    }
+
+    fn push_pulse_kind(&mut self, on: u64, off: u64, is_self: bool) {
+        if self
+            .incoming
+            .back()
+            .is_none_or(|&(last_on, _, _)| last_on <= on)
+        {
+            self.incoming.push_back((on, off, is_self));
         } else {
-            let pos = self.incoming.partition_point(|&(existing_on, _)| existing_on <= on);
-            self.incoming.insert(pos, (on, off));
+            let pos = self
+                .incoming
+                .partition_point(|&(existing_on, _, _)| existing_on <= on);
+            self.incoming.insert(pos, (on, off, is_self));
         }
     }
 
@@ -502,7 +602,7 @@ impl Optics {
                 let end = local_start + u64::from((half & 0x7fff) * tick);
                 if half & 0x8000 != 0 {
                     let optical_end = (end as i64 + stretch).max(local_start as i64 + 120) as u64;
-                    self.push_pulse(local_start, optical_end);
+                    self.push_pulse_kind(local_start, optical_end, true);
                 }
                 local_start = end;
             }
@@ -557,7 +657,7 @@ impl Optics {
                 let high = word & 0x8000 != 0;
                 if (period - CYCLES_PER_BIT).abs() > 9.0
                     || word & 0x8000_0000 != 0
-                    || (high && !(350..=430).contains(&(first * tick)))
+                    || (high && !(300..=480).contains(&(first * tick)))
                 {
                     self.missed = Some(format!("Invalid RMT symbol {word:08x}, tick {tick}"));
                     return;
@@ -608,7 +708,7 @@ impl Optics {
             // finished by then, so no fragment of it reaches the reply.
             let byte = (10.0 * self.path.bit_cycles()) as u64;
             let started = ended.saturating_sub((characters.len() as f64 * 10.0 * CYCLES_PER_BIT) as u64);
-            self.incoming.retain(|&(on, _)| on + byte <= started);
+            self.incoming.retain(|&(on, _, _)| on + byte <= started);
             self.startup_interference = false;
         }
         self.sent.push(wire.clone());

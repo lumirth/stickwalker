@@ -73,6 +73,7 @@ typedef struct {
     bool byte_saturated;
     // After a saturating flash, light that only fades is the diode recovering.
     bool recovering;
+    uint8_t rearm_recovery;
     uint8_t framing_errors;
     uint8_t consecutive_lit;
     int32_t previous_depth;
@@ -85,13 +86,24 @@ typedef struct {
     uint16_t zero_bits;
     int32_t bit_energy[9];
     int32_t bit_peak[9];
-    int32_t bit_guard[9];
+    int32_t bit_guard_sum[9];
+    uint8_t bit_guard_count[9];
+    uint8_t bit_slot_count[9];
     uint8_t live_spans[INFRARED_MAX_QUIET_VARIATION + 1];
     uint8_t live_windows;
     uint16_t noise_bg_cycles;
+    bool compensation_stale;
+    uint8_t live_pulled_windows;
+    int64_t live_var_by_span[INFRARED_MAX_QUIET_VARIATION + 1];
+    int64_t live_cov_by_span[INFRARED_MAX_QUIET_VARIATION + 1];
+    int64_t live_pulled_var;
+    int64_t live_pulled_cov;
     uint8_t quiet_window_samples;
     uint16_t quiet_window_lowest[INFRARED_PULSE_TRIM_SAMPLES + 1];
     uint16_t quiet_window_highest_lower;
+    uint16_t quiet_window_flt[64];
+    uint16_t quiet_window_sig[64];
+    uint8_t quiet_window_gap[64];
     bool quiet_window_valid;
     unsigned delayed_head;
     unsigned ready_count;

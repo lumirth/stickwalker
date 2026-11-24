@@ -173,9 +173,11 @@ impl Peer {
         self.last_receive = self.now;
         let command = packet[0];
         let argument = packet.get(1).copied().unwrap_or(0);
-        let session = (packet.len() >= 8)
-            .then(|| u32::from_le_bytes(packet[4..8].try_into().unwrap()))
-            .unwrap_or(0);
+        let session = if packet.len() >= 8 {
+            u32::from_le_bytes(packet[4..8].try_into().unwrap())
+        } else {
+            0
+        };
         if command < 0xf0 && (!self.active || session != self.session) {
             return;
         }

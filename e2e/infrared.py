@@ -177,3 +177,160 @@ int main(int argc, char **argv) {
                     str(root / 'e2e/optical_channel.c'),
                     str(root / 'main/infrared/infrared_decoder.c'), '-lm', '-o', str(channel)], check=True)
     subprocess.run([str(channel)], check=True)
+
+    # Causal trace-driven residual bootstrap: superimpose synthetic optical packets
+    # directly onto real recorded StickS3 bus-load and post-transfer silicon traces
+    # (at 1.0x and 1.25x guard-band residual scaling) across 32 burst phases.
+    (temp / 'bootstrap.c').write_text(r'''
+#include "infrared.h"
+#include "infrared_decoder.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static unsigned run_trace(const char *cal_path, const char *raw_path, double sig_ua,
+                          double noise_scale)
+{
+    static InfraredObservation cal_obs[8192], raw_obs[8192], scaled_obs[8192], mod_obs[8192];
+    FILE *fc = fopen(cal_path, "rb");
+    FILE *fr = fopen(raw_path, "rb");
+    if (!fc || !fr) return 999;
+    if (fread(cal_obs, sizeof(InfraredObservation), 8192, fc) != 8192 ||
+        fread(raw_obs, sizeof(InfraredObservation), 8192, fr) != 8192) return 999;
+    fclose(fc);
+    fclose(fr);
+
+    memcpy(scaled_obs, raw_obs, sizeof(raw_obs));
+    if (noise_scale > 1.0) {
+        int32_t sig_sum = 0;
+        for (unsigned i = 0; i < 8192; i++) sig_sum += raw_obs[i].signal_duration;
+        double mean_sig = (double)sig_sum / 8192.0;
+        for (unsigned i = 0; i < 8192; i++) {
+            double dev = (double)raw_obs[i].signal_duration - mean_sig;
+            int adj = (int)llround(dev * (noise_scale - 1.0));
+            int ns = (int)raw_obs[i].signal_duration + adj;
+            int nd = (int)raw_obs[i].duration + adj;
+            if (ns > 80 && nd > 80 && ns < 1400 && nd < 1400) {
+                scaled_obs[i].signal_duration = (uint16_t)ns;
+                scaled_obs[i].duration = (uint16_t)nd;
+            }
+        }
+    }
+
+    const unsigned payload_len = 24;
+    unsigned failures = 0;
+    for (unsigned trial = 0; trial < 32; trial++) {
+        for (unsigned mode = 0; mode < 2; mode++) {
+            InfraredDecoder dec;
+            infrared_decoder_init(&dec);
+            const InfraredObservation *cal_src = mode == 0 ? scaled_obs : cal_obs;
+            infrared_decoder_measure_noise(&dec, cal_src, 4096);
+            for (unsigned at = 0; at < 4096;) {
+                unsigned consumed;
+                InfraredDecodedByte b;
+                infrared_decoder_consume(&dec, cal_src + at, 4096 - at, &consumed, &b);
+                at += consumed;
+            }
+            infrared_decoder_rearm(&dec);
+
+            unsigned base_idx = 150 + trial * 120;
+            double cur_rel = (double)cal_src[4095].end_cycle + 10000.0;
+            double t0 = cur_rel + 150 * 635.0 + (trial * 173) % 2083;
+            unsigned char msg[24];
+            for (unsigned i = 0; i < payload_len; i++) msg[i] = (unsigned char)(i * 53 + trial);
+            double p_on[240], p_off[240];
+            unsigned np = 0;
+            for (unsigned i = 0; i < payload_len; i++) {
+                unsigned serial = 0x200u | (msg[i] << 1);
+                for (unsigned bit = 0; bit < 10; bit++) {
+                    if (!(serial & (1u << bit))) {
+                        double on = t0 + (i * 10 + bit) * 2083.333;
+                        p_on[np] = on;
+                        p_off[np] = on + 390.0;
+                        np++;
+                    }
+                }
+            }
+            unsigned pcur = 0, out_n = 0;
+            for (unsigned k = base_idx; k < 8191; k++) {
+                uint32_t next_rel = raw_obs[k + 1].end_cycle - raw_obs[k + 1].duration;
+                uint32_t overhead = next_rel - raw_obs[k].end_cycle;
+                if (overhead > 500) overhead = 72;
+                double r = cur_rel;
+                double e = r + (double)scaled_obs[k].duration - 4.0;
+                while (pcur < np && p_off[pcur] <= r) pcur++;
+                double shorten = 0.0;
+                for (unsigned p = pcur; p < np && p_on[p] < e; p++) {
+                    double ov = fmin(e, p_off[p]) - fmax(r, p_on[p]);
+                    if (ov > 0.0) shorten += sig_ua * ov * 0.02905;
+                }
+                int sh = (int)llround(shorten);
+                int new_dur = (int)scaled_obs[k].duration - sh;
+                int new_sig = (int)scaled_obs[k].signal_duration - sh;
+                uint16_t new_flt = scaled_obs[k].floating_cycles;
+                uint8_t new_gap = scaled_obs[k].sample_gap_cycles;
+                if (new_dur < 58) new_dur = 58;
+                if (new_sig < 58) new_sig = 58;
+                if (new_flt && new_dur < (int)new_flt) {
+                    new_flt = 0;
+                    new_sig = new_dur;
+                    new_gap = 17;
+                }
+                double new_end = r + new_dur;
+                mod_obs[out_n++] = (InfraredObservation){
+                    .end_cycle = (uint32_t)llround(new_end),
+                    .duration = (uint16_t)new_dur,
+                    .flags = scaled_obs[k].flags,
+                    .sample_gap_cycles = new_gap,
+                    .signal_duration = (uint16_t)new_sig,
+                    .floating_cycles = new_flt
+                };
+                cur_rel = fmax(r + 224.0, new_end + overhead);
+            }
+            unsigned rx = 0, err = 0;
+            for (unsigned at = 0; at < out_n;) {
+                unsigned consumed;
+                InfraredDecodedByte b;
+                if (infrared_decoder_consume(&dec, mod_obs + at, out_n - at, &consumed, &b)) {
+                    if ((int32_t)(b.completed_cycle - (uint32_t)t0) > 0) {
+                        if (b.errors || rx >= payload_len || b.value != (msg[rx] ^ 0xaa)) err++;
+                        rx++;
+                    }
+                }
+                at += consumed;
+            }
+            if (rx != payload_len || err) failures++;
+        }
+    }
+    return failures;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 4) return 2;
+    const struct { const char *trace; double sig; double scale; } specs[] = {
+        {argv[2], 7.0, 1.0}, {argv[2], 10.0, 1.25}, {argv[2], 28.5, 1.25},
+        {argv[3], 7.0, 1.0}, {argv[3], 10.0, 1.25}, {argv[3], 28.5, 1.25},
+    };
+    unsigned total_fail = 0;
+    for (unsigned i = 0; i < sizeof(specs) / sizeof(*specs); i++) {
+        unsigned f = run_trace(argv[1], specs[i].trace, specs[i].sig, specs[i].scale);
+        total_fail += f;
+        if (f) printf("FAIL bootstrap %s sig=%.1fuA scale=%.2fx: %u/64 failed\n",
+                      specs[i].trace, specs[i].sig, specs[i].scale, f);
+    }
+    printf("Causal silicon residual bootstrap: %zu suites (384 trace replays), %u failed\n",
+           sizeof(specs) / sizeof(*specs), total_fail);
+    return total_fail != 0;
+}
+''')
+    bootstrap = temp / 'bootstrap'
+    subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-I', str(root / 'main/infrared'), '-I', str(root / 'pokewalker/include'),
+                    str(temp / 'bootstrap.c'), str(root / 'main/infrared/infrared_decoder.c'),
+                    '-lm', '-o', str(bootstrap)], check=True)
+    subprocess.run([str(bootstrap),
+                    str(root / 'e2e/fixtures/gpio5-timed-quiet.bin'),
+                    str(root / 'e2e/fixtures/gpio5-timed-bus-load.bin'),
+                    str(root / 'e2e/fixtures/gpio5-post-transfer-quiet.bin')], check=True)

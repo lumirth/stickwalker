@@ -125,6 +125,9 @@ def run(args, output: Path) -> None:
         checked_send("usb-insertion", STICK_PLUG_ON_SEND="1", STICK_POWER="battery", STICK_IR_PATH="bright"),
         checked_send("hand-wobble", STICK_HAND_WOBBLE="1", STICK_CLOCK_SKEW_PPM="-15000", STICK_SEED="1"),
         checked_send("cache-timed-send", STICK_CACHE_TIMING="1", STICK_IR_PATH="weak", STICK_SEED="1"),
+        checked_send("daylight-send", STICK_IR_PATH="daylight", STICK_SEED="1"),
+        checked_send("aim-lamp-to-dark", STICK_IR_PATH="slow-pad", STICK_STARTUP_AMBIENT_UA="35", STICK_SEED="1"),
+        checked_send("self-sat-fast-reply", STICK_IR_PATH="weak", STICK_SELF_ECHO="1", STICK_FAST_REPLY="1", STICK_SEED="1"),
     )
     assert other != identity
     sent_course(sent)
@@ -219,6 +222,7 @@ def run(args, output: Path) -> None:
               STICK_SEED="1", STICK_TX_STRETCH_CYCLES="120", STICK_PEER_STAGGER_MS="44"),
         retail_peer(),
         retail_peer("retail-peer-stretched", STICK_TX_STRETCH_CYCLES="115"),
+        retail_peer("retail-peer-heavy-stretch", STICK_TX_STRETCH_CYCLES="170"),
         muted_input, depleted,
         checked_send("retry", seed=output / "cut-during-publication/flash.bin", STICK_IR_PATH="wide-pad"),
         *(plain(name) for name in ("connect-noise", "wake-audio", "controls-and-settings", "settings-focus",
