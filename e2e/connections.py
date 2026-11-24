@@ -56,6 +56,7 @@ def scenario(work, path, story):
         environment = {k: v for k, v in os.environ.items() if not k.startswith('STICK_')}
         environment.update(STICK_CONNECTION=story, STICK_SEED=str(args.seed),
             STICK_TIMING='maximum', STICK_KEEP_FLASH='1',
+            STICK_SELF_ECHO='1', STICK_CACHE_TIMING='1',
             STICK_IR_PATH=path,
             STICK_PEER_EEPROM=str(trainer), STICK_COURSE_EEPROM=str(args.course))
         if story == 'hot': environment['STICK_FAST_REPLY'] = '1'

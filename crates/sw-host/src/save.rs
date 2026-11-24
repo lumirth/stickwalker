@@ -55,6 +55,64 @@ impl EepromImage {
     pub fn bytes(&self) -> &[u8] {
         self.0.as_slice()
     }
+
+    pub fn device_id(&self) -> &[u8] {
+        &self.0[0x0083..0x0083 + 40]
+    }
+
+    /// Re-key the 40-byte walker identity mirrors (0x0083/0x0183), DeviceStatus
+    /// mirrors (0x00ED/0x01ED + checksums), and outgoing OwnRecords.deviceId
+    /// (0xCC08 when a Pokemon is strolling) to this Stick's deterministic MAC ID.
+    pub fn rekey_device_id(&mut self, mac: [u8; 6]) {
+        let id = device_id_from_mac(mac);
+        let mirror_sum = |slice: &[u8]| -> u8 {
+            slice
+                .iter()
+                .fold(1u8, |acc, &byte| acc.wrapping_add(byte))
+        };
+        for base in [0x0083usize, 0x0183usize] {
+            self.0[base..base + 40].copy_from_slice(&id);
+            self.0[base + 40] = mirror_sum(&self.0[base..base + 40]);
+        }
+        for base in [0x00EDusize, 0x01EDusize] {
+            self.0[base + 16..base + 56].copy_from_slice(&id);
+            self.0[base + 104] = mirror_sum(&self.0[base..base + 104]);
+        }
+        if (self.0[0x00ED + 91] & 0x02) != 0 {
+            self.0[0xCC08..0xCC08 + 40].copy_from_slice(&id);
+        }
+    }
+}
+
+/// Deterministic 40-byte binary factory-style ID matching firmware `pw_host_device_id`.
+pub fn device_id_from_mac(mac: [u8; 6]) -> [u8; 40] {
+    let mut id = [0u8; 40];
+    let mut state = 0x5354_4943_4b57_4b52u64;
+    for byte in mac {
+        state = (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    for slot in &mut id[..28] {
+        state ^= state >> 30;
+        state = state.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        state ^= state >> 27;
+        state = state.wrapping_mul(0x94d0_49bb_1331_11eb);
+        state ^= state >> 31;
+        *slot = (state >> 56) as u8;
+    }
+    id[34..40].copy_from_slice(&mac);
+    id
+}
+
+pub fn parse_mac(text: &str) -> Option<[u8; 6]> {
+    let hex: String = text.chars().filter(|c| !matches!(c, ':' | '-')).collect();
+    if hex.len() != 12 {
+        return None;
+    }
+    let mut mac = [0u8; 6];
+    for (i, slot) in mac.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(mac)
 }
 pub fn validate_eeprom(bytes: &[u8]) -> Result<()> {
     ensure!(
@@ -233,5 +291,40 @@ pub fn classify_public_partition(data: &[u8]) -> PublicPartition {
     match decode_public(data).and_then(EepromImage::parse) {
         Ok(image) => PublicPartition::StickwalkerSave(image),
         Err(e) => PublicPartition::DamagedSave(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rekey_updates_mirrors_checksums_and_own_records() {
+        let mut raw = vec![0u8; EEPROM];
+        raw[..8].copy_from_slice(b"nintendo");
+        raw[0x00ED + 91] = 0x03; // registered | hasPokemon
+        raw[0x01ED + 91] = 0x03;
+        raw[0xCC08..0xCC08 + 40].fill(0x55);
+        let mut image = EepromImage::parse(raw).unwrap();
+        let mac = parse_mac("02:05:00:00:00:01").unwrap();
+        let expected = device_id_from_mac(mac);
+        assert_eq!(&expected[34..40], &mac);
+        assert!(!expected.starts_with(b"StickS3"));
+
+        image.rekey_device_id(mac);
+        let bytes = image.bytes();
+        assert_eq!(&bytes[0x0083..0x0083 + 40], &expected);
+        assert_eq!(&bytes[0x0183..0x0183 + 40], &expected);
+        assert_eq!(&bytes[0x00FD..0x00FD + 40], &expected);
+        assert_eq!(&bytes[0x01FD..0x01FD + 40], &expected);
+        assert_eq!(&bytes[0xCC08..0xCC08 + 40], &expected);
+        let id_sum = expected.iter().fold(1u8, |a, &b| a.wrapping_add(b));
+        assert_eq!(bytes[0x00AB], id_sum);
+        assert_eq!(bytes[0x01AB], id_sum);
+        let status_sum = bytes[0x00ED..0x0155]
+            .iter()
+            .fold(1u8, |a, &b| a.wrapping_add(b));
+        assert_eq!(bytes[0x0155], status_sum);
+        assert_eq!(bytes[0x0255], status_sum);
     }
 }

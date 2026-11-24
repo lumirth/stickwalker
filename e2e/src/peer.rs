@@ -17,6 +17,8 @@ const DONE: i32 = 15;
 enum Request {
     Send = 0x52,
     Return = 0x40,
+    Gift = 0x60,
+    ResetAll = 0x2a,
     RetailPeer = 0x10,
 }
 
@@ -36,6 +38,7 @@ pub struct Peer {
     course: Vec<u8>,
     retail_eeprom: Vec<u8>,
     pub retail_responder: bool,
+    pub slow_eeprom: bool,
     retail_retries: u32,
     retail_phase: u8,
     retail_src: usize,
@@ -59,13 +62,19 @@ pub struct Peer {
 impl Peer {
     pub fn open(mode: &str, eeprom: &[u8], course: Option<&[u8]>) -> io::Result<Self> {
         let request = match mode {
-            "put" => Request::Send,
+            "put" | "reject" => Request::Send,
             "back" => Request::Return,
+            "gift" => Request::Gift,
+            "reset-all" => Request::ResetAll,
             "retail-peer" => Request::RetailPeer,
             _ => return Err(io::Error::other(format!("Unknown HGSS request {mode}"))),
         };
         // The game's identity carries the trainer's pairing, language and version.
         let mut identity: [u8; 104] = eeprom[0xed..0xed + 104].try_into().unwrap();
+        if mode == "reject" {
+            // Deliberately mismatch trainer ID so HGSS issues IR_CMD_WALK_UPDATE_REJECTED (0x56).
+            identity[0x0c] ^= 0xff;
+        }
         if request == Request::Send {
             identity.copy_within(0..4, 4);
             identity.copy_within(8..10, 10);
@@ -74,7 +83,7 @@ impl Peer {
             identity[0x60..0x64].copy_from_slice(&RTC_SECONDS.to_be_bytes());
         }
         let course = course.map(<[u8]>::to_vec).unwrap_or_default();
-        if request == Request::Send && course.len() != COURSE.1 {
+        if mode == "put" && course.len() != COURSE.1 {
             return Err(io::Error::other("Sending needs the 10430-byte course"));
         }
         let retail_eeprom = if request == Request::RetailPeer {
@@ -90,6 +99,7 @@ impl Peer {
             course,
             retail_eeprom,
             retail_responder: false,
+            slow_eeprom: false,
             retail_retries: 0,
             retail_phase: 0,
             retail_src: 0,
@@ -380,8 +390,9 @@ impl Peer {
                 if addr + data.len() <= self.retail_eeprom.len() {
                     self.retail_eeprom[addr..addr + data.len()].copy_from_slice(data);
                 }
-                // Real M95512 EEPROM page-program turnaround on H8/38606R.
-                self.reply_delay_us = 1100;
+                // Real M95512 EEPROM page-program turnaround on H8/38606R:
+                // 1.1 ms typical up to 5.0 ms datasheet maximum across temperature/age.
+                self.reply_delay_us = if self.slow_eeprom { 5000 } else { 1100 };
                 self.send(&[], 0x04, argument);
             }
             0x0c if data.len() >= 3 => {
@@ -438,17 +449,26 @@ impl Peer {
                     self.send(&[], 0x4e, 1);
                     self.fail_and_close(DONE);
                 }
-                Request::RetailPeer => {}
+                Request::Gift => self.send(&[], 0x66, 1),
+                Request::ResetAll | Request::RetailPeer => {}
             },
             0x28 => self.fail_and_close(3),
+            0x2a if self.request == Request::ResetAll => {
+                if data.len() == 40 && data == &self.walker[0x10..0x38] {
+                    self.fail_and_close(DONE);
+                } else {
+                    self.fail_and_close(PROTOCOL);
+                }
+            }
             0x9c | 0x9e => self.fail_and_close(PROTOCOL),
             0x54 if self.request == Request::Send => {
                 let pages = compressed_pages(&self.course);
                 self.begin_write(0x3c, COURSE.0, pages);
             }
             0x42 if self.request == Request::Return => self.begin_read(0x46, 0x8f00, 42),
+            0x62 if self.request == Request::Gift => self.begin_read(0x48, 0xce80, 0xd4c),
             0x44 | 0x64 => self.fail_and_close(14),
-            0x5a | 0x5e => self.fail_and_close(DONE),
+            0x5a | 0x5e | 0x68 => self.fail_and_close(DONE),
             0x04 => self.write_acknowledged(),
             0x0e => self.read_received(data),
             _ => {}
@@ -469,12 +489,16 @@ impl Peer {
                 .or((u16_at(walker, 8) >> 2 != u16_at(own, 8) >> 2).then_some(9))
                 .or((!same_trainer).then_some(11))
                 .or(newer_walker.then_some(10)),
-            Request::Return => (!registered).then_some(5)
+            Request::Return | Request::Gift => (!registered).then_some(5)
                 .or((!strolling).then_some(6))
                 .or((!same_trainer).then_some(11))
                 .or((walker[4..8] != own[4..8]).then_some(8))
                 .or((u16_at(walker, 10) >> 2 != u16_at(own, 10) >> 2).then_some(9))
                 .or(newer_walker.then_some(10)),
+            Request::ResetAll => {
+                self.send(&[], 0x2a, 1);
+                return;
+            }
             Request::RetailPeer => None,
         };
         let request = self.request as u8;
@@ -545,7 +569,7 @@ impl Peer {
             (0x46, _) => self.begin_read(0x48, 0xce80, 0xd4c),
             (0x48, _) => self.begin_read(0x4a, 0xb800, 1736),
             (0x4a, Request::Send) => self.send(&[], 0x24, 1),
-            (0x4a, Request::Return) => self.begin_read(0x4c, 0xde24, 5480),
+            (0x4a, Request::Return | Request::Gift) => self.begin_read(0x4c, 0xde24, 5480),
             (0x4c, _) => self.send(&[], 0x24, 1),
             _ => self.fail_and_close(PROTOCOL),
         }

@@ -17,13 +17,14 @@ static unsigned programs, erases, reads, cut_program;
 static bool cut_half;
 static bool fail_program;
 static unsigned erase_commands, cut_erase;
+static int reset_reason = ESP_RST_POWERON;
 static jmp_buf cut;
 
 const esp_partition_t *esp_partition_find_first(int type, int subtype, const char *label) {
     return &device;
 }
 int esp_reset_reason(void) {
-    return ESP_RST_POWERON;
+    return reset_reason;
 }
 uint32_t esp_rom_crc32_le(uint32_t seed, const void *data, size_t n) {
     return (uint32_t)crc32(seed, data, (uInt)n);
@@ -81,8 +82,18 @@ void pw_host_fault(const char *message) {
 }
 
 static bool open_store(void) {
+    reset_reason = ESP_RST_POWERON;
     memset(&store, 0, sizeof(store));
     memset(&retained, 0, sizeof(retained));
+    memset(eeprom, 0, sizeof(eeprom));
+    memset(dirty_ranges, 0, sizeof(dirty_ranges));
+    partition = NULL;
+    return save_open();
+}
+
+static bool open_store_warm(int reason) {
+    reset_reason = reason;
+    memset(&store, 0, sizeof(store));
     memset(eeprom, 0, sizeof(eeprom));
     memset(dirty_ranges, 0, sizeof(dirty_ranges));
     partition = NULL;
@@ -416,5 +427,53 @@ int main(void) {
     memset(flash + BANK0, 0xff, sizeof(BankHeader));
     assert(!open_store());
     printf("Consumed imports and unsupported banks never fall back to a stale or blank walker\n");
+
+    // Warm-reset (WDT/SW/brownout) RTC_NOINIT_ATTR retained checkpoint fuzzing:
+    // valid retained survives warm reset; any single-byte corruption, stale
+    // generation/position, or cold ESP_RST_POWERON safely falls back to NOR flash.
+    memset(flash, 0xff, sizeof(flash));
+    memcpy(flash, previous, sizeof(previous));
+    boot_store();
+    PwRuntimeState baseline = {
+        .calendar_us = 1000000ULL, .daily_steps = 123, .hour_steps = 45,
+        .social_elapsed_seconds = 60, .random_state = 0x11223344u,
+        .rollover_hour_bcd = 0x00, .present = 1,
+    };
+    pw_host_runtime_checkpoint(&baseline);
+    assert(save_commit());
+    PwRuntimeState fresher = baseline;
+    fresher.calendar_us = 2500000ULL;
+    fresher.daily_steps = 789;
+    fresher.random_state = 0x55667788u;
+    pw_host_runtime_checkpoint(&fresher);
+    Retained snapshot_retained = retained;
+
+    assert(open_store_warm(ESP_RST_POWERON + 1));
+    PwRuntimeState loaded = {0};
+    assert(pw_host_runtime_load(&loaded) && loaded.daily_steps == 789 &&
+           loaded.random_state == 0x55667788u);
+
+    // Every single byte flip across Retained's payload and CRC must be rejected cleanly on warm reset.
+    const size_t retained_checked_bytes = offsetof(Retained, crc) + sizeof(retained.crc);
+    for (size_t i = 0; i < retained_checked_bytes; ++i) {
+        retained = snapshot_retained;
+        ((uint8_t *)&retained)[i] ^= 0x80u;
+        assert(open_store_warm(ESP_RST_POWERON + 2));
+        memset(&loaded, 0, sizeof(loaded));
+        assert(pw_host_runtime_load(&loaded) && loaded.daily_steps == 123 &&
+               loaded.random_state == 0x11223344u);
+    }
+    // Cold power-on ignores retained even when valid.
+    retained = snapshot_retained;
+    reset_reason = ESP_RST_POWERON;
+    memset(&store, 0, sizeof(store));
+    memset(eeprom, 0, sizeof(eeprom));
+    memset(dirty_ranges, 0, sizeof(dirty_ranges));
+    partition = NULL;
+    assert(save_open());
+    memset(&loaded, 0, sizeof(loaded));
+    assert(pw_host_runtime_load(&loaded) && loaded.daily_steps == 123);
+    printf("Warm-reset RTC_NOINIT_ATTR recovery verified across %zu byte-corruption cases\n",
+           sizeof(Retained));
     return 0;
 }

@@ -52,6 +52,7 @@ typedef struct {
     uint32_t earliest;
     uint32_t latest;
     uint32_t saturated_crossing;
+    int32_t peak_depth;
     bool saturated;
     bool active;
     bool separated;
@@ -83,6 +84,7 @@ typedef struct {
     uint32_t start_earliest;
     uint32_t start_latest;
     uint32_t start_reference;
+    int32_t byte_peak_depth;
     uint16_t zero_bits;
     int32_t bit_energy[9];
     int32_t bit_peak[9];

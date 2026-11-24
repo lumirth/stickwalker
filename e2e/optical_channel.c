@@ -224,14 +224,15 @@ typedef struct { double on, off, scale; } ScaledPulse;
 
 typedef struct {
     double capacitance, resistance, trip, ambient, startup_ambient, signal, bit, width;
-    double poll_noise_rms, pfm_spike_v, tail1, tau1, tail2, tau2;
+    double poll_noise_rms, pfm_spike_v, post_tx_pfm_v, contact_ohm;
+    double tail1, tau1, tail2, tau2;
     double self_tx_ua, self_tx_gap_us, battery_droop, hum_60hz_ua;
-    bool use_startup_ambient, bursty_stalls, check_no_false_only;
+    bool use_startup_ambient, bursty_stalls, check_no_false_only, nmos_pulldown;
     unsigned seed;
     bool in_burst, cal_phase;
     ScaledPulse pulses[MAX_PULSES];
     unsigned count, cursor;
-    double now, traffic_start;
+    double now, traffic_start, tx_end_cycle, last_v;
 } SiliconChannel;
 
 static double frand_u(unsigned *s)
@@ -260,17 +261,36 @@ static double sil_gauss(SiliconChannel *c)
 static double sil_cap(const SiliconChannel *c, double v)
 {
     double cj_3v3 = 11.0 / pow(1.0 + 3.3 / 0.75, 0.42);
-    double cj_v = 11.0 / pow(1.0 + fmax(0.0, v) / 0.75, 0.42);
+    double cj_v = v >= 0.0
+        ? 11.0 / pow(1.0 + v / 0.75, 0.42)
+        : 11.0 + fmin(1.0, -v / 0.48) * 20.0;
     return fmax(5.0, c->capacitance - cj_3v3 + cj_v);
 }
 
 static double sil_step_v(const SiliconChannel *c, double v, double cycles, double current_ua, bool pull)
 {
-    double cap = sil_cap(c, v);
     double ns = cycles * (1000.0 / 240.0);
-    if (!pull) return v - current_ua * ns / (cap * 1000.0);
+    if (!pull) {
+        double cap = sil_cap(c, v);
+        return fmax(-0.48, v - current_ua * ns / (cap * 1000.0));
+    }
+    if (c->nmos_pulldown) {
+        double v_sat = 1.8;
+        double i_sat = 3300.0 / (c->resistance * 1.15);
+        double i_pd = 0.0;
+        if (v > 0.0) {
+            if (v >= v_sat) i_pd = i_sat;
+            else {
+                double ratio = v / v_sat;
+                i_pd = i_sat * (2.0 * ratio - ratio * ratio);
+            }
+        }
+        double cap = sil_cap(c, v);
+        return fmax(-0.48, v - (current_ua + i_pd) * ns / (cap * 1000.0));
+    }
+    double cap = sil_cap(c, v);
     double offset = current_ua * c->resistance / 1000.0;
-    return (v + offset) * exp(-ns / (c->resistance * cap)) - offset;
+    return fmax(-0.48, (v + offset) * exp(-ns / (c->resistance * cap)) - offset);
 }
 
 static double sil_current(const SiliconChannel *c, double at, unsigned *hint)
@@ -323,7 +343,13 @@ static InfraredObservation measure_silicon(SiliconChannel *c, unsigned blocks)
     unsigned pull_reads = (40u - blocks) * 18u - 3u;
     while (c->cursor < c->count && c->pulses[c->cursor].off + 40000.0 < release) c->cursor++;
     unsigned hint = c->cursor;
-    double voltage = 3.3, at = release;
+    // Finite ~130 ns (.Lrecharge) drive through ESP32-S3 PMOS R_ON (~40 ohm) + CN2 contact resistance.
+    double r_drv = 40.0 + c->contact_ohm;
+    double rech_cur = sil_current(c, release - 16.0, &hint);
+    double v_eq = fmax(-0.48, 3.3 - rech_cur * 1e-6 * r_drv);
+    double tau_ns = fmax(0.5, r_drv * 1e-3 * sil_cap(c, c->last_v));
+    double voltage = v_eq + (c->last_v - v_eq) * exp(-130.0 / tau_ns);
+    double at = release;
 
     if (blocks > 0) {
         unsigned total_flt = flt_reads + 1u;
@@ -337,6 +363,12 @@ static InfraredObservation measure_silicon(SiliconChannel *c, unsigned blocks)
             }
             double nv = c->poll_noise_rms > 0.0 ? c->poll_noise_rms * sil_gauss(c) : 0.0;
             if (c->pfm_spike_v > 0.0 && fmod(poll_t, 4695.0) < 120.0) nv += c->pfm_spike_v;
+            if (c->post_tx_pfm_v > 0.0 && c->tx_end_cycle > 0.0) {
+                double since_us = (poll_t - c->tx_end_cycle) / 240.0;
+                if (since_us >= 800.0 && since_us <= 8000.0 && fmod(poll_t, 4800.0) < 160.0) {
+                    nv += c->post_tx_pfm_v;
+                }
+            }
             if (voltage + nv <= c->trip) {
                 double a9 = poll_t + 4.0 + (p > 0 && p < flt_reads ? 1.0 : 0.0);
                 unsigned dur = (unsigned)llround(a9 - release);
@@ -344,6 +376,7 @@ static InfraredObservation measure_silicon(SiliconChannel *c, unsigned blocks)
                     : p == flt_reads ? 5u : 3u + stall_loop;
                 if (gap < 2u) gap = 2u;
                 if (gap > 255u) gap = 255u;
+                c->last_v = sil_step_v(c, voltage, 12.0, sil_current(c, a9, &hint), false);
                 c->now = fmax(release + 224.0, a9 + 52.0 + stall_rech);
                 return (InfraredObservation){
                     .end_cycle = (uint32_t)llround(a9), .duration = (uint16_t)dur,
@@ -373,12 +406,19 @@ static InfraredObservation measure_silicon(SiliconChannel *c, unsigned blocks)
         }
         double nv = c->poll_noise_rms > 0.0 ? c->poll_noise_rms * sil_gauss(c) : 0.0;
         if (c->pfm_spike_v > 0.0 && fmod(poll_t, 4695.0) < 120.0) nv += c->pfm_spike_v;
+        if (c->post_tx_pfm_v > 0.0 && c->tx_end_cycle > 0.0) {
+            double since_us = (poll_t - c->tx_end_cycle) / 240.0;
+            if (since_us >= 800.0 && since_us <= 8000.0 && fmod(poll_t, 4800.0) < 160.0) {
+                nv += c->post_tx_pfm_v;
+            }
+        }
         if (voltage + nv <= c->trip) {
             double a9 = poll_t + 4.0 + (p > 0 ? 1.0 : 0.0);
             unsigned dur = (unsigned)llround(a9 - release);
             int g = p == 0 ? (int)llround((a9 - a7_pull) - (blocks ? 2.0 : 4.0)) : (int)(3u + stall_loop);
             unsigned gap = g < 2 ? 2u : (g > 255 ? 255u : (unsigned)g);
             unsigned sig = dur - floating + flt_reads * 2u;
+            c->last_v = sil_step_v(c, voltage, 12.0, sil_current(c, a9, &hint), true);
             c->now = fmax(release + 224.0, a9 + 52.0 + stall_rech);
             return (InfraredObservation){
                 .end_cycle = (uint32_t)llround(a9), .duration = (uint16_t)dur,
@@ -390,6 +430,7 @@ static InfraredObservation measure_silicon(SiliconChannel *c, unsigned blocks)
     double a9 = pull_at + 4.0 + pull_reads * 2.0 + 6.0;
     unsigned dur = (unsigned)llround(a9 - release);
     unsigned sig = dur - floating + flt_reads * 2u;
+    c->last_v = voltage;
     c->now = a9 + 52.0 + stall_rech;
     return (InfraredObservation){
         .end_cycle = (uint32_t)llround(a9), .duration = (uint16_t)dur,
@@ -403,6 +444,8 @@ static unsigned run_silicon(SiliconChannel c, unsigned payload_len, uint16_t *mi
     unsigned char bytes[PAYLOAD];
     for (unsigned i = 0; i < payload_len; i++) bytes[i] = (unsigned char)(i * 73 + c.seed);
     c.now = 10000.0;
+    c.last_v = 3.3;
+    c.tx_end_cycle = 0.0;
     c.cal_phase = true;
     c.count = c.cursor = 0;
 
@@ -432,6 +475,7 @@ static unsigned run_silicon(SiliconChannel c, unsigned payload_len, uint16_t *mi
     c.count = c.cursor = 0;
     if (c.self_tx_ua > 0.0) {
         double tx_end = c.now - 12000.0;
+        c.tx_end_cycle = tx_end;
         for (int k = 0; k < 20; k++) {
             double on = tx_end - (20 - k) * 2083.0;
             c.pulses[c.count++] = (ScaledPulse){on, on + 390.0, c.self_tx_ua / c.signal};
@@ -439,6 +483,7 @@ static unsigned run_silicon(SiliconChannel c, unsigned payload_len, uint16_t *mi
         c.traffic_start = tx_end + c.self_tx_gap_us * 240.0;
     } else {
         c.traffic_start = c.now + (c.use_startup_ambient ? 240000.0 * 8.0 : 80000.0) + (c.seed % 2083u);
+        if (c.post_tx_pfm_v > 0.0) c.tx_end_cycle = c.traffic_start - 900.0 * 240.0;
     }
     for (unsigned i = 0; i < payload_len; i++) {
         double scale = 1.0 - c.battery_droop * ((double)i / (double)(payload_len > 1 ? payload_len - 1 : 1));
@@ -682,6 +727,35 @@ int main(void)
         sun.seed = 0x3600u + t * 157u;
         if (run_silicon(sun, PAYLOAD, NULL)) { printf("FAIL silent corruption in 500uA sun t=%u\n", t); adv_failures++; }
         adv_cases++;
+
+        // Nonlinear ESP32-S3 NMOS pull-down + post-TX SY7088 boost PFM recharge bursts.
+        SiliconChannel nmos = base;
+        nmos.nmos_pulldown = true; nmos.signal = 6.0; nmos.post_tx_pfm_v = 0.015;
+        nmos.poll_noise_rms = 0.002; nmos.seed = 0x3700u + t * 157u;
+        if (run_silicon(nmos, PAYLOAD, NULL)) { printf("FAIL NMOS+post-TX PFM t=%u\n", t); adv_failures++; }
+        adv_cases++;
+
+        // Loose/oxidized CN2 header (400 ohm contact) + 50 pF + -0.48 V close-range forward clamp.
+        SiliconChannel loose = base;
+        loose.nmos_pulldown = true; loose.capacitance = 50.0; loose.contact_ohm = 400.0;
+        loose.signal = 3000.0; loose.tail1 = 0.17; loose.tau1 = 300.0; loose.tail2 = 0.04; loose.tau2 = 1800.0;
+        loose.seed = 0x3800u + t * 157u;
+        if (run_silicon(loose, PAYLOAD, NULL)) { printf("FAIL loose CN2 400ohm + 3mA clamp t=%u\n", t); adv_failures++; }
+        adv_cases++;
+    }
+    // Finger-proximity stray capacitance sweep (70..100 pF) under NMOS pull-down.
+    const double prox_c[] = {70.0, 85.0, 100.0};
+    for (unsigned ci = 0; ci < 3; ci++) {
+        for (unsigned t = 0; t < 2; t++) {
+            SiliconChannel prox = base;
+            prox.nmos_pulldown = true; prox.capacitance = prox_c[ci];
+            prox.signal = 28.5; prox.seed = 0x3900u + ci * 100u + t * 41u;
+            if (run_silicon(prox, PAYLOAD, NULL)) {
+                printf("FAIL proximity C=%.0fpF t=%u\n", prox_c[ci], t);
+                adv_failures++;
+            }
+            adv_cases++;
+        }
     }
 
     // 4. Automated (mu+lambda) Evolutionary Falsifier hunting continuous worst-case seams
@@ -713,6 +787,9 @@ int main(void)
             }
             const double *g = pop[i].g;
             SiliconChannel ev = base;
+            ev.nmos_pulldown = (falsifier_evals & 1u) != 0;
+            ev.contact_ohm = 40.0 + g[10] * 320.0;        // 40..360 ohm CN2 contact
+            ev.post_tx_pfm_v = g[9] * 0.014;              // 0..14 mV post-TX PFM bursts
             ev.capacitance = 10.0 + g[0] * 35.0;          // 10..45 pF
             ev.resistance = 30.0 + g[1] * 50.0;           // 30..80 kOhm
             ev.trip = 1.15 + g[2] * 0.80;                 // 1.15..1.95 V

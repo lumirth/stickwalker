@@ -528,17 +528,29 @@ impl StickView {
                     }
                     match (image, package) {
                         (Some(Ok(image)), _) => {
-                            let command = Command::Import(image);
-                            if command.allowed(&view.state.connection) {
-                                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                                view.confirm(
-                                    "Replace current save?",
-                                    &format!("Import “{name}” onto {}.", view.device_label()),
-                                    "Import",
-                                    command,
-                                    window,
-                                    cx,
-                                );
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            let mac = view
+                                .state
+                                .connection
+                                .info()
+                                .and_then(|info| host::save::parse_mac(&info.mac));
+                            let needs_rekey_choice = mac.is_some_and(|mac| {
+                                image.device_id() != host::save::device_id_from_mac(mac)
+                            });
+                            if needs_rekey_choice {
+                                view.confirm_import(&name, image, mac.unwrap(), window, cx);
+                            } else {
+                                let command = Command::Import(image);
+                                if command.allowed(&view.state.connection) {
+                                    view.confirm(
+                                        "Replace current save?",
+                                        &format!("Import “{name}” onto {}.", view.device_label()),
+                                        "Import",
+                                        command,
+                                        window,
+                                        cx,
+                                    );
+                                }
                             }
                         }
                         (Some(Err(error)), _) | (_, Some(Err(error))) => {
@@ -657,6 +669,52 @@ impl StickView {
             cx,
         );
     }
+    fn confirm_import(
+        &self,
+        name: &str,
+        mut image: host::save::EepromImage,
+        mac: [u8; 6],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.state.connection.target();
+        let epoch = self.connection_epoch;
+        let detail = format!(
+            "Import “{name}” onto {}. Keep the file's hardware ID for a backup or retail dump, or assign this Stick's ID if cloning a save across Sticks.",
+            self.device_label()
+        );
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            "Replace current save?",
+            Some(&detail),
+            &["Cancel", "Import as-is", "Use this Stick's ID"],
+            cx,
+        );
+        cx.spawn_in(w, async move |view, cx| {
+            let choice = answer.await;
+            if matches!(choice, Ok(1) | Ok(2)) {
+                if choice == Ok(2) {
+                    image.rekey_device_id(mac);
+                }
+                let _ = view.update(cx, |v, _cx| {
+                    if !target
+                        .as_ref()
+                        .zip(v.state.connection.target().as_ref())
+                        .is_some_and(|(expected, current)| expected.matches(current))
+                        || epoch != v.connection_epoch
+                    {
+                        return;
+                    }
+                    let command = Command::Import(image);
+                    if !v.locked() && command.allowed(&v.state.connection) {
+                        v.send(command);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn confirm(
         &self,
         title: &str,

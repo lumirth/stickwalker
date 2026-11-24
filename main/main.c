@@ -630,9 +630,24 @@ bool pw_host_communication(bool active)
 
 void pw_host_device_id(uint8_t identity[40])
 {
+    uint8_t mac[6] = {0};
+    esp_efuse_mac_get_default(mac);
     memset(identity, 0, 40);
-    memcpy(identity, "StickS3 native Pokewalker port", sizeof("StickS3 native Pokewalker port") - 1);
-    esp_efuse_mac_get_default(identity + 34);
+    /* Deterministic binary factory-style ID derived from the Stick's eFuse MAC,
+     * keeping retail-faithful binary bytes in EEPROM and HGSS Trainer House records. */
+    uint64_t state = 0x535449434b574b52ULL;
+    for (unsigned i = 0; i < sizeof(mac); ++i) {
+        state = (state ^ mac[i]) * 0x100000001b3ULL;
+    }
+    for (unsigned i = 0; i < 28; ++i) {
+        state ^= state >> 30;
+        state *= 0xbf58476d1ce4e5b9ULL;
+        state ^= state >> 27;
+        state *= 0x94d049bb133111ebULL;
+        state ^= state >> 31;
+        identity[i] = (uint8_t)(state >> 56);
+    }
+    memcpy(identity + 34, mac, sizeof(mac));
 }
 
 void pw_host_fault(const char *message)
@@ -925,7 +940,7 @@ void app_main(void)
         uint64_t now = pw_host_now_us();
         diagnostics_mark(eeprom_owner == OWNER_IR ? ACTIVITY_LINK : usb_owns_eeprom() ? ACTIVITY_USB
                          : screen_asleep ? ACTIVITY_SLEEP : ACTIVITY_GAME, now);
-        if (eeprom_owner != OWNER_IR || infrared_can_yield()) {
+        if (eeprom_owner != OWNER_IR || (!pw_ir_handshake_active() && infrared_can_yield())) {
             management_poll();
         }
         // Fresh requests extend the transfer deadline. The USB SOF monitor can

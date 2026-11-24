@@ -765,11 +765,25 @@ impl BoardModel for Stick {
     }
 
     fn pad_input_at(&mut self, cycle: u64, pin: u8, pull: bool) -> Option<bool> {
-        (pin == 5).then(|| self.optics.borrow_mut().high(cycle, pull))
+        if pin == 5 {
+            let boost_on = self.pm.borrow().rail_mv() >= 4450;
+            let mut optics = self.optics.borrow_mut();
+            optics.boost_5v_on = boost_on;
+            Some(optics.high(cycle, pull))
+        } else {
+            None
+        }
     }
 
     fn pad_voltage_at(&mut self, cycle: u64, pin: u8) -> Option<f32> {
-        (pin == 5).then(|| self.optics.borrow_mut().pad_voltage(cycle) as f32)
+        if pin == 5 {
+            let boost_on = self.pm.borrow().rail_mv() >= 4450;
+            let mut optics = self.optics.borrow_mut();
+            optics.boost_5v_on = boost_on;
+            Some(optics.pad_voltage(cycle) as f32)
+        } else {
+            None
+        }
     }
 
     fn rmt_symbol_started(&mut self, at: u64, pin: u8, word: u32, tick: u32) {
@@ -942,6 +956,7 @@ impl Rig {
         }
         let mut machine = esp32s3::soc::machine(mac);
         machine.bus.set_psram_size(8 << 20)?;
+        machine.bus.enforce_cache_disable = true;
         machine.dbg.stop_on_unimplemented = true;
         machine.load_rom(rom)?;
         machine.console.capture = true;
@@ -1289,10 +1304,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let diode_fault = match env::var("STICK_DIODE_FAULT").as_deref() {
         Ok("short") => DiodeFault::ShortGnd,
         Ok("reversed") => DiodeFault::Reversed,
+        Ok("short-5v") => DiodeFault::Short5V,
         Err(env::VarError::NotPresent) => DiodeFault::None,
         _ => return Err("Unknown STICK_DIODE_FAULT".into()),
     };
     rig.optics.borrow_mut().diode_fault = diode_fault;
+    if let Ok(ohm) = env::var("STICK_CONTACT_OHM") {
+        rig.optics.borrow_mut().contact_ohm = ohm.parse()?;
+    }
+    let aim_delay_ms: u64 = env::var("STICK_AIM_DELAY_MS")
+        .ok()
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(0);
+    let expect_nominal_tx = env::var_os("STICK_EXPECT_NOMINAL_TX").is_some();
     if env::var_os("STICK_DS_VBLANK_JITTER").is_some() {
         rig.optics.borrow_mut().ds_vblank_jitter = true;
     }
@@ -1340,7 +1365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rig.optics.borrow_mut().stress_seed =
             env::var("STICK_SEED").unwrap_or("1".into()).parse()?;
     }
-    if matches!(journey, "send" | "return" | "retail-peer") {
+    if matches!(journey, "send" | "return" | "gift" | "reset-all" | "reject" | "retail-peer") {
         let course = if journey == "send" {
             let data = fs::read(env::var("STICK_COURSE_EEPROM")?)?;
             if data.len() != 65536 {
@@ -1369,6 +1394,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             match journey {
                 "send" => "put",
                 "return" => "back",
+                "gift" => "gift",
+                "reset-all" => "reset-all",
+                "reject" => "reject",
                 _ => "retail-peer",
             },
             status,
@@ -1376,6 +1404,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         if env::var_os("STICK_RETAIL_RESPONDER").is_some() {
             peer.retail_responder = true;
+        }
+        if env::var_os("STICK_SLOW_PEER_EEPROM").is_some() {
+            peer.slow_eeprom = true;
         }
         let mut optics = rig.optics.borrow_mut();
         optics.peer = Some(peer);
@@ -2013,7 +2044,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
-        if matches!(journey, "connect" | "pair" | "send" | "return" | "retail-peer") {
+        if matches!(journey, "connect" | "pair" | "send" | "return" | "gift" | "reset-all" | "reject" | "retail-peer") {
             let reboots_before_link = rig.machine.reboots;
             let story = env::var("STICK_CONNECTION").unwrap_or_default();
             rig.optics.borrow_mut().timed = story.is_empty() && journey != "retail-peer";
@@ -2121,6 +2152,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Press Connect under startup lighting, aim ~250 ms later, align at 320 ms.
                 o.startup_ambient_until = now + 250 * CYCLES_PER_MS;
                 o.aligned_after = o.aligned_after.max(now + 320 * CYCLES_PER_MS);
+            }
+            if aim_delay_ms > 0 {
+                let now = rig.machine.bus.cycles();
+                let mut o = rig.optics.borrow_mut();
+                o.aligned_after = o.aligned_after.max(now + aim_delay_ms * CYCLES_PER_MS);
             }
             rig.optics.borrow_mut().timed = true;
             rig.center()?;
@@ -2254,6 +2290,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             rig.snapshot(&output, "result")?;
             let optics = rig.optics.borrow();
             if optics.diode_fault != DiodeFault::None {
+                let fault = optics.diode_fault;
                 if !optics.sent.is_empty() {
                     return Err("Diode fault was not rejected before opening IR".into());
                 }
@@ -2263,7 +2300,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if rig.pm.borrow().boost_on() {
                     return Err("IR boost rail stayed on after diode fault rejection".into());
                 }
+                drop(optics);
+                if let Some((&diode_addr, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "diode") {
+                    let icon = rig.machine.bus.read8(diode_addr).unwrap_or(0);
+                    let expected = match fault {
+                        DiodeFault::ShortGnd => 1u8, // DIODE_MISSING
+                        DiodeFault::Reversed | DiodeFault::Short5V => 2u8, // DIODE_REVERSED
+                        DiodeFault::None => 0u8,
+                    };
+                    if icon != expected {
+                        return Err(format!("Diode fault icon was {icon}, expected {expected}").into());
+                    }
+                }
                 return Ok(());
+            }
+            if journey == "reject" {
+                let result = optics.peer.as_ref().map(|p| p.result);
+                if result != Some(11) {
+                    return Err(format!("HGSS reject journey ended with result {result:?}, expected 11").into());
+                }
+                drop(optics);
+                if rig.machine.bus.read8(link_address).unwrap_or(1) != 0 {
+                    return Err("HGSS rejection leaked OWNER_IR".into());
+                }
+                return Ok(());
+            }
+            if expect_nominal_tx && optics.last_tx_width_ticks != Some(130) {
+                return Err(format!(
+                    "Expected nominal 130-tick TX width after aiming delay, got {:?}",
+                    optics.last_tx_width_ticks
+                ).into());
             }
             if !story.is_empty() && optics.pad_stalls == 0 {
                 return Err("Connection stress did not delay peripheral writes".into());
@@ -2634,6 +2700,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::write(output.join("flash.bin"), &rig.machine.bus.flash)?;
     } else {
         fs::write(output.join("walker2.bin"), &rig.machine.bus.flash[SAVE..])?;
+    }
+    if result.is_ok() && rig.machine.bus.cache_disabled_faults != 0 {
+        return Err(format!(
+            "Detected {} flash access(es) while EXTMEM cache was disabled",
+            rig.machine.bus.cache_disabled_faults
+        )
+        .into());
     }
     result
 }

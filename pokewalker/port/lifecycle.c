@@ -115,6 +115,11 @@ bool pw_communicating(void)
   return g_task == IrProtocolTick;
 }
 
+bool pw_ir_handshake_active(void)
+{
+  return pw_communicating() && g_work.irc.work.handshakePhase >= IR_PHASE_REPLY_SENT;
+}
+
 void pw_wake_screen(void)
 {
   if ((g_state.flags.byte & SYSTEM_MODE_MASK) == SYSTEM_MODE_INACTIVE) {

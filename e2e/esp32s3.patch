@@ -348,7 +348,7 @@ index eccff1c..b8cf652 100644
                  if i == 0 { n += quantum; }
              }
 diff --git a/esp32s3/src/bus.rs b/esp32s3/src/bus.rs
-index 017614d..992f39c 100644
+index 017614d..d811f1b 100644
 --- a/esp32s3/src/bus.rs
 +++ b/esp32s3/src/bus.rs
 @@ -49,6 +49,22 @@ pub struct SocBus {
@@ -385,7 +385,7 @@ index 017614d..992f39c 100644
      pub spi3_dma_fault: Option<DmaDescriptorFault>,
      spi3_pins: Option<esp_soc::board::SpiPins>,
      /// set by any peripheral write: interrupt lines must be re-evaluated before the next instruction
-@@ -98,6 +115,15 @@ pub struct SocBus {
+@@ -98,6 +115,18 @@ pub struct SocBus {
      pub(crate) defer_mmio: bool, pub(crate) mmio_deferred: bool, pub vq_violations: u64,
      approximate_cache: Option<crate::approximate_cache::CacheTiming>,
      approximate_cache_pending: u32,
@@ -398,10 +398,13 @@ index 017614d..992f39c 100644
 +    pub ir_sampling_cycles: u64,
 +    last_gpio5_cycle: u64,
 +    cpu0_contention_until: u64,
++    pub enforce_cache_disable: bool,
++    pub cache_suspends: u64,
++    pub cache_disabled_faults: u64,
      approximate_cache_fast_internal: bool,
      approximate_cache_inline: bool,
      approximate_cache_yield_miss: bool,
-@@ -148,18 +174,18 @@ static BUS_EPOCHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
+@@ -148,18 +177,18 @@ static BUS_EPOCHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
  const UART_FIFOS: [u32; 3] = [0x6000_0000, 0x6001_0000, 0x6002_e000];
  
  impl SocBus {
@@ -420,11 +423,11 @@ index 017614d..992f39c 100644
 +            spi2_timing: false, spi2_scheduled: None, spi3_scheduled: None, spi2_pins: None, spi3_dma_fault: None, spi3_pins: None,
              tlb: vec![TlbEntry::EMPTY; TLB_SIZE], page_ver: Vec::new(), ver_base: [0; 7], flash_epoch: BUS_EPOCHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32, code_blk: Vec::new(), tick_pending: 0, tick_budget: 0, defer_mmio: false, mmio_deferred: false, vq_violations: 0,
 -            approximate_cache: None, approximate_cache_pending: 0, approximate_cache_fast_internal: false, approximate_cache_inline: false,
-+            approximate_cache: None, approximate_cache_pending: 0, pad_write_delay: 0, cur_core: 0, cpu0_apb_ops: 0, watch_sram_range: (0, 0), cpu0_shared_sram_reads: 0, cpu0_shared_sram_writes: 0, ir_sampling_cycles: 0, last_gpio5_cycle: 0, cpu0_contention_until: 0, approximate_cache_fast_internal: false, approximate_cache_inline: false,
++            approximate_cache: None, approximate_cache_pending: 0, pad_write_delay: 0, cur_core: 0, cpu0_apb_ops: 0, watch_sram_range: (0, 0), cpu0_shared_sram_reads: 0, cpu0_shared_sram_writes: 0, ir_sampling_cycles: 0, last_gpio5_cycle: 0, cpu0_contention_until: 0, enforce_cache_disable: false, cache_suspends: 0, cache_disabled_faults: 0, approximate_cache_fast_internal: false, approximate_cache_inline: false,
              approximate_cache_yield_miss: false,
              cache_resource: CacheResource::default(),
              fetch_cache: xtensa_lx7::state::SharedFetchCache::default(),
-@@ -325,6 +351,17 @@ impl SocBus {
+@@ -325,6 +354,17 @@ impl SocBus {
          self.ena_latency.deadline().map_or(work, |d| work.min(d))
      }
  
@@ -442,7 +445,7 @@ index 017614d..992f39c 100644
      /// Size the per-page version table to the buffers. Call after replacing `flash` or `psram`.
      pub fn rebuild_page_table(&mut self) {
          let sizes = [self.sram.len(), self.irom.len(), self.flash.len(), self.psram.len(), self.drom.len(), self.rtc_fast.len(), self.rtc_slow.len()];
-@@ -414,10 +451,15 @@ impl SocBus {
+@@ -414,10 +454,18 @@ impl SocBus {
          // alignment from the same difference, so every mapping starts 16-byte aligned.
          debug_assert_eq!(e.lo % 16, 0);
          let e = e.with_span();
@@ -455,13 +458,16 @@ index 017614d..992f39c 100644
 +            && page <= self.watch_sram_range.1.saturating_sub(1)
 +            && page + 0x10000 > self.watch_sram_range.0;
 +        if !watched
++            && !(self.enforce_cache_disable
++                && (self.periph.extmem.icache_disabled() || self.periph.extmem.dcache_disabled())
++                && matches!(e.src as u8, SRC_FLASH | SRC_PSRAM))
 +            && !(self.approximate_cache.is_some() && self.approximate_cache_fast_internal && !self.approximate_cache_inline
 +                && matches!(e.src as u8, SRC_FLASH | SRC_PSRAM))
 +        {
              self.tlb[tlb_idx(addr)] = e;
          }
          Some(e)
-@@ -475,6 +517,16 @@ impl SocBus {
+@@ -475,6 +523,16 @@ impl SocBus {
              self.refresh_tick_budget();
          }
          let a = addr & !3;
@@ -469,8 +475,8 @@ index 017614d..992f39c 100644
 +            let mut w = self.periph.read32(addr);
 +            let mux5 = self.periph.io_mux.read(4 + 4 * 5);
 +            if mux5 & (1 << 9) != 0 {
-+                if let Some(level) = self.board.pad_input_at(self.cycles, 5, mux5 & (1 << 7) != 0) {
-+                    if level { w |= 1 << 5; } else { w &= !(1 << 5); }
++                if let Some(volts) = self.board.pad_voltage_at(self.cycles, 5) {
++                    if volts > 1.55 { w |= 1 << 5; } else { w &= !(1 << 5); }
 +                }
 +            }
 +            return w;
@@ -478,7 +484,7 @@ index 017614d..992f39c 100644
          let Some(port) = UART_FIFOS.iter().position(|&f| f == a) else { return self.periph.read32(addr) };
          // RXFIFO_FULL follows the FIFO level (`Uart::read`): the mask ROM's shared UART handler reads one FIFO and never
          // clears the interrupt, so a falling level must reach the CPU.
-@@ -519,6 +571,7 @@ impl SocBus {
+@@ -519,6 +577,7 @@ impl SocBus {
          }
          if a == PERIPH_BASE + 0x25_000 && v & (1 << 24) != 0 {
              self.spi3_dma_fault = None;
@@ -486,7 +492,7 @@ index 017614d..992f39c 100644
          }
          // GDMA block: OUT_RST (0x60) or an OUT_LINK START/RESTART (0x80) on the
          // scheduled SPI2 source channel discards the transaction: the payload was
-@@ -549,7 +602,30 @@ impl SocBus {
+@@ -549,7 +608,39 @@ impl SocBus {
          if a == PERIPH_BASE + 0x25_000 && v & (1 << 24) != 0 && !self.periph.spi3.has_pending_transfer() {
              self.spi3_pins = self.board.uses_spi_pins().then(|| self.periph.spi3_pins());
          }
@@ -499,6 +505,15 @@ index 017614d..992f39c 100644
 +            }
 +        }
          self.periph.write32(a, v);
++        if self.enforce_cache_disable
++            && matches!(a, 0x600c_4000 | 0x600c_4060 | 0x600c_4150 | 0x600c_4154)
++        {
++            self.invalidate_tlb();
++            self.flash_epoch = self.flash_epoch.wrapping_add(1);
++            if self.periph.extmem.icache_disabled() || self.periph.extmem.dcache_disabled() {
++                self.cache_suspends += 1;
++            }
++        }
 +        if a == 0x6000_804c {
 +            let raw = self.periph.rtc.ram.read(0x44) & !(v & 3);
 +            self.periph.rtc.ram.write(0x44, raw);
@@ -517,7 +532,7 @@ index 017614d..992f39c 100644
          if matches!(a & !0xfff, 0x6000_4000 | 0x6000_9000) && self.board.uses_gpio_waveform() {
              self.board.gpio_waveform_at(self.cycles, esp_soc::pins::ChipPins::S3.routes(&self.periph.gpio, &self.periph.io_mux));
          }
-@@ -558,7 +634,7 @@ impl SocBus {
+@@ -558,7 +649,7 @@ impl SocBus {
              if let Some(events) = &mut self.gpio_events {
                  for &(pin, level) in changes { events.push((self.cycles, pin, level)); }
              }
@@ -526,7 +541,7 @@ index 017614d..992f39c 100644
              self.periph.gpio.changes.clear();
          }
          if let Some(port) = match a { 0x60000000 => Some(0), 0x60010000 => Some(1), 0x6002e000 => Some(2), _ => None } {
-@@ -583,8 +659,37 @@ impl SocBus {
+@@ -583,8 +674,37 @@ impl SocBus {
          }
          if self.periph.spi_exec {
              self.periph.spi_exec = false;
@@ -565,7 +580,47 @@ index 017614d..992f39c 100644
          }
      }
  
-@@ -793,7 +898,49 @@ impl Bus for SocBus {
+@@ -713,10 +833,23 @@ impl SocBus {
+     fn radio_narrow(addr: u32) -> bool {
+         matches!(addr & !0xfff, 0x6000_5000 | 0x6000_6000 | 0x6001_d000) || (0x6001_cc00..0x6001_d000).contains(&addr)
+     }
++    #[inline(always)]
++    fn cache_blocks_addr(&self, addr: u32, is_fetch: bool) -> bool {
++        if !self.enforce_cache_disable {
++            return false;
++        }
++        if is_fetch {
++            (IBUS_LOW..=0x43FF_FFFF).contains(&addr) && self.periph.extmem.icache_disabled()
++        } else {
++            ((DBUS_LOW..=0x3DFF_FFFF).contains(&addr) && self.periph.extmem.dcache_disabled())
++                || ((IBUS_LOW..=0x43FF_FFFF).contains(&addr) && self.periph.extmem.icache_disabled())
++        }
++    }
+     // Const specialization keeps origin checks and CPU pricing out of DMA/host accessors.
+     fn read8_access<const CPU: bool>(&mut self, addr: u32) -> Result<u8, Fault> {
+         if Self::radio_narrow(addr) { return Ok((self.periph_read(addr & !3) >> (8 * (addr & 3))) as u8); }
+         if Self::is_periph(addr) { self.last_fault = Some((addr, false)); return Err(Fault::Prohibited); }
++        if CPU && self.cache_blocks_addr(addr, false) { self.cache_disabled_faults += 1; self.last_fault = Some((addr, false)); return Err(Fault::Prohibited); }
+         let Some(e) = self.lookup(addr) else { self.last_fault = Some((addr, false)); return Err(Fault::Unmapped) };
+         if CPU { self.price_cached_data(e, addr, 1, false); }
+         Ok(self.buf(e.src as u8)[e.off as usize + (addr - e.lo) as usize])
+@@ -724,6 +857,7 @@ impl SocBus {
+     fn read16_access<const CPU: bool>(&mut self, addr: u32) -> Result<u16, Fault> {
+         if Self::radio_narrow(addr) && addr & 1 == 0 { return Ok((self.periph_read(addr & !3) >> (8 * (addr & 2))) as u16); }
+         if Self::is_periph(addr) { self.last_fault = Some((addr, false)); return Err(Fault::Prohibited); }
++        if CPU && self.cache_blocks_addr(addr, false) { self.cache_disabled_faults += 1; self.last_fault = Some((addr, false)); return Err(Fault::Prohibited); }
+         match self.lookup(addr) {
+             Some(e) if e.hi - addr >= 2 => { if CPU { self.price_cached_data(e, addr, 2, false); } let o = e.off as usize + (addr - e.lo) as usize; Ok(u16::from_le_bytes(self.buf(e.src as u8)[o..o + 2].try_into().unwrap())) }
+             Some(_) => Ok(u16::from_le_bytes([self.read8_access::<CPU>(addr)?, self.read8_access::<CPU>(addr + 1)?])),       // straddles a page
+@@ -735,6 +869,7 @@ impl SocBus {
+             if addr & 3 != 0 { self.last_fault = Some((addr, false)); return Err(Fault::Misaligned); }
+             return Ok(self.periph_read(addr));
+         }
++        if CPU && self.cache_blocks_addr(addr, false) { self.cache_disabled_faults += 1; self.last_fault = Some((addr, false)); return Err(Fault::Prohibited); }
+         match self.lookup(addr) {
+             Some(e) if e.hi - addr >= 4 => { if CPU { self.price_cached_data(e, addr, 4, false); } let o = e.off as usize + (addr - e.lo) as usize; Ok(u32::from_le_bytes(self.buf(e.src as u8)[o..o + 4].try_into().unwrap())) }
+             Some(_) => Ok(u32::from_le_bytes([self.read8_access::<CPU>(addr)?, self.read8_access::<CPU>(addr + 1)?, self.read8_access::<CPU>(addr + 2)?, self.read8_access::<CPU>(addr + 3)?])),
+@@ -793,7 +928,49 @@ impl Bus for SocBus {
      fn read16(&mut self, addr: u32) -> Result<u16, Fault> { self.read16_access::<true>(addr) }
      fn read16_unpriced(&mut self, addr: u32) -> Result<u16, Fault> { self.read16_access::<false>(addr) }
      #[inline]
@@ -616,7 +671,7 @@ index 017614d..992f39c 100644
      fn read32_unpriced(&mut self, addr: u32) -> Result<u32, Fault> { self.read32_access::<false>(addr) }
      #[inline]
      fn write8(&mut self, addr: u32, v: u8) -> Result<(), Fault> { self.write8_access::<true>(addr, v) }
-@@ -802,7 +949,40 @@ impl Bus for SocBus {
+@@ -802,9 +979,43 @@ impl Bus for SocBus {
      fn write16(&mut self, addr: u32, v: u16) -> Result<(), Fault> { self.write16_access::<true>(addr, v) }
      fn write16_unpriced(&mut self, addr: u32, v: u16) -> Result<(), Fault> { self.write16_access::<false>(addr, v) }
      #[inline]
@@ -657,8 +712,20 @@ index 017614d..992f39c 100644
 +    }
      fn write32_unpriced(&mut self, addr: u32, v: u32) -> Result<(), Fault> { self.write32_access::<false>(addr, v) }
      fn fetch(&mut self, pc: u32) -> Result<[u8; 4], Fault> {
++        if self.cache_blocks_addr(pc, true) { self.cache_disabled_faults += 1; self.last_fault = Some((pc, false)); return Err(Fault::Prohibited); }
          let Some(e) = self.lookup(pc) else { self.last_fault = Some((pc, false)); return Err(Fault::Unmapped) };
-@@ -871,6 +1051,14 @@ impl Bus for SocBus {
+         let o = e.off as usize + (pc - e.lo) as usize;
+         let b = self.buf(e.src as u8);
+@@ -831,7 +1042,7 @@ impl Bus for SocBus {
+     fn read_bulk(&mut self, addr: u32, out: &mut [u8]) -> bool {
+         // Only a range inside one mapped entry with no peripheral behind it: exactly what the
+         // per-word reads would return, without their per-word lookups or fault reporting.
+-        if Self::is_periph(addr) { return false; }
++        if Self::is_periph(addr) || self.cache_blocks_addr(addr, false) { return false; }
+         let Some(e) = self.lookup(addr) else { return false };
+         // Packed PIE falls back to its four word reads when external-cache timing
+         // is enabled, so fills, hits and queued service are accounted for normally.
+@@ -871,6 +1082,14 @@ impl Bus for SocBus {
      /// Returns 1 when interrupt inputs may have changed. Device time can advance
      /// without requesting a full interrupt-source scan.
      fn tick(&mut self, cycles: u32) -> u32 {
@@ -673,7 +740,7 @@ index 017614d..992f39c 100644
          self.cycles += cycles as u64;
          self.tick_pending += cycles;
          let due = self.ena_latency.tick(cycles as u64);
-@@ -882,6 +1070,57 @@ impl Bus for SocBus {
+@@ -882,6 +1101,57 @@ impl Bus for SocBus {
  }
  
  impl SocBus {
@@ -731,7 +798,7 @@ index 017614d..992f39c 100644
      fn cadence_active(&self) -> bool {
          let p = &self.periph;
          p.i2s0.active() || p.i2s1.active()
-@@ -909,6 +1148,10 @@ impl SocBus {
+@@ -909,6 +1179,10 @@ impl SocBus {
              let until = u64::from(self.tick_pending).saturating_add(deadline.saturating_sub(self.cycles));
              budget = budget.min(until.clamp(1, u64::from(MAX_TICK_DEFER)) as u32);
          }
@@ -742,7 +809,7 @@ index 017614d..992f39c 100644
          if let Some(deadline) = self.board.next_deadline() {
              let until_deadline = u64::from(self.tick_pending)
                  .saturating_add(deadline.saturating_sub(self.cycles))
-@@ -957,10 +1200,22 @@ impl SocBus {
+@@ -957,10 +1231,22 @@ impl SocBus {
      }
  
      fn tick_impl(&mut self, cycles: u32) -> u32 {
@@ -765,7 +832,7 @@ index 017614d..992f39c 100644
          self.irq_dirty |= self.periph.tick(cycles as u64);
          if self.periph.uart.iter().any(|u| u.has_queued()) { self.pace_uart_input(cycles); }
          if self.uart_pins {
-@@ -993,16 +1248,70 @@ impl SocBus {
+@@ -993,16 +1279,70 @@ impl SocBus {
          }
          self.deliver_spi2_transfer();
          self.deliver_spi3_transfer();
@@ -878,10 +945,53 @@ index 70ce586..92d513e 100644
                      self.commit_spi2_dma(completion);
                  }
 diff --git a/esp32s3/src/periph.rs b/esp32s3/src/periph.rs
-index b4b2c22..8da9e1e 100644
+index b4b2c22..ec2a1d9 100644
 --- a/esp32s3/src/periph.rs
 +++ b/esp32s3/src/periph.rs
-@@ -343,7 +343,8 @@ pub struct Peripherals {
+@@ -207,11 +207,17 @@ impl LcdCam {
+ }
+ 
+ // ------------------------------------------------------------------ EXTMEM (cache controller; MMU table lives in the bus)
+-pub struct Extmem { pub ram: RegRam }
++pub struct Extmem {
++    pub ram: RegRam,
++    pub icache_seen_enabled: bool,
++    pub dcache_seen_enabled: bool,
++}
+ impl Default for Extmem { fn default() -> Self { Self::new() } }
+ 
+ impl Extmem {
+-    pub fn new() -> Self { Extmem { ram: RegRam::new() } }
++    pub fn new() -> Self {
++        Extmem { ram: RegRam::new(), icache_seen_enabled: false, dcache_seen_enabled: false }
++    }
+     pub fn read(&self, off: u32) -> u32 {
+         let v = self.ram.read(off);
+         match off {
+@@ -227,7 +233,21 @@ impl Extmem {
+             _ => v,
+         }
+     }
+-    pub fn write(&mut self, off: u32, v: u32) { self.ram.write(off, v); }
++    pub fn write(&mut self, off: u32, v: u32) {
++        if off == 0x00 && (v & 1) != 0 { self.dcache_seen_enabled = true; }
++        if off == 0x60 && (v & 1) != 0 { self.icache_seen_enabled = true; }
++        self.ram.write(off, v);
++    }
++    #[inline(always)]
++    pub fn dcache_disabled(&self) -> bool {
++        self.dcache_seen_enabled
++            && ((self.ram.read(0x00) & 1) == 0 || (self.ram.read(0x150) & 1) != 0)
++    }
++    #[inline(always)]
++    pub fn icache_disabled(&self) -> bool {
++        self.icache_seen_enabled
++            && ((self.ram.read(0x60) & 1) == 0 || (self.ram.read(0x154) & 1) != 0)
++    }
+ }
+ 
+ // ------------------------------------------------------------------ WDEV (radio) block: only the hardware RNG register matters to us
+@@ -343,7 +363,8 @@ pub struct Peripherals {
      pub misc: Misc,
      /// experiment hook: ESP_EMU_FAKE_READ=addr:or[:and],... applied to register reads
      pub fake_reads: HashMap<u32, (u32, u32)>,
@@ -891,7 +1001,7 @@ index b4b2c22..8da9e1e 100644
      pub spi_exec: bool,       // SPI1 command pending execution against the flash array
      last_status: [u32; 4],
      pub intmatrix_dirty: bool,
-@@ -353,7 +354,7 @@ pub struct Peripherals {
+@@ -353,7 +374,7 @@ pub struct Peripherals {
  
  // Every peripheral, where it sits, and its interrupt source numbers. Entries for one block are
  // tried in order: a range-limited entry goes before the full-block one behind it.
@@ -900,7 +1010,7 @@ index b4b2c22..8da9e1e 100644
      0x00 "UART0" (uart[0]) => [SRC_UART0];
      0x10 "UART1" (uart[1]) => [SRC_UART1];
      0x2e "UART2" (uart[2]) => [SRC_UART2];
-@@ -418,18 +419,39 @@ impl Peripherals {
+@@ -418,18 +439,39 @@ impl Peripherals {
      /// CPU cycles since this peripheral set was built.
      pub(crate) fn clock_cycles(&self) -> u64 { self.clock.cycles() }
      pub fn new(mac: [u8; 6]) -> Self {

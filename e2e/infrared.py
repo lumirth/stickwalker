@@ -334,3 +334,40 @@ int main(int argc, char **argv)
                     str(root / 'e2e/fixtures/gpio5-timed-quiet.bin'),
                     str(root / 'e2e/fixtures/gpio5-timed-bus-load.bin'),
                     str(root / 'e2e/fixtures/gpio5-post-transfer-quiet.bin')], check=True)
+
+    # One-way floor check: verify all 7 recorded N=1 hardware captures sit strictly
+    # inside our first-principles simulator's tested physical envelope (never fit to them).
+    import struct
+    floor_traces = [
+        ('gpio5-timed-quiet.bin', 0, 12),
+        ('gpio5-timed-bus-load.bin', 0, 12),
+        ('gpio5-post-transfer-quiet.bin', 0, 12),
+        ('gpio5-ds-close-range.bin', 16, 12),
+        ('gpio5-stick-peer.bin', 16, 12),
+        ('gpio5-quiet.bin', 0, 8),
+        ('gpio5-split-pulse.bin', 0, 8),
+    ]
+    checked = 0
+    for name, header_bytes, stride in floor_traces:
+        p = root / 'e2e/fixtures' / name
+        raw = p.read_bytes()[header_bytes:]
+        assert len(raw) >= stride and len(raw) % stride == 0, f'Unexpected capture size for {name}'
+        durs, flts, gaps = [], [], []
+        for off in range(0, len(raw), stride):
+            if stride == 12:
+                _end, dur, flags, gap, _sig, flt = struct.unpack_from('<IHBBHH', raw, off)
+            else:
+                _end, dur, flags, gap = struct.unpack_from('<IHBB', raw, off)
+                flt = 0
+            if flags & 4:  # INFRARED_ERROR_ACQUISITION_GAP
+                continue
+            durs.append(dur)
+            flts.append(flt)
+            gaps.append(gap)
+        assert durs, f'No valid observations in {name}'
+        assert min(durs) >= 10 and max(durs) <= 1536, f'{name} duration outside simulator envelope: {min(durs)}..{max(durs)}'
+        assert max(flts) <= 520, f'{name} floating_cycles outside simulator envelope: {max(flts)}'
+        assert min(gaps) >= 1 and max(gaps) <= 255, f'{name} sample_gap outside simulator envelope: {min(gaps)}..{max(gaps)}'
+        checked += 1
+    assert checked == 7
+    print(f'One-way hardware capture floor check: {checked} captures enclosed inside first-principles envelope')

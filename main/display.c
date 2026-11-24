@@ -167,6 +167,11 @@ void display_backlight_dc(bool dc)
     }
 }
 
+bool display_waking(void)
+{
+    return state != PANEL_OFF && state < PANEL_LIT;
+}
+
 void display_power(bool on)
 {
     if (on) {

@@ -122,6 +122,13 @@ pub fn run(
     let mut second_image = second_flash.to_vec();
     second_image[..crate::SAVE].copy_from_slice(&first.machine.bus.flash[..crate::SAVE]);
     let mut second = Rig::new(rom, &second_image, true, false, 3910)?;
+    if env::var_os("STICK_CACHE_TIMING").is_some() {
+        second
+            .machine
+            .bus
+            .enable_approximate_cache(esp32s3::approximate_cache::CacheConfig::default());
+        second.machine.bus.set_approximate_cache_fast_internal(true);
+    }
     second.machine.add_symbols(elf)?;
     let receiver_b = address(&second, "receiver")?;
     second
@@ -145,10 +152,11 @@ pub fn run(
         .transpose()?
         .unwrap_or(0);
     {
-        let first_optics = first.optics.borrow();
+        let mut first_optics = first.optics.borrow_mut();
+        first_optics.self_echo = true;
         let mut second_optics = second.optics.borrow_mut();
         second_optics.path = path_b;
-        second_optics.self_echo = first_optics.self_echo || matches!(path_b, PathModel::Bright);
+        second_optics.self_echo = true;
         second_optics.tx_stretch_cycles = first_optics.tx_stretch_cycles;
         second_optics.clock_skew_ppm = first_optics.clock_skew_ppm;
         if first_optics.stress_seed != 0 {

@@ -87,6 +87,7 @@ def run(args, output: Path) -> None:
         fresh, _ = boot("first-boot", "first-boot", erased)
         assert fresh[:8] == b"nintendo" and flags(fresh) == 0
         identity = fresh[0x83:0xAB]
+        assert not identity.startswith(b"StickS3"), "EEPROM deviceId must be binary, not an ASCII banner"
         assert identity[-6:] == bytes.fromhex('020500000001')
         assert identity == fresh[0x183:0x1AB] == fresh[STATUS + 16:STATUS + 56]
         return identity
@@ -130,8 +131,12 @@ def run(args, output: Path) -> None:
         checked_send("self-sat-fast-reply", STICK_IR_PATH="weak", STICK_SELF_ECHO="1", STICK_FAST_REPLY="1", STICK_SEED="1"),
         checked_send("saggy-usb-send", STICK_POWER="usb", STICK_USB_MV="4550", STICK_IR_PATH="weak", STICK_SEED="1"),
         checked_send("ds-vblank-jitter", STICK_DS_VBLANK_JITTER="1", STICK_IR_PATH="weak", STICK_SEED="1"),
+        checked_send("aim-delay-nominal-tx", STICK_AIM_DELAY_MS="550", STICK_EXPECT_NOMINAL_TX="1", STICK_IR_PATH="weak", STICK_SEED="1"),
+        checked_send("loose-header-contact", STICK_CONTACT_OHM="400", STICK_IR_PATH="bright", STICK_SELF_ECHO="1", STICK_SEED="1"),
         faulted("diode-short-reject", {"STICK_DIODE_FAULT": "short", "STICK_IR_PATH": "daylight"}),
         faulted("diode-reversed-reject", {"STICK_DIODE_FAULT": "reversed", "STICK_IR_PATH": "bright"}),
+        faulted("diode-5v-miswire-reject", {"STICK_DIODE_FAULT": "short-5v", "STICK_POWER": "battery"}),
+        lambda: previous_save(boot("hgss-reject", "reject", args.empty, STICK_PEER_EEPROM=str(args.empty), STICK_IR_PATH="weak")[0]),
     )
     assert other != identity
     sent_course(sent)
@@ -219,16 +224,27 @@ def run(args, output: Path) -> None:
                  STICK_IR_PATH="weak", STICK_CLOCK_SKEW_PPM="15000", STICK_SEED="1", **extra)
         return journey
 
+    def gift_and_reset():
+        trainer = output / "gift-trainer.eeprom"
+        trainer.write_bytes(sent)
+        gifted, _ = boot("gift", "gift", sent_flash, STICK_PEER_EEPROM=str(trainer),
+                         STICK_IR_PATH="weak", STICK_SEED="1")
+        assert flags(gifted) == 3 and gifted[PAIRING] == sent[PAIRING]
+        wiped, _ = boot("reset-all", "reset-all", sent_flash, STICK_PEER_EEPROM=str(trainer),
+                        STICK_IR_PATH="nominal", STICK_SEED="1")
+        assert flags(wiped) == 0
+
     stage(
-        pocket_walk, gameplay, peers(),
+        pocket_walk, gameplay, gift_and_reset, peers(),
         peers("peers-hard", STICK_IR_PATH="bright", STICK_IR_PATH_B="weak",
-              STICK_SEED="1", STICK_SELF_ECHO="1", STICK_PEER_STAGGER_MS="27"),
+              STICK_SEED="1", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="27"),
         peers("peers-stretch", STICK_IR_PATH="slow-pad", STICK_IR_PATH_B="wide-pad",
               STICK_SEED="1", STICK_TX_STRETCH_CYCLES="120", STICK_PEER_STAGGER_MS="44"),
         peers("peers-cloned-seed", same_seed=True, STICK_IR_PATH="nominal", STICK_SEED="1"),
         retail_peer(),
         retail_peer("retail-peer-stretched", STICK_TX_STRETCH_CYCLES="115"),
         retail_peer("retail-peer-heavy-stretch", STICK_TX_STRETCH_CYCLES="170"),
+        retail_peer("retail-peer-slow-eeprom", STICK_SLOW_PEER_EEPROM="1"),
         retail_peer("retail-peer-initiator", STICK_RETAIL_RESPONDER="1", STICK_APPROACH_MS="400",
                     STICK_TX_STRETCH_CYCLES="115"),
         muted_input, depleted,

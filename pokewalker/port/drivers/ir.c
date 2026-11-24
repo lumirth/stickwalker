@@ -219,10 +219,15 @@ void IrBegin(void)
 {
   uint8_t host_id[40];
   IrHardwareStart();
+  pw_host_infrared_tx_width(130u);
   pw_host_device_id(host_id);
   ir_backoff_salt = host_id[38] ^ host_id[39] ^ EepromReadByte(EEPROM_ID_PRIMARY + 39);
+  uint32_t mac_mix = ((uint32_t)host_id[36] << 24) | ((uint32_t)host_id[37] << 16) |
+                     ((uint32_t)host_id[38] << 8) | (uint32_t)host_id[39];
+  uint32_t token = g_state.randomState ^ mac_mix ^ (uint32_t)pw_host_now_us();
+  if (token == 0u) token = mac_mix | 1u;
   g_state.irResult = IR_RESULT_NONE;
-  g_work.irc.work.localHandshakeToken = g_state.randomState;
+  g_work.irc.work.localHandshakeToken = token;
   g_work.irc.work.sessionToken = g_work.irc.work.localHandshakeToken;
   g_work.irc.work.handshakePhase = IR_PHASE_PROBING;
   g_work.irc.work.timeoutRetryCount = 0;
@@ -506,16 +511,20 @@ static void ir_turn_timeout(uint64_t now);
 
 static void ir_send_probe(void)
 {
-  /* Sweep 80 MHz RMT pulse width across unanswered discovery probes within
-   * IrDA SIR / ROHM RPM841-H16 bounds (1.625, 1.475, 1.775, 1.275 us) every
-   * 4 retries (5 full sweeps across 20 probes) so optical stretch, close-range
-   * peer TIA overload, or narrowing is calibrated away automatically. */
-  static const uint16_t probe_widths[8] = {130u, 118u, 142u, 102u, 130u, 118u, 142u, 102u};
+  /* Hold nominal 130 ticks (1.625 us, matching H8/38606 SIR) for the first ~1.0-1.2 s
+   * (retries 0..7) so a user bringing the Stick into aim never locks a narrow rescue
+   * width. Only sweep rescue widths (118, 142, and late 102 ticks) in the back half
+   * of the 20-probe budget if nominal 130 genuinely went unanswered. */
+  static const uint16_t probe_widths[PW_IR_TIMEOUT_RETRY_LIMIT] = {
+      130u, 130u, 130u, 130u, 130u, 130u, 130u, 130u,
+      118u, 142u, 130u, 118u, 142u, 130u, 118u, 142u,
+      102u, 130u, 118u, 102u,
+  };
   if (g_work.irc.work.timeoutRetryCount >= PW_IR_TIMEOUT_RETRY_LIMIT) {
     ir_turn_timeout(pw_host_now_us());
     return;
   }
-  pw_host_infrared_tx_width(probe_widths[g_work.irc.work.timeoutRetryCount & 7u]);
+  pw_host_infrared_tx_width(probe_widths[g_work.irc.work.timeoutRetryCount]);
   g_work.irc.work.timeoutRetryCount++;
   ir_turn = IR_LISTEN;
   g_work.irc.work.handshakePhase = IR_PHASE_PROBING;

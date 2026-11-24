@@ -808,10 +808,32 @@ bool pw_host_infrared_open(void)
     if (!infrared_close()) return false;
     DiodeProbe probe = diode_probe();
     display_diode(probe.icon);
+    // If the LCD is mid-wake (e.g. unregistered walker woken directly into Connect),
+    // finish bringing it to PANEL_LIT before OWNER_IR pauses display_tick().
+    uint64_t wake_deadline = (uint64_t)esp_timer_get_time() + 350000u;
+    while (display_waking()) {
+        uint64_t next = display_tick();
+        uint64_t now = (uint64_t)esp_timer_get_time();
+        if (!display_waking() || now >= wake_deadline) break;
+        if (next > now) {
+            uint64_t wait_us = next - now;
+            if (wait_us > wake_deadline - now) wait_us = wake_deadline - now;
+            if (wait_us >= 10000u) {
+                vTaskDelay(pdMS_TO_TICKS((wait_us + 999u) / 1000u));
+            } else {
+                esp_rom_delay_us((uint32_t)wait_us);
+            }
+        }
+    }
     // Finish ready display strips before CPU1 starts measuring the optical pin.
-    // A panel awaiting power-up or retry keeps its own future deadline.
     while (display_tick() <= (uint64_t)esp_timer_get_time()) {}
     if (!probe.receive_safe || !board_ir_power(true)) return false;
+    if (!diode_post_power_safe()) {
+        board_ir_power(false);
+        display_diode(DIODE_REVERSED);
+        while (display_tick() <= (uint64_t)esp_timer_get_time()) {}
+        return false;
+    }
     display_backlight_dc(true);
     if (!infrared_open()) {
         infrared_stop();

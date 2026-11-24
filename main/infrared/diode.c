@@ -57,20 +57,25 @@ static bool can_charge(unsigned pin)
 }
 
 /* Distinguish a hard GND short or forward-biased reversed diode from a valid
- * reverse-biased BPV10NF sinking >20 uA of daylight photocurrent. A 2 us pulse
- * at the weakest drive strength (GPIO_DRIVE_CAP_0, ~5-10 mA) deposits <70 nJ
- * into a dead short while charging a reverse-biased diode above V_IH. */
+ * reverse-biased BPV10NF sinking >20 uA of daylight photocurrent. Three 2 us
+ * pulses at the weakest drive strength (GPIO_DRIVE_CAP_0, ~5-10 mA) spaced by
+ * 37 us (coprime to the 8.68 us SIR bit period) deposit <200 nJ into a dead
+ * short while rejecting single-microsecond peer flash coincidence. */
 static bool can_drive_weak(unsigned pin)
 {
   const gpio_num_t gpio = (gpio_num_t)pin;
-  gpio_set_pull_mode(gpio, GPIO_FLOATING);
-  gpio_set_drive_capability(gpio, GPIO_DRIVE_CAP_0);
-  gpio_set_level(gpio, 1);
-  gpio_set_direction(gpio, GPIO_MODE_INPUT_OUTPUT);
-  esp_rom_delay_us(2);
-  bool high = gpio_get_level(gpio) != 0;
-  restore(pin);
-  return high;
+  unsigned highs = 0;
+  for (unsigned sample = 0; sample < 3; ++sample) {
+    if (sample != 0) esp_rom_delay_us(37);
+    gpio_set_pull_mode(gpio, GPIO_FLOATING);
+    gpio_set_drive_capability(gpio, GPIO_DRIVE_CAP_0);
+    gpio_set_level(gpio, 1);
+    gpio_set_direction(gpio, GPIO_MODE_INPUT_OUTPUT);
+    esp_rom_delay_us(2);
+    if (gpio_get_level(gpio) != 0) ++highs;
+    restore(pin);
+  }
+  return highs >= 2;
 }
 
 static DiodeIcon bias_state(unsigned pin)
@@ -271,7 +276,7 @@ DiodeProbe diode_probe(void)
             return (DiodeProbe){DIODE_REVERSED, false};
         }
         bool safe = can_drive_weak(5);
-        return (DiodeProbe){bias, safe};
+        return (DiodeProbe){safe ? DIODE_READY : DIODE_MISSING, safe};
     }
     DiodeProbe result = {DIODE_HIDDEN, true};
     if (!(GPIO.enable & (1u << 4)) && can_charge(4)) {
@@ -280,4 +285,15 @@ DiodeProbe diode_probe(void)
     }
     restore(5);
     return result;
+}
+
+bool diode_post_power_safe(void)
+{
+    const gpio_num_t gpio = GPIO_NUM_5;
+    restore(5);
+    gpio_set_pull_mode(gpio, GPIO_PULLDOWN_ONLY);
+    esp_rom_delay_us(20);
+    bool high = gpio_get_level(gpio) != 0;
+    restore(5);
+    return !high;
 }

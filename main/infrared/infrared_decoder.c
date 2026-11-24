@@ -396,6 +396,7 @@ static bool INFRARED_FAST_CODE finish_pulse(InfraredDecoder *decoder)
         decoder->start_earliest = pulse_earliest;
         decoder->start_latest = pulse_latest;
         decoder->start_reference = pulse->earliest + (pulse->latest - pulse->earliest) / 2u;
+        decoder->byte_peak_depth = pulse->peak_depth;
         decoder->zero_bits = 1u;
         decoder->byte_saturated = pulse->saturated;
         memset(decoder->bit_energy, 0, sizeof(decoder->bit_energy));
@@ -404,6 +405,15 @@ static bool INFRARED_FAST_CODE finish_pulse(InfraredDecoder *decoder)
         memset(decoder->bit_guard_count, 0, sizeof(decoder->bit_guard_count));
         memset(decoder->bit_slot_count, 0, sizeof(decoder->bit_slot_count));
         decoder->receiving_byte = true;
+        return true;
+    }
+    const int32_t iv = (int32_t)(effective_allowance_q8(decoder) * (BACKGROUND_SCALE / 256));
+    if (decoder->byte_saturated && !pulse->saturated &&
+        pulse->peak_depth <= 2 * iv &&
+        pulse->peak_depth < decoder->byte_peak_depth / 16) {
+        /* Inside a saturated byte (~87 us), a barely-above-noise unsaturated blip
+         * (<=2x allowance and <6.25% of the byte's own flash depth) is a supply PFM
+         * spike or residual recovery ripple rather than a data pulse. Ignore it. */
         return true;
     }
     uint32_t middle = pulse->earliest + (pulse->latest - pulse->earliest) / 2u;
@@ -429,6 +439,9 @@ static bool INFRARED_FAST_CODE finish_pulse(InfraredDecoder *decoder)
     // Track the narrowed byte-grid phase across the 3-6 pulses in each byte.
     decoder->start_reference = decoder->start_earliest +
                                (decoder->start_latest - decoder->start_earliest) / 2u;
+    if (pulse->peak_depth > decoder->byte_peak_depth) {
+        decoder->byte_peak_depth = pulse->peak_depth;
+    }
     decoder->byte_saturated |= pulse->saturated;
     decoder->zero_bits |= 1u << bit;
     return true;
@@ -618,10 +631,14 @@ static bool INFRARED_FAST_CODE __attribute__((noinline)) decode_observation(Infr
         if (!decoder->pulse.active) {
             decoder->pulse.earliest = earliest;
             decoder->pulse.latest = latest;
+            decoder->pulse.peak_depth = depth;
             decoder->pulse.saturated = false;
             decoder->pulse.active = true;
             decoder->pulse.separated = false;
         } else {
+            if (depth > decoder->pulse.peak_depth) {
+                decoder->pulse.peak_depth = depth;
+            }
             /* A measurement that begins after a saturated one may hold only
              * the diode's recovery, which can itself keep the pin saturated,
              * so it cannot bound when the flash began. */
