@@ -70,18 +70,31 @@ impl Walkers {
     }
 
     fn connect(&mut self, stagger_ms: u64) -> Result<()> {
-        for rig in &mut self.0 {
+        for (index, rig) in self.0.iter_mut().enumerate() {
+            let asleep = address(rig, "screen_asleep")?;
+            if bytes(rig, asleep, 1)?[0] != 0 {
+                rig.press("front")?;
+                rig.run(500)?;
+            }
             rig.center()?;
             rig.run(1000)?;
             let state = address(rig, "g_state")?;
-            if rig
+            let view = rig
                 .machine
                 .bus
                 .read8(state + 49)
-                .map_err(|e| format!("{e:?}"))?
-                != 1
-            {
-                return Err("Peer Connect was not selected from the game menu".into());
+                .map_err(|e| format!("{e:?}"))?;
+            if view != 1 {
+                let ir_result = rig
+                    .machine
+                    .bus
+                    .read8(state + 45)
+                    .map_err(|e| format!("{e:?}"))?;
+                let sleeping = bytes(rig, asleep, 1)?[0];
+                return Err(format!(
+                    "Peer Connect was not selected from the game menu (walker {index}: view={view}, ir_result={ir_result}, asleep={sleeping})"
+                )
+                .into());
             }
         }
         self.center(stagger_ms)?;
@@ -237,7 +250,7 @@ pub fn run(
         {
             return Err("The same peer awarded a second gift on the same day".into());
         }
-        rig.center()?;
+        crate::gameplay::dismiss_ir_result(rig)?;
         // The fixture starts one minute before midnight; both initial
         // encounters finish first, then this wait crosses the day boundary.
         rig.run(45000)?;
@@ -289,13 +302,17 @@ pub fn run(
                 ).into());
             }
         }
-        let min_turn = rig.optics.borrow().min_turnaround_us;
-        if let Some(us) = min_turn {
-            if us < 250 {
-                return Err(format!("Walker {index} saw peer turnaround of only {us} us (< 250 us guard)").into());
-            }
+        let min_turn = rig.optics.borrow().min_turnaround_us.ok_or_else(|| {
+            format!("Walker {index} never observed a packet turnaround gap")
+        })?;
+        if min_turn < 250 {
+            return Err(format!(
+                "Walker {index} saw peer turnaround of only {min_turn} us (< 250 us guard)"
+            )
+            .into());
         }
-        turnarounds.push(min_turn);
+        rig.check_board_invariants()?;
+        turnarounds.push(Some(min_turn));
         apb_ops.push(rig.machine.bus.cpu0_apb_ops);
         sram_reads.push(rig.machine.bus.cpu0_shared_sram_reads);
         sram_writes.push(rig.machine.bus.cpu0_shared_sram_writes);

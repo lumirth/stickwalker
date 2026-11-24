@@ -51,9 +51,10 @@
 #define EMPTY_POLL_PACE_CYCLES 3600u
 #define MODE_CHANGE_TIMEOUT_US 25000u
 // Cover quiet ripple over several milliseconds, not just one locally quiet
-// portion. Short windows admitted false bytes on the physical Stick.
+// portion. Short windows admitted false bytes on the physical Stick. Allow
+// enough budget for 4096 samples even on slow pads (~800-1000 cycles/sample).
 #define NOISE_CALIBRATION_SAMPLES 4096u
-#define NOISE_CALIBRATION_TIMEOUT_US 12000u
+#define NOISE_CALIBRATION_TIMEOUT_US 25000u
 
 typedef enum {
     RECEIVE_OFF,
@@ -270,13 +271,18 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
 
         if (!calibration.ready) {
             uint32_t longest = 0;
+            bool deadzone = true;
             for (unsigned index = 0; index < PUBLISH_INTERVAL; index++) {
                 if (records[index].duration > longest) {
                     longest = records[index].duration;
                 }
+                if (!records[index].floating_cycles ||
+                    records[index].duration > records[index].floating_cycles + 10u) {
+                    deadzone = false;
+                }
             }
             uint32_t previous_blocks = calibration.floating_blocks;
-            infrared_calibration_observe(&calibration, longest);
+            infrared_calibration_observe(&calibration, longest, deadzone);
             if (calibration.floating_blocks != previous_blocks) {
                 set_capture_window(&capture, calibration.floating_blocks);
                 next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
@@ -435,6 +441,7 @@ static void rearm_receive_turn(uint32_t consumed)
     live_calibration.dark_longest = 0;
     live_calibration.bright_streak = 0;
     live_calibration.bright_longest = 0;
+    live_calibration.deadzone_streak = 0;
     infrared_decoder_rearm(&decoder);
 }
 
@@ -451,7 +458,10 @@ static void measure_receiver_noise(void)
         for (; scanned < published; ++scanned) {
             if (receiver.observations[scanned].flags) clean_start = scanned + 1;
         }
-        if (published - clean_start >= NOISE_CALIBRATION_SAMPLES) break;
+        if (published - clean_start >= NOISE_CALIBRATION_SAMPLES ||
+            published >= OBSERVATION_CAPACITY - 1024u) {
+            break;
+        }
         // A tight loop on the shared cursor contends with the sampler on CPU1
         // and lengthens some measurements, which inflates the noise allowance.
         esp_rom_delay_us(200);
@@ -460,7 +470,10 @@ static void measure_receiver_noise(void)
         infrared_decoder_measure_noise(&decoder, receiver.observations + clean_start,
                                        published - clean_start);
     }
-    unsigned position = 0;
+    // Seed background_ready and floating_minimum from the trailing quiet window
+    // without re-running live quiet analysis across all 4096 samples while CPU1
+    // continues filling the ring.
+    unsigned position = published > clean_start + 256u ? published - 256u : clean_start;
     while (position < published) {
         unsigned consumed;
         InfraredDecodedByte ignored;
@@ -691,7 +704,7 @@ bool infrared_receive(InfraredEvent *event)
     if (listen_failed) {
         listen_failed = false;
         *event = (InfraredEvent){.time_us = pw_host_now_us(), .errors = INFRARED_ERROR_OVERRUN,
-                                 .weak_margin = UINT16_MAX, .kind = INFRARED_EVENT_BYTE};
+                                 .kind = INFRARED_EVENT_BYTE};
         last_event_us = event->time_us;
         return true;
     }
@@ -703,8 +716,6 @@ bool infrared_receive(InfraredEvent *event)
         discard_observations();
         event->value = 0;
         event->errors = INFRARED_ERROR_OVERRUN;
-        event->weak_bit = 0;
-        event->weak_margin = UINT16_MAX;
         event->kind = INFRARED_EVENT_BYTE;
         event->time_us = epoch_us + elapsed_cycles / 240u;
         last_event_us = event->time_us;
@@ -738,22 +749,30 @@ bool infrared_receive(InfraredEvent *event)
                 live_calibration.dark_longest = 0;
                 live_calibration.bright_streak = 0;
                 live_calibration.bright_longest = 0;
+                live_calibration.deadzone_streak = 0;
             }
         }
         if (live_calibration.ready &&
             (!received || (decoded.errors & INFRARED_ERROR_ACQUISITION_GAP))) {
-            bool idle = !decoder.receiving_byte && !decoder.pulse.active;
+            bool idle = decoder.background_ready && !decoder.receiving_byte && !decoder.pulse.active;
             for (unsigned i = 0; i < consumed; ++i) {
                 bool timed_out = (observations[i].flags & INFRARED_ERROR_ACQUISITION_GAP) != 0;
-                if (infrared_calibration_adapt(&live_calibration, observations[i].duration,
-                                               timed_out, idle)) {
+                InfraredAdaptAction action = infrared_calibration_adapt(
+                    &live_calibration, observations[i].duration,
+                    observations[i].floating_cycles, timed_out, idle);
+                if (action != INFRARED_ADAPT_NONE) {
                     live_calibration.ready = false;
-                    uint32_t expected = RECEIVE_LISTEN;
                     publish_word(&receiver.requested_floating_blocks,
                                  live_calibration.floating_blocks);
-                    __atomic_compare_exchange_n(&receiver.requested_mode, &expected,
-                                                RECEIVE_RECONFIGURE, false,
-                                                __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                    /* Optional deadzone steps during an active exchange apply
+                     * cleanly at the end of the next RECEIVE_TRANSMIT so they
+                     * never race with an incoming half-duplex reply. */
+                    if (action == INFRARED_ADAPT_NOW || receiver.receive_turn <= 2u) {
+                        uint32_t expected = RECEIVE_LISTEN;
+                        __atomic_compare_exchange_n(&receiver.requested_mode, &expected,
+                                                    RECEIVE_RECONFIGURE, false,
+                                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                    }
                     break;
                 }
             }
@@ -765,8 +784,6 @@ bool infrared_receive(InfraredEvent *event)
             event->time_us = epoch_us + completed / 240u;
             event->value = decoded.value;
             event->errors = decoded.errors;
-            event->weak_bit = decoded.weak_bit;
-            event->weak_margin = decoded.weak_margin;
             event->kind = INFRARED_EVENT_BYTE;
             last_event_us = event->time_us;
             return true;
@@ -861,8 +878,7 @@ bool pw_host_infrared_receive(PwInfraredEvent *event)
     InfraredEvent sample;
     if (!infrared_receive(&sample)) return false;
     *event = (PwInfraredEvent){.time_us = sample.time_us, .value = sample.value,
-                              .errors = sample.errors, .weak_bit = sample.weak_bit,
-                              .weak_margin = sample.weak_margin,
+                              .errors = sample.errors,
                               .byte = sample.kind == INFRARED_EVENT_BYTE};
     return true;
 }

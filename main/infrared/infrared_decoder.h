@@ -33,11 +33,6 @@ typedef struct {
     uint32_t completed_cycle;
     uint8_t value;
     uint8_t errors;
-    // Soft-decision metadata for checksum-verified erasure recovery: the data
-    // bit index (0..7) with the narrowest decision margin, in 1/16-cycle units
-    // (UINT16_MAX when all 8 data bits were high-confidence).
-    uint8_t weak_bit;
-    uint16_t weak_margin;
 } InfraredDecodedByte;
 
 typedef struct {
@@ -59,6 +54,16 @@ typedef struct {
 } InfraredPulse;
 
 typedef struct {
+    uint8_t spans[INFRARED_MAX_QUIET_VARIATION + 1];
+    uint16_t windows;
+    uint32_t pulled_samples;
+    uint64_t pulled_sum;
+    uint64_t flt_sum;
+    int64_t var_by_span[INFRARED_MAX_QUIET_VARIATION + 1];
+    int64_t cov_by_span[INFRARED_MAX_QUIET_VARIATION + 1];
+} InfraredNoiseStats;
+
+typedef struct {
     uint32_t previous_end;
     uint32_t processed_cycle;
     uint32_t background_cycle;
@@ -70,10 +75,13 @@ typedef struct {
     uint32_t floating_compensation_q8;
     unsigned sample_count;
     bool background_ready;
+    bool background_floating;
     bool receiving_byte;
     bool byte_saturated;
     // After a saturating flash, light that only fades is the diode recovering.
     bool recovering;
+    uint8_t recovering_count;
+    uint8_t acquire_dips;
     uint8_t rearm_recovery;
     uint8_t framing_errors;
     uint8_t consecutive_lit;
@@ -86,23 +94,15 @@ typedef struct {
     uint32_t start_reference;
     int32_t byte_peak_depth;
     uint16_t zero_bits;
-    int32_t bit_energy[9];
-    int32_t bit_peak[9];
-    int32_t bit_guard_sum[9];
-    uint8_t bit_guard_count[9];
-    uint8_t bit_slot_count[9];
-    uint8_t live_spans[INFRARED_MAX_QUIET_VARIATION + 1];
-    uint8_t live_windows;
-    uint16_t noise_bg_cycles;
+    uint16_t noise_ramp_cycles;
+    uint16_t floating_nominal;
     bool compensation_stale;
     uint8_t live_pulled_windows;
-    int64_t live_var_by_span[INFRARED_MAX_QUIET_VARIATION + 1];
-    int64_t live_cov_by_span[INFRARED_MAX_QUIET_VARIATION + 1];
     int64_t live_pulled_var;
     int64_t live_pulled_cov;
+    InfraredNoiseStats live_noise;
     uint8_t quiet_window_samples;
-    uint16_t quiet_window_lowest[INFRARED_PULSE_TRIM_SAMPLES + 1];
-    uint16_t quiet_window_highest_lower;
+    uint16_t quiet_window_dur[64];
     uint16_t quiet_window_flt[64];
     uint16_t quiet_window_sig[64];
     uint8_t quiet_window_gap[64];
@@ -117,10 +117,12 @@ typedef struct {
     uint32_t prior_past_key;
     uint16_t block_upper_minimum;
     int16_t block_lower_maximum;
+    int32_t block_lower_minimum;
     uint8_t block_gap;
     bool block_uniform;
     uint16_t prior_upper_minimum;
     int16_t prior_lower_maximum;
+    int32_t prior_lower_minimum;
     InfraredDelayedObservation delayed[INFRARED_LOOKAHEAD_OBSERVATIONS];
 } InfraredDecoder;
 

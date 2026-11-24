@@ -172,11 +172,21 @@ int main(int argc, char **argv) {
                     str(root / 'e2e/fixtures/gpio5-stick-peer.bin')], check=True)
 
     channel = temp / 'optical-channel'
-    subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+    subprocess.run(['cc', '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror',
                     '-I', str(root / 'main/infrared'), '-I', str(root / 'pokewalker/include'),
                     str(root / 'e2e/optical_channel.c'),
-                    str(root / 'main/infrared/infrared_decoder.c'), '-lm', '-o', str(channel)], check=True)
-    subprocess.run([str(channel)], check=True)
+                    str(root / 'main/infrared/infrared_decoder.c'), '-lm', '-lpthread', '-o', str(channel)], check=True)
+    chan_proc = subprocess.run([str(channel)], text=True, capture_output=True)
+    print(chan_proc.stdout, end='')
+    if chan_proc.stderr:
+        print(chan_proc.stderr, end='')
+    assert chan_proc.returncode == 0, f'optical-channel exited with {chan_proc.returncode}'
+    enc_match = re.search(
+        r'^ENCLOSURE quiet_span_max=(\d+) bus_flt_spread=(\d+) bus_gap_max=(\d+) recovery_depth_max=(\d+) weak_dip_min=(\d+)$',
+        chan_proc.stdout, re.M)
+    assert enc_match, 'Missing ENCLOSURE telemetry from optical-channel'
+    sim_quiet_span, sim_flt_spread, sim_gap_max, sim_rec_depth, sim_weak_dip = (
+        int(enc_match[i]) for i in range(1, 6))
 
     # Causal trace-driven residual bootstrap: superimpose synthetic optical packets
     # directly onto real recorded StickS3 bus-load and post-transfer silicon traces
@@ -335,39 +345,70 @@ int main(int argc, char **argv)
                     str(root / 'e2e/fixtures/gpio5-timed-bus-load.bin'),
                     str(root / 'e2e/fixtures/gpio5-post-transfer-quiet.bin')], check=True)
 
-    # One-way floor check: verify all 7 recorded N=1 hardware captures sit strictly
-    # inside our first-principles simulator's tested physical envelope (never fit to them).
+    # Real statistical distribution-enclosure check: prove that our unified
+    # SiliconChannel simulator is at least as harsh as every recorded N=1
+    # hardware capture across quiet jitter span, APB/bus stall floating spread,
+    # loop gap stalls, close-range recovery tail depth, and weak peer signal dip.
     import struct
-    floor_traces = [
+    def load_capture(name, header_bytes, stride):
+        raw = (root / 'e2e/fixtures' / name).read_bytes()[header_bytes:]
+        assert len(raw) >= stride and len(raw) % stride == 0, f'Unexpected capture size for {name}'
+        rows = []
+        for off in range(0, len(raw), stride):
+            if stride == 12:
+                end, dur, flags, gap, sig, flt = struct.unpack_from('<IHBBHH', raw, off)
+            else:
+                end, dur, flags, gap = struct.unpack_from('<IHBB', raw, off)
+                sig, flt = dur, 0
+            if not (flags & 4):
+                rows.append((end, dur, flags, gap, sig, flt))
+        assert rows, f'No valid observations in {name}'
+        return rows
+
+    def max_quiet_window_span(rows):
+        best = 0
+        for i in range(0, len(rows) - 63, 64):
+            w = rows[i:i + 64]
+            hi = max(s - g for _, _, _, g, s, _ in w)
+            lo = min(s for _, _, _, _, s, _ in w)
+            best = max(best, max(0, hi - lo))
+        return best
+
+    quiet_traces = [
         ('gpio5-timed-quiet.bin', 0, 12),
         ('gpio5-timed-bus-load.bin', 0, 12),
         ('gpio5-post-transfer-quiet.bin', 0, 12),
-        ('gpio5-ds-close-range.bin', 16, 12),
-        ('gpio5-stick-peer.bin', 16, 12),
         ('gpio5-quiet.bin', 0, 8),
-        ('gpio5-split-pulse.bin', 0, 8),
     ]
-    checked = 0
-    for name, header_bytes, stride in floor_traces:
-        p = root / 'e2e/fixtures' / name
-        raw = p.read_bytes()[header_bytes:]
-        assert len(raw) >= stride and len(raw) % stride == 0, f'Unexpected capture size for {name}'
-        durs, flts, gaps = [], [], []
-        for off in range(0, len(raw), stride):
-            if stride == 12:
-                _end, dur, flags, gap, _sig, flt = struct.unpack_from('<IHBBHH', raw, off)
-            else:
-                _end, dur, flags, gap = struct.unpack_from('<IHBB', raw, off)
-                flt = 0
-            if flags & 4:  # INFRARED_ERROR_ACQUISITION_GAP
-                continue
-            durs.append(dur)
-            flts.append(flt)
-            gaps.append(gap)
-        assert durs, f'No valid observations in {name}'
-        assert min(durs) >= 10 and max(durs) <= 1536, f'{name} duration outside simulator envelope: {min(durs)}..{max(durs)}'
-        assert max(flts) <= 520, f'{name} floating_cycles outside simulator envelope: {max(flts)}'
-        assert min(gaps) >= 1 and max(gaps) <= 255, f'{name} sample_gap outside simulator envelope: {min(gaps)}..{max(gaps)}'
-        checked += 1
-    assert checked == 7
-    print(f'One-way hardware capture floor check: {checked} captures enclosed inside first-principles envelope')
+    hw_quiet_span = max(max_quiet_window_span(load_capture(*spec)) for spec in quiet_traces)
+    bus_rows = load_capture('gpio5-timed-bus-load.bin', 0, 12)
+    bus_flts = [flt for _, _, _, _, _, flt in bus_rows if flt > 0]
+    hw_flt_spread = max(bus_flts) - min(bus_flts)
+    hw_gap_max = max(gap for _, _, _, gap, _, _ in bus_rows)
+
+    ds_rows = load_capture('gpio5-ds-close-range.bin', 16, 12)
+    ds_bg = sorted(sig for _, _, _, _, sig, _ in ds_rows)[len(ds_rows) // 2]
+    hw_rec_depth = max(ds_bg - ds_rows[i + 1][4]
+                       for i in range(len(ds_rows) - 1)
+                       if ds_rows[i][5] == 0 and ds_rows[i + 1][5] > 0)
+
+    peer_rows = load_capture('gpio5-stick-peer.bin', 16, 12)
+    peer_bg = sorted(sig for _, _, _, _, sig, _ in peer_rows)[len(peer_rows) // 2]
+    hw_weak_peak = max(peer_bg - sig for _, _, _, _, sig, _ in peer_rows)
+
+    assert sim_quiet_span >= hw_quiet_span, (
+        f'Sim quiet span ({sim_quiet_span}) gentler than real hardware ({hw_quiet_span})')
+    assert sim_flt_spread >= hw_flt_spread, (
+        f'Sim bus floating spread ({sim_flt_spread}) gentler than real hardware ({hw_flt_spread})')
+    assert sim_gap_max >= hw_gap_max, (
+        f'Sim bus loop gap ({sim_gap_max}) gentler than real hardware ({hw_gap_max})')
+    assert sim_rec_depth >= hw_rec_depth, (
+        f'Sim recovery tail ({sim_rec_depth}) gentler than real DS capture ({hw_rec_depth})')
+    assert sim_weak_dip <= hw_weak_peak, (
+        f'Sim weakest decoded dip ({sim_weak_dip}) stronger than weak peer capture ({hw_weak_peak})')
+    print(f'Hardware capture statistical enclosure: PASS '
+          f'(quiet_span sim={sim_quiet_span}>=hw={hw_quiet_span}, '
+          f'flt_spread sim={sim_flt_spread}>=hw={hw_flt_spread}, '
+          f'gap sim={sim_gap_max}>=hw={hw_gap_max}, '
+          f'recovery sim={sim_rec_depth}>=hw={hw_rec_depth}, '
+          f'weak_dip sim={sim_weak_dip}<=hw={hw_weak_peak})')

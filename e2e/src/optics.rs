@@ -856,6 +856,127 @@ impl Optics {
         }
     }
 
+    /// H8/38606 SCI3 16x IrDA SIR oversampler + ROHM RPM841-H16 / NTR-031 TIA front-end.
+    /// Converts the transmitted RMT symbol stream into continuous optical pulses (including
+    /// Everlight IR928-6C envelope narrowing/overdrive stretch), applies TIA minimum-width
+    /// and overdrive saturation physics, and samples the resulting IrRXD waveform on an
+    /// asynchronous 16x UART clock with real peer resonator drift and random initial phase.
+    fn sci3_receive_frame(
+        &self,
+        ended: u64,
+        words: &[u32],
+        tick: u32,
+        is_retail_walker: bool,
+    ) -> Result<Vec<u8>, ()> {
+        let envelope_delta_cycles: i64 = match self.path {
+            PathModel::Weak | PathModel::WeakLowTrip => -30,
+            PathModel::Bright => 120,
+            PathModel::Daylight => 36,
+            _ => 0,
+        };
+        let min_tia = if is_retail_walker { 305.0 } else { 250.0 };
+        let max_tia_overload = if is_retail_walker { 515.0 } else { 565.0 };
+
+        let mut pulses: Vec<(f64, f64)> = Vec::new();
+        let mut cursor = 0.0_f64;
+        for &word in words {
+            let first = f64::from((word & 0x7fff) * tick);
+            let second = f64::from(((word >> 16) & 0x7fff) * tick);
+            let high = word & 0x8000 != 0;
+            if high {
+                let raw_opt =
+                    (first as i64 + envelope_delta_cycles + self.tx_stretch_cycles).max(0) as f64;
+                if raw_opt >= min_tia {
+                    // Past TIA overload, AC-coupled saturation stretches the comparator tail
+                    // sharply so it bleeds into subsequent bit slots on the 16x oversampler.
+                    let shaped = if raw_opt > max_tia_overload {
+                        raw_opt + (raw_opt - max_tia_overload) * 50.0
+                    } else {
+                        raw_opt
+                    };
+                    pulses.push((cursor, cursor + shaped));
+                }
+            }
+            cursor += first + second;
+        }
+        let total_cycles = cursor;
+        if pulses.is_empty() {
+            return Err(());
+        }
+
+        // Peer SCI3 16x clock (~1.8432 MHz, drifted by peer ceramic resonator skew)
+        // with asynchronous per-frame sub-clock phase.
+        let clk16 = self.effective_bit_cycles() / 16.0;
+        let phase_hash = ended
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ (self.sent.len() as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let phase = ((phase_hash % 1000) as f64 / 1000.0) * clk16;
+
+        let max_tick = ((total_cycles + 24.0 * clk16) / clk16).ceil() as usize;
+        // Model the H8/38606 IrDA RX demodulator (IrCR.IrE=1) sitting ahead of SCI3:
+        // a >= 2-clock LOW pulse on IrRXD triggers a 14-clock pulse stretcher (15 clocks
+        // from the falling edge) onto internal RXD; overloaded pulses that remain LOW
+        // after the stretcher expires re-trigger it into the next bit cell.
+        let mut rxd_low = vec![false; max_tick];
+        let mut p_idx = 0usize;
+        let mut low_run = 0u8;
+        let mut stretch_rem = 0u8;
+        for (k, slot) in rxd_low.iter_mut().enumerate() {
+            let t = phase + k as f64 * clk16;
+            while p_idx < pulses.len() && pulses[p_idx].1 <= t {
+                p_idx += 1;
+            }
+            let ir_low = p_idx < pulses.len() && pulses[p_idx].0 <= t && t < pulses[p_idx].1;
+            if stretch_rem > 0 {
+                *slot = true;
+                stretch_rem -= 1;
+                low_run = if ir_low { low_run.saturating_add(1) } else { 0 };
+            } else if ir_low {
+                low_run = low_run.saturating_add(1);
+                if low_run >= 2 {
+                    *slot = true;
+                    stretch_rem = 13; // 14 ticks total including this tick (15 from falling edge)
+                }
+            } else {
+                low_run = 0;
+            }
+        }
+
+        // Standard H8/38606 SCI3 16x UART center-sampling on internal RXD.
+        let mut decoded = Vec::with_capacity(words.len() / 10);
+        let mut k = 0usize;
+        while k < max_tick {
+            if !rxd_low[k] {
+                k += 1;
+                continue;
+            }
+            let k0 = k;
+            let stop_sample = k0 + 7 + 9 * 16;
+            if stop_sample >= max_tick {
+                return Err(());
+            }
+            // Verify start bit is still LOW at bit center.
+            if !rxd_low[k0 + 7] {
+                k += 1;
+                continue;
+            }
+            let mut byte_val = 0u8;
+            for bit in 1..=8usize {
+                if !rxd_low[k0 + 7 + bit * 16] {
+                    byte_val |= 1u8 << (bit - 1);
+                }
+            }
+            // Stop bit must be HIGH at bit center (no overdrive bleed or severe baud slip).
+            if rxd_low[stop_sample] {
+                return Err(());
+            }
+            decoded.push(byte_val);
+            // Re-arm start-bit falling-edge detector right after stop-bit center.
+            k = stop_sample + 1;
+        }
+        Ok(decoded)
+    }
+
     pub fn transmit(&mut self, ended: u64, words: &[u32], tick: u32) {
         let (characters, tail) = words.as_chunks::<10>();
         if characters.is_empty() || !tail.is_empty() {
@@ -864,15 +985,7 @@ impl Optics {
         }
         let is_retail_walker = self.peer.as_ref().is_some_and(|p| p.is_retail_walker());
         let has_external_peer = self.peer.is_some();
-        // Everlight IR928-6C GaAs rise/fall envelope sliced against peer irradiance threshold:
-        // weak distant paths slightly narrow the detected pulse; bright close range stretches it.
-        let envelope_delta_cycles: i64 = match self.path {
-            PathModel::Weak | PathModel::WeakLowTrip => -16,
-            PathModel::Bright => 53,
-            _ => 0,
-        };
         let mut wire = Vec::new();
-        let mut optical_width_rejected = false;
         let mut observed_width_ticks: Option<u16> = None;
         for char_bits in characters {
             let mut serial = 0u16;
@@ -891,22 +1004,6 @@ impl Optics {
                 if high {
                     observed_width_ticks = Some(first as u16);
                 }
-                if high && has_external_peer {
-                    // Bidirectional peer RX physics: IR928-6C envelope + explicit stretch,
-                    // quantized by H8/38606 SCI3 16x oversampler (1.8432 MHz, >= 2 clocks = 1.09 us)
-                    // and ROHM RPM841-H16 TIA pulse-width window.
-                    let optical = i64::from(first * tick) + envelope_delta_cycles + self.tx_stretch_cycles;
-                    let valid = if is_retail_walker {
-                        (325..=515).contains(&optical)
-                    } else {
-                        // DS NTR-031 H8/38602 + IrDA SIR: requires >= 2 SCI3 clocks (262 cycles)
-                        // and below double-bit overload (~565 cycles).
-                        (262..=565).contains(&optical)
-                    };
-                    if !valid {
-                        optical_width_rejected = true;
-                    }
-                }
                 if !high {
                     serial |= 1 << bit;
                 }
@@ -924,13 +1021,19 @@ impl Optics {
             self.missed = Some("Invalid walker packet checksum".into());
             return;
         }
-        if optical_width_rejected {
-            // A real ROHM RPM841-H16 / NTR-031 receiver silently ignores pulses outside
-            // its optical/SCI3 window, forcing adaptive TX width discovery to lock on.
-            self.peer_width_rejects += 1;
-            self.sent.push(wire);
-            self.last_tx_end = Some(ended);
-            return;
+        if has_external_peer {
+            match self.sci3_receive_frame(ended, words, tick, is_retail_walker) {
+                Ok(rx_wire) if rx_wire == wire => {}
+                _ => {
+                    // A real ROHM RPM841-H16 + H8/38606 SCI3 16x oversampler drops or
+                    // framing-errors pulses outside its optical/clock envelope, forcing
+                    // adaptive TX width discovery to lock on.
+                    self.peer_width_rejects += 1;
+                    self.sent.push(wire);
+                    self.last_tx_end = Some(ended);
+                    return;
+                }
+            }
         }
         if has_external_peer && wire.len() >= 8 {
             let tx_duration = (characters.len() as f64 * 10.0 * CYCLES_PER_BIT) as u64;
@@ -1097,4 +1200,78 @@ fn valid_packet(wire: &[u8]) -> bool {
         .sum::<u32>();
     let folded = (sum >> 16) + (sum & 0xffff);
     original == (folded + (folded >> 16)) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode_rmt(wire: &[u8], pulse_ticks: u32) -> Vec<u32> {
+        let mut words = Vec::with_capacity(wire.len() * 10);
+        let mut frac = 0u32;
+        for &byte in wire {
+            let serial = 0x200u16 | (u16::from(byte) << 1);
+            for bit in 0..10 {
+                let mut bit_ticks = 694u32;
+                frac += 4;
+                if frac >= 9 {
+                    frac -= 9;
+                    bit_ticks += 1;
+                }
+                if (serial & (1 << bit)) == 0 {
+                    words.push(pulse_ticks | (1 << 15) | ((bit_ticks - pulse_ticks) << 16));
+                } else {
+                    let half = bit_ticks / 2;
+                    words.push(half | ((bit_ticks - half) << 16));
+                }
+            }
+        }
+        words
+    }
+
+    #[test]
+    fn sci3_decodes_full_frames_across_clock_skew_and_phases() {
+        let payload: Vec<u8> = (0..136u8).map(|i| i.wrapping_mul(37) ^ 0xaa).collect();
+        let words = encode_rmt(&payload, 130);
+        for path in [
+            PathModel::Nominal,
+            PathModel::Weak,
+            PathModel::SlowPad,
+            PathModel::Bright,
+            PathModel::Daylight,
+        ] {
+            let mut optics = Optics::new();
+            optics.path = path;
+            for phase_seed in 0..32u64 {
+                let rx = optics
+                    .sci3_receive_frame(phase_seed * 997 + 17, &words, 3, false)
+                    .expect("valid SIR frame must decode across clock skew and phase");
+                assert_eq!(rx, payload);
+            }
+        }
+    }
+
+    #[test]
+    fn sci3_enforces_retail_tia_overload_and_min_width() {
+        let payload = [0x56u8, 0xaa, 0x00, 0xff, 0x55, 0xa8, 0x71, 0xb0];
+        let mut optics = Optics::new();
+        optics.path = PathModel::Nominal;
+        optics.tx_stretch_cycles = 165;
+        // 130 ticks = 390 + 165 = 555 cycles > 515 retail TIA overload -> must reject.
+        let nominal_words = encode_rmt(&payload, 130);
+        assert_ne!(
+            optics.sci3_receive_frame(12345, &nominal_words, 3, true).ok(),
+            Some(payload.to_vec())
+        );
+        // Narrowed rescue width (102 ticks = 306 + 165 = 471 <= 515) -> must decode cleanly.
+        let rescue_words = encode_rmt(&payload, 102);
+        assert_eq!(
+            optics.sci3_receive_frame(12345, &rescue_words, 3, true),
+            Ok(payload.to_vec())
+        );
+        // Sub-minimum width (90 ticks = 270 cycles < 305 retail TIA minimum) -> must reject.
+        optics.tx_stretch_cycles = 0;
+        let narrow_words = encode_rmt(&payload, 90);
+        assert!(optics.sci3_receive_frame(12345, &narrow_words, 3, true).is_err());
+    }
 }

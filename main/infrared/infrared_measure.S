@@ -144,8 +144,12 @@ infrared_capture_batch:
 
 .Ltransition_crossing:
     rsr.ccount a9
+    slli a4, a14, 1
+    sub a10, a9, a7
+    sub a10, a10, a4
+    addi a10, a10, 1
     movi a14, 0
-    movi a10, 5
+    j .Lminimum_gap
 
 .Lrecharge:
     slli a10, a10, 24

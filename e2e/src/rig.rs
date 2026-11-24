@@ -1,0 +1,370 @@
+use crate::board::{Motion, Panel, Pm, Stick};
+use crate::energy;
+use crate::optics::Optics;
+use crate::speaker::{self, Speaker};
+use crate::CYCLES_PER_MS;
+use emu_core::bus::Bus;
+use esp_soc::{SocBus, Stop};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::rc::Rc;
+
+pub struct Rig {
+    pub reference_wake: u64,
+    pub speaker: Rc<RefCell<Speaker>>,
+    pub machine: esp32s3::soc::Machine,
+    pub pm: Rc<RefCell<Pm>>,
+    pub panel: Rc<RefCell<Panel>>,
+    pub imu: Rc<RefCell<Motion>>,
+    pub optics: Rc<RefCell<Optics>>,
+    pub energy: Rc<RefCell<energy::Components>>,
+}
+
+impl Rig {
+    pub fn new(rom: &[u8], image: &[u8], usb: bool, locked: bool, mv: u16) -> Result<Self, String> {
+        let optics = Rc::new(RefCell::new(Optics::new()));
+        let speaker = Rc::new(RefCell::new(Speaker::new(55)));
+        let pm = Rc::new(RefCell::new(Pm::new(mv, usb, locked, speaker.clone())));
+        let panel = Rc::new(RefCell::new(Panel::new()));
+        let imu = Rc::new(RefCell::new(Motion {
+            chip_id: 0x24,
+            sample: [0, 0, 16384],
+            config_bytes: 0,
+            status: 0,
+            rate: 0,
+            accelerometer: false,
+            available_at: 0,
+            advanced_power_save: true,
+            access_after: 0,
+            timing_violation: false,
+            fresh: false,
+            output: [0; 3],
+            fifo: VecDeque::new(),
+            fifo_enabled: false,
+            fifo_stop: false,
+            fifo_downs: 0,
+            fifo_phase: 0,
+            fifo_overflows: 0,
+            clock_ppm: env::var("STICK_IMU_PPM")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+            clock_latch: 0,
+            length_latch: 0,
+            transactions: 0,
+            bytes: 0,
+        }));
+        let mut mac = [2, 5, 0, 0, 0, 1];
+        if let Ok(value) = env::var("STICK_MAC") {
+            let bytes: Vec<u8> = value
+                .split(':')
+                .map(|byte| u8::from_str_radix(byte, 16))
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?;
+            mac = bytes
+                .try_into()
+                .map_err(|_| "STICK_MAC needs six hex bytes")?;
+        }
+        let mut machine = esp32s3::soc::machine(mac);
+        machine.bus.set_psram_size(8 << 20)?;
+        machine.bus.enforce_cache_disable = true;
+        machine.dbg.stop_on_unimplemented = true;
+        machine.load_rom(rom)?;
+        machine.console.capture = true;
+        machine.console.mask = 3;
+
+        machine.write_flash(0, image)?;
+        // GD25Q64E Rev 1.6, table 9.5 (-40..85 C), per command length.
+        let maximum = env::var("STICK_TIMING").unwrap_or_default() == "maximum";
+        machine.bus.flash_first_cycles = if maximum { 70 } else { 40 } * 240;
+        machine.bus.flash_next_cycles = if maximum { 12 * 240 } else { 600 };
+        machine.bus.flash_sector_cycles = if maximum { 300_000 } else { 45_000 } * 240;
+        machine.bus.flash_block_cycles = if maximum { 1_600_000 } else { 250_000 } * 240;
+        // Pico package field used by the SDK's SPI flash initialization.
+        machine.bus.periph.efuse.ram.write(0x50, 1 << 21);
+        machine.bus.set_reset_cause(1);
+        machine.bus.periph.usb.connected = usb;
+        machine.bus.set_strap(0x0f);
+        machine.bus.gpio_set_input(0, true);
+        let energy = Rc::new(RefCell::new(energy::Components::default()));
+        machine.bus.board = Box::new(Stick {
+            pm: pm.clone(),
+            panel: panel.clone(),
+            imu: imu.clone(),
+            optics: optics.clone(),
+            now: 0,
+            irq: false,
+            edges: Vec::new(),
+            energy: energy.clone(),
+        });
+        machine.bus.attach_board_devices();
+        machine.boot_rom();
+        Ok(Self {
+            reference_wake: 0,
+            energy,
+            speaker,
+            machine,
+            pm,
+            panel,
+            imu,
+            optics,
+        })
+    }
+
+    pub fn symbol(&self, name: &str) -> Result<u32, String> {
+        self.machine
+            .symbols
+            .iter()
+            .find(|(_, value)| value.as_str() == name)
+            .map(|(&addr, _)| addr)
+            .ok_or_else(|| format!("Missing required firmware ELF symbol '{name}'"))
+    }
+
+    pub fn check_board_invariants(&self) -> Result<(), String> {
+        if self.machine.bus.short_flash_sleep {
+            return Err("Wake reversed VDD_SPI before the 2 ms flash power-down interval".into());
+        }
+        if self.optics.borrow().lcd_overlap {
+            return Err("LCD SPI traffic overlapped optical sampling".into());
+        }
+        if self.imu.borrow().timing_violation {
+            return Err("BMI270 accessed before its post-write settling time".into());
+        }
+        if self.pm.borrow().led_flashes != 0 {
+            return Err("PM1 flashed its button-feedback LED".into());
+        }
+        if self.machine.bus.periph.usb.connected && self.machine.bus.sleeping {
+            return Err("Firmware disabled USB reachability by sleeping on USB power".into());
+        }
+        if self.machine.bus.cache_disabled_faults != 0 {
+            return Err(format!(
+                "Detected {} flash access(es) while EXTMEM cache was disabled",
+                self.machine.bus.cache_disabled_faults
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn run(&mut self, ms: u64) -> Result<(), String> {
+        if self.pm.borrow().power_cut {
+            return Ok(());
+        }
+        // Differential reference: an early RTC timer wake services the same
+        // FIFO at the game's 16 Hz cadence while the motion trace advances.
+        if env::var_os("STICK_MOTION_REFERENCE").is_some()
+            && self.machine.bus.sleeping
+            && self.machine.bus.cycles() >= self.reference_wake
+        {
+            let period = 62_500 * 240;
+            self.reference_wake = (self.machine.bus.cycles() / period + 1) * period;
+            let rtc = &mut self.machine.bus.periph.rtc;
+            rtc.ram.write(0x04, rtc.slow_ticks as u32);
+            rtc.ram
+                .write(0x08, (rtc.slow_ticks >> 32) as u32 | (1 << 16));
+        }
+        let end = self.machine.bus.cycles() + ms * CYCLES_PER_MS;
+        let clocked = env::var_os("STICK_CONNECTION").is_some() || {
+            let o = self.optics.borrow();
+            o.timed && o.peer.as_ref().is_some_and(|p| p.is_retail_walker())
+        };
+        self.machine.max_cycles = if clocked {
+            end.min(self.machine.bus.cycles() + CYCLES_PER_MS)
+        } else {
+            end
+        };
+        loop {
+            match self.machine.run(u64::MAX) {
+                Stop::Halted if self.machine.bus.cycles() >= self.machine.max_cycles => {
+                    if clocked {
+                        self.optics
+                            .borrow_mut()
+                            .advance_peer(self.machine.bus.cycles())?;
+                    }
+                    if self.machine.bus.cycles() >= end {
+                        break;
+                    }
+                    self.machine.max_cycles = end.min(self.machine.bus.cycles() + CYCLES_PER_MS);
+                }
+                Stop::SwReset => {
+                    if self.pm.borrow().power_cut {
+                        break;
+                    }
+                    if !self.pm.borrow().usb
+                        && !self.pm.borrow().download_mode
+                        && self
+                            .machine
+                            .bus
+                            .read32(0x6000_812c)
+                            .map_err(|e| format!("{e:?}"))?
+                            & 1
+                            != 0
+                    {
+                        return Err(
+                            "Software forced the downloader on battery outside PM1 download mode"
+                                .into(),
+                        );
+                    }
+                    self.machine.reboot();
+                }
+                other => return Err(format!("{other:?} at {:.6}s", self.machine.seconds())),
+            }
+        }
+        self.check_board_invariants()
+    }
+
+    pub fn usb_power(&mut self, connected: bool, battery_mv: u16) {
+        let mut pm = self.pm.borrow_mut();
+        pm.usb = connected;
+        pm.battery_mv = battery_mv;
+        if connected && pm.power_cut {
+            pm.power_cut = false;
+            pm.reset_requested = true;
+        }
+        // PM1 IRQ status 0x41 bits 0/1 are USB VIN insertion/removal.
+        pm.registers[0x41] |= if connected { 1 << 0 } else { 1 << 1 };
+        self.machine.bus.periph.usb.connected = connected;
+    }
+
+    pub fn connect_downloader_over_usb(&mut self) -> Result<(), String> {
+        // esptool's USBJTAGSerialReset, ESP32-S3 TRM Table 33.4-3.
+        self.machine.bus.usb_control_lines(false, false);
+        self.machine.bus.usb_control_lines(true, false);
+        self.machine.bus.usb_control_lines(true, true);
+        self.machine.bus.usb_control_lines(false, true);
+        self.run(180)?;
+        self.machine.bus.usb_control_lines(false, false);
+        Ok(())
+    }
+
+    pub fn stall_until_watchdog(&mut self) -> Result<(), String> {
+        let pm = self.pm.borrow();
+        let deadline = pm.watchdog_at.ok_or("PM1 watchdog was not armed")?;
+        let resets = pm.resets;
+        drop(pm);
+        while self.machine.bus.cycles() < deadline {
+            let remaining = deadline - self.machine.bus.cycles();
+            let cycles = self
+                .machine
+                .bus
+                .cpu_cycles_for_bus(remaining.min(1000 * CYCLES_PER_MS));
+            self.machine.bus.tick(cycles as u32);
+        }
+        self.machine.bus.flush_ticks();
+        if self.pm.borrow().resets != resets + 1 || !self.machine.bus.sw_reset() {
+            return Err("PM1 failed to reset the hung processor".into());
+        }
+        self.machine.reboot();
+        self.run(1200)
+    }
+
+    pub fn run_speaker(&mut self, ms: u64) -> Result<(), String> {
+        for _ in 0..ms {
+            self.run(1)?;
+            speaker::observe(self);
+        }
+        Ok(())
+    }
+
+    pub fn switch(&mut self, key: &str, down: bool) {
+        match key {
+            "power" => {
+                self.pm.borrow_mut().set_power_key(down);
+            }
+            "front" | "side" => {
+                let mut pm = self.pm.borrow_mut();
+                let pin = if key == "front" {
+                    pm.front = down;
+                    11
+                } else {
+                    pm.side = down;
+                    12
+                };
+                drop(pm);
+                self.machine.bus.gpio_set_input(pin, !down);
+            }
+            _ => panic!("Unknown switch {key}"),
+        }
+    }
+
+    pub fn press(&mut self, key: &str) -> Result<(), String> {
+        self.switch(key, true);
+        self.run(200)?;
+        self.switch(key, false);
+        self.run(180)
+    }
+
+    pub fn press_fast(&mut self, key: &str) -> Result<(), String> {
+        self.switch(key, true);
+        self.run(35)?;
+        self.switch(key, false);
+        self.run(45)
+    }
+
+    pub fn center(&mut self) -> Result<(), String> {
+        self.press("front")
+    }
+
+    pub fn chord(&mut self, first: &str, second: &str) -> Result<(), String> {
+        self.switch(first, true);
+        self.run(60)?;
+        self.switch(second, true);
+        self.run(55)?;
+        self.switch(first, false);
+        self.run(20)?;
+        self.switch(second, false);
+        self.run(210)
+    }
+
+    pub fn open_settings(&mut self) -> Result<(), String> {
+        self.switch("power", true);
+        self.run(1650)?;
+        self.switch("power", false);
+        self.run(200)
+    }
+
+    pub fn walk(&mut self, seconds: u32) -> Result<(), String> {
+        let varied = env::var("STICK_WALK_TRACE").is_ok_and(|value| value == "varied");
+        let mut phase: f64 = 0.0;
+        for sample in 0..seconds * 100 {
+            let hz = if varied {
+                [1.4, 2.0, 3.2][(sample as usize / 2400) % 3]
+            } else {
+                1.86
+            };
+            self.imu.borrow_mut().sample = [
+                (2700.0 * phase.sin()) as i16,
+                (5300.0 * phase.cos()) as i16,
+                16384 + (3600.0 * phase.sin()) as i16,
+            ];
+            self.run(10)?;
+            phase += std::f64::consts::TAU * hz / 100.0;
+        }
+        self.imu.borrow_mut().sample = [0, 0, 16384];
+        Ok(())
+    }
+
+    pub fn frame(&self) -> Vec<u16> {
+        self.panel.borrow().image(
+            self.machine
+                .bus
+                .pwm_output(38)
+                .is_some_and(|(duty, _)| duty > 0.0),
+        )
+    }
+
+    pub fn snapshot(&self, dir: &Path, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let mut file = fs::File::create(dir.join(format!("{name}.ppm")))?;
+        file.write_all(b"P6\n240 135\n255\n")?;
+        for pixel in self.frame() {
+            let r = ((pixel >> 11) * 255 / 31) as u8;
+            let g = (((pixel >> 5) & 63) * 255 / 63) as u8;
+            let b = ((pixel & 31) * 255 / 31) as u8;
+            file.write_all(&[r, g, b])?;
+        }
+        Ok(())
+    }
+}

@@ -292,7 +292,7 @@ bool diode_post_power_safe(void)
     const gpio_num_t gpio = GPIO_NUM_5;
     restore(5);
     gpio_set_pull_mode(gpio, GPIO_PULLDOWN_ONLY);
-    esp_rom_delay_us(20);
+    esp_rom_delay_us(100);
     bool high = gpio_get_level(gpio) != 0;
     restore(5);
     return !high;
