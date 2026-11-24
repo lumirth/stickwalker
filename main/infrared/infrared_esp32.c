@@ -32,7 +32,8 @@
 #endif
 
 #define RECEIVE_PIN GPIO_NUM_5
-#define GUARD_PIN GPIO_NUM_4
+#define GUARD_PIN_A GPIO_NUM_4
+#define GUARD_PIN_B GPIO_NUM_6
 #define TRANSMIT_PIN GPIO_NUM_46
 #define RECEIVE_PIN_MASK (1u << 5)
 #define OBSERVATION_CAPACITY INFRARED_CAPTURE_RING_CAPACITY
@@ -105,7 +106,9 @@ static uint64_t last_event_us;
 static uint32_t last_empty_poll_cycle;
 static bool last_poll_empty;
 static bool listen_failed;
-static bool guard_pin_active;
+static bool guard_pin_a_active;
+static bool guard_pin_b_active;
+static uint32_t tx_pulse_ticks = 130u;
 
 #if CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t cpu_clock_lock;
@@ -350,38 +353,52 @@ static bool initialize_transmitter(void)
     return false;
 }
 
+static void release_guard_pin(gpio_num_t pin, bool *active)
+{
+    if (*active) {
+        gpio_set_direction(pin, GPIO_MODE_DISABLE);
+        gpio_set_pull_mode(pin, GPIO_FLOATING);
+        *active = false;
+    }
+}
+
 static void release_receive_pin(void)
 {
     gpio_set_direction(RECEIVE_PIN, GPIO_MODE_DISABLE);
     gpio_set_pull_mode(RECEIVE_PIN, GPIO_FLOATING);
-    if (guard_pin_active) {
-        gpio_set_direction(GUARD_PIN, GPIO_MODE_DISABLE);
-        gpio_set_pull_mode(GUARD_PIN, GPIO_FLOATING);
-        guard_pin_active = false;
+    release_guard_pin(GUARD_PIN_A, &guard_pin_a_active);
+    release_guard_pin(GUARD_PIN_B, &guard_pin_b_active);
+}
+
+/* On the StickS3 PCB (K150 schematic: U20 pins 9/10/11, CN1 pins 11/13/15,
+ * CN2 pins 14/15/16), GPIO4 and GPIO6 flank GPIO5 on both sides all the way
+ * from the ESP32-S3 die through CN1 (shielding from LED_TX on CN1 pin 16) to
+ * the Hat2 header. Ground each open pin as a passive coplanar shield trace;
+ * never drive a pin if anything external pulls it high or low. */
+static void probe_and_ground_guard(gpio_num_t pin, bool *active)
+{
+    if (REG_READ(GPIO_ENABLE_REG) & (1u << (unsigned)pin)) {
+        return;
+    }
+    gpio_set_direction(pin, GPIO_MODE_INPUT);
+    gpio_set_pull_mode(pin, GPIO_PULLDOWN_ONLY);
+    esp_rom_delay_us(50);
+    bool pulls_low = !gpio_get_level(pin);
+    gpio_set_pull_mode(pin, GPIO_PULLUP_ONLY);
+    esp_rom_delay_us(50);
+    bool pulls_high = gpio_get_level(pin);
+    gpio_set_pull_mode(pin, GPIO_FLOATING);
+    if (pulls_low && pulls_high) {
+        gpio_set_level(pin, 0);
+        gpio_set_direction(pin, GPIO_MODE_OUTPUT);
+        *active = true;
     }
 }
 
-/* On the StickS3 Hat2 header, GPIO4 sits immediately beside EXT_5V and GPIO5.
- * When GPIO4 is verified open/unconnected, ground it during IR as a passive
- * shield trace; never drive it if anything external pulls it high or low. */
-static void enable_guard_pin(void)
+static void enable_guard_pins(void)
 {
-    if (REG_READ(GPIO_ENABLE_REG) & (1u << GUARD_PIN)) {
-        return;
-    }
-    gpio_set_direction(GUARD_PIN, GPIO_MODE_INPUT);
-    gpio_set_pull_mode(GUARD_PIN, GPIO_PULLDOWN_ONLY);
-    esp_rom_delay_us(50);
-    bool pulls_low = !gpio_get_level(GUARD_PIN);
-    gpio_set_pull_mode(GUARD_PIN, GPIO_PULLUP_ONLY);
-    esp_rom_delay_us(50);
-    bool pulls_high = gpio_get_level(GUARD_PIN);
-    gpio_set_pull_mode(GUARD_PIN, GPIO_FLOATING);
-    if (pulls_low && pulls_high) {
-        gpio_set_level(GUARD_PIN, 0);
-        gpio_set_direction(GUARD_PIN, GPIO_MODE_OUTPUT);
-        guard_pin_active = true;
-    }
+    probe_and_ground_guard(GUARD_PIN_A, &guard_pin_a_active);
+    probe_and_ground_guard(GUARD_PIN_B, &guard_pin_b_active);
 }
 
 static void rearm_receive_turn(uint32_t consumed)
@@ -468,7 +485,8 @@ bool infrared_open(void)
         gpio_set_level(RECEIVE_PIN, 1) != ESP_OK) {
         goto failed;
     }
-    enable_guard_pin();
+    enable_guard_pins();
+    tx_pulse_ticks = 130u;
     if (!initialize_transmitter() || rmt_enable(transmit_channel) != ESP_OK) {
         goto failed;
     }
@@ -574,6 +592,11 @@ static void discard_observations(void)
     rearm_receive_turn(available);
 }
 
+void infrared_set_tx_pulse_ticks(uint32_t ticks)
+{
+    tx_pulse_ticks = ticks;
+}
+
 bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us)
 {
     if (!opened || !bytes || !length || length > INFRARED_MAX_FRAME) {
@@ -581,9 +604,10 @@ bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us)
     }
     uint32_t last_pulse;
     uint32_t total_ticks;
-    size_t symbol_count = infrared_encode_frame(bytes, length, transmit_symbols,
-                                                INFRARED_MAX_FRAME * 10u,
-                                                &last_pulse, &total_ticks);
+    size_t symbol_count = infrared_encode_frame_width(bytes, length, transmit_symbols,
+                                                      INFRARED_MAX_FRAME * 10u,
+                                                      tx_pulse_ticks,
+                                                      &last_pulse, &total_ticks);
     if (!symbol_count || symbol_count + 1u > DMA_SYMBOL_CAPACITY) {
         return false;
     }
@@ -763,6 +787,11 @@ uint64_t pw_host_infrared_transmit(const uint8_t *bytes, size_t length)
 {
     uint64_t ended_us;
     return infrared_transmit(bytes, length, &ended_us) ? ended_us : UINT64_MAX;
+}
+
+void pw_host_infrared_tx_width(uint16_t ticks)
+{
+    infrared_set_tx_pulse_ticks(ticks);
 }
 
 void infrared_yield(void)

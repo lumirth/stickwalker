@@ -443,11 +443,18 @@ impl Optics {
         {
             self.startup_light_samples += 1;
         }
-        // Comparator/pad noise is independent of bus contention and optical
-        // edge jitter. Do not manufacture delayed dedicated-GPIO instructions.
+        // Comparator/pad noise + JW5712 (1.5 MHz buck into 132 uF MLCC) /
+        // SY7088 PFM supply-rail ripple (+/-7.5 mV = 15 mVpp, ~3x schematic ripple).
         let input_noise = if self.stress_seed != 0 {
-            0.005 * (cycle as f64 / 997.0 + f64::from(self.stress_seed)).sin()
-        } else { 0.0 };
+            let t = cycle as f64 / 240_000_000.0;
+            let phase = f64::from(self.stress_seed);
+            0.0075
+                * (0.5 * (t * std::f64::consts::TAU * 1_500_000.0 + phase).sin()
+                    + 0.35 * (t * std::f64::consts::TAU * 37_000.0 + phase * 1.7).sin()
+                    + 0.15 * (t * std::f64::consts::TAU * 120.0 + phase * 2.3).sin())
+        } else {
+            0.0
+        };
         self.voltage + input_noise > self.path.trip_v()
     }
 
@@ -540,6 +547,7 @@ impl Optics {
         }
         let is_retail_walker = self.peer.as_ref().is_some_and(|p| p.is_retail_walker());
         let mut wire = Vec::new();
+        let mut optical_width_rejected = false;
         for char_bits in characters {
             let mut serial = 0u16;
             for (bit, &word) in char_bits.iter().enumerate() {
@@ -547,18 +555,20 @@ impl Optics {
                 let second = (word >> 16) & 0x7fff;
                 let period = f64::from((first + second) * tick);
                 let high = word & 0x8000 != 0;
-                // ROHM RPM841-H16 (retail Pokéwalker transceiver) optical window: 1.42..2.02 us (341..485 cycles).
-                let width_ok = if is_retail_walker {
-                    (341..=485).contains(&(first * tick))
-                } else {
-                    (350..=430).contains(&(first * tick))
-                };
                 if (period - CYCLES_PER_BIT).abs() > 9.0
                     || word & 0x8000_0000 != 0
-                    || (high && !width_ok)
+                    || (high && !(350..=430).contains(&(first * tick)))
                 {
                     self.missed = Some(format!("Invalid RMT symbol {word:08x}, tick {tick}"));
                     return;
+                }
+                if high && is_retail_walker {
+                    // ROHM RPM841-H16 optical acceptance window: 1.42..2.02 us (341..485 cycles),
+                    // evaluated after any configured optical driver turn-off stretch/narrowing.
+                    let optical = i64::from(first * tick) + self.tx_stretch_cycles;
+                    if !(341..=485).contains(&optical) {
+                        optical_width_rejected = true;
+                    }
                 }
                 if !high {
                     serial |= 1 << bit;
@@ -572,6 +582,13 @@ impl Optics {
         }
         if wire.len() > 1 && !valid_packet(&wire) {
             self.missed = Some("Invalid walker packet checksum".into());
+            return;
+        }
+        if optical_width_rejected {
+            // A real ROHM RPM841-H16 receiver silently ignores pulses outside its
+            // optical window, forcing adaptive TX width discovery to lock on.
+            self.sent.push(wire);
+            self.last_tx_end = Some(ended);
             return;
         }
         if is_retail_walker && wire.len() >= 8 {

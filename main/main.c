@@ -973,11 +973,13 @@ void app_main(void)
                 pw_keep_awake();
             }
             next_game = pw_tick();
-            PwMotionMode motion = pw_motion_mode();
-            board_motion(motion == PW_MOTION_PAUSED ? MOTION_OFF :
-                         motion == PW_MOTION_IDLE ? MOTION_IDLE :
-                         screen_asleep ? MOTION_FIFO : MOTION_LIVE);
-            next_game = board_motion_deadline(next_game);
+            if (eeprom_owner != OWNER_IR) {
+                PwMotionMode motion = pw_motion_mode();
+                board_motion(motion == PW_MOTION_PAUSED ? MOTION_OFF :
+                             motion == PW_MOTION_IDLE ? MOTION_IDLE :
+                             screen_asleep ? MOTION_FIFO : MOTION_LIVE);
+                next_game = board_motion_deadline(next_game);
+            }
         }
         if (eeprom_owner == OWNER_IR) {
             uint64_t service_until = pw_host_now_us() + 20000;

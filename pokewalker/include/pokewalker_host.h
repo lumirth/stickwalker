@@ -66,6 +66,7 @@ typedef struct {
 bool pw_host_infrared_receive(PwInfraredEvent *event);
 /* Wire completion time; UINT64_MAX on failure. */
 uint64_t pw_host_infrared_transmit(const uint8_t *bytes, size_t length);
+void pw_host_infrared_tx_width(uint16_t ticks);
 
 /* The applied calendar timestamp is the last whole second reflected in state. */
 bool pw_host_runtime_load(PwRuntimeState *state);

@@ -1288,6 +1288,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if env::var_os("STICK_HAND_WOBBLE").is_some() {
         rig.optics.borrow_mut().hand_wobble = true;
     }
+    if env::var_os("STICK_CACHE_TIMING").is_some() {
+        rig.machine
+            .bus
+            .enable_approximate_cache(esp32s3::approximate_cache::CacheConfig::default());
+        rig.machine.bus.set_approximate_cache_fast_internal(true);
+    }
     if env::var_os("STICK_CONNECTION").is_some() || env::var_os("STICK_SEED").is_some() {
         rig.optics.borrow_mut().stress_seed =
             env::var("STICK_SEED").unwrap_or("1".into()).parse()?;
@@ -2536,10 +2542,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|frame| peer::hex(frame) + "\n")
             .collect::<String>(),
     )?;
+    let cache_fills = rig
+        .machine
+        .bus
+        .approximate_cache_stats()
+        .map_or(0, |s| s.line_fills);
     fs::write(
         output.join("optical.txt"),
         format!(
-            "turns={} remaining={} frames={} power_cut={} ir_ms={} cpu0_apb_ops={} cpu0_sram_reads={} cpu0_sram_writes={} min_turnaround_us={:?} failure={:?}\n",
+            "turns={} remaining={} frames={} power_cut={} ir_ms={} cpu0_apb_ops={} cpu0_sram_reads={} cpu0_sram_writes={} cache_fills={} min_turnaround_us={:?} failure={:?}\n",
             optics.exchanges,
             optics.remaining(),
             optics.sent.len(),
@@ -2548,6 +2559,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             rig.machine.bus.cpu0_apb_ops,
             rig.machine.bus.cpu0_shared_sram_reads,
             rig.machine.bus.cpu0_shared_sram_writes,
+            cache_fills,
             optics.min_turnaround_us,
             optics.missed
         ),

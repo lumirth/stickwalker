@@ -40,6 +40,8 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     // span limit, so a window drops samples that stand apart from the rest.
     unsigned spans[MAXIMUM_QUIET_VARIATION + 1] = {0};
     unsigned windows = 0;
+    uint64_t bg_sum = 0;
+    unsigned bg_windows = 0;
     int64_t variance_by_span[MAXIMUM_QUIET_VARIATION + 1] = {0};
     int64_t covariance_by_span[MAXIMUM_QUIET_VARIATION + 1] = {0};
     for (unsigned start = 0; start + 64 <= count; start += 64) {
@@ -72,6 +74,8 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
         if (valid && span <= MAXIMUM_QUIET_VARIATION) {
             spans[span]++;
             windows++;
+            bg_sum += highest_lower;
+            bg_windows++;
         }
         if (untrimmed_quiet) {
             int64_t n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
@@ -106,6 +110,7 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
         unsigned variation = span + NOMINAL_INPUT_VARIATION;
         if (variation > MAXIMUM_QUIET_VARIATION) variation = MAXIMUM_QUIET_VARIATION;
         decoder->jitter_allowance_q8 = variation * 256u;
+        decoder->noise_bg_cycles = bg_windows ? (uint16_t)(bg_sum / bg_windows) : 0;
         if (variance > 0) {
             uint64_t correction = covariance > 0 ? (uint64_t)covariance * 256 / variance : 0;
             decoder->floating_compensation_q8 = correction < 256 ? correction : 256;
@@ -133,15 +138,43 @@ static inline unsigned signal_upper(const InfraredDecoder *decoder,
     return observation->signal_duration + ((extra * decoder->floating_compensation_q8 + 255) >> 8);
 }
 
+/* In floating mode (bright ambient), timing jitter from fixed V_trip voltage
+ * ripple scales inversely with ambient current (linearly with background
+ * duration). Scale the excess noise allowance when bright ambient dims. */
+static inline uint32_t effective_allowance_q8(const InfraredDecoder *decoder)
+{
+    uint32_t allow = decoder->jitter_allowance_q8;
+    bool floating_ambient = !decoder->floating_minimum ||
+        decoder->background_lower <=
+            (int32_t)(decoder->floating_minimum + INFRARED_INPUT_JITTER_CYCLES) * BACKGROUND_SCALE;
+    if (decoder->background_ready && decoder->noise_bg_cycles && floating_ambient) {
+        uint32_t bg = (uint32_t)(decoder->background_lower / BACKGROUND_SCALE) +
+                      CAPTURE_TIMESTAMP_TRAIL_CYCLES;
+        if (bg > decoder->noise_bg_cycles && allow > NOMINAL_INPUT_VARIATION * 256u) {
+            uint32_t excess = allow - NOMINAL_INPUT_VARIATION * 256u;
+            uint32_t scaled = NOMINAL_INPUT_VARIATION * 256u +
+                              (uint32_t)(((uint64_t)excess * bg + decoder->noise_bg_cycles - 1u) /
+                                         decoder->noise_bg_cycles);
+            if (scaled > MAXIMUM_QUIET_VARIATION * 256u) {
+                scaled = MAXIMUM_QUIET_VARIATION * 256u;
+            }
+            return scaled;
+        }
+    }
+    return allow;
+}
+
 static void INFRARED_FAST_CODE reset_decoder(InfraredDecoder *decoder)
 {
     uint32_t variation = decoder->jitter_allowance_q8;
     uint32_t floating = decoder->floating_minimum;
     uint32_t correction = decoder->floating_compensation_q8;
+    uint16_t noise_bg = decoder->noise_bg_cycles;
     infrared_decoder_init(decoder);
     decoder->jitter_allowance_q8 = variation;
     decoder->floating_minimum = floating;
     decoder->floating_compensation_q8 = correction;
+    decoder->noise_bg_cycles = noise_bg;
 }
 
 void INFRARED_FAST_CODE infrared_decoder_rearm(InfraredDecoder *decoder)
@@ -244,9 +277,10 @@ static void INFRARED_FAST_CODE track_quiet_noise(InfraredDecoder *decoder,
                 for (unsigned s = 0; s <= MAXIMUM_QUIET_VARIATION; s++) {
                     cumulative += decoder->live_spans[s];
                     if (cumulative * 4u < LIVE_NOISE_WINDOWS * 3u) continue;
-                    unsigned variation = s + NOMINAL_INPUT_VARIATION;
-                    if (variation > MAXIMUM_QUIET_VARIATION) variation = MAXIMUM_QUIET_VARIATION;
-                    decoder->jitter_allowance_q8 = variation * 256u;
+                    unsigned next_var = s + NOMINAL_INPUT_VARIATION;
+                    if (next_var > MAXIMUM_QUIET_VARIATION) next_var = MAXIMUM_QUIET_VARIATION;
+                    decoder->jitter_allowance_q8 = next_var * 256u;
+                    decoder->noise_bg_cycles = decoder->quiet_window_highest_lower;
                     break;
                 }
                 memset(decoder->live_spans, 0, sizeof(decoder->live_spans));
@@ -388,7 +422,7 @@ static bool INFRARED_FAST_CODE __attribute__((noinline)) decode_observation(Infr
         (!decoder->pulse.active || later(decoder->pulse.earliest,
             decoder->start_latest + 9u * MAXIMUM_BIT_CYCLES +
             INFRARED_PULSE_JITTER_CYCLES))) {
-        const int32_t iv = (int32_t)(decoder->jitter_allowance_q8 * (BACKGROUND_SCALE / 256));
+        const int32_t iv = (int32_t)(effective_allowance_q8(decoder) * (BACKGROUND_SCALE / 256));
         const int32_t matched_threshold = iv + (iv >> 3);
         uint8_t weak_bit = 0;
         uint16_t weak_margin = UINT16_MAX;
@@ -557,7 +591,7 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t future_key, int32_t newes
     if (newest_lower > maximum) {
         maximum = newest_lower;
     }
-    const int32_t input_variation = (int32_t)(decoder->jitter_allowance_q8 * (BACKGROUND_SCALE / 256));
+    const int32_t input_variation = (int32_t)(effective_allowance_q8(decoder) * (BACKGROUND_SCALE / 256));
     bool all_quiet = decoder->prior_count && !decoder->ready_count &&
         maximum <= (int32_t)decoder->prior_upper_minimum &&
         decoder->background_lower <= ((int32_t)decoder->prior_upper_minimum - CAPTURE_TIMESTAMP_TRAIL_CYCLES) * BACKGROUND_SCALE;
@@ -732,7 +766,7 @@ static inline __attribute__((always_inline)) bool observe(InfraredDecoder *decod
     }
     decoder->current_count++;
 
-    const int32_t input_variation = (int32_t)(decoder->jitter_allowance_q8 * (BACKGROUND_SCALE / 256));
+    const int32_t input_variation = (int32_t)(effective_allowance_q8(decoder) * (BACKGROUND_SCALE / 256));
     const int32_t pair_threshold = input_variation + (input_variation >> 2) + (input_variation >> 3);
     while (decoder->ready_count) {
         unsigned head = decoder->delayed_head;
@@ -789,11 +823,14 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
     return emitted;
 }
 
-size_t infrared_encode_frame(const uint8_t *bytes, size_t length, uint32_t *symbols,
-                             size_t capacity, uint32_t *last_pulse_tick, uint32_t *total_ticks) {
+size_t infrared_encode_frame_width(const uint8_t *bytes, size_t length, uint32_t *symbols,
+                                   size_t capacity, uint32_t pulse_ticks,
+                                   uint32_t *last_pulse_tick, uint32_t *total_ticks) {
     if (!bytes || !length || length > INFRARED_MAX_FRAME || capacity < length * 10u) {
         return 0;
     }
+    if (pulse_ticks < 100u) pulse_ticks = 100u;
+    if (pulse_ticks > 160u) pulse_ticks = 160u;
 
     size_t symbol_count = 0;
     uint32_t elapsed_ticks = 0;
@@ -812,11 +849,8 @@ size_t infrared_encode_frame(const uint8_t *bytes, size_t length, uint32_t *symb
             }
 
             if ((serial_bits & (1u << bit_index)) == 0) {
-                /* 130 ticks = 1.625 us = exact 3/16 IrDA SIR bit width so any
-                 * LED-driver turn-off stretch stays inside ROHM RPM841-H16's
-                 * 1.42-2.02 us optical spec. */
-                symbols[symbol_count++] = 130u | (1u << 15) | ((bit_ticks - 130u) << 16);
-                last_light = elapsed_ticks + 130u;
+                symbols[symbol_count++] = pulse_ticks | (1u << 15) | ((bit_ticks - pulse_ticks) << 16);
+                last_light = elapsed_ticks + pulse_ticks;
             } else {
                 uint32_t first_half = bit_ticks / 2;
                 symbols[symbol_count++] = first_half | ((bit_ticks - first_half) << 16);
@@ -832,4 +866,11 @@ size_t infrared_encode_frame(const uint8_t *bytes, size_t length, uint32_t *symb
         *total_ticks = elapsed_ticks;
     }
     return symbol_count;
+}
+
+size_t infrared_encode_frame(const uint8_t *bytes, size_t length, uint32_t *symbols,
+                             size_t capacity, uint32_t *last_pulse_tick, uint32_t *total_ticks) {
+    /* 130 ticks = 1.625 us = exact 3/16 IrDA SIR bit width. */
+    return infrared_encode_frame_width(bytes, length, symbols, capacity, 130u,
+                                       last_pulse_tick, total_ticks);
 }

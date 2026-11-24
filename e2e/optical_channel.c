@@ -18,6 +18,8 @@ typedef struct {
     double tail, tail_cycles;
     // Optional PWM room-lighting interference (e.g. dimmed LEDs / monitors).
     double pwm_hz, pwm_ua;
+    // Optional buck/boost supply-rail ripple amplitude on V_trip (volts peak).
+    double ripple_v;
     // Optional voltage-dependent BPV10NF PIN junction capacitance Cj(V).
     bool nonlinear_cap;
     // Set when the tail alone keeps the pin saturated until the next bit.
@@ -83,6 +85,13 @@ static InfraredObservation measure(Channel *c, unsigned blocks)
     unsigned stall = c->stalls && random_word(c) % 17 == 0 ? random_word(c) % 31 : 0;
     double pull_at = release + (blocks ? blocks * 36 + 18 : 13) + stall;
     double trip = c->trip + ((int)(random_word(c) % 101) - 50) * 0.0001;
+    if (c->ripple_v > 0) {
+        // Superposition of JW5712/SY7088 1 MHz PWM, 37 kHz PFM burst, and 120 Hz rail ripple.
+        double t = release / 240000000.0;
+        trip += c->ripple_v * (0.5 * sin(t * 6.28318530718 * 1000000.0)
+                             + 0.35 * sin(t * 6.28318530718 * 37000.0 + 1.1)
+                             + 0.15 * sin(t * 6.28318530718 * 120.0 + 2.3));
+    }
     double at = release, voltage = 3.3, crossed = release + 1440;
     while (c->cursor < c->count && c->pulses[c->cursor].off <= at) c->cursor++;
     unsigned cursor = c->cursor;
@@ -305,6 +314,22 @@ int main(void)
             .bit = (ci ^ ri ^ ti) & 1 ? 2114 : 2052, .width = 390,
             .nonlinear_cap = true, .stalls = 1, .seed = 0x510e527fu + cases};
         if (!run(corner, cases++)) failures++;
+    }
+    // Sweep JW5712/SY7088 buck/boost supply-rail V_trip ripple (+/-15 mV = 30 mVpp
+    // and +/-25 mV = 50 mVpp at 1 MHz PWM + 37 kHz PFM + 120 Hz).
+    const double ripples[] = {0.015, 0.025};
+    for (unsigned ri = 0; ri < 2; ri++)
+    for (unsigned bi = 0; bi < 2; bi++)
+    for (unsigned si = 0; si < 3; si++)
+    for (unsigned ai = 0; ai < 2; ai++) {
+        Channel rip = {.capacitance = 19, .resistance = 45, .trip = 1.55,
+            .ambient = ai == 0 ? 0.1 : 1.5,
+            .signal = (double[]){ri == 0 ? 6.0 : 10.0, 28.5, 500.0}[si],
+            .tail = si == 2 ? 0.17 : 0.0, .tail_cycles = 300,
+            .ripple_v = ripples[ri],
+            .bit = bi == 0 ? 2052 : 2114, .width = 390,
+            .nonlinear_cap = true, .stalls = 1, .seed = 0x1f83d9abu + cases};
+        if (!run(rip, cases++)) failures++;
     }
     printf("Optical circuit sweep: %u cases, %u failed (%u physically undecodable, checked for false bytes)\n",
            cases, failures, undecodable);

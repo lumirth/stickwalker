@@ -88,6 +88,7 @@ typedef struct {
     int32_t bit_guard[9];
     uint8_t live_spans[INFRARED_MAX_QUIET_VARIATION + 1];
     uint8_t live_windows;
+    uint16_t noise_bg_cycles;
     uint8_t quiet_window_samples;
     uint16_t quiet_window_lowest[INFRARED_PULSE_TRIM_SAMPLES + 1];
     uint16_t quiet_window_highest_lower;
@@ -117,5 +118,8 @@ bool infrared_decoder_consume(InfraredDecoder *decoder, const InfraredObservatio
                               unsigned count, unsigned *consumed, InfraredDecodedByte *byte);
 size_t infrared_encode_frame(const uint8_t *bytes, size_t length, uint32_t *symbols,
                              size_t capacity, uint32_t *last_pulse_tick, uint32_t *total_ticks);
+size_t infrared_encode_frame_width(const uint8_t *bytes, size_t length, uint32_t *symbols,
+                                   size_t capacity, uint32_t pulse_ticks,
+                                   uint32_t *last_pulse_tick, uint32_t *total_ticks);
 
 #endif

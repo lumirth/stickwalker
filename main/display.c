@@ -137,19 +137,24 @@ static bool write_rows(unsigned y, unsigned count)
 
 static void backlight(void)
 {
-    uint32_t duty = backlight_dc ? (1u << LEDC_TIMER_8_BIT) : intensity;
     if (!pwm) {
         ledc_timer_config_t timer = {.speed_mode = LEDC_LOW_SPEED_MODE, .timer_num = LEDC_TIMER_0,
                                      .duty_resolution = LEDC_TIMER_8_BIT, .freq_hz = 5000,
                                      .clk_cfg = LEDC_USE_XTAL_CLK};
         ledc_channel_config_t channel = {.gpio_num = BACKLIGHT, .speed_mode = LEDC_LOW_SPEED_MODE,
                                          .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0,
-                                         .duty = duty};
+                                         .duty = intensity};
         pwm = ledc_timer_config(&timer) == ESP_OK && ledc_channel_config(&channel) == ESP_OK;
     }
     if (pwm) {
-        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
-        ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+        if (backlight_dc) {
+            /* StickS3 drives LCD_BL through Q6 (2N7002T) + R27 (10 ohm) on 3V3_L3B.
+             * Stop the LEDC comparator with idle HIGH for true static DC (zero 5 kHz edges). */
+            ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1);
+        } else {
+            ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, intensity);
+            ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+        }
     }
 }
 

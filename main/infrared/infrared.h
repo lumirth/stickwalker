@@ -40,6 +40,7 @@ bool infrared_open(void);
 bool infrared_close(void);
 bool infrared_receive(InfraredEvent *event);
 bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us);
+void infrared_set_tx_pulse_ticks(uint32_t ticks);
 
 void infrared_stop(void);
 void infrared_yield(void);
