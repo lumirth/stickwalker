@@ -127,10 +127,17 @@ uint64_t pw_host_now_us(void)
         now = esp_timer_get_time();
     } else {
         uint32_t cycle = esp_cpu_get_cycle_count();
-        uint64_t elapsed = (uint64_t)(uint32_t)(cycle - clock_cycle) + clock_remainder;
+        uint32_t delta = cycle - clock_cycle;
         clock_cycle = cycle;
-        clock_us += elapsed / 240u;
-        clock_remainder = elapsed % 240u;
+        if (delta <= UINT32_MAX - 240u) {
+            uint32_t total = delta + clock_remainder;
+            clock_us += total / 240u;
+            clock_remainder = total % 240u;
+        } else {
+            uint64_t elapsed = (uint64_t)delta + clock_remainder;
+            clock_us += elapsed / 240u;
+            clock_remainder = (uint32_t)(elapsed % 240u);
+        }
         now = clock_us;
     }
     if (now < last_us) now = last_us;
@@ -598,6 +605,9 @@ bool pw_host_battery_low(void)
 
 bool pw_host_commit(void)
 {
+    if (infrared_is_open()) {
+        return false;
+    }
     diagnostics_mark(ACTIVITY_SAVE, pw_host_now_us());
     return save_commit();
 }
@@ -623,6 +633,7 @@ bool pw_host_communication(bool active)
         save_end_transfer();
         return false;
     }
+    diagnostics_mark(ACTIVITY_LINK, pw_host_now_us());
     input = (Input){.phase = INPUT_WAIT_RELEASE};
     eeprom_owner = OWNER_IR;
     return true;
@@ -934,14 +945,21 @@ void app_main(void)
     }
     if (game_ready) save_prepare_transfer();
     uint64_t next_prepare = 0;
+    uint64_t next_ir_usb_poll = 0;
     ui.last_activity = pw_host_now_us();
 
     for (;;) {
         uint64_t now = pw_host_now_us();
-        diagnostics_mark(eeprom_owner == OWNER_IR ? ACTIVITY_LINK : usb_owns_eeprom() ? ACTIVITY_USB
-                         : screen_asleep ? ACTIVITY_SLEEP : ACTIVITY_GAME, now);
-        if (eeprom_owner != OWNER_IR || (!pw_ir_handshake_active() && infrared_can_yield())) {
+        if (eeprom_owner != OWNER_IR) {
+            diagnostics_mark(usb_owns_eeprom() ? ACTIVITY_USB
+                             : screen_asleep ? ACTIVITY_SLEEP : ACTIVITY_GAME, now);
             management_poll();
+            next_ir_usb_poll = 0;
+        } else if (!pw_ir_handshake_active() && infrared_can_yield() && now >= next_ir_usb_poll) {
+            // Keep Desktop status responsive during idle discovery without
+            // hammering USB/IRAM/APB every 20 ms while CPU1 samples GPIO5.
+            management_poll();
+            next_ir_usb_poll = pw_host_now_us() + 250000;
         }
         // Fresh requests extend the transfer deadline. The USB SOF monitor can
         // briefly report disconnected during flash writes, even with a live host.
@@ -999,11 +1017,15 @@ void app_main(void)
             }
         }
         if (eeprom_owner == OWNER_IR) {
-            uint64_t service_until = pw_host_now_us() + 20000;
-            while (eeprom_owner == OWNER_IR && pw_communicating() && pw_host_now_us() < service_until) {
-                pw_tick();
+            uint32_t service_start = esp_cpu_get_cycle_count();
+            while (eeprom_owner == OWNER_IR && pw_communicating() &&
+                   (uint32_t)(esp_cpu_get_cycle_count() - service_start) < 20000u * 240u) {
+                pw_ir_tick();
+                infrared_pace_idle();
             }
-            infrared_yield();
+            if (eeprom_owner == OWNER_IR) {
+                infrared_yield();
+            }
             continue;
         }
         if (ui.view != VIEW_PLAY && (ui.redraw || now >= ui.next_page)) {

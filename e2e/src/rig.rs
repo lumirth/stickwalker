@@ -26,6 +26,17 @@ pub struct Rig {
 
 impl Rig {
     pub fn new(rom: &[u8], image: &[u8], usb: bool, locked: bool, mv: u16) -> Result<Self, String> {
+        Self::new_with_mac(rom, image, usb, locked, mv, None)
+    }
+
+    pub fn new_with_mac(
+        rom: &[u8],
+        image: &[u8],
+        usb: bool,
+        locked: bool,
+        mv: u16,
+        mac_override: Option<[u8; 6]>,
+    ) -> Result<Self, String> {
         let optics = Rc::new(RefCell::new(Optics::new()));
         let speaker = Rc::new(RefCell::new(Speaker::new(55)));
         let pm = Rc::new(RefCell::new(Pm::new(mv, usb, locked, speaker.clone())));
@@ -58,16 +69,18 @@ impl Rig {
             transactions: 0,
             bytes: 0,
         }));
-        let mut mac = [2, 5, 0, 0, 0, 1];
-        if let Ok(value) = env::var("STICK_MAC") {
-            let bytes: Vec<u8> = value
-                .split(':')
-                .map(|byte| u8::from_str_radix(byte, 16))
-                .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())?;
-            mac = bytes
-                .try_into()
-                .map_err(|_| "STICK_MAC needs six hex bytes")?;
+        let mut mac = mac_override.unwrap_or([2, 5, 0, 0, 0, 1]);
+        if mac_override.is_none() {
+            if let Ok(value) = env::var("STICK_MAC") {
+                let bytes: Vec<u8> = value
+                    .split(':')
+                    .map(|byte| u8::from_str_radix(byte, 16))
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| e.to_string())?;
+                mac = bytes
+                    .try_into()
+                    .map_err(|_| "STICK_MAC needs six hex bytes")?;
+            }
         }
         let mut machine = esp32s3::soc::machine(mac);
         machine.bus.set_psram_size(8 << 20)?;

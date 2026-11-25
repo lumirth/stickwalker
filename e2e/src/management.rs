@@ -47,7 +47,7 @@ pub fn check(rig: &mut Rig, output: &Path) -> Result<()> {
         .bus
         .serial_input(b"boot noise\xc0SW\x02\x05\x00\xdb\x22\xc0");
     let info = request(rig, protocol::STATUS, &[])?;
-    assert_eq!(info.len(), 267);
+    assert_eq!(info.len(), 283);
     assert_eq!(info[225], 1);
     request(rig, protocol::IDENTIFY, &[])?;
     let mut prefs = info[74..225].to_vec();

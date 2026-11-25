@@ -202,11 +202,11 @@ void pw_init(void)
 
 uint64_t pw_tick(void)
 {
-  uint64_t now = pw_host_now_us();
   if (pw_communicating()) {
     IrProtocolTick();
-    return now;
+    return 0;
   }
+  uint64_t now = pw_host_now_us();
   uint64_t calendar_now = pw_host_calendar_us();
   bool replay = pocket_sampling() &&
       (g_state.flags.byte & SYSTEM_MODE_MASK) != SYSTEM_MODE_INACTIVE;

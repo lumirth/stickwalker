@@ -9,26 +9,6 @@
 #include "hal/touch_sensor_ll.h"
 #include "soc/gpio_struct.h"
 
-typedef struct { int up, both, down; } DiodeBiasWindow;
-
-static DiodeIcon diode_bias_state(const DiodeBiasWindow windows[3])
-{
-    int minimum = 10000, maximum = 0, low = 10000, high = 0;
-    bool junction = true, photocurrent = true;
-    for (unsigned i = 0; i < 3; ++i) {
-        const DiodeBiasWindow *w = &windows[i];
-        if (w->up < minimum) minimum = w->up;
-        if (w->up > maximum) maximum = w->up;
-        if (w->down < low) low = w->down;
-        if (w->down > high) high = w->down;
-        photocurrent &= w->down >= 200 && w->down <= 800;
-        junction &= w->up >= 400 && w->up <= 1000 && w->down >= -30 &&
-                    w->down <= 100 && w->up - w->both >= -20 && w->up - w->both <= 35;
-    }
-    return (photocurrent && high - low <= 50) || (junction && maximum - minimum <= 40)
-        ? DIODE_REVERSED : DIODE_HIDDEN;
-}
-
 static void restore(unsigned pin)
 {
   const gpio_num_t gpio = (gpio_num_t)pin;

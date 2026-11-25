@@ -26,6 +26,7 @@ bool board_lcd_power(bool on);
 bool board_audio_ready(void);
 bool board_amp_power(bool on);
 bool board_ir_power(bool on);
+uint16_t board_ir_rail_mv(void);
 bool board_codec_write(uint8_t reg, uint8_t value);
 bool board_codec_read(uint8_t reg, uint8_t *value);
 typedef enum { MOTION_OFF, MOTION_LIVE, MOTION_FIFO, MOTION_IDLE } MotionMode;

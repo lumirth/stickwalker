@@ -8,15 +8,15 @@
 #define INFRARED_BIT_CYCLES 2083
 #define INFRARED_MIN_PULSE_CYCLES 338
 #define INFRARED_MAX_PULSE_CYCLES 768
-#define INFRARED_PULSE_JITTER_CYCLES 26
+#define INFRARED_PULSE_JITTER_CYCLES 64
 #define INFRARED_MIN_SAMPLE_CYCLES 224
-#define INFRARED_MAX_OBSERVATION_CYCLES 1536
+#define INFRARED_MAX_OBSERVATION_CYCLES 1840
 // 432 cycles integrates a minimum-width flash; calibration reduces this
 // window when the physical dark crossing exceeds the 800-cycle target, or
 // steps it up (up to 20 blocks = 720 cycles) to escape the pull-down switch gap.
 #define INFRARED_INITIAL_FLOAT_BLOCKS 12
 #define INFRARED_MAX_FLOAT_BLOCKS 20
-#define INFRARED_MEASUREMENT_BLOCKS 40
+#define INFRARED_MEASUREMENT_BLOCKS 48
 #define INFRARED_POLL_BLOCK_CYCLES 36
 #define INFRARED_POLL_PAIR_CYCLES 2
 #define INFRARED_DARK_TARGET_CYCLES 800

@@ -749,12 +749,29 @@ impl BoardModel for Stick {
         }
     }
 
+    fn pad_coalesced_recharge(&mut self, cycle: u64, pin: u8) {
+        if pin == 5 {
+            self.optics.borrow_mut().coalesced_recharge(cycle);
+        }
+    }
+
     fn pad_input_at(&mut self, cycle: u64, pin: u8, pull: bool) -> Option<bool> {
         if pin == 5 {
             let boost_on = self.pm.borrow().rail_mv() >= 4450;
             let mut optics = self.optics.borrow_mut();
             optics.boost_5v_on = boost_on;
             Some(optics.high(cycle, pull))
+        } else {
+            None
+        }
+    }
+
+    fn pad_gpio_in_at(&mut self, cycle: u64, pin: u8, _pull: bool) -> Option<bool> {
+        if pin == 5 {
+            let boost_on = self.pm.borrow().rail_mv() >= 4450;
+            let mut optics = self.optics.borrow_mut();
+            optics.boost_5v_on = boost_on;
+            Some(optics.pin_high(cycle))
         } else {
             None
         }
@@ -772,15 +789,20 @@ impl BoardModel for Stick {
     }
 
     fn rmt_symbol_started(&mut self, at: u64, pin: u8, word: u32, tick: u32) {
-        if pin == 46 && self.pm.borrow().rail_mv() >= 4450 {
-            self.optics.borrow_mut().forward_symbol(at, word, tick);
+        let rail = self.pm.borrow().rail_mv();
+        if pin == 46 && rail >= 4450 {
+            let mut optics = self.optics.borrow_mut();
+            optics.last_rail_mv = rail;
+            optics.forward_symbol(at, word, tick);
         }
     }
 
     fn rmt_symbols(&mut self, end: u64, pin: u8, words: &[u32], tick: u32) {
-        let pm = self.pm.borrow();
-        if pin == 46 && pm.rail_mv() >= 4450 {
-            self.optics.borrow_mut().transmit(end, words, tick);
+        let rail = self.pm.borrow().rail_mv();
+        if pin == 46 && rail >= 4450 {
+            let mut optics = self.optics.borrow_mut();
+            optics.last_rail_mv = rail;
+            optics.transmit(end, words, tick);
         }
     }
 

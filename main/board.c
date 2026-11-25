@@ -100,15 +100,33 @@ static i2c_master_dev_handle_t attach(uint8_t address, uint32_t hz)
     return device;
 }
 
+static uint8_t i2c_errors;
+
+static void i2c_note_result(bool ok)
+{
+    if (ok) {
+        i2c_errors = 0;
+        return;
+    }
+    if (bus && ++i2c_errors >= 3) {
+        i2c_errors = 0;
+        i2c_master_bus_reset(bus);
+    }
+}
+
 static bool read_reg(i2c_master_dev_handle_t device, uint8_t reg, void *bytes, size_t length)
 {
-    return device && i2c_master_transmit_receive(device, &reg, 1, bytes, length, 12) == ESP_OK;
+    bool ok = device && i2c_master_transmit_receive(device, &reg, 1, bytes, length, 12) == ESP_OK;
+    i2c_note_result(ok);
+    return ok;
 }
 
 static bool write_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t value)
 {
     uint8_t packet[] = {reg, value};
-    return device && i2c_master_transmit(device, packet, sizeof(packet), 12) == ESP_OK;
+    bool ok = device && i2c_master_transmit(device, packet, sizeof(packet), 12) == ESP_OK;
+    i2c_note_result(ok);
+    return ok;
 }
 
 static bool update_pm(uint8_t reg, uint8_t mask, uint8_t value)
@@ -386,6 +404,13 @@ bool board_amp_power(bool on)
     return update_pm(PM_LATCH, AMP, on ? AMP : 0);
 }
 
+static uint16_t ir_rail_mv;
+
+uint16_t board_ir_rail_mv(void)
+{
+    return ir_rail_mv;
+}
+
 bool board_ir_power(bool on)
 {
     if (!on) {
@@ -399,14 +424,19 @@ bool board_ir_power(bool on)
     if (!update_pm(PM_RAILS, BOOST, boost ? BOOST : 0)) return false;
     /* Legal USB/Grove 5 V rails can sag to ~4.45 V under hub/cable/diode drop
      * while still driving >300 mA through IR928-6C/F1; on battery require
-     * >= 4.70 V (well above LiPo 4.20 V) to confirm SY7088 boost startup. */
-    const unsigned min_mv = (source & 3u) ? 4450u : 4700u;
+     * >= 4.50 V (well above LiPo 4.20 V) to tolerate SY7088 droop under load
+     * while still confirming boost startup. */
+    const unsigned min_mv = (source & 3u) ? 4450u : 4500u;
+    ir_rail_mv = 0;
     uint64_t deadline = now_us() + 1200000;
     do {
         uint8_t voltage[2];
-        if (read_reg(pm, 0x26, voltage, sizeof(voltage)) &&
-            ((unsigned)voltage[0] | ((unsigned)voltage[1] << 8)) >= min_mv) {
-            return true;
+        if (read_reg(pm, 0x26, voltage, sizeof(voltage))) {
+            unsigned mv = (unsigned)voltage[0] | ((unsigned)voltage[1] << 8);
+            ir_rail_mv = (uint16_t)(mv > UINT16_MAX ? UINT16_MAX : mv);
+            if (mv >= min_mv) {
+                return true;
+            }
         }
         delay_ms(20);
     } while (now_us() < deadline);
@@ -733,6 +763,9 @@ void board_shutdown(void)
                 return;
             }
             write_reg(pm, PM_COMMAND, 0xa1);
+        } else if (bus) {
+            /* Release any slave holding SDA low after a brownout or glitch. */
+            i2c_master_bus_reset(bus);
         }
         // A failed I2C command must not resume gameplay or repeat the save.
         board_power_tick(false, false);

@@ -2,11 +2,12 @@
 """Run the StickS3 firmware with local retail EEPROMs and the simulated HGSS game."""
 
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from fnmatch import fnmatch
 import os
 from pathlib import Path
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from tempfile import TemporaryDirectory
 from fixtures import expedition
 
@@ -27,21 +28,22 @@ def steps(eeprom: bytes) -> int:
 
 
 def run(args, output: Path) -> None:
-    subprocess.run([sys.executable, ROOT / "pokewalker/port/check_upstream.py"], check=True)
-    subprocess.run([sys.executable, ROOT / "e2e/infrared.py"], check=True)
-    subprocess.run([sys.executable, ROOT / "e2e/storage.py"], check=True)
+    if not args.skip_prechecks:
+        subprocess.run([sys.executable, ROOT / "pokewalker/port/check_upstream.py"], check=True)
+    # Verify esp32sim revision/patch and build stickwalker-e2e once up front to avoid
+    # per-journey git/cargo lock contention across parallel worker threads.
+    subprocess.run([ROOT / "e2e/run", "--build-only"], cwd=ROOT, check=True)
+    e2e_bin = ROOT / "e2e/target/release/stickwalker-e2e"
+
     ready = args.empty.read_bytes()
     retail = args.course.read_bytes()
     if len(ready) != 65536 or len(retail) != 65536 or flags(ready) != 1 or flags(retail) != 3:
         raise ValueError("Use a registered empty walker and an active retail course")
 
-    subprocess.run([ROOT / "e2e/run", args.rom, args.firmware, args.empty, "clock", output / "clock"],
-                   cwd=ROOT, check=True)
-
     def boot(name, journey, seed, *, trace=None, carry=False, **options):
         directory = output / name
         directory.mkdir(exist_ok=True)
-        command = [ROOT / "e2e/run", args.rom, args.firmware, seed, journey, directory]
+        command = [e2e_bin, args.rom, args.firmware, seed, journey, directory]
         if trace:
             command.append(trace)
         environment = {key: value for key, value in os.environ.items() if not key.startswith("STICK_")}
@@ -68,20 +70,20 @@ def run(args, output: Path) -> None:
         assert flags(eeprom) == 3 and eeprom[COURSE] == retail[COURSE]
         assert eeprom[PAIRING] == ready[PAIRING]
 
+    def paired_course(eeprom):
+        assert flags(eeprom) == 3 and eeprom[COURSE] == retail[COURSE]
+        assert eeprom[STATUS + 12:STATUS + 16] == ready[STATUS + 12:STATUS + 16]
+        assert eeprom[STATUS + 16:STATUS + 56] == eeprom[0x83:0xAB] == eeprom[0x183:0x1AB]
+        assert eeprom[0x83:0xAB][-6:] == bytes.fromhex('020500000001')
+
     def previous_save(eeprom):
         assert flags(eeprom) == 1 and eeprom[COURSE] == ready[COURSE]
         assert eeprom[PAIRING] == ready[PAIRING]
 
-    def stage(*journeys):
-        """Run independent journeys at once; the next stage starts when all pass."""
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futures = [pool.submit(journey) for journey in journeys]
-            for future in as_completed(futures):
-                future.result()
-        return [future.result() for future in futures]
-
     erased = output / "empty.eeprom"
     erased.write_bytes(b"\xff" * 65536)
+    sent_flash = output / "send/flash.bin"
+    results = {}
 
     def first_boot():
         fresh, _ = boot("first-boot", "first-boot", erased)
@@ -103,6 +105,18 @@ def run(args, output: Path) -> None:
         assert imported[0x183:0x1AB] == ready[0x183:0x1AB]
         assert imported[PAIRING] == ready[PAIRING]
 
+    def run_clock():
+        directory = output / "clock"
+        directory.mkdir(exist_ok=True)
+        subprocess.run([e2e_bin, args.rom, args.firmware, args.empty, "clock", directory],
+                       cwd=ROOT, check=True)
+        print("clock", flush=True)
+
+    def run_send_root():
+        sent, clock = send("send", carry=True, STICK_IR_PATH="weak-low-trip", STICK_POWER="expansion")
+        sent_course(sent)
+        return sent, clock
+
     def faulted(name, fault):
         def journey():
             recovered, _ = send(name, carry=name == "cut-during-publication", **fault)
@@ -114,34 +128,8 @@ def run(args, output: Path) -> None:
             sent_course(send(name, **options)[0])
         return journey
 
-    sent_flash = output / "send/flash.bin"
-    identity, other, _, (sent, clock), *_ = stage(
-        first_boot, second_identity, imported_identity,
-        lambda: send("send", carry=True, STICK_IR_PATH="weak-low-trip", STICK_POWER="expansion"),
-        faulted("cut-during-upload", {"STICK_TEAR_COMMIT": "upload"}),
-        faulted("cut-during-publication", {"STICK_TEAR_COMMIT": "publish"}),
-        faulted("corrupted-send", {"STICK_DROP_PULSE_IN_REPLY": "30"}),
-        checked_send("unplugged-send", STICK_UNPLUG_ON_SEND="1"),
-        checked_send("lost-commit-reply", STICK_LOSE_COMMIT_REPLY="1", STICK_IR_PATH="slow-pad", STICK_FAST_REPLY="1"),
-        checked_send("usb-insertion", STICK_PLUG_ON_SEND="1", STICK_POWER="battery", STICK_IR_PATH="bright"),
-        checked_send("hand-wobble", STICK_HAND_WOBBLE="1", STICK_CLOCK_SKEW_PPM="-15000", STICK_SEED="1"),
-        checked_send("cache-timed-send", STICK_CACHE_TIMING="1", STICK_IR_PATH="weak", STICK_SEED="1"),
-        checked_send("daylight-send", STICK_IR_PATH="daylight", STICK_SEED="1"),
-        checked_send("aim-lamp-to-dark", STICK_IR_PATH="slow-pad", STICK_STARTUP_AMBIENT_UA="35", STICK_SEED="1"),
-        checked_send("self-sat-fast-reply", STICK_IR_PATH="weak", STICK_SELF_ECHO="1", STICK_FAST_REPLY="1", STICK_SEED="1"),
-        checked_send("saggy-usb-send", STICK_POWER="usb", STICK_USB_MV="4550", STICK_IR_PATH="weak", STICK_SEED="1"),
-        checked_send("ds-vblank-jitter", STICK_DS_VBLANK_JITTER="1", STICK_IR_PATH="weak", STICK_SEED="1"),
-        checked_send("aim-delay-nominal-tx", STICK_AIM_DELAY_MS="550", STICK_EXPECT_NOMINAL_TX="1", STICK_IR_PATH="weak", STICK_SEED="1"),
-        checked_send("loose-header-contact", STICK_CONTACT_OHM="400", STICK_IR_PATH="bright", STICK_SELF_ECHO="1", STICK_SEED="1"),
-        faulted("diode-short-reject", {"STICK_DIODE_FAULT": "short", "STICK_IR_PATH": "daylight"}),
-        faulted("diode-reversed-reject", {"STICK_DIODE_FAULT": "reversed", "STICK_IR_PATH": "bright"}),
-        faulted("diode-5v-miswire-reject", {"STICK_DIODE_FAULT": "short-5v", "STICK_POWER": "battery"}),
-        lambda: previous_save(boot("hgss-reject", "reject", args.empty, STICK_PEER_EEPROM=str(args.empty), STICK_IR_PATH="weak")[0]),
-    )
-    assert other != identity
-    sent_course(sent)
-
     def pocket_walk():
+        sent, clock = results["send"]
         walked, walked_clock = boot("pocket-walk", "pocket-walk", sent_flash, carry=True)
         assert 150 <= steps(walked) - steps(sent) <= 230
         assert walked[COURSE] == sent[COURSE]
@@ -158,6 +146,7 @@ def run(args, output: Path) -> None:
         assert steps(returned) == steps(walked)
 
     def muted_input():
+        sent, _ = results["send"]
         muted = bytearray(sent)
         for at in (0x156, 0x256):
             muted[at + 23] &= ~6
@@ -170,17 +159,20 @@ def run(args, output: Path) -> None:
         return lambda: boot(name, name, sent_flash)
 
     def depleted():
+        sent, _ = results["send"]
         image, _ = boot("depleted", "depleted", sent_flash)
         assert image[PAIRING] == sent[PAIRING] and image[COURSE] == sent[COURSE]
 
     def recovered(name):
         def journey():
+            sent, _ = results["send"]
             image, _ = boot(name, name, sent_flash)
             assert flags(image) == 3 and image[COURSE] == sent[COURSE]
             assert image[PAIRING] == sent[PAIRING] and steps(image) == steps(sent)
         return journey
 
     def gameplay():
+        sent, _ = results["send"]
         # Start from a saved expedition with earned history; the separate pocket
         # journey exercises the sensor path. Keep the retail course's nonzero gates.
         gameplay_seed = output / "gameplay-seed.bin"
@@ -199,6 +191,7 @@ def run(args, output: Path) -> None:
 
     def peers(name="peers", *, same_seed=False, **extra):
         def journey():
+            sent, _ = results["send"]
             first, second = output / f"{name}-a.bin", output / f"{name}-b.bin"
             peer_identity = bytearray(sent[0x83:0xab])
             peer_identity[-1] ^= 1
@@ -206,12 +199,13 @@ def run(args, output: Path) -> None:
             expedition(sent_flash, second, daily=3500, hourly=3000,
                        random_state=0x12345678 if same_seed else 0x71654321,
                        identity=peer_identity, midnight=True)
-            subprocess.run([ROOT / "e2e/run", args.rom, args.firmware, first, "walkers", output / name, second],
-                           cwd=ROOT, env=os.environ | {"STICK_TIMING": args.timing} | extra, check=True)
+            environment = {key: value for key, value in os.environ.items() if not key.startswith("STICK_")}
+            subprocess.run([e2e_bin, args.rom, args.firmware, first, "walkers", output / name, second],
+                           cwd=ROOT, env=environment | {"STICK_TIMING": args.timing} | extra, check=True)
             print(name, flush=True)
         return journey
 
-    def retail_peer(name="retail-peer", **extra):
+    def retail_peer(name="retail-peer", *, path="weak", **extra):
         def journey():
             peer_a = output / f"{name}-a.bin"
             expedition(sent_flash, peer_a, daily=4500, hourly=4000, random_state=0x12345678, midnight=False)
@@ -220,11 +214,15 @@ def run(args, output: Path) -> None:
                 retail_eep[off + 39] ^= 0x55
             retail_path = output / f"{name}.eeprom"
             retail_path.write_bytes(retail_eep)
-            boot(name, "retail-peer", peer_a, STICK_PEER_EEPROM=str(retail_path),
-                 STICK_IR_PATH="weak", STICK_CLOCK_SKEW_PPM="15000", STICK_SEED="1", **extra)
+            opts = dict(STICK_PEER_EEPROM=str(retail_path),
+                        STICK_IR_PATH=path, STICK_CLOCK_SKEW_PPM="15000", STICK_SELF_ECHO="1",
+                        STICK_CACHE_TIMING="1", STICK_SEED="1")
+            opts.update(extra)
+            boot(name, "retail-peer", peer_a, **opts)
         return journey
 
     def gift_and_reset():
+        sent, _ = results["send"]
         trainer = output / "gift-trainer.eeprom"
         trainer.write_bytes(sent)
         gifted, _ = boot("gift", "gift", sent_flash, STICK_PEER_EEPROM=str(trainer),
@@ -234,27 +232,7 @@ def run(args, output: Path) -> None:
                         STICK_IR_PATH="nominal", STICK_SEED="1")
         assert flags(wiped) == 0
 
-    stage(
-        pocket_walk, gameplay, gift_and_reset, peers(),
-        peers("peers-hard", STICK_IR_PATH="bright", STICK_IR_PATH_B="weak",
-              STICK_SEED="1", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="27"),
-        peers("peers-stretch", STICK_IR_PATH="slow-pad", STICK_IR_PATH_B="wide-pad",
-              STICK_SEED="1", STICK_TX_STRETCH_CYCLES="120", STICK_PEER_STAGGER_MS="44"),
-        peers("peers-cloned-seed", same_seed=True, STICK_IR_PATH="nominal", STICK_SEED="1"),
-        retail_peer(),
-        retail_peer("retail-peer-stretched", STICK_TX_STRETCH_CYCLES="115"),
-        retail_peer("retail-peer-heavy-stretch", STICK_TX_STRETCH_CYCLES="170"),
-        retail_peer("retail-peer-slow-eeprom", STICK_SLOW_PEER_EEPROM="1"),
-        retail_peer("retail-peer-initiator", STICK_RETAIL_RESPONDER="1", STICK_APPROACH_MS="400",
-                    STICK_TX_STRETCH_CYCLES="115"),
-        muted_input, depleted,
-        checked_send("retry", seed=output / "cut-during-publication/flash.bin", STICK_IR_PATH="wide-pad"),
-        *(plain(name) for name in ("connect-noise", "wake-audio", "controls-and-settings", "settings-focus",
-                                   "stationary", "sleep-wake", "low-battery-audio", "sound-and-colors")),
-        *(recovered(name) for name in ("power-recovery", "watchdog-loop", "usb-recovery")),
-    )
-
-    if args.pair:
+    def run_pair_trace():
         before, trace, prediction = args.pair
         paired, _ = boot("pair", "pair", before, trace=trace)
         expected = prediction.read_bytes()
@@ -262,6 +240,162 @@ def run(args, output: Path) -> None:
         assert paired[0x280:0x8ED0] == expected[0x280:0x8ED0]
         assert paired[COURSE] == expected[0xD700:0xD700 + 10430]
         assert paired[0xCC00:0xCC00 + 548] == expected[0xD480:0xD480 + 548]
+
+    # DAG tasks: name -> (priority_desc, deps, callable).
+    # Higher priority runs first (longest-job-first + critical-path roots first).
+    tasks = {}
+
+    def add(name, fn, *, deps=(), priority=50):
+        tasks[name] = (priority, tuple(deps), fn)
+
+    if not args.skip_prechecks:
+        add("precheck-storage", lambda: (subprocess.run([sys.executable, ROOT / "e2e/storage.py"], check=True), print("precheck-storage", flush=True)), priority=95)
+        add("precheck-infrared", lambda: (subprocess.run([sys.executable, ROOT / "e2e/infrared.py"], check=True), print("precheck-infrared", flush=True)), priority=90)
+
+    # Critical-path roots that unlock downstream journeys.
+    add("send", run_send_root, priority=100)
+    add("cut-during-publication", faulted("cut-during-publication", {"STICK_TEAR_COMMIT": "publish"}), priority=98)
+
+    # Independent journeys (longest-job-first).
+    add("pair-slow-pad-low-trip", lambda: paired_course(boot(
+        "pair-slow-pad-low-trip", "pair", erased, STICK_PEER_EEPROM=str(args.empty),
+        STICK_COURSE_EEPROM=str(args.course), STICK_IR_PATH="slow-pad-low-trip",
+        STICK_POWER="battery", STICK_CLOCK_SKEW_PPM="-15000",
+        STICK_SELF_ECHO="1", STICK_SEED="3")[0]), priority=75)
+    add("pair-pwm-room", lambda: paired_course(boot(
+        "pair-pwm-room", "pair", erased, STICK_PEER_EEPROM=str(args.empty),
+        STICK_COURSE_EEPROM=str(args.course), STICK_IR_PATH="pwm-room",
+        STICK_DS_VBLANK_JITTER="1", STICK_INTER_BYTE_GAP_US="30",
+        STICK_SELF_ECHO="1", STICK_SEED="2")[0]), priority=74)
+    add("pair-synthetic", lambda: paired_course(boot(
+        "pair-synthetic", "pair", erased, STICK_PEER_EEPROM=str(args.empty),
+        STICK_COURSE_EEPROM=str(args.course), STICK_IR_PATH="weak",
+        STICK_SELF_ECHO="1", STICK_SEED="1")[0]), priority=73)
+    add("ds-vblank-jitter", checked_send("ds-vblank-jitter", STICK_DS_VBLANK_JITTER="1", STICK_INTER_BYTE_GAP_US="25", STICK_IR_PATH="weak", STICK_SEED="1"), priority=68)
+    add("pwm-room-send", checked_send("pwm-room-send", STICK_IR_PATH="pwm-room", STICK_DS_VBLANK_JITTER="1", STICK_INTER_BYTE_GAP_US="30", STICK_SEED="1"), priority=67)
+    add("aim-delay-nominal-tx", checked_send("aim-delay-nominal-tx", STICK_AIM_DELAY_MS="550", STICK_EXPECT_NOMINAL_TX="1", STICK_IR_PATH="weak", STICK_SEED="1"), priority=66)
+    add("hand-wobble", checked_send("hand-wobble", STICK_HAND_WOBBLE="1", STICK_CLOCK_SKEW_PPM="-15000", STICK_SEED="1"), priority=65)
+    add("daylight-send", checked_send("daylight-send", STICK_IR_PATH="daylight", STICK_SEED="1"), priority=64)
+    add("cache-timed-send", checked_send("cache-timed-send", STICK_CACHE_TIMING="1", STICK_IR_PATH="weak", STICK_SEED="1"), priority=63)
+    add("aim-lamp-to-dark", checked_send("aim-lamp-to-dark", STICK_IR_PATH="slow-pad", STICK_STARTUP_AMBIENT_UA="35", STICK_SEED="1"), priority=62)
+    add("self-sat-fast-reply", checked_send("self-sat-fast-reply", STICK_IR_PATH="weak", STICK_SELF_ECHO="1", STICK_FAST_REPLY="1", STICK_SEED="1"), priority=61)
+    add("saggy-usb-send", checked_send("saggy-usb-send", STICK_POWER="usb", STICK_USB_MV="4550", STICK_IR_PATH="weak", STICK_SEED="1"), priority=60)
+    add("low-boost-battery-send", checked_send("low-boost-battery-send", STICK_POWER="battery", STICK_BOOST_MV="4600", STICK_IR_PATH="weak", STICK_SEED="1"), priority=60)
+    add("usb-poll-during-ir", checked_send("usb-poll-during-ir", STICK_USB_POLL_DURING_IR="1", STICK_IR_PATH="weak", STICK_SEED="1"), priority=60)
+    add("high-trip-send", checked_send("high-trip-send", STICK_IR_PATH="high-trip", STICK_SELF_ECHO="1", STICK_FAST_REPLY="1", STICK_SEED="1"), priority=59)
+    add("loose-header-contact", checked_send("loose-header-contact", STICK_CONTACT_OHM="400", STICK_IR_PATH="bright", STICK_SELF_ECHO="1", STICK_SEED="1"), priority=59)
+    add("lost-commit-reply", checked_send("lost-commit-reply", STICK_LOSE_COMMIT_REPLY="1", STICK_IR_PATH="slow-pad", STICK_FAST_REPLY="1"), priority=58)
+    add("usb-insertion", checked_send("usb-insertion", STICK_PLUG_ON_SEND="1", STICK_POWER="battery", STICK_IR_PATH="bright"), priority=58)
+    add("unplugged-send", checked_send("unplugged-send", STICK_UNPLUG_ON_SEND="1"), priority=55)
+    add("cut-during-upload", faulted("cut-during-upload", {"STICK_TEAR_COMMIT": "upload"}), priority=55)
+    add("corrupted-send", faulted("corrupted-send", {"STICK_DROP_PULSE_IN_REPLY": "30"}), priority=55)
+    add("hgss-reject", lambda: previous_save(boot("hgss-reject", "reject", args.empty, STICK_PEER_EEPROM=str(args.empty), STICK_IR_PATH="weak")[0]), priority=52)
+    add("diode-short-reject", faulted("diode-short-reject", {"STICK_DIODE_FAULT": "short", "STICK_IR_PATH": "daylight"}), priority=45)
+    add("diode-reversed-reject", faulted("diode-reversed-reject", {"STICK_DIODE_FAULT": "reversed", "STICK_IR_PATH": "bright"}), priority=45)
+    add("diode-reversed-room-reject", faulted("diode-reversed-room-reject", {"STICK_DIODE_FAULT": "reversed", "STICK_IR_PATH": "nominal"}), priority=45)
+    add("diode-5v-miswire-reject", faulted("diode-5v-miswire-reject", {"STICK_DIODE_FAULT": "short-5v", "STICK_POWER": "battery"}), priority=45)
+    add("first-boot", first_boot, priority=40)
+    add("second-identity", second_identity, priority=40)
+    add("imported-identity", imported_identity, priority=40)
+    add("clock", run_clock, priority=40)
+    if args.pair:
+        add("pair", run_pair_trace, priority=70)
+
+    # Dual-VM Stick<->Stick peers (heaviest jobs: start immediately once `send` completes).
+    add("peers", peers(), deps=("send",), priority=92)
+    add("peers-hard", peers("peers-hard", STICK_IR_PATH="bright", STICK_IR_PATH_B="weak",
+                            STICK_SEED="1", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="27"), deps=("send",), priority=92)
+    add("peers-weak-weak", peers("peers-weak-weak", STICK_IR_PATH="weak", STICK_IR_PATH_B="weak",
+                                 STICK_SEED="2", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="13"), deps=("send",), priority=92)
+    add("peers-bright-daylight", peers("peers-bright-daylight", STICK_IR_PATH="bright", STICK_IR_PATH_B="daylight",
+                                       STICK_SEED="3", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="61"), deps=("send",), priority=92)
+    add("peers-battery-bright", peers("peers-battery-bright", STICK_POWER="battery", STICK_IR_PATH="bright", STICK_IR_PATH_B="bright",
+                                      STICK_SEED="5", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="37"), deps=("send",), priority=92)
+    add("peers-asym-skew-trip", peers("peers-asym-skew-trip", STICK_POWER="battery",
+                                      STICK_IR_PATH="high-trip", STICK_IR_PATH_B="slow-pad-low-trip",
+                                      STICK_CLOCK_SKEW_PPM="12000", STICK_CLOCK_SKEW_PPM_B="-12000",
+                                      STICK_TX_STRETCH_CYCLES="110", STICK_TX_STRETCH_CYCLES_B="-20",
+                                      STICK_SEED="6", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="53"), deps=("send",), priority=92)
+    add("peers-pwm-room", peers("peers-pwm-room", STICK_IR_PATH="pwm-room", STICK_IR_PATH_B="weak-low-trip",
+                                STICK_SEED="7", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="29"), deps=("send",), priority=92)
+    add("peers-stretch", peers("peers-stretch", STICK_IR_PATH="slow-pad", STICK_IR_PATH_B="wide-pad",
+                               STICK_SEED="1", STICK_TX_STRETCH_CYCLES="120", STICK_PEER_STAGGER_MS="44"), deps=("send",), priority=91)
+    add("peers-usb-poll", peers("peers-usb-poll", STICK_IR_PATH="weak", STICK_IR_PATH_B="slow-pad",
+                                STICK_USB_POLL_DURING_IR="1", STICK_SEED="4", STICK_PEER_STAGGER_MS="19"), deps=("send",), priority=91)
+    add("peers-cloned-seed", peers("peers-cloned-seed", same_seed=True, STICK_IR_PATH="nominal", STICK_SEED="1"), deps=("send",), priority=91)
+
+    # Retail Pokewalker peer journeys.
+    add("retail-peer", retail_peer(), deps=("send",), priority=84)
+    add("retail-peer-bright", retail_peer("retail-peer-bright", path="bright", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
+    add("retail-peer-daylight", retail_peer("retail-peer-daylight", path="daylight", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
+    add("retail-peer-slow-pad", retail_peer("retail-peer-slow-pad", path="slow-pad", STICK_INTER_BYTE_GAP_US="20",
+                                            STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
+    add("retail-peer-neg-skew", retail_peer("retail-peer-neg-skew", path="high-trip", STICK_CLOCK_SKEW_PPM="-15000",
+                                            STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
+    add("retail-peer-slow-low-trip", retail_peer("retail-peer-slow-low-trip", path="slow-pad-low-trip", STICK_POWER="battery",
+                                                 STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
+    add("retail-peer-pwm-room", retail_peer("retail-peer-pwm-room", path="pwm-room", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
+    add("retail-peer-collision", retail_peer("retail-peer-collision", path="weak-low-trip", STICK_RETAIL_SYMMETRIC="1",
+                                             STICK_FORCE_COLLISION="1"), deps=("send",), priority=84)
+    add("retail-peer-stretched", retail_peer("retail-peer-stretched", STICK_TX_STRETCH_CYCLES="115"), deps=("send",), priority=84)
+    add("retail-peer-heavy-stretch", retail_peer("retail-peer-heavy-stretch", STICK_TX_STRETCH_CYCLES="170"), deps=("send",), priority=84)
+    add("retail-peer-slow-eeprom", retail_peer("retail-peer-slow-eeprom", STICK_SLOW_PEER_EEPROM="1"), deps=("send",), priority=84)
+    add("retail-peer-initiator", retail_peer("retail-peer-initiator", STICK_RETAIL_RESPONDER="1", STICK_APPROACH_MS="400",
+                                             STICK_TX_STRETCH_CYCLES="115"), deps=("send",), priority=85)
+    add("retail-peer-responder-overload", retail_peer("retail-peer-responder-overload", path="bright", STICK_RETAIL_RESPONDER="1",
+                                                      STICK_APPROACH_MS="350", STICK_TX_STRETCH_CYCLES="165"), deps=("send",), priority=85)
+
+    # Chained & remaining send-dependent journeys.
+    add("gameplay", gameplay, deps=("send",), priority=80)
+    add("pocket-walk", pocket_walk, deps=("send",), priority=78)
+    add("gift-and-reset", gift_and_reset, deps=("send",), priority=76)
+    add("retry", checked_send("retry", seed=output / "cut-during-publication/flash.bin", STICK_IR_PATH="wide-pad"),
+        deps=("cut-during-publication",), priority=56)
+    add("muted-input", muted_input, deps=("send",), priority=35)
+    add("depleted", depleted, deps=("send",), priority=35)
+    for name in ("management", "connect-noise", "wake-audio", "controls-and-settings",
+                 "settings-focus", "stationary", "sleep-wake", "low-battery-audio",
+                 "sound-and-colors"):
+        add(name, plain(name), deps=("send",), priority=30)
+    for name in ("power-recovery", "watchdog-loop", "usb-recovery"):
+        add(name, recovered(name), deps=("send",), priority=32)
+
+    if args.filter:
+        selected = {name for name in tasks if any(fnmatch(name, pat) for pat in args.filter)}
+        if not selected:
+            raise ValueError(f"No journeys matched --filter {args.filter}")
+        queue = list(selected)
+        while queue:
+            cur = queue.pop()
+            for dep in tasks[cur][1]:
+                if dep not in selected:
+                    selected.add(dep)
+                    queue.append(dep)
+        tasks = {name: tasks[name] for name in selected}
+
+    # Execute DAG with longest-job-first priority scheduling.
+    pending = set(tasks)
+    done = set()
+    running = {}
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        while pending or running:
+            ready_tasks = sorted(
+                (name for name in pending if all(d in done for d in tasks[name][1])),
+                key=lambda n: (-tasks[n][0], n),
+            )
+            while ready_tasks and len(running) < max(1, args.jobs):
+                name = ready_tasks.pop(0)
+                pending.remove(name)
+                fut = pool.submit(tasks[name][2])
+                running[fut] = name
+            finished, _ = wait(running, return_when=FIRST_COMPLETED)
+            for fut in finished:
+                name = running.pop(fut)
+                results[name] = fut.result()
+                done.add(name)
+
+    if "first-boot" in results and "second-identity" in results:
+        assert results["second-identity"] != results["first-boot"]
 
 
 if __name__ == "__main__":
@@ -276,6 +410,10 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, help="keep screenshots and output here")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
                         help="journeys to simulate at once (default: one per CPU core)")
+    parser.add_argument("--filter", action="append", default=[],
+                        help="only run journeys matching this glob (plus dependencies)")
+    parser.add_argument("--skip-prechecks", action="store_true",
+                        help="skip check_upstream.py, infrared.py, and storage.py (for fast iteration)")
     args = parser.parse_args()
     if not __debug__:
         parser.error("Run the journeys with Python assertions enabled")

@@ -18,7 +18,9 @@ for name in ('rom', 'firmware', 'empty', 'course'):
     parser.add_argument(name, type=lambda p: Path(p).resolve())
 parser.add_argument('--seed', type=int, default=1)
 parser.add_argument('--story', action='append', choices=('hot', 'delayed', 'glitch', 'retry'))
-parser.add_argument('--path', action='append', choices=('nominal', 'weak', 'weak-low-trip', 'wide-pad', 'slow-pad', 'bright'))
+parser.add_argument('--path', action='append', choices=(
+    'nominal', 'weak', 'weak-low-trip', 'high-trip', 'wide-pad',
+    'slow-pad', 'slow-pad-low-trip', 'pwm-room', 'bright', 'daylight'))
 parser.add_argument('--jobs', type=int, default=os.cpu_count() or 1,
                     help='scenarios to simulate at once (default: one per CPU core)')
 args = parser.parse_args()
@@ -34,9 +36,12 @@ if args.story or args.path:
              for story in args.story or ['hot', 'delayed', 'glitch', 'retry']]
 else:
     cases = [('weak', 'hot'), ('slow-pad', 'hot'), ('bright', 'hot'),
+             ('high-trip', 'hot'), ('slow-pad-low-trip', 'delayed'), ('pwm-room', 'glitch'),
              ('weak', 'delayed'), ('slow-pad', 'glitch'), ('bright', 'retry')]
 output = threading.Lock()
 finished = 0
+subprocess.run([ROOT / 'e2e/run', '--build-only'], cwd=ROOT, check=True)
+E2E_BIN = ROOT / 'e2e/target/release/stickwalker-e2e'
 
 
 def report(message, stream=sys.stdout):
@@ -59,11 +64,17 @@ def scenario(work, path, story):
             STICK_SELF_ECHO='1', STICK_CACHE_TIMING='1',
             STICK_IR_PATH=path,
             STICK_PEER_EEPROM=str(trainer), STICK_COURSE_EEPROM=str(args.course))
-        if story == 'hot': environment['STICK_FAST_REPLY'] = '1'
+        if story == 'hot':
+            environment['STICK_FAST_REPLY'] = '1'
+        else:
+            environment['STICK_INTER_BYTE_GAP_US'] = '30'
+            environment['STICK_DS_VBLANK_JITTER'] = '1'
+        if path == 'slow-pad-low-trip':
+            environment['STICK_CLOCK_SKEW_PPM'] = '-15000'
         if story == 'glitch' and direction == 'return': environment['STICK_CORRUPT_BEFORE_COMMIT'] = '1'
         try:
             with (out / 'run.log').open('w') as log:
-                subprocess.run([ROOT / 'e2e/run', args.rom, args.firmware, seed,
+                subprocess.run([E2E_BIN, args.rom, args.firmware, seed,
                     direction, out], env=environment, cwd=ROOT,
                     stdout=log, stderr=subprocess.STDOUT, check=True)
             image, _ = decode((out / 'flash.bin').read_bytes()[0x610000:])
@@ -79,7 +90,7 @@ def scenario(work, path, story):
                 reboot_env = {k: v for k, v in environment.items() if not k.startswith('STICK_')}
                 reboot_env.update(STICK_TIMING='maximum', STICK_KEEP_FLASH='1')
                 with (reboot / 'run.log').open('w') as log:
-                    subprocess.run([ROOT / 'e2e/run', args.rom, args.firmware,
+                    subprocess.run([E2E_BIN, args.rom, args.firmware,
                         out / 'flash.bin', 'first-boot', reboot], env=reboot_env,
                         cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
                 assert (reboot / 'live-eeprom.bin').read_bytes() == image, 'Return changed after reboot'

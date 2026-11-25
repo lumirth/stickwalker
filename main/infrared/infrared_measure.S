@@ -35,14 +35,33 @@ infrared_capture_batch:
     bltu a6, a7, .Lminimum_period
 .Lprepare_node:
     movi a6, GPIO5_MUX_REGISTER
-    s32i a2, a6, 0
+    bnez a14, .Lprepare_float
+    /* Direct pulled mode (floating_blocks == 0): enable pull-down BEFORE
+     * releasing GPIO5 so a14 == 0 and no blind pull-down switch occurs.
+     * Fence IO_MUX before GPIO_ENABLE_W1TC so an APB stall on IO_MUX can
+     * never race with release or corrupt the release timestamp a8. */
+    addi a3, a3, 1
+    s32i a3, a6, 0
+    memw
     movi a9, GPIO_OUTPUT_ENABLE_CLEAR
     movi a10, 32
     rsr.ccount a7
     s32i a10, a9, 0
     memw
     rsr.ccount a8
-    _beqz a14, .Ldirect_pull
+    j .Lpulled_poll_aligned
+
+.Lprepare_float:
+    /* Fence IO_MUX pull-down disable while GPIO5 is still actively driven high,
+     * so APB bus stalls on IO_MUX never release GPIO5 with pull-down still on. */
+    s32i a2, a6, 0
+    memw
+    movi a9, GPIO_OUTPUT_ENABLE_CLEAR
+    movi a10, 32
+    rsr.ccount a7
+    s32i a10, a9, 0
+    memw
+    rsr.ccount a8
 
     j .Lfloat_poll_aligned
     .p2align 4
@@ -63,7 +82,7 @@ infrared_capture_batch:
     movi a14, 0
     sub a10, a9, a7
     addi a10, a10, -4
-    j .Lrecharge
+    j .Lminimum_gap
 
 .Lfloating_crossing:
     rsr.ccount a9
@@ -75,10 +94,6 @@ infrared_capture_batch:
     addi a10, a10, 1
     movi a14, 0
     j .Lminimum_gap
-
-.Ldirect_pull:
-    addi a3, a3, 1
-    j .Lpull_down
 
 .Lfinal_float_read:
     addi a3, a3, 1
@@ -115,10 +130,10 @@ infrared_capture_batch:
     l32i a3, a11, CAPTURE_FLOATING_READS_OFFSET
     beqz a3, .Lfirst_direct_crossing
     addi a10, a10, -2
-    j .Lrecharge
+    j .Lminimum_gap
 .Lfirst_direct_crossing:
     addi a10, a10, -4
-    j .Lrecharge
+    j .Lminimum_gap
 
 /* A two-instruction polling loop is a lower bound, not a fixed elapsed time.
  * Count completed iterations and retain any extra elapsed cycles in the
@@ -157,6 +172,7 @@ infrared_capture_batch:
     movi a4, GPIO_OUTPUT_ENABLE_SET
     movi a5, 32
     s32i a5, a4, 0
+    memw
     s32i a9, a12, 0
     sub a9, a9, a8
     extui a9, a9, 0, 16

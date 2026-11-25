@@ -41,8 +41,10 @@ bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us);
 void infrared_set_tx_pulse_ticks(uint32_t ticks);
 
 void infrared_stop(void);
+bool infrared_is_open(void);
 void infrared_yield(void);
 bool infrared_can_yield(void);
+void infrared_pace_idle(void);
 
 #ifdef __cplusplus
 }

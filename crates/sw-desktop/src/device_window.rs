@@ -598,6 +598,21 @@ impl StickView {
                         link.outcome, link.packets, link.damaged, link.last_command
                     ),
                 });
+                if let Some(ir) = &diagnostics.ir {
+                    lines.push(format!(
+                        "IR telemetry: diode {}, rail {} mV, float {} blk, bg {} cyc, allow {:.2} cyc, alpha {}, tx {} ticks, reconf {}, ovf {}, framing {}.",
+                        ir.diode,
+                        ir.rail_mv,
+                        ir.floating_blocks,
+                        ir.background_cycles,
+                        f32::from(ir.allowance_q8) / 256.0,
+                        ir.alpha_q8,
+                        ir.tx_pulse_ticks,
+                        ir.reconfigures,
+                        ir.overflows,
+                        ir.framing_errors
+                    ));
+                }
                 lines.join("\n")
             }
         };

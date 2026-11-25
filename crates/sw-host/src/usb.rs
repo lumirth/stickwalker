@@ -96,6 +96,21 @@ pub struct Diagnostics {
     pub resets: u8,
     pub recent: Vec<Reset>,
     pub link: Option<Link>,
+    pub ir: Option<IrTelemetry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrTelemetry {
+    pub diode: &'static str,
+    pub floating_blocks: u8,
+    pub tx_pulse_ticks: u8,
+    pub alpha_q8: u8,
+    pub rail_mv: u16,
+    pub background_cycles: u16,
+    pub allowance_q8: u16,
+    pub reconfigures: u16,
+    pub overflows: u16,
+    pub framing_errors: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,7 +174,25 @@ impl Diagnostics {
             damaged: u16::from_le_bytes([bytes[40], bytes[41]]),
             last_command: bytes[36],
         });
-        Some(Self { resets, recent, link })
+        let ir = (bytes.len() >= 58 && bytes[42..58].iter().any(|b| *b != 0)).then(|| IrTelemetry {
+            diode: match bytes[42] {
+                1 => "Missing/short",
+                2 => "Reversed/5V fault",
+                3 => "Ready",
+                4 => "Active",
+                _ => "Unknown",
+            },
+            floating_blocks: bytes[43],
+            tx_pulse_ticks: bytes[44],
+            alpha_q8: bytes[45],
+            rail_mv: u16::from_le_bytes([bytes[46], bytes[47]]),
+            background_cycles: u16::from_le_bytes([bytes[48], bytes[49]]),
+            allowance_q8: u16::from_le_bytes([bytes[50], bytes[51]]),
+            reconfigures: u16::from_le_bytes([bytes[52], bytes[53]]),
+            overflows: u16::from_le_bytes([bytes[54], bytes[55]]),
+            framing_errors: u16::from_le_bytes([bytes[56], bytes[57]]),
+        });
+        Some(Self { resets, recent, link, ir })
     }
 }
 impl Info {
@@ -261,4 +294,50 @@ pub fn write_eeprom(session: &mut Session, image: &save::EepromImage) -> Result<
 pub fn reset_walker(session: &mut Session) -> Result<()> {
     session.request(protocol::WRITE, &[])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_parses_legacy_and_extended_ir_telemetry() {
+        let mut legacy = vec![0u8; 42];
+        legacy[0] = 1;
+        legacy[34] = 0; // Succeeded
+        legacy[36] = 0x52;
+        legacy[38..40].copy_from_slice(&12u16.to_le_bytes());
+        legacy[40..42].copy_from_slice(&1u16.to_le_bytes());
+        let parsed = Diagnostics::parse(&legacy).expect("legacy 42B record parses");
+        assert_eq!(parsed.link.as_ref().unwrap().packets, 12);
+        assert_eq!(parsed.link.as_ref().unwrap().damaged, 1);
+        assert!(parsed.ir.is_none());
+
+        let mut extended = legacy;
+        extended.extend_from_slice(&[
+            4,    // DIODE_ACTIVE
+            12,   // floating_blocks
+            130,  // tx_pulse_ticks
+            18,   // alpha_q8
+            0x24, 0x13, // rail_mv = 4900
+            0x26, 0x02, // background_cycles = 550
+            0x00, 0x05, // allowance_q8 = 1280
+            0x01, 0x00, // reconfigures = 1
+            0x00, 0x00, // overflows = 0
+            0x02, 0x00, // framing_errors = 2
+        ]);
+        assert_eq!(extended.len(), 58);
+        let parsed = Diagnostics::parse(&extended).expect("extended 58B record parses");
+        let ir = parsed.ir.expect("extended IR telemetry present");
+        assert_eq!(ir.diode, "Active");
+        assert_eq!(ir.floating_blocks, 12);
+        assert_eq!(ir.tx_pulse_ticks, 130);
+        assert_eq!(ir.alpha_q8, 18);
+        assert_eq!(ir.rail_mv, 4900);
+        assert_eq!(ir.background_cycles, 550);
+        assert_eq!(ir.allowance_q8, 1280);
+        assert_eq!(ir.reconfigures, 1);
+        assert_eq!(ir.overflows, 0);
+        assert_eq!(ir.framing_errors, 2);
+    }
 }

@@ -22,6 +22,7 @@ typedef enum {
 
 void pw_init(void);
 uint64_t pw_tick(void);
+void pw_ir_tick(void);
 bool pw_save(void);
 bool pw_save_changes(void);
 bool pw_communicating(void);

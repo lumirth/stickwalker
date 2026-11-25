@@ -98,11 +98,19 @@ impl Walkers {
             }
         }
         self.center(stagger_ms)?;
+        let usb_poll = env::var_os("STICK_USB_POLL_DURING_IR").is_some();
         let link = [
             address(&self.0[0], "eeprom_owner")?,
             address(&self.0[1], "eeprom_owner")?,
         ];
         for turn in 0..400 {
+            if usb_poll && turn % 4 == 0 {
+                self.0[0].machine.bus.serial_input(&host::protocol::frame(
+                    host::protocol::STATUS,
+                    turn as u16,
+                    &[],
+                ));
+            }
             self.run(25)?;
             if turn % 40 == 0 {
                 println!(
@@ -134,7 +142,18 @@ pub fn run(
 ) -> Result<()> {
     let mut second_image = second_flash.to_vec();
     second_image[..crate::SAVE].copy_from_slice(&first.machine.bus.flash[..crate::SAVE]);
-    let mut second = Rig::new(rom, &second_image, true, false, 3910)?;
+    let (usb_b, external_5v_b) = match env::var("STICK_POWER_B")
+        .or_else(|_| env::var("STICK_POWER"))
+        .as_deref()
+    {
+        Ok("battery") => (false, false),
+        Ok("expansion") => (false, true),
+        Ok("usb") => (true, false),
+        Err(_) => (first.pm.borrow().usb, first.pm.borrow().external_5v),
+        _ => return Err("Unknown STICK_POWER_B".into()),
+    };
+    let mut second = Rig::new_with_mac(rom, &second_image, usb_b, false, 3910, Some([2, 5, 0, 0, 0, 2]))?;
+    second.pm.borrow_mut().external_5v = external_5v_b;
     if env::var_os("STICK_CACHE_TIMING").is_some() {
         second
             .machine
@@ -147,18 +166,29 @@ pub fn run(
     second
         .machine
         .bus
-        .set_watch_sram_range(receiver_b, receiver_b + 40);
+        .set_watch_sram_range(receiver_b, receiver_b + 98_432);
     let path_b = match env::var("STICK_IR_PATH_B").as_deref() {
         Ok("weak") => PathModel::Weak,
         Ok("weak-low-trip") => PathModel::WeakLowTrip,
+        Ok("high-trip") => PathModel::HighTrip,
         Ok("wide-pad") => PathModel::WidePad,
         Ok("slow-pad") => PathModel::SlowPad,
+        Ok("slow-pad-low-trip") => PathModel::SlowPadLowTrip,
+        Ok("pwm-room") => PathModel::PwmRoom,
         Ok("bright") => PathModel::Bright,
         Ok("daylight") => PathModel::Daylight,
         Ok("nominal") => PathModel::Nominal,
         Err(env::VarError::NotPresent) => first.optics.borrow().path,
         _ => return Err("Unknown STICK_IR_PATH_B".into()),
     };
+    let stretch_b: Option<i64> = env::var("STICK_TX_STRETCH_CYCLES_B")
+        .ok()
+        .map(|v| v.parse())
+        .transpose()?;
+    let skew_b: Option<i32> = env::var("STICK_CLOCK_SKEW_PPM_B")
+        .ok()
+        .map(|v| v.parse())
+        .transpose()?;
     let stagger_ms: u64 = env::var("STICK_PEER_STAGGER_MS")
         .ok()
         .map(|v| v.parse())
@@ -170,8 +200,8 @@ pub fn run(
         let mut second_optics = second.optics.borrow_mut();
         second_optics.path = path_b;
         second_optics.self_echo = true;
-        second_optics.tx_stretch_cycles = first_optics.tx_stretch_cycles;
-        second_optics.clock_skew_ppm = first_optics.clock_skew_ppm;
+        second_optics.tx_stretch_cycles = stretch_b.unwrap_or(first_optics.tx_stretch_cycles);
+        second_optics.clock_skew_ppm = skew_b.unwrap_or(first_optics.clock_skew_ppm);
         if first_optics.stress_seed != 0 {
             second_optics.stress_seed = first_optics.stress_seed ^ 0x9e37_79b9;
         }
@@ -271,8 +301,11 @@ pub fn run(
     pair.connect(stagger_ms)?;
     let mut turnarounds = Vec::new();
     let mut apb_ops = Vec::new();
+    let mut iram_fetches = Vec::new();
+    let mut rtc_ops = Vec::new();
     let mut sram_reads = Vec::new();
     let mut sram_writes = Vec::new();
+    let mut unfenced = Vec::new();
     for (index, rig) in pair.0.iter_mut().enumerate() {
         let receiver_addr = address(rig, "receiver")?;
         // overflow_turn is at word offset 8 (byte offset 32) in Receiver.
@@ -283,6 +316,24 @@ pub fn run(
             .map_err(|e| format!("{e:?}"))?;
         if overflow_turn != 0 {
             return Err(format!("Walker {index} suffered an IR ring overflow (turn {overflow_turn})").into());
+        }
+        if rig.machine.bus.unfenced_gpio5_recharges != 0 {
+            return Err(format!(
+                "Walker {index} detected {} unfenced GPIO5 recharge write(s) (missing memw)",
+                rig.machine.bus.unfenced_gpio5_recharges
+            ).into());
+        }
+        if rig.optics.borrow().coalesced_recharges != 0 {
+            return Err(format!(
+                "Walker {index} suffered {} coalesced GPIO5 recharge(s)",
+                rig.optics.borrow().coalesced_recharges
+            ).into());
+        }
+        if rig.machine.bus.cpu0_rtc_ops != 0 {
+            return Err(format!(
+                "Walker {index} performed {} CPU0 RTC access(es) during active IR sampling",
+                rig.machine.bus.cpu0_rtc_ops
+            ).into());
         }
         if rig.machine.bus.ir_sampling_cycles >= 24_000_000 {
             let writes_per_sec = rig.machine.bus.cpu0_shared_sram_writes
@@ -296,9 +347,17 @@ pub fn run(
             let apb_per_sec = rig.machine.bus.cpu0_apb_ops
                 .saturating_mul(240_000_000)
                 / rig.machine.bus.ir_sampling_cycles;
-            if apb_per_sec > 250_000 {
+            if apb_per_sec > 45_000 {
                 return Err(format!(
-                    "Walker {index} CPU0 APB access rate during IR sampling ({apb_per_sec}/s) exceeded 250000/s bus-quietness budget"
+                    "Walker {index} CPU0 APB access rate during IR sampling ({apb_per_sec}/s) exceeded 45000/s bus-quietness budget"
+                ).into());
+            }
+            let iram_per_sec = rig.machine.bus.cpu0_iram_fetches
+                .saturating_mul(240_000_000)
+                / rig.machine.bus.ir_sampling_cycles;
+            if iram_per_sec > 1_600_000 {
+                return Err(format!(
+                    "Walker {index} CPU0 IRAM fetch rate during IR sampling ({iram_per_sec}/s) exceeded 1600000/s contention budget"
                 ).into());
             }
         }
@@ -314,8 +373,11 @@ pub fn run(
         rig.check_board_invariants()?;
         turnarounds.push(Some(min_turn));
         apb_ops.push(rig.machine.bus.cpu0_apb_ops);
+        iram_fetches.push(rig.machine.bus.cpu0_iram_fetches);
+        rtc_ops.push(rig.machine.bus.cpu0_rtc_ops);
         sram_reads.push(rig.machine.bus.cpu0_shared_sram_reads);
         sram_writes.push(rig.machine.bus.cpu0_shared_sram_writes);
+        unfenced.push(rig.machine.bus.unfenced_gpio5_recharges);
         if bytes(rig, eeprom[index] + 0xde24 + 8, 40)? != identities[1 - index]
             || bytes(rig, eeprom[index] + 0xcecc, 2)? == [0, 0]
         {
@@ -339,6 +401,6 @@ pub fn run(
             &rig.machine.console.all,
         )?;
     }
-    fs::write(output.join("peers.txt"), format!("first_exchange_frames={first_frames:?}\nmin_turnaround_us={turnarounds:?}\ncpu0_apb_ops={apb_ops:?}\ncpu0_sram_reads={sram_reads:?}\ncpu0_sram_writes={sram_writes:?}\nmutual_history=true\ngift_wrap=true\nsame_day_suppressed=true\nmidnight_reset=true\n"))?;
+    fs::write(output.join("peers.txt"), format!("first_exchange_frames={first_frames:?}\nmin_turnaround_us={turnarounds:?}\ncpu0_apb_ops={apb_ops:?}\ncpu0_iram_fetches={iram_fetches:?}\ncpu0_rtc_ops={rtc_ops:?}\ncpu0_sram_reads={sram_reads:?}\ncpu0_sram_writes={sram_writes:?}\nunfenced_recharges={unfenced:?}\nmutual_history=true\ngift_wrap=true\nsame_day_suppressed=true\nmidnight_reset=true\n"))?;
     Ok(())
 }

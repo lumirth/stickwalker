@@ -8,6 +8,7 @@ const RTC_SECONDS: u32 = 123_456_789;
 const TIMEOUT_US: u64 = 100_000;
 const COURSE: (u16, usize) = (0xd700, 10430);
 const RECORDS: (u16, usize) = (0xd480, 548);
+const ASSETS: (u16, usize) = (0x0280, 0x8ed0 - 0x0280);
 const NOT_CONNECTED: i32 = 1;
 const TIMED_OUT: i32 = 2;
 const PROTOCOL: i32 = 12;
@@ -15,6 +16,7 @@ const DONE: i32 = 15;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Request {
+    Pair = 0x32,
     Send = 0x52,
     Return = 0x40,
     Gift = 0x60,
@@ -36,15 +38,21 @@ pub struct Peer {
     walker: [u8; 104],
     records: Vec<u8>,
     course: Vec<u8>,
+    assets: Vec<u8>,
     retail_eeprom: Vec<u8>,
     pub retail_responder: bool,
+    pub retail_symmetric: bool,
+    pub force_collision: bool,
+    collision_injected: bool,
     pub slow_eeprom: bool,
+    retail_rng: u32,
     retail_retries: u32,
     retail_phase: u8,
     retail_src: usize,
     retail_dst: usize,
     retail_rem: usize,
     next_probe_us: Option<u64>,
+    retail_blocked_until_us: u64,
     reply_delay_us: u64,
     session: u32,
     handshake_started: bool,
@@ -62,6 +70,7 @@ pub struct Peer {
 impl Peer {
     pub fn open(mode: &str, eeprom: &[u8], course: Option<&[u8]>) -> io::Result<Self> {
         let request = match mode {
+            "pair" => Request::Pair,
             "put" | "reject" => Request::Send,
             "back" => Request::Return,
             "gift" => Request::Gift,
@@ -75,7 +84,7 @@ impl Peer {
             // Deliberately mismatch trainer ID so HGSS issues IR_CMD_WALK_UPDATE_REJECTED (0x56).
             identity[0x0c] ^= 0xff;
         }
-        if request == Request::Send {
+        if matches!(request, Request::Send | Request::Pair) {
             identity.copy_within(0..4, 4);
             identity.copy_within(8..10, 10);
         }
@@ -83,9 +92,14 @@ impl Peer {
             identity[0x60..0x64].copy_from_slice(&RTC_SECONDS.to_be_bytes());
         }
         let course = course.map(<[u8]>::to_vec).unwrap_or_default();
-        if mode == "put" && course.len() != COURSE.1 {
-            return Err(io::Error::other("Sending needs the 10430-byte course"));
+        if matches!(mode, "put" | "pair") && course.len() != COURSE.1 {
+            return Err(io::Error::other("Sending/pairing needs the 10430-byte course"));
         }
+        let assets = if request == Request::Pair {
+            eeprom[ASSETS.0 as usize..ASSETS.0 as usize + ASSETS.1].to_vec()
+        } else {
+            Vec::new()
+        };
         let retail_eeprom = if request == Request::RetailPeer {
             eeprom.to_vec()
         } else {
@@ -97,15 +111,21 @@ impl Peer {
             walker: [0; 104],
             records: eeprom[0xcc00..0xcc00 + RECORDS.1].to_vec(),
             course,
+            assets,
             retail_eeprom,
             retail_responder: false,
+            retail_symmetric: false,
+            force_collision: false,
+            collision_injected: false,
             slow_eeprom: false,
+            retail_rng: 0x51a3_9c7d,
             retail_retries: 0,
             retail_phase: 0,
             retail_src: 0,
             retail_dst: 0,
             retail_rem: 0,
             next_probe_us: None,
+            retail_blocked_until_us: 0,
             reply_delay_us: 380,
             session: TOKEN,
             handshake_started: false,
@@ -146,12 +166,37 @@ impl Peer {
             && !self.retail_responder
             && !self.finished()
             && !self.active
-            && !self.handshake_started
         {
-            let due = *self.next_probe_us.get_or_insert(at_us + 23_000);
-            if at_us >= due {
-                self.outbox.push(vec![0xfc ^ 0xaa]);
-                self.next_probe_us = Some(at_us + 50_000);
+            if self.retail_blocked_until_us > 0 {
+                if at_us >= self.retail_blocked_until_us {
+                    // Blocking H8 retryDelayTicks spin-wait ended: reset to probing and emit 0xFC.
+                    self.retail_blocked_until_us = 0;
+                    self.handshake_started = false;
+                    self.outbox.push(vec![0xfc ^ 0xaa]);
+                    self.next_probe_us = Some(at_us + 97_656);
+                }
+            } else if !self.handshake_started {
+                let due = *self.next_probe_us.get_or_insert(at_us + 23_000);
+                if at_us >= due {
+                    if self.retail_symmetric && self.next_probe_us.is_some() && due > 23_000 {
+                        // Real H8/38606R: after 97.656 ms inactivity, spin-wait blocking for
+                        // (0..15) * 2.93 ms (total 97.7..141.6 ms) before emitting 0xFC.
+                        self.retail_rng ^= self.retail_rng << 13;
+                        self.retail_rng ^= self.retail_rng >> 17;
+                        self.retail_rng ^= self.retail_rng << 5;
+                        let jitter_us = u64::from(self.retail_rng & 15) * 2_930;
+                        if jitter_us > 0 {
+                            self.retail_blocked_until_us = at_us + jitter_us;
+                        } else {
+                            self.outbox.push(vec![0xfc ^ 0xaa]);
+                            self.next_probe_us = Some(at_us + 97_656);
+                        }
+                    } else {
+                        self.outbox.push(vec![0xfc ^ 0xaa]);
+                        let step_us = if self.retail_symmetric { 97_656 } else { 50_000 };
+                        self.next_probe_us = Some(at_us + step_us);
+                    }
+                }
             }
         }
         if !self.finished()
@@ -163,10 +208,22 @@ impl Peer {
                 && self.handshake_started
                 && self.retail_retries < 20
             {
-                // Real Pokewalker H8 returns from IR_PHASE_REPLY_SENT to probing
-                // for up to 20 retries instead of aborting on the first unanswered 0xFA.
+                // Real Pokewalker H8 returns from IR_PHASE_REPLY_SENT through blocking
+                // retryDelayTicks spin-wait before emitting 0xFC (up to 20 retries).
                 self.retail_retries += 1;
                 self.handshake_started = false;
+                if self.retail_symmetric {
+                    self.retail_rng ^= self.retail_rng << 13;
+                    self.retail_rng ^= self.retail_rng >> 17;
+                    self.retail_rng ^= self.retail_rng << 5;
+                    let jitter_us = u64::from(self.retail_rng & 15) * 2_930;
+                    if jitter_us > 0 {
+                        self.retail_blocked_until_us = at_us + jitter_us;
+                    } else {
+                        self.outbox.push(vec![0xfc ^ 0xaa]);
+                        self.next_probe_us = Some(at_us + 97_656);
+                    }
+                }
             } else {
                 self.close(true);
                 self.fail(TIMED_OUT);
@@ -187,6 +244,10 @@ impl Peer {
     }
 
     fn poll(&mut self, wire: &[u8]) {
+        if self.request == Request::RetailPeer && self.now < self.retail_blocked_until_us {
+            // H8/38606R is spinning in blocking retryDelayTicks before emitting IR_CONNECT.
+            return;
+        }
         let packet: Vec<u8> = wire.iter().map(|b| b ^ 0xaa).collect();
         match packet.len() {
             1 if self.active || packet[0] != 0xfc => return,
@@ -217,7 +278,10 @@ impl Peer {
         }
         if self.request == Request::RetailPeer {
             match command {
-                0xfc if !self.active && !self.handshake_started && self.retail_responder => {
+                0xfc if !self.active
+                    && !self.handshake_started
+                    && (self.retail_responder || self.retail_symmetric) =>
+                {
                     self.handshake_started = true;
                     self.reply_delay_us = 450;
                     self.packet(&[], 0xfa, 2, TOKEN);
@@ -233,13 +297,25 @@ impl Peer {
                     self.send(&status, 0x10, 2);
                 }
                 0xfa if !self.active && argument == 2 => {
-                    self.session = session ^ TOKEN;
-                    self.active = true;
-                    self.closing = false;
-                    self.handshake_started = false;
-                    self.error = 0;
-                    self.reply_delay_us = 450;
-                    self.packet(&[], 0xf8, 2, TOKEN);
+                    if self.force_collision && !self.collision_injected {
+                        // Simulate both walkers having sent 0xFA concurrently: reply with a
+                        // colliding 0xFA while the Stick is in IR_PHASE_REPLY_SENT, then
+                        // back off so both sides must cleanly return to probing and retry.
+                        self.collision_injected = true;
+                        self.handshake_started = false;
+                        self.reply_delay_us = 450;
+                        self.packet(&[], 0xfa, 2, TOKEN);
+                        self.retail_blocked_until_us = self.now + 35_160; // 12 * 2.93 ms blocking H8 backoff
+                        self.next_probe_us = Some(self.now + 140_000);
+                    } else {
+                        self.session = session ^ TOKEN;
+                        self.active = true;
+                        self.closing = false;
+                        self.handshake_started = false;
+                        self.error = 0;
+                        self.reply_delay_us = 450;
+                        self.packet(&[], 0xf8, 2, TOKEN);
+                    }
                 }
                 0xf6 => self.closing = true,
                 0xf0.. => {}
@@ -444,6 +520,7 @@ impl Peer {
                 self.validate();
             }
             0x26 => match self.request {
+                Request::Pair => self.send(&[], 0x38, 1),
                 Request::Send => self.send(&[], 0x5a, 1),
                 Request::Return => {
                     self.send(&[], 0x4e, 1);
@@ -461,14 +538,18 @@ impl Peer {
                 }
             }
             0x9c | 0x9e => self.fail_and_close(PROTOCOL),
+            0x34 if self.request == Request::Pair => {
+                let pages = compressed_pages(&self.assets);
+                self.begin_write(0x3a, ASSETS.0, pages);
+            }
             0x54 if self.request == Request::Send => {
                 let pages = compressed_pages(&self.course);
                 self.begin_write(0x3c, COURSE.0, pages);
             }
             0x42 if self.request == Request::Return => self.begin_read(0x46, 0x8f00, 42),
             0x62 if self.request == Request::Gift => self.begin_read(0x48, 0xce80, 0xd4c),
-            0x44 | 0x64 => self.fail_and_close(14),
-            0x5a | 0x5e | 0x68 => self.fail_and_close(DONE),
+            0x36 | 0x44 | 0x64 => self.fail_and_close(14),
+            0x38 | 0x5a | 0x5e | 0x68 => self.fail_and_close(DONE),
             0x04 => self.write_acknowledged(),
             0x0e => self.read_received(data),
             _ => {}
@@ -483,6 +564,7 @@ impl Peer {
         let same_trainer = walker[0x0c..0x10] == own[0x0c..0x10];
         let newer_walker = walker[0x5d] > own[0x5d];
         let failure = match self.request {
+            Request::Pair => registered.then_some(5),
             Request::Send => (!registered).then_some(5)
                 .or(strolling.then_some(7))
                 .or((walker[0..4] != own[0..4]).then_some(8))
@@ -508,6 +590,9 @@ impl Peer {
                 self.fail_and_close(error);
             }
             None => {
+                if self.request == Request::Pair {
+                    self.identity[0x10..0x38].copy_from_slice(&self.walker[0x10..0x38]);
+                }
                 let identity = self.identity;
                 self.send(&identity, request, 1);
             }
@@ -533,13 +618,23 @@ impl Peer {
             return self.write_next();
         }
         match step {
+            0x3a => {
+                let pages = compressed_pages(&self.course);
+                self.begin_write(0x3c, COURSE.0, pages);
+            }
             0x3c => {
                 // The Walker keeps the game's clock with the trainer records.
                 self.records[8..0x30].copy_from_slice(&self.walker[0x10..0x38]);
                 let pages = raw_pages(&self.records);
                 self.begin_write(0x3e, RECORDS.0, pages);
             }
-            0x3e => self.begin_read(0x48, 0xce80, 0xd4c),
+            0x3e => {
+                if self.request == Request::Pair {
+                    self.send(&[], 0x24, 1);
+                } else {
+                    self.begin_read(0x48, 0xce80, 0xd4c);
+                }
+            }
             _ => self.fail_and_close(PROTOCOL),
         }
     }

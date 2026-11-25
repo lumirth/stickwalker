@@ -7,3 +7,6 @@ idf_component_register(
                   esp_driver_spi esp_driver_ledc esp_driver_usb_serial_jtag
     EMBED_FILES "bmi270_config.bin")
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra)
+set_source_files_properties(
+    "infrared/infrared_decoder.c" "infrared/infrared_esp32.c"
+    PROPERTIES COMPILE_OPTIONS "-O2")

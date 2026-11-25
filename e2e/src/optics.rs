@@ -7,6 +7,46 @@ use std::rc::Weak;
 
 const CYCLES_PER_US: u64 = 240;
 const CYCLES_PER_BIT: f64 = 240_000_000.0 / 115_200.0;
+const CJ_LUT_MAX_V: f64 = 3.6;
+const CJ_LUT_STEPS: usize = 512;
+const CJ_LUT_INV_STEP: f64 = CJ_LUT_STEPS as f64 / CJ_LUT_MAX_V;
+
+struct CjTable {
+    cj_3v3: f64,
+    lut: [f64; CJ_LUT_STEPS + 1],
+}
+
+fn cj_table() -> &'static CjTable {
+    static TABLE: std::sync::OnceLock<CjTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut lut = [0.0; CJ_LUT_STEPS + 1];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            let v = (i as f64) * (CJ_LUT_MAX_V / CJ_LUT_STEPS as f64);
+            *slot = 11.0 / (1.0 + v / 0.75).powf(0.42);
+        }
+        CjTable {
+            cj_3v3: 11.0 / (1.0 + 3.3_f64 / 0.75).powf(0.42),
+            lut,
+        }
+    })
+}
+
+#[inline(always)]
+fn cj_at(table: &CjTable, v: f64) -> f64 {
+    if v >= 0.0 {
+        if v < CJ_LUT_MAX_V {
+            let scaled = v * CJ_LUT_INV_STEP;
+            let idx = scaled as usize;
+            let frac = scaled - idx as f64;
+            let a = table.lut[idx];
+            a + (table.lut[idx + 1] - a) * frac
+        } else {
+            11.0 / (1.0 + v / 0.75).powf(0.42)
+        }
+    } else {
+        11.0 + (-v / 0.48).min(1.0) * 20.0
+    }
+}
 // The fitted nominal model uses 19 pF and 45 kΩ. The weak cases vary
 // received current, pad trip level, and timing independently of the decoder.
 #[derive(Clone, Copy)]
@@ -14,30 +54,33 @@ pub enum PathModel {
     Nominal,
     Weak,
     WeakLowTrip,
+    HighTrip,
     WidePad,
     SlowPad,
+    SlowPadLowTrip,
+    PwmRoom,
     Bright,
     Daylight,
 }
 
 impl PathModel {
     fn capacitance_pf(self) -> f64 {
-        if matches!(self, Self::SlowPad) {
-            50.0
-        } else if matches!(self, Self::WidePad) {
-            35.0
-        } else {
-            19.0
+        match self {
+            Self::SlowPadLowTrip => 55.0,
+            Self::SlowPad => 50.0,
+            Self::WidePad => 35.0,
+            Self::PwmRoom => 25.0,
+            _ => 19.0,
         }
     }
 
     fn resistance_kohm(self) -> f64 {
-        if matches!(self, Self::SlowPad) {
-            80.0
-        } else if matches!(self, Self::WidePad) {
-            60.0
-        } else {
-            45.0
+        match self {
+            Self::SlowPadLowTrip => 85.0,
+            Self::SlowPad => 80.0,
+            Self::WidePad => 60.0,
+            Self::PwmRoom => 50.0,
+            _ => 45.0,
         }
     }
 
@@ -61,20 +104,18 @@ impl PathModel {
         // increasing junction + forward diffusion capacitance near and below 0 V.
         let v_sat = 1.8_f64;
         let i_sat_ua = 3300.0 / (r_kohm * 1.15);
-        let cj_3v3 = 11.0 / (1.0 + 3.3_f64 / 0.75).powf(0.42);
-        let steps = ((total_ns / 40.0).ceil() as usize).clamp(1, 256);
+        let tbl = cj_table();
+        let cj_3v3 = tbl.cj_3v3;
+        let cap_base = self.capacitance_pf();
+        let step_ns = if pull { 10.0 } else { 40.0 };
+        let steps = ((total_ns / step_ns).ceil() as usize).clamp(1, 256);
         let dt_ns = total_ns / steps as f64;
         let mut v = voltage;
         for _ in 0..steps {
             let cap_pf = if nonlinear {
-                let cj_v = if v >= 0.0 {
-                    11.0 / (1.0 + v / 0.75).powf(0.42)
-                } else {
-                    11.0 + (-v / 0.48).min(1.0) * 20.0
-                };
-                (self.capacitance_pf() - cj_3v3 + cj_v).max(5.0)
+                (cap_base - cj_3v3 + cj_at(tbl, v)).max(5.0)
             } else {
-                self.capacitance_pf()
+                cap_base
             };
             let i_pd_ua = if !pull || v <= 0.0 {
                 0.0
@@ -96,9 +137,9 @@ impl PathModel {
 
     fn light_ua(self) -> f64 {
         match self {
-            Self::Nominal => 28.5,
+            Self::Nominal | Self::PwmRoom => 28.5,
             Self::Weak | Self::WeakLowTrip => 3.5,
-            Self::WidePad | Self::SlowPad => 10.0,
+            Self::HighTrip | Self::WidePad | Self::SlowPad | Self::SlowPadLowTrip => 10.0,
             Self::Bright => 500.0,
             Self::Daylight => 80.0,
         }
@@ -106,44 +147,51 @@ impl PathModel {
 
     fn trip_v(self) -> f64 {
         match self {
+            Self::WeakLowTrip | Self::SlowPadLowTrip => 0.825,
+            Self::HighTrip => 2.25,
             Self::Nominal
             | Self::Weak
             | Self::WidePad
             | Self::SlowPad
+            | Self::PwmRoom
             | Self::Bright
             | Self::Daylight => 1.55,
-            Self::WeakLowTrip => 0.825,
         }
     }
 
     fn ambient_ua(self, at: u64) -> f64 {
+        let t = at as f64 / 240_000_000.0;
         match self {
             Self::Weak | Self::WeakLowTrip => {
                 // Slow drift during Connect and through the exchange.
                 let phase = (at / (1000 * CYCLES_PER_US)) % 500;
                 1.0 + phase.min(500 - phase) as f64 * (1.0 / 250.0)
             }
-            Self::Nominal | Self::WidePad | Self::SlowPad => 1.5,
-            Self::Bright => 20.0 + 5.0 * ((at as f64 / 240_000_000.0) * 2.0).sin(),
-            Self::Daylight => 160.0 + 10.0 * ((at as f64 / 240_000_000.0) * 2.0).sin(),
+            Self::Nominal | Self::HighTrip | Self::WidePad | Self::SlowPad | Self::SlowPadLowTrip => 1.5,
+            Self::PwmRoom => {
+                // 4 kHz PWM-dimmed room LED / monitor lighting (35% duty, 3.5 uA step).
+                2.0 + if (t * 4_000.0).fract() < 0.35 { 3.5 } else { 0.0 }
+            }
+            Self::Bright => 20.0 + 6.0 * (t * std::f64::consts::TAU * 120.0).sin(),
+            Self::Daylight => 160.0 + 12.0 * (t * std::f64::consts::TAU * 100.0).sin(),
         }
     }
 
     fn pulse_cycles(self) -> u64 {
         match self {
-            Self::Nominal | Self::WidePad | Self::SlowPad | Self::Bright | Self::Daylight => 390,
             Self::Weak => 350,
-            Self::WeakLowTrip => 390,
+            _ => 390,
         }
     }
 
     fn bit_cycles(self) -> f64 {
         CYCLES_PER_BIT
             * match self {
-                Self::Nominal => 1.00156,
+                Self::Nominal | Self::PwmRoom => 1.00156,
                 Self::Weak => 0.994,
-                Self::WeakLowTrip => 1.006,
+                Self::WeakLowTrip | Self::HighTrip => 1.006,
                 Self::WidePad | Self::SlowPad => 1.0087,
+                Self::SlowPadLowTrip => 0.992,
                 Self::Bright | Self::Daylight => 0.9913,
             }
     }
@@ -193,11 +241,20 @@ struct Turn {
     console: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
+struct IncomingPulse {
+    on: u64,
+    off: u64,
+    scale: f64,
+    is_self: bool,
+    is_940nm: bool,
+}
+
 pub struct Optics {
     pub path: PathModel,
     pub remote: Option<Weak<RefCell<Optics>>>,
     turns: VecDeque<Turn>,
-    incoming: VecDeque<(u64, u64, bool)>,
+    incoming: VecDeque<IncomingPulse>,
     voltage: f64,
     pad_time: u64,
     pull: bool,
@@ -251,10 +308,19 @@ pub struct Optics {
     pub approach_ms: u64,
     approach_started: Option<u64>,
     pub min_turnaround_us: Option<u64>,
+    pub last_rail_mv: u16,
+    pub inter_byte_gap_us: u64,
+    pub pwm_hz: f64,
+    pub pwm_ua: f64,
+    pub pwm_duty: f64,
+    pub coalesced_recharges: u64,
+    pre_recharge_voltage: f64,
     last_tx_end: Option<u64>,
     last_reply_end: Option<u64>,
     last_pulse_off: Option<u64>,
     last_pulse_ua: f64,
+    last_pulse_is_940nm: bool,
+    safe_high_until: u64,
 }
 
 impl Optics {
@@ -317,11 +383,41 @@ impl Optics {
             approach_ms: 0,
             approach_started: None,
             min_turnaround_us: None,
+            last_rail_mv: 5000,
+            inter_byte_gap_us: 0,
+            pwm_hz: 0.0,
+            pwm_ua: 0.0,
+            pwm_duty: 0.5,
+            coalesced_recharges: 0,
+            pre_recharge_voltage: 3.3,
             last_tx_end: None,
             last_reply_end: None,
             last_pulse_off: None,
             last_pulse_ua: 0.0,
+            last_pulse_is_940nm: false,
+            safe_high_until: 0,
         }
+    }
+
+    pub fn coalesced_recharge(&mut self, cycle: u64) {
+        self.safe_high_until = 0;
+        self.coalesced_recharges += 1;
+        // Posted APB write-FIFO coalescing under stall collapsed high-drive
+        // hold from ~130 ns down to ~25 ns from pre_recharge_voltage.
+        let r_drv = match self.drive_cap {
+            0 => 320.0,
+            1 => 140.0,
+            2 => 75.0,
+            _ => 40.0,
+        } + self.contact_ohm;
+        let cap_pf = if self.pre_recharge_voltage <= 0.0 {
+            (self.path.capacitance_pf() + 18.0).max(10.0)
+        } else {
+            self.path.capacitance_pf()
+        };
+        let tau_ns = (r_drv * 1e-3 * cap_pf).max(0.5);
+        self.voltage = 3.3 + (self.pre_recharge_voltage - 3.3) * (-25.0 / tau_ns).exp();
+        self.pad_time = self.pad_time.max(cycle);
     }
 
     fn effective_bit_cycles(&self) -> f64 {
@@ -423,10 +519,12 @@ impl Optics {
     }
 
     pub fn set_pull(&mut self, cycle: u64, pull: bool) {
+        self.safe_high_until = 0;
         self.pending_pull = Some((cycle, pull));
     }
 
     pub fn set_mux(&mut self, cycle: u64, mux: u32) {
+        self.safe_high_until = 0;
         self.pull_up = (mux & (1 << 8)) != 0;
         self.drive_cap = ((mux >> 10) & 3) as u8;
         if !self.timed {
@@ -437,6 +535,12 @@ impl Optics {
     }
 
     pub fn pad_voltage(&mut self, cycle: u64) -> f64 {
+        self.safe_high_until = 0;
+        if let Some((at, pull)) = self.pending_pull.filter(|(at, _)| *at <= cycle) {
+            self.pull = pull;
+            self.pending_pull = None;
+            self.pad_time = self.pad_time.max(at);
+        }
         let base_ambient = match self.startup_ambient_ua {
             Some(ua) if cycle < self.startup_ambient_until => ua,
             _ => self.path.ambient_ua(cycle),
@@ -459,9 +563,19 @@ impl Optics {
                 } else if self.pull_up && self.pull {
                     0.565
                 } else if self.pull {
-                    if base_ambient >= 20.0 { 0.38 } else { 0.01 }
+                    // Forward-biased reversed BPV10NF under ambient light across ~45-80 kOhm
+                    // internal pull-down: dark ~10 mV, indoor room light ~135-180 mV, bright ~380 mV.
+                    if base_ambient >= 20.0 {
+                        0.38
+                    } else if base_ambient >= 1.0 {
+                        (base_ambient * 0.095).clamp(0.12, 0.38)
+                    } else {
+                        0.01
+                    }
                 } else if base_ambient >= 20.0 {
                     0.42
+                } else if base_ambient >= 1.0 {
+                    (base_ambient * 0.14).clamp(0.18, 0.42)
                 } else {
                     0.0
                 }
@@ -515,6 +629,21 @@ impl Optics {
         self.integrate_until(cycle);
     }
 
+    fn ambient_at(&self, at: u64) -> f64 {
+        let base = match self.startup_ambient_ua {
+            Some(ua) if at < self.startup_ambient_until => ua,
+            _ => self.path.ambient_ua(at),
+        };
+        let extra_pwm = if self.pwm_hz > 0.0 && self.pwm_ua > 0.0 {
+            let t = at as f64 / 240_000_000.0;
+            let duty = self.pwm_duty.clamp(0.05, 0.95);
+            if (t * self.pwm_hz).fract() < duty { self.pwm_ua } else { 0.0 }
+        } else {
+            0.0
+        };
+        base + extra_pwm
+    }
+
     fn integrate_until(&mut self, cycle: u64) {
         let pull = self.pull;
         if cycle <= self.pad_time {
@@ -523,15 +652,16 @@ impl Optics {
         while self
             .incoming
             .front()
-            .is_some_and(|&(_, end, _)| end <= self.pad_time)
+            .is_some_and(|p| p.off <= self.pad_time)
         {
-            if let Some((_, end, is_self)) = self.incoming.pop_front() {
-                self.last_pulse_off = Some(self.last_pulse_off.map_or(end, |prev| prev.max(end)));
-                self.last_pulse_ua = if is_self {
+            if let Some(p) = self.incoming.pop_front() {
+                self.last_pulse_off = Some(self.last_pulse_off.map_or(p.off, |prev| prev.max(p.off)));
+                self.last_pulse_ua = if p.is_self {
                     2000.0
                 } else {
-                    self.path.light_ua()
+                    self.path.light_ua() * p.scale
                 };
+                self.last_pulse_is_940nm = p.is_self || p.is_940nm;
             }
         }
         if let Some(high) = self.drive {
@@ -544,16 +674,13 @@ impl Optics {
                 2 => 75.0,
                 _ => 40.0,
             } + self.contact_ohm;
-            let base_ambient = match self.startup_ambient_ua {
-                Some(ua) if self.pad_time < self.startup_ambient_until => ua,
-                _ => self.path.ambient_ua(self.pad_time),
-            };
+            let base_ambient = self.ambient_at(self.pad_time);
             let active_pulse = self
                 .incoming
                 .iter()
-                .find(|&&(on, off, _)| on < cycle && off > self.pad_time)
-                .map_or(0.0, |&(_, _, is_self)| {
-                    if is_self { 2000.0 } else { self.path.light_ua() }
+                .find(|p| p.on < cycle && p.off > self.pad_time)
+                .map_or(0.0, |p| {
+                    if p.is_self { 2000.0 } else { self.path.light_ua() * p.scale }
                 });
             let i_ph = base_ambient + active_pulse;
             let v_eq = if high {
@@ -599,6 +726,12 @@ impl Optics {
             };
             let (tail2_share, tail2_cycles) = if self.self_echo && self.last_pulse_ua >= 1000.0 {
                 (0.05, 3000.0)
+            } else if self.last_pulse_is_940nm && self.last_pulse_ua >= 100.0 {
+                // 940 nm IR928-6C Stick<->Stick close-range deep-bulk silicon carrier tail.
+                (0.04, 2400.0)
+            } else if self.last_pulse_is_940nm {
+                // 940 nm Stick<->Stick neutral-bulk diffusion tail even at moderate power.
+                (0.025, 1800.0)
             } else if self.hand_wobble && light >= 100.0 {
                 (0.04, 1800.0)
             } else {
@@ -611,10 +744,7 @@ impl Optics {
             // Piecewise constant current during and between SIR pulses,
             // including the photodiode's fast + slow bulk recovery tails.
             let mut start = self.pad_time;
-            let base_ambient = match self.startup_ambient_ua {
-                Some(ua) if start < self.startup_ambient_until => ua,
-                _ => self.path.ambient_ua(start),
-            };
+            let base_ambient = self.ambient_at(start);
             let ambient = base_ambient
                 + if self.stress_seed != 0 {
                     0.4 * (1.0
@@ -630,6 +760,7 @@ impl Optics {
             } else {
                 light
             };
+            let mut tail_is_940 = self.last_pulse_is_940nm;
             let discharge_gap =
                 |voltage: f64, from: u64, to: u64, tail_off: Option<u64>, peak: f64| -> f64 {
                     if to <= from {
@@ -667,13 +798,13 @@ impl Optics {
                     }
                     v
                 };
-            for &(on, off, is_self) in self.incoming.iter().take_while(|&&(on, _, _)| on < cycle) {
-                if start < on {
-                    self.voltage = discharge_gap(self.voltage, start, on, tail_off, tail_peak);
+            for &p in self.incoming.iter().take_while(|p| p.on < cycle) {
+                if start < p.on {
+                    self.voltage = discharge_gap(self.voltage, start, p.on, tail_off, tail_peak);
                 }
-                let end = cycle.min(off);
-                let lit_start = start.max(on);
-                let pulse_ua = if is_self { 2000.0 } else { light };
+                let end = cycle.min(p.off);
+                let lit_start = start.max(p.on);
+                let pulse_ua = if p.is_self { 2000.0 } else { light * p.scale };
                 if end > lit_start {
                     self.voltage = self.path.discharge(
                         self.voltage,
@@ -684,51 +815,153 @@ impl Optics {
                         nmos,
                     );
                 }
-                if off <= cycle {
-                    tail_off = Some(tail_off.map_or(off, |prev| prev.max(off)));
+                if p.off <= cycle {
+                    tail_off = Some(tail_off.map_or(p.off, |prev| prev.max(p.off)));
                     tail_peak = pulse_ua;
+                    tail_is_940 = p.is_self || p.is_940nm;
                 }
                 start = end;
             }
             self.voltage = discharge_gap(self.voltage, start, cycle, tail_off, tail_peak);
             self.last_pulse_off = tail_off;
             self.last_pulse_ua = tail_peak;
+            self.last_pulse_is_940nm = tail_is_940;
         }
         self.pad_time = cycle;
     }
 
     pub fn drive(&mut self, cycle: u64, value: Option<bool>) {
+        self.safe_high_until = 0;
         if value == Some(true) && self.diode_fault != DiodeFault::None && self.drive_cap > 0 {
             self.strong_drive_into_fault = true;
         }
         if value != self.drive {
             self.integrate(cycle);
+            if self.drive.is_none() && value == Some(true) {
+                self.pre_recharge_voltage = self.voltage;
+            }
             self.drive = value;
         }
     }
 
+    pub fn pin_high(&mut self, cycle: u64) -> bool {
+        self.pad_voltage(cycle) > self.path.trip_v()
+    }
+
+    fn compute_safe_high_until(&self, cycle: u64, trip_v: f64) -> u64 {
+        let margin_v = self.voltage - (trip_v + 0.05);
+        if margin_v <= 0.0 {
+            return 0;
+        }
+        // Never skip across an active optical pulse.
+        if self.incoming.front().is_some_and(|p| p.on <= cycle && cycle < p.off) {
+            return 0;
+        }
+        let path_amb_max = match self.path {
+            PathModel::Daylight => 172.0,
+            PathModel::Bright => 26.0,
+            PathModel::PwmRoom => 5.5,
+            PathModel::Weak | PathModel::WeakLowTrip => 2.0,
+            _ => 1.5,
+        };
+        let mut i_max = path_amb_max;
+        if let Some(ua) = self.startup_ambient_ua {
+            if cycle < self.startup_ambient_until && ua > i_max {
+                i_max = ua;
+            }
+        }
+        if self.pwm_hz > 0.0 && self.pwm_ua > 0.0 {
+            i_max += self.pwm_ua;
+        }
+        if self.stress_seed != 0 {
+            i_max += 0.8;
+        }
+        if let Some(off) = self.last_pulse_off {
+            if cycle.saturating_sub(off) < 30_000 {
+                let peak = self.last_pulse_ua.max(self.path.light_ua()).max(500.0);
+                i_max += peak * 0.22;
+            }
+        }
+        if self.pull {
+            let r_kohm = self.path.resistance_kohm();
+            i_max += if self.nmos_pulldown {
+                3300.0 / (r_kohm * 1.15)
+            } else {
+                self.voltage.max(0.0) * 1000.0 / r_kohm
+            };
+        }
+        let c_min = if self.nonlinear_cap && self.voltage > 3.3 {
+            let tbl = cj_table();
+            (self.path.capacitance_pf() - tbl.cj_3v3 + cj_at(tbl, self.voltage)).max(5.0)
+        } else {
+            self.path.capacitance_pf().max(5.0)
+        };
+        let safe_ns = margin_v * c_min * 1000.0 / i_max.max(0.1);
+        let mut safe_cyc = (safe_ns * (CYCLES_PER_US as f64 / 1000.0)).floor() as u64;
+        if let Some((at, _)) = self.pending_pull {
+            safe_cyc = safe_cyc.min(at.saturating_sub(cycle));
+        }
+        if let Some(p) = self.incoming.front() {
+            safe_cyc = safe_cyc.min(p.on.saturating_sub(cycle));
+        }
+        if self.startup_ambient_ua.is_some() && cycle < self.startup_ambient_until {
+            safe_cyc = safe_cyc.min(self.startup_ambient_until.saturating_sub(cycle));
+        }
+        if matches!(self.path, PathModel::PwmRoom) || (self.pwm_hz > 0.0 && self.pwm_ua > 0.0) {
+            safe_cyc = safe_cyc.min(120);
+        }
+        if safe_cyc > 2 {
+            cycle + safe_cyc
+        } else {
+            0
+        }
+    }
+
     pub fn high(&mut self, cycle: u64, _pull: bool) -> bool {
-        if self.diode_fault != DiodeFault::None
+        if self.timed
+            && self.diode_fault == DiodeFault::None
+            && !self.pull_up
+            && self.drive.is_none()
+            && !self.sent.is_empty()
+            && cycle < self.safe_high_until
+        {
+            self.last_sample_cycle = cycle;
+            return true;
+        }
+        if !self.timed
+            || self.diode_fault != DiodeFault::None
             || self.pull_up
             || self.drive.is_some()
         {
+            self.safe_high_until = 0;
             return self.pad_voltage(cycle) > self.path.trip_v();
         }
-        if self.timed {
-            self.last_sample_cycle = cycle;
-        }
+        self.last_sample_cycle = cycle;
         self.integrate(cycle);
         if self.sent.is_empty()
             && self
                 .incoming
                 .iter()
-                .any(|&(on, off, _)| on <= cycle && cycle < off)
+                .any(|p| p.on <= cycle && cycle < p.off)
         {
             self.startup_light_samples += 1;
         }
-        // Comparator/pad broadband per-poll noise (+/-1.0 mV) + sparse PFM spike (+2.5 mV) +
-        // JW5712 (1.5 MHz buck) / SY7088 PFM supply-rail ripple (+/-5.5 mV), totaling ~15.5 mVpp
-        // (~3x schematic DC-backlight ripple).
+        let trip_v = self.path.trip_v();
+        // Exact analytical noise bounds: ripple in [-5.5, +5.5] mV, broad in [-1.5, +1.5] mV,
+        // pfm in [0, +12] mV, post_tx_pfm in [0, +15] mV => input_noise in [-0.0070, +0.0340] V.
+        if self.voltage > trip_v + 0.0071 {
+            if !self.sent.is_empty() {
+                self.safe_high_until = self.compute_safe_high_until(cycle, trip_v);
+            }
+            return true;
+        }
+        self.safe_high_until = 0;
+        if self.voltage < trip_v - 0.0341 {
+            return false;
+        }
+        // Comparator/pad broadband per-poll noise (+/-1.5 mV) + sparse PFM spike (+12 mV) +
+        // JW5712 (1.5 MHz buck) / SY7088 PFM supply-rail ripple (+/-5.5 mV) +
+        // immediate (0..8 ms) post-TX SY7088 boost PFM recharge spikes (+15 mV).
         let input_noise = if self.stress_seed != 0 {
             let t = cycle as f64 / 240_000_000.0;
             let phase = f64::from(self.stress_seed);
@@ -740,18 +973,18 @@ impl Optics {
                 .wrapping_mul(0x9e37_79b9_7f4a_7c15)
                 .wrapping_add(u64::from(self.stress_seed));
             let h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            let broad = ((h >> 48) as f64 / 32768.0 - 1.0) * 0.001;
+            let broad = ((h >> 48) as f64 / 32768.0 - 1.0) * 0.0015;
             let pfm = if (cycle + u64::from(self.stress_seed) * 19) % 48_000 < 80 {
-                0.0025
+                0.012
             } else {
                 0.0
             };
-            // Non-stationary post-TX SY7088 5V boost PFM recharge bursts (0.8..8.0 ms after TX)
-            // injecting shared-rail/ground spikes right as the peer's reply arrives.
+            // Honest non-stationary post-TX SY7088 5V boost PFM bursts starting immediately
+            // at t = 0..8.0 ms after TX (no 800 us grace period).
             let post_tx_pfm = if let Some(tx_end) = self.last_tx_end {
                 let since_us = cycle.saturating_sub(tx_end) / CYCLES_PER_US;
-                if (800..=8_000).contains(&since_us) && (cycle % 4_800) < 160 {
-                    0.009
+                if since_us <= 8_000 && (cycle % 4_800) < 160 {
+                    0.015
                 } else {
                     0.0
                 }
@@ -762,25 +995,27 @@ impl Optics {
         } else {
             0.0
         };
-        self.voltage + input_noise > self.path.trip_v()
+        self.voltage + input_noise > trip_v
     }
 
     fn push_pulse(&mut self, on: u64, off: u64) {
-        self.push_pulse_kind(on, off, false);
+        self.push_pulse_full(on, off, 1.0, false, false);
     }
 
-    fn push_pulse_kind(&mut self, on: u64, off: u64, is_self: bool) {
+    fn push_pulse_full(&mut self, on: u64, off: u64, scale: f64, is_self: bool, is_940nm: bool) {
+        self.safe_high_until = 0;
+        let pulse = IncomingPulse { on, off, scale, is_self, is_940nm };
         if self
             .incoming
             .back()
-            .is_none_or(|&(last_on, _, _)| last_on <= on)
+            .is_none_or(|last| last.on <= on)
         {
-            self.incoming.push_back((on, off, is_self));
+            self.incoming.push_back(pulse);
         } else {
             let pos = self
                 .incoming
-                .partition_point(|&(existing_on, _, _)| existing_on <= on);
-            self.incoming.insert(pos, (on, off, is_self));
+                .partition_point(|existing| existing.on <= on);
+            self.incoming.insert(pos, pulse);
         }
     }
 
@@ -791,7 +1026,16 @@ impl Optics {
         }
         let mut drop = self.drop_frame_pulse == Some(self.replies.len());
         let bit_cycles = self.effective_bit_cycles();
+        let cr2032_droop = self.peer.as_ref().is_some_and(|p| p.is_retail_walker()) && frame.len() >= 16;
+        let denom = frame.len().saturating_sub(1).max(1) as f64;
+        let mut byte_at = at;
         for (index, &byte) in frame.iter().enumerate() {
+            // Retail CR2032 coin-cell ESR + 100 uF decoupling droop (~15% across a 136-byte frame).
+            let scale = if cr2032_droop {
+                1.0 - 0.15 * (index as f64 / denom)
+            } else {
+                1.0
+            };
             let serial = 0x200u16 | (u16::from(byte) << 1);
             for bit in 0..10 {
                 if serial & (1 << bit) == 0 {
@@ -802,12 +1046,22 @@ impl Optics {
                     self.rng ^= self.rng << 13;
                     self.rng ^= self.rng >> 17;
                     self.rng ^= self.rng << 5;
-                    let offset = ((index * 10 + bit) as f64 * bit_cycles).round() as i64;
+                    let offset = (bit as f64 * bit_cycles).round() as i64;
                     let jitter = i64::from(self.rng % 49) - 24;
-                    let start = at.saturating_add_signed(offset + jitter);
-                    self.push_pulse(start, start + self.path.pulse_cycles());
+                    let start = byte_at.saturating_add_signed(offset + jitter);
+                    self.push_pulse_full(start, start + self.path.pulse_cycles(), scale, false, false);
                 }
             }
+            let gap_cycles = if self.inter_byte_gap_us > 0 && index + 1 < frame.len() {
+                self.rng ^= self.rng << 13;
+                self.rng ^= self.rng >> 17;
+                self.rng ^= self.rng << 5;
+                let frac = 25 + u64::from(self.rng % 76);
+                self.inter_byte_gap_us * CYCLES_PER_US * frac / 100
+            } else {
+                0
+            };
+            byte_at += (10.0 * bit_cycles).round() as u64 + gap_cycles;
         }
     }
 
@@ -819,7 +1073,7 @@ impl Optics {
                 let end = local_start + u64::from((half & 0x7fff) * tick);
                 if half & 0x8000 != 0 {
                     let optical_end = (end as i64 + stretch).max(local_start as i64 + 120) as u64;
-                    self.push_pulse_kind(local_start, optical_end, true);
+                    self.push_pulse_full(local_start, optical_end, 1.0, true, true);
                 }
                 local_start = end;
             }
@@ -830,7 +1084,7 @@ impl Optics {
         let mut remote = remote.borrow_mut();
         // A 256-cycle channel latency permits causal 128-cycle VM slices.
         // Pulse widths and spacing come directly from the transmitting RMT,
-        // plus any configured optical turn-off stretch.
+        // plus any configured optical turn-off stretch (always 940 nm IR928-6C).
         start += 256;
         for half in [word & 0xffff, word >> 16] {
             let end = start + u64::from((half & 0x7fff) * tick);
@@ -850,7 +1104,7 @@ impl Optics {
                     remote.last_tx_end = None;
                 }
                 let optical_end = (end as i64 + stretch).max(start as i64 + 120) as u64;
-                remote.push_pulse(start, optical_end);
+                remote.push_pulse_full(start, optical_end, 1.0, false, true);
             }
             start = end;
         }
@@ -874,18 +1128,34 @@ impl Optics {
             PathModel::Daylight => 36,
             _ => 0,
         };
+        // Supply-rail voltage shifts IR928-6C forward drive current: sagging USB (~4.45 V)
+        // narrows effective optical width slightly; hot 5.25 V rail stretches turn-off.
+        let rail_delta_cycles: i64 = ((i64::from(self.last_rail_mv) - 5000) * 32) / 500;
         let min_tia = if is_retail_walker { 305.0 } else { 250.0 };
         let max_tia_overload = if is_retail_walker { 515.0 } else { 565.0 };
 
         let mut pulses: Vec<(f64, f64)> = Vec::new();
         let mut cursor = 0.0_f64;
+        let mut zero_run: i64 = 0;
         for &word in words {
             let first = f64::from((word & 0x7fff) * tick);
             let second = f64::from(((word >> 16) & 0x7fff) * tick);
             let high = word & 0x8000 != 0;
             if high {
-                let raw_opt =
-                    (first as i64 + envelope_delta_cycles + self.tx_stretch_cycles).max(0) as f64;
+                // Consecutive 0-bit bursts (e.g. wire 0x00) accumulate LED carrier/TIA
+                // AC-coupling droop/stretch at close range or under heavy stretch.
+                let density_stretch = if matches!(self.path, PathModel::Bright) || self.tx_stretch_cycles > 0 {
+                    zero_run.min(8) * 5
+                } else {
+                    0
+                };
+                zero_run += 1;
+                let raw_opt = (first as i64
+                    + envelope_delta_cycles
+                    + rail_delta_cycles
+                    + self.tx_stretch_cycles
+                    + density_stretch)
+                    .max(0) as f64;
                 if raw_opt >= min_tia {
                     // Past TIA overload, AC-coupled saturation stretches the comparator tail
                     // sharply so it bleeds into subsequent bit slots on the 16x oversampler.
@@ -896,6 +1166,8 @@ impl Optics {
                     };
                     pulses.push((cursor, cursor + shaped));
                 }
+            } else {
+                zero_run = 0;
             }
             cursor += first + second;
         }
@@ -996,7 +1268,7 @@ impl Optics {
                 let high = word & 0x8000 != 0;
                 if (period - CYCLES_PER_BIT).abs() > 9.0
                     || word & 0x8000_0000 != 0
-                    || (high && !(300..=480).contains(&(first * tick)))
+                    || (high && !(180..=480).contains(&(first * tick)))
                 {
                     self.missed = Some(format!("Invalid RMT symbol {word:08x}, tick {tick}"));
                     return;
@@ -1059,7 +1331,7 @@ impl Optics {
             // finished by then, so no fragment of it reaches the reply.
             let byte = (10.0 * self.path.bit_cycles()) as u64;
             let started = ended.saturating_sub((characters.len() as f64 * 10.0 * CYCLES_PER_BIT) as u64);
-            self.incoming.retain(|&(on, _, _)| on + byte <= started);
+            self.incoming.retain(|p| p.on + byte <= started);
             self.startup_interference = false;
         }
         self.sent.push(wire.clone());
@@ -1273,5 +1545,84 @@ mod tests {
         optics.tx_stretch_cycles = 0;
         let narrow_words = encode_rmt(&payload, 90);
         assert!(optics.sci3_receive_frame(12345, &narrow_words, 3, true).is_err());
+    }
+
+    #[test]
+    fn sci3_bright_asymmetry_probe_passes_while_dense_zero_overloads() {
+        // On Bright close-range retail links, sparse 0xFC (wire 0x56, max zero_run=1)
+        // passes at nominal 130 ticks while dense 0xAA (wire 0x00, 9 zero-bits)
+        // triggers AC-coupled TIA overload until adaptive TX rescue narrows to 102 ticks.
+        let mut optics = Optics::new();
+        optics.path = PathModel::Bright;
+        let probe = [0xfcu8 ^ 0xaa];
+        let dense = [0x00u8; 8];
+        let probe_130 = encode_rmt(&probe, 130);
+        let dense_130 = encode_rmt(&dense, 130);
+        let dense_102 = encode_rmt(&dense, 102);
+        assert_eq!(
+            optics.sci3_receive_frame(12345, &probe_130, 3, true),
+            Ok(probe.to_vec())
+        );
+        assert_ne!(
+            optics.sci3_receive_frame(12345, &dense_130, 3, true).ok(),
+            Some(dense.to_vec())
+        );
+        assert_eq!(
+            optics.sci3_receive_frame(12345, &dense_102, 3, true),
+            Ok(dense.to_vec())
+        );
+    }
+
+    #[test]
+    fn fast_poll_path_matches_exact_step_by_step_crossing() {
+        for path in [
+            PathModel::Nominal,
+            PathModel::Weak,
+            PathModel::WeakLowTrip,
+            PathModel::HighTrip,
+            PathModel::WidePad,
+            PathModel::SlowPad,
+            PathModel::SlowPadLowTrip,
+            PathModel::PwmRoom,
+            PathModel::Bright,
+            PathModel::Daylight,
+        ] {
+            for with_pulse in [false, true] {
+                let mut fast = Optics::new();
+                let mut exact = Optics::new();
+                for o in [&mut fast, &mut exact] {
+                    o.path = path;
+                    o.timed = true;
+                    o.stress_seed = 7;
+                    o.sent.push(vec![0x56]);
+                    o.last_tx_end = Some(100);
+                    o.drive(0, Some(true));
+                    o.drive(200, None);
+                    o.set_pull(647, true);
+                    if with_pulse {
+                        o.push_pulse_full(310, 700, 1.0, false, false);
+                    }
+                }
+                let mut fast_cross = None;
+                let mut exact_cross = None;
+                let mut c = 206u64;
+                while c < 4000 && (fast_cross.is_none() || exact_cross.is_none()) {
+                    if fast_cross.is_none() && !fast.high(c, c >= 647) {
+                        fast_cross = Some(c);
+                    }
+                    if exact_cross.is_none() {
+                        exact.safe_high_until = 0;
+                        if !exact.high(c, c >= 647) {
+                            exact_cross = Some(c);
+                        }
+                    }
+                    c += 2;
+                }
+                assert_eq!(
+                    fast_cross, exact_cross,
+                    "crossing mismatch for with_pulse={with_pulse}"
+                );
+            }
+        }
     }
 }

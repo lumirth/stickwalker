@@ -55,6 +55,18 @@ static bool ir_has_byte;
 static bool ir_failed;
 static bool ir_walker_confirmed;
 static uint8_t ir_backoff_salt;
+static uint8_t ir_reply_retries;
+static uint16_t ir_tx_width_ticks;
+static bool ir_ack_pending;
+static uint8_t ir_ack_retries;
+static u32 ir_ack_token;
+static uint64_t ir_ack_deadline;
+
+static void ir_set_tx_width(uint16_t ticks)
+{
+  ir_tx_width_ticks = ticks;
+  pw_host_infrared_tx_width(ticks);
+}
 
 static u16 ir_ticks_at(uint64_t us)
 {
@@ -163,6 +175,11 @@ void IrHardwareStart(void)
   ir_failed = false;
   ir_completion_sent = false;
   ir_walker_confirmed = false;
+  ir_reply_retries = 0;
+  ir_ack_pending = false;
+  ir_ack_retries = 0;
+  ir_ack_token = 0;
+  ir_ack_deadline = 0;
   link_last_command = 0;
   link_packets = link_damaged = 0;
   ir_turn = IR_LISTEN;
@@ -208,6 +225,9 @@ static void ir_begin_turn(void)
   ir_probe_deadline = 0;
   ir_turn_deadline = ir_reference_us +
       ((uint64_t)PW_IR_INACTIVITY_TICKS * 1000000 + 32767) / 32768;
+  if (ir_ack_pending) {
+    ir_ack_deadline = ir_reference_us + 25000u;
+  }
   ir_turn = IR_LISTEN;
   g_state.irTimerReference = ir_ticks_at(ir_reference_us);
   g_state.irReceivedBytes = 0;
@@ -219,7 +239,7 @@ void IrBegin(void)
 {
   uint8_t host_id[40];
   IrHardwareStart();
-  pw_host_infrared_tx_width(130u);
+  ir_set_tx_width(130u);
   pw_host_device_id(host_id);
   ir_backoff_salt = host_id[38] ^ host_id[39] ^ EepromReadByte(EEPROM_ID_PRIMARY + 39);
   uint32_t mac_mix = ((uint32_t)host_id[36] << 24) | ((uint32_t)host_id[37] << 16) |
@@ -408,6 +428,7 @@ static void ir_schedule_probe(uint64_t now)
   ir_probe_deadline = now + ((uint64_t)jitter * 1000000 + 32767) / 32768;
   ir_turn_deadline = ir_probe_deadline;
   ir_turn = IR_BACKOFF;
+  g_work.irc.work.handshakePhase = IR_PHASE_PROBING;
   ir_reference_us = now;
   g_state.irTimerReference = ir_ticks_at(now);
   g_state.irReceivedBytes = 0;
@@ -417,25 +438,26 @@ static void ir_turn_timeout(uint64_t now);
 
 static void ir_send_probe(void)
 {
-  /* Hold nominal 130 ticks (1.625 us, matching H8/38606 SIR) for the first ~1.0-1.2 s
-   * (retries 0..7) so a user bringing the Stick into aim never locks a narrow rescue
-   * width. Only sweep rescue widths (118, 142, and late 102 ticks) in the back half
-   * of the 20-probe budget if nominal 130 genuinely went unanswered. */
+  /* Hold nominal 130 ticks (1.625 us, matching H8/38606 SIR) for the first ~0.7 s
+   * (retries 0..5) so a user bringing the Stick into aim locks nominal timing.
+   * Then cycle spec-legal widths (114, 144, 104) and deep stretch-rescue widths
+   * (84, 64 ticks) across the retail Pokewalker's 20-probe (~2.5 s) window. */
   static const uint16_t probe_widths[PW_IR_TIMEOUT_RETRY_LIMIT] = {
-      130u, 130u, 130u, 130u, 130u, 130u, 130u, 130u,
-      118u, 142u, 130u, 118u, 142u, 130u, 118u, 142u,
-      102u, 130u, 118u, 102u,
+      130u, 130u, 130u, 130u,
+      130u, 130u, 114u, 144u,
+      104u, 84u,  64u,  130u,
+      114u, 144u, 104u, 84u,
+      64u,  130u, 104u, 64u,
   };
   if (g_work.irc.work.timeoutRetryCount >= PW_IR_TIMEOUT_RETRY_LIMIT) {
     ir_turn_timeout(pw_host_now_us());
     return;
   }
-  pw_host_infrared_tx_width(probe_widths[g_work.irc.work.timeoutRetryCount]);
+  ir_set_tx_width(probe_widths[g_work.irc.work.timeoutRetryCount]);
   g_work.irc.work.timeoutRetryCount++;
   ir_turn = IR_LISTEN;
   g_work.irc.work.handshakePhase = IR_PHASE_PROBING;
   IrTransmitByte(IR_CONNECT);
-  DisplaySelectBank((ir_ticks_at(pw_host_now_us()) >> 14) & 1);
   ir_begin_turn();
 }
 
@@ -453,6 +475,8 @@ static void ir_turn_timeout(uint64_t now)
 
 /* SCI3 bytes retain their capture times. Quiet observations advance Timer W
  * only after all earlier bytes have been delivered by the physical decoder. */
+void pw_ir_tick(void) __attribute__((alias("IrProtocolTick")));
+
 void IrProtocolTick(void)
 {
   u16 timerSample;
@@ -480,7 +504,26 @@ void IrProtocolTick(void)
     }
     /* Keep draining the receiver ring during discovery backoff so observations
      * never overflow and a peer's probe or reply is answered immediately. */
-  } else if (now > ir_turn_deadline + (ir_turn == IR_BURST ? 12000 : 0)) {
+  } else if (ir_ack_pending && ir_turn == IR_LISTEN &&
+             ir_ack_retries < 3u && now >= ir_ack_deadline) {
+    /* On close-range retail Pokewalker links, sparse 0xFC can pass RPM841-H16
+     * while denser 0xF8 (IR_ACK) overloads its AC-coupled TIA. Narrow TX width
+     * and resend IR_ACK inside the peer's 100 ms IR_PHASE_REPLY_SENT window. */
+    uint16_t next_width = ir_tx_width_ticks > 104u ? 104u
+                        : ir_tx_width_ticks > 84u  ? 84u
+                                                   : 64u;
+    ir_set_tx_width(next_width);
+    u32 saved_session = g_work.irc.work.sessionToken;
+    g_work.irc.work.sessionToken = ir_ack_token;
+    SendPacket(0, IR_ACK, IR_WALKER_PARAMETER);
+    g_work.irc.work.sessionToken = saved_session;
+    ir_ack_retries++;
+    ir_begin_turn();
+    return;
+  } else if (now > ir_turn_deadline +
+             (ir_turn == IR_BURST
+                  ? (now <= ir_reference_us + 4000u ? 25000u : 12000u)
+                  : 0u)) {
     // Capture timestamps delimit bursts; elapsed host time bounds the turn even
     // if the decoder cannot produce a quiet horizon. One in-flight frame may drain.
     ir_has_byte = false;
@@ -491,14 +534,20 @@ void IrProtocolTick(void)
     }
     return;
   }
-  if (!ir_has_byte && pw_host_infrared_receive(&ir_event)) {
-    ir_observed_us = ir_event.time_us;
-    ir_has_byte = ir_event.byte;
-  }
-  if (ir_has_byte) {
+  /* Drain consecutive in-burst bytes in one tick so active packet reception
+   * stays at minimal Xtensa register-window depth instead of unwinding back to
+   * app_main on every byte. */
+  for (unsigned drain = 0; drain < 32u; ++drain) {
+    if (!ir_has_byte && pw_host_infrared_receive(&ir_event)) {
+      ir_observed_us = ir_event.time_us;
+      ir_has_byte = ir_event.byte;
+    }
+    if (!ir_has_byte) {
+      break;
+    }
     if (ir_event.time_us <= ir_reference_us) {
       ir_has_byte = false;
-      return;
+      continue;
     }
     u16 gap = (u16)(ir_ticks_at(ir_event.time_us) - g_state.irTimerReference);
     /* A damaged burst ends once a fresh byte arrives past the frame gap so it
@@ -519,8 +568,9 @@ void IrProtocolTick(void)
       }
       ir_reference_us = ir_event.time_us;
       g_state.irTimerReference = ir_ticks_at(ir_reference_us);
-      return;
+      continue;
     }
+    break;
   }
   if (ir_observed_us <= ir_reference_us) return;
   u16 elapsedTicks = (u16)(ir_ticks_at(ir_observed_us) - g_state.irTimerReference);
@@ -546,12 +596,17 @@ void IrProtocolTick(void)
     /* The probing phase answers CONNECT. */
     switch (g_work.irc.work.handshakePhase) {
     case IR_PHASE_PROBING:
-      ir_turn = IR_LISTEN;
-      g_work.irc.work.handshakePhase = IR_PHASE_REPLY_SENT;
-      SendPacket(0, IR_RESPONSE, IR_WALKER_PARAMETER);
-      ir_begin_turn();
-      break;
     case IR_PHASE_REPLY_SENT:
+      if (g_work.irc.work.handshakePhase == IR_PHASE_PROBING ||
+          ir_reply_retries < PW_IR_TIMEOUT_RETRY_LIMIT) {
+        static const uint16_t reply_widths[7] = {130u, 130u, 114u, 144u, 104u, 84u, 64u};
+        ir_set_tx_width(reply_widths[ir_reply_retries % 7u]);
+        if (ir_reply_retries < UINT8_MAX) ir_reply_retries++;
+        ir_turn = IR_LISTEN;
+        g_work.irc.work.handshakePhase = IR_PHASE_REPLY_SENT;
+        SendPacket(0, IR_RESPONSE, IR_WALKER_PARAMETER);
+        ir_begin_turn();
+      }
       break;
     case IR_PHASE_RESPONDER:
     case IR_PHASE_INITIATOR:
@@ -596,6 +651,7 @@ void IrProtocolTick(void)
   }
   link_last_command = command;
   if (link_packets < UINT16_MAX) link_packets++;
+  ir_ack_pending = false;
   pw_host_infrared_detected();
   ir_turn = IR_LISTEN;
   switch (command) {
@@ -631,13 +687,13 @@ void IrProtocolTick(void)
             !ir_walker_confirmed && g_work.irc.work.timeoutRetryCount < 6u) {
           /* A prior discovery burst was already damaged (e.g., asymmetric
            * closing approach where Stick's 940 nm LED reaches the peer before
-           * the peer's 870 nm reply clears our noise floor). Wait one peer
-           * retry cycle (~115 ms) before locking a 112-byte session at the
-           * cliff edge. Only valid for Pokewalker peers (HGSS aborts on an
-           * unanswered 0xFA). */
+           * the peer's 870 nm reply clears our noise floor). Stay listening
+           * for 150 ms (> H8's 97.7..141.6 ms retry+spin-wait window) so we
+           * catch the peer's next 0xFC passively with zero spin-wait collision.
+           * Only valid for Pokewalker peers (HGSS aborts on unanswered 0xFA). */
           ir_walker_confirmed = true;
           uint64_t wait_now = pw_host_now_us();
-          ir_probe_deadline = wait_now + 115000u;
+          ir_probe_deadline = wait_now + 150000u;
           ir_turn_deadline = ir_probe_deadline;
           ir_turn = IR_BACKOFF;
           ir_reference_us = wait_now;
@@ -649,12 +705,17 @@ void IrProtocolTick(void)
         SendPacket(0, IR_ACK, IR_WALKER_PARAMETER);
         g_work.irc.work.sessionToken =
             receivedToken ^ g_work.irc.work.localHandshakeToken;
+        if (argument == IR_WALKER_PARAMETER) {
+          ir_ack_pending = true;
+          ir_ack_retries = 0;
+          ir_ack_token = g_work.irc.work.localHandshakeToken;
+        }
         break;
       case IR_PHASE_RESPONDER:
       case IR_PHASE_INITIATOR:
       case IR_PHASE_REPLY_SENT:
         ir_schedule_probe(pw_host_now_us());
-        break;
+        return;
       }
     } else {
       g_state.irResult = IR_RESULT_REJECTED;
@@ -1295,10 +1356,11 @@ void IrProtocolTick(void)
   }
 
 packetDone:
-  timerSample = ir_ticks_at(pw_host_now_us());
-  /* Timer W bit 14 animates the two prepared connection frames. */
-  displayBank = ((timerSample >> 14) & 1);
-  DisplaySelectBank(displayBank);
+  if (!pw_communicating()) {
+    return;
+  }
+  (void)timerSample;
+  (void)displayBank;
   ir_begin_turn();
 }
 

@@ -6,7 +6,7 @@
 #include <string.h>
 
 // Change MAGIC whenever the RTC layout below changes.
-enum { RESETS = 4, MAGIC = 0x53574401 };
+enum { RESETS = 4, MAGIC = 0x53574402 };
 
 typedef struct {
     uint8_t reason;
@@ -39,8 +39,13 @@ static RTC_NOINIT_ATTR struct {
     uint32_t uptime_s;
     uint8_t activity;
     Link link;
+    IrTelemetry ir;
 } crumb;
 static Record record = {.version = 1};
+static IrTelemetry last_ir;
+
+_Static_assert(sizeof(Record) == 42, "Legacy diagnostics record size");
+_Static_assert(sizeof(IrTelemetry) == 16, "IR telemetry extension size");
 
 static void store(void)
 {
@@ -75,8 +80,11 @@ void diagnostics_init(void)
     }
     if (crumb.magic == MAGIC) {
         record.link = crumb.link;
+        last_ir = crumb.ir;
     } else {
         memset(&crumb.link, 0, sizeof(crumb.link));
+        memset(&crumb.ir, 0, sizeof(crumb.ir));
+        memset(&last_ir, 0, sizeof(last_ir));
     }
     crumb.magic = MAGIC;
     crumb.uptime_s = 0;
@@ -96,8 +104,15 @@ void diagnostics_link(uint8_t result, uint8_t phase, uint8_t last_command, uint1
                                       .packets = packets, .damaged = damaged};
 }
 
+void diagnostics_ir(const IrTelemetry *telemetry)
+{
+    if (!telemetry) return;
+    last_ir = crumb.ir = *telemetry;
+}
+
 unsigned diagnostics_status(uint8_t *out)
 {
     memcpy(out, &record, sizeof(record));
-    return sizeof(record);
+    memcpy(out + sizeof(record), &last_ir, sizeof(last_ir));
+    return sizeof(record) + sizeof(last_ir);
 }

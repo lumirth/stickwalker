@@ -9,6 +9,16 @@ root = Path(__file__).resolve().parent.parent
 source = (root / 'main/infrared/infrared_esp32.c').read_text()
 window = re.search(r'^#define NOISE_CALIBRATION_SAMPLES (\d+)u$', source, re.M)
 assert window and 0 < int(window[1]) <= 8192, 'Startup window exceeds the capture'
+cal_timeout = re.search(r'^#define NOISE_CALIBRATION_TIMEOUT_US (\d+)u$', source, re.M)
+assert cal_timeout and int(cal_timeout[1]) > 0, 'Missing NOISE_CALIBRATION_TIMEOUT_US'
+asm_source = (root / 'main/infrared/infrared_measure.S').read_text()
+recharge_block = re.search(r'^\.Lrecharge_packed:.*?^\.Lreturn:', asm_source, re.M | re.S)
+assert recharge_block, 'Missing .Lrecharge_packed in infrared_measure.S'
+# Check whether W1TS (GPIO_OUTPUT_ENABLE_SET) is fenced with memw before the
+# loop returns to .Lnext_measurement (and writes IO_MUX / W1TC).
+w1ts_to_loop = re.search(r'GPIO_OUTPUT_ENABLE_SET.*?bnez\s+a13,\s+\.Lnext_measurement', recharge_block[0], re.S)
+assert w1ts_to_loop, 'Missing W1TS recharge loop in infrared_measure.S'
+recharge_unfenced = 0 if re.search(r'\bmemw\b', w1ts_to_loop[0]) else 1
 
 with tempfile.TemporaryDirectory(prefix='stick-infrared-') as directory:
     temp = Path(directory)
@@ -173,6 +183,9 @@ int main(int argc, char **argv) {
 
     channel = temp / 'optical-channel'
     subprocess.run(['cc', '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror',
+                    '-DCALIBRATION_SAMPLES=' + window[1] + 'u',
+                    '-DCALIBRATION_TIMEOUT_US=' + cal_timeout[1] + 'u',
+                    f'-DRECHARGE_UNFENCED={recharge_unfenced}',
                     '-I', str(root / 'main/infrared'), '-I', str(root / 'pokewalker/include'),
                     str(root / 'e2e/optical_channel.c'),
                     str(root / 'main/infrared/infrared_decoder.c'), '-lm', '-lpthread', '-o', str(channel)], check=True)

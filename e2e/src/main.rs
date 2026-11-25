@@ -117,20 +117,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if env::var_os("STICK_DS_VBLANK_JITTER").is_some() {
         rig.optics.borrow_mut().ds_vblank_jitter = true;
     }
+    if let Ok(gap) = env::var("STICK_INTER_BYTE_GAP_US") {
+        rig.optics.borrow_mut().inter_byte_gap_us = gap.parse()?;
+    }
     if let Ok(ms) = env::var("STICK_APPROACH_MS") {
         rig.optics.borrow_mut().approach_ms = ms.parse()?;
     }
     let path = match env::var("STICK_IR_PATH").as_deref() {
         Ok("weak") => PathModel::Weak,
         Ok("weak-low-trip") => PathModel::WeakLowTrip,
+        Ok("high-trip") => PathModel::HighTrip,
         Ok("wide-pad") => PathModel::WidePad,
         Ok("slow-pad") => PathModel::SlowPad,
+        Ok("slow-pad-low-trip") => PathModel::SlowPadLowTrip,
+        Ok("pwm-room") => PathModel::PwmRoom,
         Ok("bright") => PathModel::Bright,
         Ok("daylight") => PathModel::Daylight,
         Ok("nominal") | Err(env::VarError::NotPresent) => PathModel::Nominal,
         _ => return Err("Unknown STICK_IR_PATH".into()),
     };
     rig.optics.borrow_mut().path = path;
+    if let Ok(ua) = env::var("STICK_PWM_LIGHT_UA") {
+        let mut opt = rig.optics.borrow_mut();
+        opt.pwm_ua = ua.parse()?;
+        opt.pwm_hz = env::var("STICK_PWM_LIGHT_HZ")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()?
+            .unwrap_or(4000.0);
+        opt.pwm_duty = env::var("STICK_PWM_LIGHT_DUTY")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()?
+            .unwrap_or(0.35);
+    }
     if matches!(path, PathModel::Bright) || env::var_os("STICK_SELF_ECHO").is_some() {
         rig.optics.borrow_mut().self_echo = true;
         rig.machine.bus.periph.rmt.stream_symbols = true;
@@ -161,8 +181,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rig.optics.borrow_mut().stress_seed =
             env::var("STICK_SEED").unwrap_or("1".into()).parse()?;
     }
-    if matches!(journey, "send" | "return" | "gift" | "reset-all" | "reject" | "retail-peer") {
-        let course = if journey == "send" {
+    let synthetic_pair = journey == "pair" && args.get(6).is_none();
+    if matches!(journey, "send" | "return" | "gift" | "reset-all" | "reject" | "retail-peer")
+        || synthetic_pair
+    {
+        let course = if journey == "send" || synthetic_pair {
             let data = fs::read(env::var("STICK_COURSE_EEPROM")?)?;
             if data.len() != 65536 {
                 return Err("Course source must be a native EEPROM image".into());
@@ -188,6 +211,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let mut peer = peer::Peer::open(
             match journey {
+                "pair" => "pair",
                 "send" => "put",
                 "return" => "back",
                 "gift" => "gift",
@@ -200,6 +224,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         if env::var_os("STICK_RETAIL_RESPONDER").is_some() {
             peer.retail_responder = true;
+        }
+        if env::var_os("STICK_RETAIL_SYMMETRIC").is_some() {
+            peer.retail_symmetric = true;
+        }
+        if env::var_os("STICK_FORCE_COLLISION").is_some() {
+            peer.force_collision = true;
         }
         if env::var_os("STICK_SLOW_PEER_EEPROM").is_some() {
             peer.slow_eeprom = true;
@@ -223,9 +253,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rig.machine
         .add_symbols(&fs::read(firmware.join("stickwalker.elf"))?)?;
     let receiver_addr = rig.symbol("receiver")?;
+    // Watch the entire Receiver struct (control words + 8192 * 12-byte observation ring).
     rig.machine
         .bus
-        .set_watch_sram_range(receiver_addr, receiver_addr + 40);
+        .set_watch_sram_range(receiver_addr, receiver_addr + 98_432);
     if journey == "walkers" {
         return walkers::run(
             rig,
@@ -953,11 +984,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut unplug = env::var_os("STICK_UNPLUG_ON_SEND").is_some();
             let expect_unplug = unplug;
             let mut plug = env::var_os("STICK_PLUG_ON_SEND").is_some();
+            let usb_poll = env::var_os("STICK_USB_POLL_DURING_IR").is_some();
             let expect_link_loss = env::var_os("STICK_DROP_PULSE_IN_REPLY").is_some();
             let lose_reply = rig.optics.borrow().lose_commit_reply;
             let mut last_tx_count = 0;
             let mut quiet_slices = 0;
-            for turn in 0..600 {
+            for turn in 0..800 {
+                if usb_poll && turn % 4 == 0 {
+                    // Simulate Desktop app polling MANAGE_STATUS over USB every ~100 ms during IR.
+                    rig.machine
+                        .bus
+                        .serial_input(&host::protocol::frame(host::protocol::STATUS, turn as u16, &[]));
+                }
                 rig.run(25)?;
                 if !story.is_empty() && turn % 40 == 0 {
                     eprintln!(
@@ -980,7 +1018,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let optics = rig.optics.borrow();
                 if optics.power_cut
                     || optics.missed.is_some()
-                    || journey == "pair" && optics.remaining() == 0
+                    || (journey == "pair" && optics.peer.is_none() && optics.remaining() == 0)
                     || optics
                         .peer
                         .as_ref()
@@ -1162,10 +1200,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     drop(optics);
                     let mut diag = String::new();
                     if let Some((&dec, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "decoder") {
-                        let bg = rig.machine.bus.read32(dec + 20).unwrap_or(0);
-                        let allow = rig.machine.bus.read32(dec + 24).unwrap_or(0);
-                        let fmin = rig.machine.bus.read32(dec + 28).unwrap_or(0);
-                        diag.push_str(&format!(" bg_q8={bg} allow_q8={allow} fmin={fmin}"));
+                        let r_bg = rig.machine.bus.read32(dec + 20).unwrap_or(0) as i32;
+                        let q_v = rig.machine.bus.read32(dec + 48).unwrap_or(0) as i32;
+                        let r_i = rig.machine.bus.read32(dec + 52).unwrap_or(0) as i32;
+                        diag.push_str(&format!(" r_bg={r_bg} qv={q_v} ri={r_i}"));
                     }
                     if let Some((&dmg, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "link_damaged") {
                         let d = rig.machine.bus.read16(dmg).unwrap_or(0);
@@ -1181,12 +1219,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let rc = rig.machine.bus.read32(rx + 16).unwrap_or(0);
                         diag.push_str(&format!(" ovf={ovf} wc={wc} rc={rc}"));
                     }
+                    if let Some((&fe, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "session_framing_errors") {
+                        let f = rig.machine.bus.read16(fe).unwrap_or(0);
+                        diag.push_str(&format!(" fe={f}"));
+                    }
                     if let Some((&gw, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "g_work") {
                         let mut head = [0u8; 16];
                         for (i, b) in head.iter_mut().enumerate() {
                             *b = rig.machine.bus.read8(gw + 232 + i as u32).unwrap_or(0);
                         }
                         diag.push_str(&format!(" pkt={:02x?}", head));
+                    }
+                    if let Some((_, rep)) = rig.optics.borrow().replies.last() {
+                        let exp: Vec<u8> = rep.iter().take(16).map(|b| b ^ 0xaa).collect();
+                        diag.push_str(&format!(" exp_len={} exp={:02x?}", rep.len(), exp));
                     }
                     return Err(format!(
                         "HGSS {journey} ended with result {result} after {frames} frames.{diag} {missed:?}"
@@ -1210,6 +1256,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if overflow_turn != 0 {
                 return Err(format!("IR ring overflowed during {journey} (turn {overflow_turn})").into());
             }
+            if rig.machine.bus.unfenced_gpio5_recharges != 0 {
+                return Err(format!(
+                    "Detected {} unfenced GPIO5 recharge write(s) (missing memw after W1TS)",
+                    rig.machine.bus.unfenced_gpio5_recharges
+                ).into());
+            }
+            if rig.optics.borrow().coalesced_recharges != 0 {
+                return Err(format!(
+                    "Detected {} coalesced GPIO5 recharge(s) during {journey}",
+                    rig.optics.borrow().coalesced_recharges
+                ).into());
+            }
+            if rig.machine.bus.cpu0_rtc_ops != 0 {
+                return Err(format!(
+                    "CPU0 performed {} RTC memory access(es) during active IR sampling",
+                    rig.machine.bus.cpu0_rtc_ops
+                ).into());
+            }
             if rig.machine.bus.ir_sampling_cycles >= 24_000_000 {
                 let writes_per_sec = rig.machine.bus.cpu0_shared_sram_writes
                     .saturating_mul(240_000_000)
@@ -1222,9 +1286,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let apb_per_sec = rig.machine.bus.cpu0_apb_ops
                     .saturating_mul(240_000_000)
                     / rig.machine.bus.ir_sampling_cycles;
-                if apb_per_sec > 250_000 {
+                if apb_per_sec > 45_000 {
                     return Err(format!(
-                        "CPU0 APB access rate during IR sampling ({apb_per_sec}/s) exceeded 250000/s bus-quietness budget"
+                        "CPU0 APB access rate during IR sampling ({apb_per_sec}/s) exceeded 45000/s bus-quietness budget"
+                    ).into());
+                }
+                let iram_per_sec = rig.machine.bus.cpu0_iram_fetches
+                    .saturating_mul(240_000_000)
+                    / rig.machine.bus.ir_sampling_cycles;
+                if iram_per_sec > 1_600_000 {
+                    return Err(format!(
+                        "CPU0 IRAM fetch rate during IR sampling ({iram_per_sec}/s) exceeded 1600000/s contention budget"
                     ).into());
                 }
             }
@@ -1470,15 +1542,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(
         output.join("optical.txt"),
         format!(
-            "turns={} remaining={} frames={} power_cut={} ir_ms={} cpu0_apb_ops={} cpu0_sram_reads={} cpu0_sram_writes={} cache_fills={} min_turnaround_us={:?} failure={:?}\n",
+            "turns={} remaining={} frames={} power_cut={} ir_ms={} cpu0_apb_ops={} cpu0_iram_fetches={} cpu0_rtc_ops={} cpu0_sram_reads={} cpu0_sram_writes={} unfenced_recharges={} coalesced_recharges={} cache_fills={} min_turnaround_us={:?} failure={:?}\n",
             optics.exchanges,
             optics.remaining(),
             optics.sent.len(),
             optics.power_cut,
             rig.machine.bus.ir_sampling_cycles / CYCLES_PER_MS,
             rig.machine.bus.cpu0_apb_ops,
+            rig.machine.bus.cpu0_iram_fetches,
+            rig.machine.bus.cpu0_rtc_ops,
             rig.machine.bus.cpu0_shared_sram_reads,
             rig.machine.bus.cpu0_shared_sram_writes,
+            rig.machine.bus.unfenced_gpio5_recharges,
+            optics.coalesced_recharges,
             cache_fills,
             optics.min_turnaround_us,
             optics.missed
@@ -1499,7 +1575,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let expects_flash_write = matches!(
         journey,
-        "send" | "return" | "gift" | "reset-all" | "retail-peer" | "controls-and-settings"
+        "pair" | "send" | "return" | "gift" | "reset-all" | "retail-peer" | "controls-and-settings"
     ) && !optics.power_cut
         && optics.diode_fault == DiodeFault::None
         && env::var_os("STICK_DROP_PULSE_IN_REPLY").is_none()
