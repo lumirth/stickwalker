@@ -90,6 +90,7 @@ typedef struct {
     uint32_t epoch_cycle;
     uint64_t epoch_us;
     bool epoch_valid;
+    volatile uint32_t actual_floating_blocks;
     _Alignas(8) InfraredObservation observations[OBSERVATION_CAPACITY];
 } Receiver;
 
@@ -369,30 +370,6 @@ static void trace_maybe_snapshot_paused(uint32_t available, bool at_close)
     trace_buf->header.snap_trigger_cycle = trigger_cycle;
 }
 
-/* On a link-ending error (framing or checksum), the protocol may wait ~100 ms
- * before closing IR, which rolls the 8,192-entry ring past the failing packet.
- * Capture the error snapshot once during the quiet idle gap after the packet
- * (never mid-byte, and only while write_count stays well ahead of ring wrap). */
-static void trace_maybe_snapshot_error_idle(void)
-{
-    if (!trace_buf || !trace_turn_has_err ||
-        trace_buf->header.snapshot_reason >= IR_TRACE_SNAP_ERROR) {
-        return;
-    }
-    if (decoder.receiving_byte || decoder.pulse.active) {
-        return;
-    }
-    uint32_t avail = __atomic_load_n(&receiver.write_count, __ATOMIC_ACQUIRE);
-    uint32_t post = trace_obs_cap >> 2;
-    if ((int32_t)(avail - trace_turn_err_idx) >= (int32_t)post) {
-        /* Copy only slots that are strictly below avail and >= avail - 4096 so
-         * CPU1 cannot wrap over the copied range during the ~25 us SRAM copy. */
-        uint32_t safe_end = trace_turn_err_idx + post;
-        if (safe_end > avail) safe_end = avail;
-        trace_maybe_snapshot_paused(safe_end, false);
-    }
-}
-
 static void trace_session_begin(void)
 {
     if (!trace_buf) {
@@ -557,6 +534,8 @@ static inline __attribute__((always_inline)) void charge_node(void)
 {
     REG_WRITE(GPIO_ENABLE_W1TS_REG, RECEIVE_PIN_MASK);
     REG_WRITE(IO_MUX_GPIO5_REG, receiver.floating_mux);
+    (void)REG_READ(GPIO_ENABLE_REG);
+    (void)REG_READ(IO_MUX_GPIO5_REG);
     __asm__ volatile("memw");
 }
 
@@ -599,6 +578,7 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
         .previous_release = 0
     };
     set_capture_window(&capture, calibration.floating_blocks);
+    publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
     uint32_t write_count = receiver.write_count;
     uint8_t next_flags = INFRARED_OBSERVATION_REARM;
 
@@ -615,6 +595,7 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
         if (requested == RECEIVE_RECONFIGURE) {
             calibration.floating_blocks = acquire_word(&receiver.requested_floating_blocks);
             set_capture_window(&capture, calibration.floating_blocks);
+            publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
             capture.previous_release = 0;
             next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
             uint32_t expected = RECEIVE_RECONFIGURE;
@@ -660,6 +641,7 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
             if (calibration.ready && calibration.floating_blocks != target_blocks) {
                 calibration.floating_blocks = target_blocks;
                 set_capture_window(&capture, calibration.floating_blocks);
+                publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
                 next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
             }
             publish_word(&receiver.actual_mode, RECEIVE_LISTEN);
@@ -708,6 +690,7 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
                     publish_word(&receiver.probe_result, packed);
                     calibration.floating_blocks = calibration.settled_blocks;
                     set_capture_window(&capture, calibration.floating_blocks);
+                    publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
                     next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
                     calibration.probe_batches = 3u;
                     calibration.ready = true;
@@ -729,6 +712,7 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
                 infrared_calibration_observe(&calibration, longest, deadzone);
                 if (calibration.floating_blocks != previous_blocks) {
                     set_capture_window(&capture, calibration.floating_blocks);
+                    publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
                     next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
                 }
                 if (calibration.ready) {
@@ -740,10 +724,12 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
                         calibration.settled_blocks = calibration.floating_blocks;
                         calibration.floating_blocks = 0u;
                         set_capture_window(&capture, 0u);
+                        publish_word(&receiver.actual_floating_blocks, 0u);
                         next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
                         calibration.probe_batches = 1u;
                         calibration.ready = false;
                     } else {
+                        publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
                         publish_word(&receiver.requested_floating_blocks, calibration.floating_blocks);
                     }
                 }
@@ -896,19 +882,22 @@ static void rearm_receive_turn(uint32_t consumed)
     publish_word(&receiver.read_count, consumed);
     publish_word(&receiver.receive_turn, receiver.receive_turn + 1u);
     last_poll_empty = false;
+    uint32_t actual_blocks = acquire_word(&receiver.actual_floating_blocks);
+    live_calibration.floating_blocks = actual_blocks;
     live_calibration.ready = true;
     live_calibration.dark_streak = 0;
     live_calibration.dark_longest = 0;
     live_calibration.bright_streak = 0;
     live_calibration.bright_longest = 0;
     live_calibration.deadzone_streak = 0;
+    infrared_decoder_set_window(&decoder, actual_blocks);
     infrared_decoder_rearm(&decoder);
     trace_turn_start_idx = consumed;
     trace_turn_has_rx = false;
     trace_turn_has_err = false;
     trace_turn_err_idx = 0u;
     trace_turn_err_cycle = 0u;
-    trace_capture_dec_snap(&trace_turn_dec, (uint8_t)live_calibration.floating_blocks);
+    trace_capture_dec_snap(&trace_turn_dec, (uint8_t)actual_blocks);
 }
 
 static void measure_receiver_noise(void)
@@ -1022,6 +1011,7 @@ bool infrared_open(void)
         .floating_blocks = INFRARED_INITIAL_FLOAT_BLOCKS
     };
     receiver.requested_floating_blocks = INFRARED_INITIAL_FLOAT_BLOCKS;
+    receiver.actual_floating_blocks = INFRARED_INITIAL_FLOAT_BLOCKS;
     receiver.probe_result = 0;
     receiver.floating_mux = REG_READ(IO_MUX_GPIO5_REG) & ~(FUN_PD | FUN_PU | FILTER_EN);
     infrared_decoder_init(&decoder);
@@ -1294,6 +1284,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                 uint8_t flg = observations[i].flags;
                 if (__builtin_expect((flg & INFRARED_OBSERVATION_RECONFIGURE) != 0, 0)) {
                     if (session_reconfigures < UINT16_MAX) session_reconfigures++;
+                    live_calibration.floating_blocks = acquire_word(&receiver.actual_floating_blocks);
                     infrared_decoder_set_window(&decoder, live_calibration.floating_blocks);
                     trace_push_event(trace_rel_us(epoch_us + elapsed_us), IR_TRACE_EVT_RECONFIG,
                                      (uint8_t)live_calibration.floating_blocks, trace_prev_blocks, 0u,
@@ -1316,7 +1307,8 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                                          (!idle ||
                                           (dur <= INFRARED_DARK_TARGET_CYCLES + 240u &&
                                            (flt == 0u || dur > flt + 10u) &&
-                                           (!need_bright || flt == 0u ||
+                                           (!need_bright ||
+                                            (flt == 0u && live_calibration.floating_blocks > 0u) ||
                                             dur >= INFRARED_DARK_TARGET_CYCLES - 200u))), 1)) {
                         if (__builtin_expect((live_calibration.dark_streak |
                                               live_calibration.deadzone_streak |
@@ -1329,20 +1321,22 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                         }
                         continue;
                     }
+                    uint32_t prev_blocks = live_calibration.floating_blocks;
                     InfraredAdaptAction action = infrared_calibration_adapt(
                         &live_calibration, dur, flt, timed_out, idle);
                     if (__builtin_expect(action != INFRARED_ADAPT_NONE, 0)) {
-                        live_calibration.ready = false;
                         publish_word(&receiver.requested_floating_blocks,
                                      live_calibration.floating_blocks);
-                        /* Timeout and deadzone emergencies apply immediately
-                         * (seamless in charge/rate space); upward bright steps
-                         * defer cleanly to RECEIVE_TRANSMIT. */
                         if (action == INFRARED_ADAPT_NOW) {
+                            live_calibration.ready = false;
                             uint32_t expected = RECEIVE_LISTEN;
                             __atomic_compare_exchange_n(&receiver.requested_mode, &expected,
                                                         RECEIVE_RECONFIGURE, false,
                                                         __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                        } else {
+                            /* Never lock out emergency downward adaptation while passively
+                             * listening for a deferred TX handoff. */
+                            live_calibration.floating_blocks = prev_blocks;
                         }
                         adapt_allowed = false;
                     }
@@ -1401,7 +1395,6 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             uint64_t quiet_us = elapsed_us_minus(pending_cycles);
             if (quiet_us > last_event_us) {
                 trace_flush_rx_burst();
-                trace_maybe_snapshot_error_idle();
                 last_empty_poll_cycle = cycle_count();
                 last_poll_empty = true;
                 *event = (InfraredEvent){.time_us = quiet_us, .kind = INFRARED_EVENT_QUIET};
@@ -1577,11 +1570,6 @@ void pw_host_infrared_damaged(void)
                      0x08u, trace_rx_count,
                      (uint8_t)live_calibration.floating_blocks,
                      (uint32_t)decoder.r_bg, (uint32_t)decoder.q_v_allow);
-    /* Snapshot immediately (the packet just finished past frame gap, so CPU0
-     * is idle) before any ~100 ms timeout rolls the ring past this packet. */
-    if (trace_buf->header.snapshot_reason < IR_TRACE_SNAP_ERROR) {
-        trace_maybe_snapshot_paused(acquire_word(&receiver.write_count), false);
-    }
 }
 
 void infrared_yield(void)

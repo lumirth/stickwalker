@@ -2,8 +2,9 @@
 #include "infrared_capture.h"
 
     .equ GPIO5_MUX_REGISTER, 0x60009018
-    .equ GPIO_OUTPUT_ENABLE_CLEAR, 0x60004028
+    .equ GPIO_ENABLE_REG, 0x60004020
     .equ GPIO_OUTPUT_ENABLE_SET, 0x60004024
+    .equ GPIO_OUTPUT_ENABLE_CLEAR, 0x60004028
     .equ GPIO_PULL_DOWN, 128
 
     .section .iram1,"ax"
@@ -27,41 +28,34 @@ infrared_capture_batch:
     addi a3, a2, GPIO_PULL_DOWN - 1
     addi a4, a14, -1
     addi a5, a15, -1
+    /* Configure and APB-readback-fence IO_MUX while GPIO5 is still actively
+     * driven HIGH (overlapping the .Lminimum_period wait in bright daylight),
+     * so posted APB writes never race with release or inflate daylight period. */
+    movi a6, GPIO5_MUX_REGISTER
+    bnez a14, .Lmux_float
+    addi a3, a3, 1
+    s32i a3, a6, 0
+    j .Lmux_fence
+.Lmux_float:
+    s32i a2, a6, 0
+.Lmux_fence:
+    l32i a7, a6, 0
+    memw
     beqz a8, .Lprepare_node
 .Lminimum_period:
     rsr.ccount a6
     sub a6, a6, a8
     movi a7, INFRARED_MIN_SAMPLE_CYCLES
     bltu a6, a7, .Lminimum_period
-.Lprepare_node:
     movi a6, GPIO5_MUX_REGISTER
-    bnez a14, .Lprepare_float
-    /* Direct pulled mode (floating_blocks == 0): enable pull-down BEFORE
-     * releasing GPIO5 so a14 == 0 and no blind pull-down switch occurs.
-     * Fence IO_MUX before GPIO_ENABLE_W1TC so an APB stall on IO_MUX can
-     * never race with release or corrupt the release timestamp a8. */
-    addi a3, a3, 1
-    s32i a3, a6, 0
-    memw
+.Lprepare_node:
     movi a9, GPIO_OUTPUT_ENABLE_CLEAR
     movi a10, 32
     rsr.ccount a7
     s32i a10, a9, 0
     memw
     rsr.ccount a8
-    j .Lpulled_poll_aligned
-
-.Lprepare_float:
-    /* Fence IO_MUX pull-down disable while GPIO5 is still actively driven high,
-     * so APB bus stalls on IO_MUX never release GPIO5 with pull-down still on. */
-    s32i a2, a6, 0
-    memw
-    movi a9, GPIO_OUTPUT_ENABLE_CLEAR
-    movi a10, 32
-    rsr.ccount a7
-    s32i a10, a9, 0
-    memw
-    rsr.ccount a8
+    beqz a14, .Lpulled_poll_aligned
 
     j .Lfloat_poll_aligned
     .p2align 4
@@ -169,9 +163,10 @@ infrared_capture_batch:
 .Lrecharge:
     slli a10, a10, 24
 .Lrecharge_packed:
-    movi a4, GPIO_OUTPUT_ENABLE_SET
+    movi a4, GPIO_ENABLE_REG
     movi a5, 32
-    s32i a5, a4, 0
+    s32i a5, a4, (GPIO_OUTPUT_ENABLE_SET - GPIO_ENABLE_REG)
+    l32i a5, a4, 0
     memw
     s32i a9, a12, 0
     sub a9, a9, a8

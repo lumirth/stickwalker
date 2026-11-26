@@ -37,28 +37,12 @@ static bool can_charge(unsigned pin)
 }
 
 /* Distinguish a hard GND short or forward-biased reversed diode from a valid
- * reverse-biased BPV10NF sinking >20 uA of daylight photocurrent. Three 2 us
- * pulses at the weakest drive strength (GPIO_DRIVE_CAP_0, ~5-10 mA) spaced by
- * 37 us (coprime to the 8.68 us SIR bit period) deposit <200 nJ into a dead
- * short while rejecting single-microsecond peer flash coincidence. */
-static bool can_drive_weak(unsigned pin)
-{
-  const gpio_num_t gpio = (gpio_num_t)pin;
-  unsigned highs = 0;
-  for (unsigned sample = 0; sample < 3; ++sample) {
-    if (sample != 0) esp_rom_delay_us(37);
-    gpio_set_pull_mode(gpio, GPIO_FLOATING);
-    gpio_set_drive_capability(gpio, GPIO_DRIVE_CAP_0);
-    gpio_set_level(gpio, 1);
-    gpio_set_direction(gpio, GPIO_MODE_INPUT_OUTPUT);
-    esp_rom_delay_us(2);
-    if (gpio_get_level(gpio) != 0) ++highs;
-    restore(pin);
-  }
-  return highs >= 2;
-}
-
-static DiodeIcon bias_state(unsigned pin)
+ * reverse-biased BPV10NF sinking >20 uA of daylight photocurrent. Uses ADC1 at
+ * DB_6 (0..1750 mV, lower calibration error than DB_12) for the 3-sweep bias
+ * test, then three 2 us weak-drive pulses (GPIO_DRIVE_CAP_0) checking either
+ * digital HIGH or ADC >= 1150 mV (so 2 mA sun + 450 ohm contact + 2.475 V V_IH
+ * never falsely reports DIODE_MISSING while GND shorts stay < 200 mV). */
+static DiodeProbe bias_and_drive_check(unsigned pin)
 {
   adc_oneshot_unit_handle_t unit = NULL;
   adc_cali_handle_t calibration = NULL;
@@ -67,7 +51,7 @@ static DiodeIcon bias_state(unsigned pin)
   adc_oneshot_unit_init_cfg_t init = {0};
   init.unit_id = ADC_UNIT_1;
   adc_oneshot_chan_cfg_t channel = {0};
-  channel.atten = ADC_ATTEN_DB_12;
+  channel.atten = ADC_ATTEN_DB_6;
   channel.bitwidth = ADC_BITWIDTH_12;
   adc_cali_curve_fitting_config_t config = {0};
   config.unit_id = ADC_UNIT_1;
@@ -103,10 +87,36 @@ static DiodeIcon bias_state(unsigned pin)
     }
   }
   if (ok) state = diode_bias_state(windows);
+  DiodeProbe probe = {DIODE_REVERSED, false};
+  if (state != DIODE_REVERSED) {
+    unsigned highs = 0;
+    for (unsigned sample = 0; sample < 3; ++sample) {
+      if (sample != 0) esp_rom_delay_us(37);
+      gpio_set_pull_mode(gpio, GPIO_FLOATING);
+      gpio_set_drive_capability(gpio, GPIO_DRIVE_CAP_0);
+      gpio_set_level(gpio, 1);
+      gpio_set_direction(gpio, GPIO_MODE_INPUT_OUTPUT);
+      esp_rom_delay_us(2);
+      bool high = gpio_get_level(gpio) != 0;
+      if (!high && ok) {
+        int raw = 0, mv = 0;
+        if (adc_oneshot_read(unit, adc_channel, &raw) == ESP_OK &&
+            adc_cali_raw_to_voltage(calibration, raw, &mv) == ESP_OK &&
+            mv >= 1150) {
+          high = true;
+        }
+      }
+      if (high) ++highs;
+      gpio_set_direction(gpio, GPIO_MODE_INPUT);
+      gpio_set_pull_mode(gpio, GPIO_FLOATING);
+    }
+    bool safe = highs >= 2;
+    probe = (DiodeProbe){safe ? DIODE_READY : DIODE_MISSING, safe};
+  }
   if (calibration) adc_cali_delete_scheme_curve_fitting(calibration);
   if (unit) adc_oneshot_del_unit(unit);
   restore(pin);
-  return state;
+  return probe;
 }
 
 static bool IRAM_ATTR timed_out(touch_sensor_handle_t controller,
@@ -251,12 +261,7 @@ DiodeProbe diode_probe(void)
 {
     restore(5);
     if (!can_charge(5)) {
-        DiodeIcon bias = bias_state(5);
-        if (bias == DIODE_REVERSED) {
-            return (DiodeProbe){DIODE_REVERSED, false};
-        }
-        bool safe = can_drive_weak(5);
-        return (DiodeProbe){safe ? DIODE_READY : DIODE_MISSING, safe};
+        return bias_and_drive_check(5);
     }
     DiodeProbe result = {DIODE_HIDDEN, true};
     if (!(GPIO.enable & (1u << 4)) && can_charge(4)) {

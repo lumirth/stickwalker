@@ -160,17 +160,19 @@ infrared_calibration_adapt(InfraredCalibration *calibration, uint32_t duration,
     } else {
         calibration->deadzone_streak = 0;
     }
-    if (idle && floating_cycles > 0u &&
+    if (idle && (floating_cycles > 0u || calibration->floating_blocks == 0u) &&
         calibration->floating_blocks < INFRARED_INITIAL_FLOAT_BLOCKS &&
         duration < INFRARED_DARK_TARGET_CYCLES - 200u) {
         if (duration > calibration->bright_longest) {
             calibration->bright_longest = duration;
         }
-        if (++calibration->bright_streak >= 64u) {
+        unsigned needed = calibration->floating_blocks == 0u ? 64u : 128u;
+        if (++calibration->bright_streak >= needed) {
             uint32_t room = INFRARED_DARK_TARGET_CYCLES - 40u > calibration->bright_longest
                 ? INFRARED_DARK_TARGET_CYCLES - 40u - calibration->bright_longest : 0;
             uint32_t step = room / (INFRARED_POLL_BLOCK_CYCLES + 12u);
             if (!step) step = 1u;
+            if (step > 2u) step = 2u;
             uint32_t next = calibration->floating_blocks + step;
             if (next > INFRARED_INITIAL_FLOAT_BLOCKS) {
                 next = INFRARED_INITIAL_FLOAT_BLOCKS;
@@ -179,7 +181,7 @@ infrared_calibration_adapt(InfraredCalibration *calibration, uint32_t duration,
             calibration->bright_longest = 0;
             if (next != calibration->floating_blocks) {
                 calibration->floating_blocks = next;
-                return INFRARED_ADAPT_DEFER;
+                return INFRARED_ADAPT_NOW;
             }
         }
     } else {

@@ -149,8 +149,9 @@ static void backlight(void)
     if (pwm) {
         if (backlight_dc) {
             /* StickS3 drives LCD_BL through Q6 (2N7002T) + R27 (10 ohm) on 3V3_L3B.
-             * Stop the LEDC comparator with idle HIGH for true static DC (zero 5 kHz edges). */
-            ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1);
+             * Stop the LEDC comparator with static DC (zero 5 kHz edges), keeping
+             * a zero-brightness panel dark instead of slamming full current. */
+            ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, intensity ? 1 : 0);
         } else {
             ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, intensity);
             ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);

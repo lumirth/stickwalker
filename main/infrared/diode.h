@@ -23,7 +23,7 @@ static inline DiodeIcon diode_bias_state(const DiodeBiasWindow windows[3])
         if (w->up < minimum) minimum = w->up;
         if (w->up > maximum) maximum = w->up;
         bool photo = w->down >= 80 && w->down <= 900 && w->up >= w->down - 30;
-        bool junc = w->up >= 300 && w->up <= 1050 && w->down >= -40 &&
+        bool junc = w->up >= 300 && w->up <= 1050 && w->down >= -60 &&
                     w->down <= 900 && w->up - w->both >= -25 && w->up - w->both <= 65;
         all_photo &= photo;
         all_rev &= (photo || junc);
