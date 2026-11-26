@@ -1,30 +1,16 @@
-mod board;
-mod clock;
-mod energy;
-mod gameplay;
-mod management;
-mod optics;
-mod peer;
-mod recovery;
-mod rig;
-mod speaker;
-mod walkers;
-
-pub use board::{Motion, Panel, Pm};
-pub use rig::Rig;
+use stickwalker_e2e::{
+    clock, energy, gameplay, management, optics::{DiodeFault, PathModel, TornWrite}, peer,
+    recovery, speaker, walkers, Rig, CYCLES_PER_MS, SAVE,
+};
 
 use emu_core::bus::Bus;
 use esp_soc::SocBus;
-use optics::{DiodeFault, PathModel, TornWrite};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const CYCLES_PER_MS: u64 = 240_000;
 const FLASH_BYTES: usize = 8 << 20;
 const APP: usize = 0x10000;
-pub const SAVE: usize = 0x610000;
-pub const PM_IRQ: u8 = 13;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
@@ -107,6 +93,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rig.optics.borrow_mut().diode_fault = diode_fault;
     if let Ok(ohm) = env::var("STICK_CONTACT_OHM") {
         rig.optics.borrow_mut().contact_ohm = ohm.parse()?;
+    }
+    if let Ok(frac) = env::var("STICK_CR2032_DROOP") {
+        rig.optics.borrow_mut().cr2032_droop_frac = frac.parse()?;
+    }
+    if env::var_os("STICK_DROP_IR_ACK").is_some() {
+        rig.optics.borrow_mut().drop_ir_ack_once = true;
+    }
+    if let Ok(ua) = env::var("STICK_SIGNAL_UA") {
+        rig.optics.borrow_mut().signal_override_ua = Some(ua.parse()?);
+    }
+    if let Ok(ua) = env::var("STICK_AMBIENT_UA") {
+        rig.optics.borrow_mut().ambient_override_ua = Some(ua.parse()?);
+    }
+    if let Ok(spec) = env::var("STICK_PAD_PARAMS") {
+        // Format: C_pF,Rpd_k,Rpu_k,trip_V,hyst_V,vdd_V,Rc_ohm,nmos(0/1)
+        let parts: Vec<f64> = spec
+            .split(',')
+            .map(|s| s.trim().parse::<f64>())
+            .collect::<Result<_, _>>()?;
+        if parts.len() != 8 {
+            return Err("STICK_PAD_PARAMS needs 8 comma-separated numbers".into());
+        }
+        rig.optics.borrow_mut().pad_override = Some(stickwalker_e2e::pad_physics::PadParams {
+            capacitance_pf: parts[0],
+            r_pd_kohm: parts[1],
+            r_pu_kohm: parts[2],
+            trip_v: parts[3],
+            hyst_v: parts[4],
+            vdd_v: parts[5],
+            contact_ohm: parts[6],
+            nmos_pulldown: parts[7] != 0.0,
+            nonlinear_cap: true,
+            drive_cap: 2,
+        });
     }
     let aim_delay_ms: u64 = env::var("STICK_AIM_DELAY_MS")
         .ok()

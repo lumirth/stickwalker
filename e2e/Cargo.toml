@@ -2,6 +2,7 @@
 name = "stickwalker-e2e"
 version = "0.1.0"
 edition = "2021"
+default-run = "stickwalker-e2e"
 
 [dependencies]
 esp32s3 = { path = "../build/esp32sim/esp32s3" }

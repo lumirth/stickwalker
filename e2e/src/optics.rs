@@ -1,3 +1,6 @@
+use crate::pad_physics::{
+    self, PadParams, CYCLES_PER_BIT, CYCLES_PER_US, STRESS_NOISE_BOUND_V,
+};
 use crate::peer::Peer;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -5,48 +8,6 @@ use std::fs;
 use std::path::Path;
 use std::rc::Weak;
 
-const CYCLES_PER_US: u64 = 240;
-const CYCLES_PER_BIT: f64 = 240_000_000.0 / 115_200.0;
-const CJ_LUT_MAX_V: f64 = 3.6;
-const CJ_LUT_STEPS: usize = 512;
-const CJ_LUT_INV_STEP: f64 = CJ_LUT_STEPS as f64 / CJ_LUT_MAX_V;
-
-struct CjTable {
-    cj_3v3: f64,
-    lut: [f64; CJ_LUT_STEPS + 1],
-}
-
-fn cj_table() -> &'static CjTable {
-    static TABLE: std::sync::OnceLock<CjTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut lut = [0.0; CJ_LUT_STEPS + 1];
-        for (i, slot) in lut.iter_mut().enumerate() {
-            let v = (i as f64) * (CJ_LUT_MAX_V / CJ_LUT_STEPS as f64);
-            *slot = 11.0 / (1.0 + v / 0.75).powf(0.42);
-        }
-        CjTable {
-            cj_3v3: 11.0 / (1.0 + 3.3_f64 / 0.75).powf(0.42),
-            lut,
-        }
-    })
-}
-
-#[inline(always)]
-fn cj_at(table: &CjTable, v: f64) -> f64 {
-    if v >= 0.0 {
-        if v < CJ_LUT_MAX_V {
-            let scaled = v * CJ_LUT_INV_STEP;
-            let idx = scaled as usize;
-            let frac = scaled - idx as f64;
-            let a = table.lut[idx];
-            a + (table.lut[idx + 1] - a) * frac
-        } else {
-            11.0 / (1.0 + v / 0.75).powf(0.42)
-        }
-    } else {
-        11.0 + (-v / 0.48).min(1.0) * 20.0
-    }
-}
 // The fitted nominal model uses 19 pF and 45 kΩ. The weak cases vary
 // received current, pad trip level, and timing independently of the decoder.
 #[derive(Clone, Copy)]
@@ -84,57 +45,6 @@ impl PathModel {
         }
     }
 
-    fn discharge(
-        self,
-        voltage: f64,
-        cycles: u64,
-        current: f64,
-        pull: bool,
-        nonlinear: bool,
-        nmos_pulldown: bool,
-    ) -> f64 {
-        let total_ns = cycles as f64 * (1000.0 / CYCLES_PER_US as f64);
-        if total_ns <= 0.0 {
-            return voltage;
-        }
-        let r_kohm = self.resistance_kohm();
-        // Real ESP32-S3 internal pull-down is a weak long-channel NMOS (V_DSAT ~= 1.8 V)
-        // saturating as a constant-current sink above 1.8 V and entering triode below 1.8 V.
-        // Strong photocurrent forward-biases BPV10NF + ESD diode down to ~-0.48 V,
-        // increasing junction + forward diffusion capacitance near and below 0 V.
-        let v_sat = 1.8_f64;
-        let i_sat_ua = 3300.0 / (r_kohm * 1.15);
-        let tbl = cj_table();
-        let cj_3v3 = tbl.cj_3v3;
-        let cap_base = self.capacitance_pf();
-        let step_ns = if pull { 10.0 } else { 40.0 };
-        let steps = ((total_ns / step_ns).ceil() as usize).clamp(1, 256);
-        let dt_ns = total_ns / steps as f64;
-        let mut v = voltage;
-        for _ in 0..steps {
-            let cap_pf = if nonlinear {
-                (cap_base - cj_3v3 + cj_at(tbl, v)).max(5.0)
-            } else {
-                cap_base
-            };
-            let i_pd_ua = if !pull || v <= 0.0 {
-                0.0
-            } else if nmos_pulldown {
-                if v >= v_sat {
-                    i_sat_ua
-                } else {
-                    let ratio = v / v_sat;
-                    i_sat_ua * (2.0 * ratio - ratio * ratio)
-                }
-            } else {
-                v * 1000.0 / r_kohm
-            };
-            let dv = (current + i_pd_ua) * dt_ns / (cap_pf * 1000.0);
-            v = (v - dv).max(-0.48);
-        }
-        v
-    }
-
     fn light_ua(self) -> f64 {
         match self {
             Self::Nominal | Self::PwmRoom => 28.5,
@@ -148,7 +58,8 @@ impl PathModel {
     fn trip_v(self) -> f64 {
         match self {
             Self::WeakLowTrip | Self::SlowPadLowTrip => 0.825,
-            Self::HighTrip => 2.25,
+            // Full ESP32-S3 datasheet upper V_IH corner (0.75 * 3.3 V = 2.475 V).
+            Self::HighTrip => 2.475,
             Self::Nominal
             | Self::Weak
             | Self::WidePad
@@ -313,6 +224,12 @@ pub struct Optics {
     pub pwm_hz: f64,
     pub pwm_ua: f64,
     pub pwm_duty: f64,
+    pub pad_override: Option<PadParams>,
+    pub signal_override_ua: Option<f64>,
+    pub ambient_override_ua: Option<f64>,
+    pub cr2032_droop_frac: f64,
+    pub drop_ir_ack_once: bool,
+    dropped_ir_ack: bool,
     pub coalesced_recharges: u64,
     pre_recharge_voltage: f64,
     last_tx_end: Option<u64>,
@@ -388,6 +305,12 @@ impl Optics {
             pwm_hz: 0.0,
             pwm_ua: 0.0,
             pwm_duty: 0.5,
+            pad_override: None,
+            signal_override_ua: None,
+            ambient_override_ua: None,
+            cr2032_droop_frac: 0.15,
+            drop_ir_ack_once: false,
+            dropped_ir_ack: false,
             coalesced_recharges: 0,
             pre_recharge_voltage: 3.3,
             last_tx_end: None,
@@ -399,24 +322,41 @@ impl Optics {
         }
     }
 
+    pub fn effective_pad(&self) -> PadParams {
+        let mut p = self.pad_override.unwrap_or(PadParams {
+            capacitance_pf: self.path.capacitance_pf(),
+            r_pd_kohm: self.path.resistance_kohm(),
+            r_pu_kohm: self.path.resistance_kohm(),
+            trip_v: self.path.trip_v(),
+            hyst_v: 0.0,
+            vdd_v: 3.3,
+            contact_ohm: self.contact_ohm,
+            nmos_pulldown: self.nmos_pulldown,
+            nonlinear_cap: self.nonlinear_cap,
+            drive_cap: self.drive_cap,
+        });
+        p.drive_cap = self.drive_cap;
+        p
+    }
+
+    fn effective_light_ua(&self) -> f64 {
+        self.signal_override_ua.unwrap_or_else(|| self.path.light_ua())
+    }
+
     pub fn coalesced_recharge(&mut self, cycle: u64) {
         self.safe_high_until = 0;
         self.coalesced_recharges += 1;
         // Posted APB write-FIFO coalescing under stall collapsed high-drive
         // hold from ~130 ns down to ~25 ns from pre_recharge_voltage.
-        let r_drv = match self.drive_cap {
-            0 => 320.0,
-            1 => 140.0,
-            2 => 75.0,
-            _ => 40.0,
-        } + self.contact_ohm;
-        let cap_pf = if self.pre_recharge_voltage <= 0.0 {
-            (self.path.capacitance_pf() + 18.0).max(10.0)
-        } else {
-            self.path.capacitance_pf()
-        };
-        let tau_ns = (r_drv * 1e-3 * cap_pf).max(0.5);
-        self.voltage = 3.3 + (self.pre_recharge_voltage - 3.3) * (-25.0 / tau_ns).exp();
+        let pad = self.effective_pad();
+        self.voltage = pad_physics::recharge_pad_voltage(
+            &pad,
+            self.pre_recharge_voltage,
+            6.0, // 25 ns at 240 MHz
+            0.0,
+            pad.vdd_v,
+            true,
+        );
         self.pad_time = self.pad_time.max(cycle);
     }
 
@@ -541,9 +481,12 @@ impl Optics {
             self.pending_pull = None;
             self.pad_time = self.pad_time.max(at);
         }
+        let pad = self.effective_pad();
         let base_ambient = match self.startup_ambient_ua {
             Some(ua) if cycle < self.startup_ambient_until => ua,
-            _ => self.path.ambient_ua(cycle),
+            _ => self
+                .ambient_override_ua
+                .unwrap_or_else(|| self.path.ambient_ua(cycle)),
         };
         match self.diode_fault {
             DiodeFault::ShortGnd => {
@@ -553,32 +496,37 @@ impl Optics {
                 0.02
             }
             DiodeFault::Reversed => {
-                if self.drive == Some(true) {
+                // Exact Shockley diode + contact resistance + Thevenin pad physics.
+                let (v_th, r_th_k) = if self.drive == Some(true) {
                     if self.drive_cap > 0 {
                         self.strong_drive_into_fault = true;
                     }
-                    0.78
+                    (pad.vdd_v, pad.driver_ohm() * 1e-3)
+                } else if self.drive == Some(false) {
+                    (0.0, pad.driver_ohm() * 1e-3)
                 } else if self.pull_up && !self.pull {
-                    0.58
+                    (pad.vdd_v, pad.r_pu_kohm)
                 } else if self.pull_up && self.pull {
-                    0.565
+                    let denom = pad.r_pu_kohm + pad.r_pd_kohm;
+                    (
+                        pad.vdd_v * pad.r_pd_kohm / denom,
+                        (pad.r_pu_kohm * pad.r_pd_kohm) / denom,
+                    )
                 } else if self.pull {
-                    // Forward-biased reversed BPV10NF under ambient light across ~45-80 kOhm
-                    // internal pull-down: dark ~10 mV, indoor room light ~135-180 mV, bright ~380 mV.
-                    if base_ambient >= 20.0 {
-                        0.38
-                    } else if base_ambient >= 1.0 {
-                        (base_ambient * 0.095).clamp(0.12, 0.38)
-                    } else {
-                        0.01
-                    }
-                } else if base_ambient >= 20.0 {
-                    0.42
-                } else if base_ambient >= 1.0 {
-                    (base_ambient * 0.14).clamp(0.18, 0.42)
+                    (0.0, pad.r_pd_kohm)
                 } else {
-                    0.0
-                }
+                    (0.0, 10_000.0)
+                };
+                pad_physics::solve_diode_node_v(
+                    v_th,
+                    r_th_k,
+                    base_ambient,
+                    pad.contact_ohm,
+                    0.54,
+                    0.036,
+                    true,
+                )
+                .max(0.0)
             }
             DiodeFault::Short5V => {
                 if self.boost_5v_on {
@@ -586,9 +534,9 @@ impl Optics {
                     // GPIO5 is forced to the ESD clamp (~3.6 V) even against GPIO_PULLDOWN_ONLY.
                     3.6
                 } else if let Some(high) = self.drive {
-                    if high { 3.3 } else { 0.0 }
+                    if high { pad.vdd_v } else { 0.0 }
                 } else if self.pull_up {
-                    if self.pull { 1.65 } else { 3.3 }
+                    if self.pull { pad.vdd_v * 0.5 } else { pad.vdd_v }
                 } else {
                     0.0
                 }
@@ -599,17 +547,30 @@ impl Optics {
                     if self.timed {
                         self.voltage
                     } else if high {
-                        3.3
+                        (pad.vdd_v - base_ambient * 1e-6 * pad.driver_ohm()).max(0.0)
                     } else {
                         0.0
                     }
                 } else if self.pull_up {
-                    let r_kohm = self.path.resistance_kohm();
-                    if self.pull {
-                        (1.65 - base_ambient * r_kohm / 2000.0).max(0.0)
+                    let (v_th, r_th_k) = if self.pull {
+                        let denom = pad.r_pu_kohm + pad.r_pd_kohm;
+                        (
+                            pad.vdd_v * pad.r_pd_kohm / denom,
+                            (pad.r_pu_kohm * pad.r_pd_kohm) / denom,
+                        )
                     } else {
-                        (3.3 - base_ambient * r_kohm / 1000.0).max(0.0)
-                    }
+                        (pad.vdd_v, pad.r_pu_kohm)
+                    };
+                    pad_physics::solve_diode_node_v(
+                        v_th,
+                        r_th_k,
+                        base_ambient,
+                        pad.contact_ohm,
+                        0.54,
+                        0.036,
+                        false,
+                    )
+                    .max(0.0)
                 } else if !self.timed && self.pull {
                     0.0
                 } else {
@@ -632,7 +593,9 @@ impl Optics {
     fn ambient_at(&self, at: u64) -> f64 {
         let base = match self.startup_ambient_ua {
             Some(ua) if at < self.startup_ambient_until => ua,
-            _ => self.path.ambient_ua(at),
+            _ => self
+                .ambient_override_ua
+                .unwrap_or_else(|| self.path.ambient_ua(at)),
         };
         let extra_pwm = if self.pwm_hz > 0.0 && self.pwm_ua > 0.0 {
             let t = at as f64 / 240_000_000.0;
@@ -649,6 +612,8 @@ impl Optics {
         if cycle <= self.pad_time {
             return;
         }
+        let pad = self.effective_pad();
+        let nominal_light = self.effective_light_ua();
         while self
             .incoming
             .front()
@@ -659,42 +624,28 @@ impl Optics {
                 self.last_pulse_ua = if p.is_self {
                     2000.0
                 } else {
-                    self.path.light_ua() * p.scale
+                    nominal_light * p.scale
                 };
                 self.last_pulse_is_940nm = p.is_self || p.is_940nm;
             }
         }
         if let Some(high) = self.drive {
-            // Finite RC pad recharge / drive through ESP32-S3 GPIO driver R_ON +
-            // CN2 header contact resistance against any active photocurrent.
-            let dt_ns = (cycle - self.pad_time) as f64 * (1000.0 / CYCLES_PER_US as f64);
-            let r_drv = match self.drive_cap {
-                0 => 320.0,
-                1 => 140.0,
-                2 => 75.0,
-                _ => 40.0,
-            } + self.contact_ohm;
             let base_ambient = self.ambient_at(self.pad_time);
             let active_pulse = self
                 .incoming
                 .iter()
                 .find(|p| p.on < cycle && p.off > self.pad_time)
                 .map_or(0.0, |p| {
-                    if p.is_self { 2000.0 } else { self.path.light_ua() * p.scale }
+                    if p.is_self { 2000.0 } else { nominal_light * p.scale }
                 });
-            let i_ph = base_ambient + active_pulse;
-            let v_eq = if high {
-                (3.3 - i_ph * 1e-6 * r_drv).max(-0.48)
-            } else {
-                0.0
-            };
-            let cap_pf = if self.voltage <= 0.0 {
-                (self.path.capacitance_pf() + 18.0).max(10.0)
-            } else {
-                self.path.capacitance_pf()
-            };
-            let tau_ns = (r_drv * 1e-3 * cap_pf).max(0.5);
-            self.voltage = v_eq + (self.voltage - v_eq) * (-dt_ns / tau_ns).exp();
+            self.voltage = pad_physics::recharge_pad_voltage(
+                &pad,
+                self.voltage,
+                (cycle - self.pad_time) as f64,
+                base_ambient + active_pulse,
+                pad.vdd_v,
+                high,
+            );
         } else {
             let light = if self.hand_wobble {
                 // Smoothly sweep distance/alignment between 5 uA and 500 uA on a 250 ms period.
@@ -702,19 +653,16 @@ impl Optics {
                     * std::f64::consts::TAU;
                 5.0 * 100.0_f64.powf(0.5 * (1.0 + phase.sin()))
             } else if self.approach_ms > 0 {
-                // Asymmetric closing distance: Stick's 940 nm TX reaches the peer
-                // immediately while the peer's weaker RX current ramps from 0.8 uA
-                // up to nominal over approach_ms after the first probe leaves.
                 if self.sent.is_empty() {
                     0.8
                 } else {
                     let start_at = *self.approach_started.get_or_insert(self.pad_time);
                     let span = self.approach_ms as f64 * 1000.0 * CYCLES_PER_US as f64;
                     let frac = (self.pad_time.saturating_sub(start_at) as f64 / span).clamp(0.0, 1.0);
-                    0.8 + frac * (self.path.light_ua() - 0.8)
+                    0.8 + frac * (nominal_light - 0.8)
                 }
             } else {
-                self.path.light_ua()
+                nominal_light
             };
             let (tail_share, tail_cycles) = if (self.hand_wobble && light >= 100.0)
                 || (self.self_echo && self.last_pulse_ua >= 1000.0)
@@ -727,22 +675,15 @@ impl Optics {
             let (tail2_share, tail2_cycles) = if self.self_echo && self.last_pulse_ua >= 1000.0 {
                 (0.05, 3000.0)
             } else if self.last_pulse_is_940nm && self.last_pulse_ua >= 100.0 {
-                // 940 nm IR928-6C Stick<->Stick close-range deep-bulk silicon carrier tail.
                 (0.04, 2400.0)
             } else if self.last_pulse_is_940nm {
-                // 940 nm Stick<->Stick neutral-bulk diffusion tail even at moderate power.
                 (0.025, 1800.0)
             } else if self.hand_wobble && light >= 100.0 {
                 (0.04, 1800.0)
             } else {
                 let (s, c) = self.path.slow_diffusion_tail();
-                // 940 nm bulk diffusion straggle grows whenever V_pad dips into low depletion.
                 if s > 0.0 { (s, c) } else if self.voltage < 0.8 { (0.025, 1400.0) } else { (0.0, 0.0) }
             };
-            let nonlinear = self.nonlinear_cap;
-            let nmos = self.nmos_pulldown;
-            // Piecewise constant current during and between SIR pulses,
-            // including the photodiode's fast + slow bulk recovery tails.
             let mut start = self.pad_time;
             let base_ambient = self.ambient_at(start);
             let ambient = base_ambient
@@ -768,11 +709,11 @@ impl Optics {
                     }
                     let Some(off) = tail_off.filter(|_| tail_share > 0.0 || tail2_share > 0.0)
                     else {
-                        return self.path.discharge(voltage, to - from, ambient, pull, nonlinear, nmos);
+                        return pad_physics::step_pad_voltage(&pad, voltage, (to - from) as f64, ambient, pull);
                     };
                     let horizon = (tail_cycles * 10.0).max(tail2_cycles * 8.0);
                     if from.saturating_sub(off) as f64 > horizon {
-                        return self.path.discharge(voltage, to - from, ambient, pull, nonlinear, nmos);
+                        return pad_physics::step_pad_voltage(&pad, voltage, (to - from) as f64, ambient, pull);
                     }
                     let mut v = voltage;
                     let mut cursor = from;
@@ -786,13 +727,12 @@ impl Optics {
                         if tail2_share > 0.0 && since <= tail2_cycles * 8.0 {
                             tail += peak * tail2_share * (-since / tail2_cycles).exp();
                         }
-                        v = self.path.discharge(
+                        v = pad_physics::step_pad_voltage(
+                            &pad,
                             v,
-                            step_end - cursor,
+                            (step_end - cursor) as f64,
                             ambient + tail,
                             pull,
-                            nonlinear,
-                            nmos,
                         );
                         cursor = step_end;
                     }
@@ -806,13 +746,12 @@ impl Optics {
                 let lit_start = start.max(p.on);
                 let pulse_ua = if p.is_self { 2000.0 } else { light * p.scale };
                 if end > lit_start {
-                    self.voltage = self.path.discharge(
+                    self.voltage = pad_physics::step_pad_voltage(
+                        &pad,
                         self.voltage,
-                        end - lit_start,
+                        (end - lit_start) as f64,
                         ambient + pulse_ua,
                         pull,
-                        nonlinear,
-                        nmos,
                     );
                 }
                 if p.off <= cycle {
@@ -845,7 +784,9 @@ impl Optics {
     }
 
     pub fn pin_high(&mut self, cycle: u64) -> bool {
-        self.pad_voltage(cycle) > self.path.trip_v()
+        let pad = self.effective_pad();
+        let trip_eff = (pad.trip_v * (pad.vdd_v / 3.3) - 0.5 * pad.hyst_v).max(0.4);
+        self.pad_voltage(cycle) > trip_eff
     }
 
     fn compute_safe_high_until(&self, cycle: u64, trip_v: f64) -> u64 {
@@ -857,13 +798,14 @@ impl Optics {
         if self.incoming.front().is_some_and(|p| p.on <= cycle && cycle < p.off) {
             return 0;
         }
-        let path_amb_max = match self.path {
+        let pad = self.effective_pad();
+        let path_amb_max = self.ambient_override_ua.unwrap_or(match self.path {
             PathModel::Daylight => 172.0,
             PathModel::Bright => 26.0,
             PathModel::PwmRoom => 5.5,
             PathModel::Weak | PathModel::WeakLowTrip => 2.0,
             _ => 1.5,
-        };
+        });
         let mut i_max = path_amb_max;
         if let Some(ua) = self.startup_ambient_ua {
             if cycle < self.startup_ambient_until && ua > i_max {
@@ -878,23 +820,21 @@ impl Optics {
         }
         if let Some(off) = self.last_pulse_off {
             if cycle.saturating_sub(off) < 30_000 {
-                let peak = self.last_pulse_ua.max(self.path.light_ua()).max(500.0);
+                let peak = self.last_pulse_ua.max(self.effective_light_ua()).max(500.0);
                 i_max += peak * 0.22;
             }
         }
         if self.pull {
-            let r_kohm = self.path.resistance_kohm();
-            i_max += if self.nmos_pulldown {
-                3300.0 / (r_kohm * 1.15)
+            i_max += if pad.nmos_pulldown {
+                3300.0 / (pad.r_pd_kohm * 1.15)
             } else {
-                self.voltage.max(0.0) * 1000.0 / r_kohm
+                self.voltage.max(0.0) * 1000.0 / pad.r_pd_kohm
             };
         }
-        let c_min = if self.nonlinear_cap && self.voltage > 3.3 {
-            let tbl = cj_table();
-            (self.path.capacitance_pf() - tbl.cj_3v3 + cj_at(tbl, self.voltage)).max(5.0)
+        let c_min = if pad.nonlinear_cap && self.voltage > 3.3 {
+            pad.effective_cap_pf(self.voltage)
         } else {
-            self.path.capacitance_pf().max(5.0)
+            pad.capacitance_pf.max(5.0)
         };
         let safe_ns = margin_v * c_min * 1000.0 / i_max.max(0.1);
         let mut safe_cyc = (safe_ns * (CYCLES_PER_US as f64 / 1000.0)).floor() as u64;
@@ -928,13 +868,15 @@ impl Optics {
             self.last_sample_cycle = cycle;
             return true;
         }
+        let pad = self.effective_pad();
+        let trip_v = (pad.trip_v * (pad.vdd_v / 3.3) - 0.5 * pad.hyst_v).max(0.4);
         if !self.timed
             || self.diode_fault != DiodeFault::None
             || self.pull_up
             || self.drive.is_some()
         {
             self.safe_high_until = 0;
-            return self.pad_voltage(cycle) > self.path.trip_v();
+            return self.pad_voltage(cycle) > trip_v;
         }
         self.last_sample_cycle = cycle;
         self.integrate(cycle);
@@ -946,55 +888,20 @@ impl Optics {
         {
             self.startup_light_samples += 1;
         }
-        let trip_v = self.path.trip_v();
-        // Exact analytical noise bounds: ripple in [-5.5, +5.5] mV, broad in [-1.5, +1.5] mV,
-        // pfm in [0, +12] mV, post_tx_pfm in [0, +15] mV => input_noise in [-0.0070, +0.0340] V.
-        if self.voltage > trip_v + 0.0071 {
+        // Symmetric analytical noise bounds from pad_physics::bipolar_stress_noise_v:
+        // input_noise in [-0.0340, +0.0340] V (includes negative early-crossing PFM spikes!).
+        if self.voltage > trip_v + STRESS_NOISE_BOUND_V {
             if !self.sent.is_empty() {
                 self.safe_high_until = self.compute_safe_high_until(cycle, trip_v);
             }
             return true;
         }
         self.safe_high_until = 0;
-        if self.voltage < trip_v - 0.0341 {
+        if self.voltage < trip_v - STRESS_NOISE_BOUND_V {
             return false;
         }
-        // Comparator/pad broadband per-poll noise (+/-1.5 mV) + sparse PFM spike (+12 mV) +
-        // JW5712 (1.5 MHz buck) / SY7088 PFM supply-rail ripple (+/-5.5 mV) +
-        // immediate (0..8 ms) post-TX SY7088 boost PFM recharge spikes (+15 mV).
-        let input_noise = if self.stress_seed != 0 {
-            let t = cycle as f64 / 240_000_000.0;
-            let phase = f64::from(self.stress_seed);
-            let ripple = 0.0055
-                * (0.5 * (t * std::f64::consts::TAU * 1_500_000.0 + phase).sin()
-                    + 0.35 * (t * std::f64::consts::TAU * 37_000.0 + phase * 1.7).sin()
-                    + 0.15 * (t * std::f64::consts::TAU * 120.0 + phase * 2.3).sin());
-            let h = cycle
-                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                .wrapping_add(u64::from(self.stress_seed));
-            let h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            let broad = ((h >> 48) as f64 / 32768.0 - 1.0) * 0.0015;
-            let pfm = if (cycle + u64::from(self.stress_seed) * 19) % 48_000 < 80 {
-                0.012
-            } else {
-                0.0
-            };
-            // Honest non-stationary post-TX SY7088 5V boost PFM bursts starting immediately
-            // at t = 0..8.0 ms after TX (no 800 us grace period).
-            let post_tx_pfm = if let Some(tx_end) = self.last_tx_end {
-                let since_us = cycle.saturating_sub(tx_end) / CYCLES_PER_US;
-                if since_us <= 8_000 && (cycle % 4_800) < 160 {
-                    0.015
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
-            ripple + broad + pfm + post_tx_pfm
-        } else {
-            0.0
-        };
+        let input_noise =
+            pad_physics::bipolar_stress_noise_v(cycle, self.stress_seed, self.last_tx_end);
         self.voltage + input_noise > trip_v
     }
 
@@ -1030,9 +937,9 @@ impl Optics {
         let denom = frame.len().saturating_sub(1).max(1) as f64;
         let mut byte_at = at;
         for (index, &byte) in frame.iter().enumerate() {
-            // Retail CR2032 coin-cell ESR + 100 uF decoupling droop (~15% across a 136-byte frame).
+            // Retail CR2032 coin-cell ESR + 100 uF decoupling droop across multi-byte frames.
             let scale = if cr2032_droop {
-                1.0 - 0.15 * (index as f64 / denom)
+                1.0 - self.cr2032_droop_frac * (index as f64 / denom)
             } else {
                 1.0
             };
@@ -1355,6 +1262,16 @@ impl Optics {
             if wire == [0xfc ^ 0xaa] { self.missed_probes += 1; }
             return;
         }
+        if self.drop_ir_ack_once
+            && !self.dropped_ir_ack
+            && is_retail_walker
+            && wire == [0xf8 ^ 0xaa]
+        {
+            // Simulate a weak-link loss of the Stick's IR_ACK (0xF8) so the retail
+            // peer times out and tests whether bidirectional TX-width recovery works.
+            self.dropped_ir_ack = true;
+            return;
+        }
         let bit_cycles = self.effective_bit_cycles();
         if let Some(peer) = &mut self.peer {
             match peer.receive(ended / CYCLES_PER_US, &wire) {
@@ -1452,6 +1369,12 @@ impl Optics {
 
     pub fn remaining(&self) -> usize {
         self.turns.len()
+    }
+}
+
+impl Default for Optics {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -5,7 +5,7 @@ use esp_soc::SocBus;
 use std::{error::Error, path::Path};
 use host::{protocol, save};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-pub(super) fn request(rig: &mut Rig, op: u8, payload: &[u8]) -> Result<Vec<u8>> {
+pub fn request(rig: &mut Rig, op: u8, payload: &[u8]) -> Result<Vec<u8>> {
     rig.machine.console.usb.clear();
     rig.machine
         .bus
@@ -42,7 +42,7 @@ fn snapshot(rig: &mut Rig) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-pub(super) fn read_trace(rig: &mut Rig) -> Result<Option<Vec<u8>>> {
+pub fn read_trace(rig: &mut Rig) -> Result<Option<Vec<u8>>> {
     let size_bytes = request(rig, protocol::TRACE, &[])?;
     assert_eq!(size_bytes.len(), 4);
     let total = u32::from_le_bytes(size_bytes.try_into().unwrap()) as usize;

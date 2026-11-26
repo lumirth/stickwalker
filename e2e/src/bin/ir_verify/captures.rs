@@ -1,0 +1,311 @@
+//! Real StickS3 hardware capture replays, 384 causal residual bootstrap replays,
+//! and hardware statistical distribution enclosure checks.
+
+use crate::ffi::{Decoder, FwConsts};
+use crate::runner::EnclosureStats;
+use stickwalker_e2e::pad_physics::{InfraredObservation, INFRARED_ERROR_ACQUISITION_GAP};
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub fn load_obs_file(path: &Path, header_bytes: usize, legacy_8b: bool) -> (Vec<u32>, Vec<InfraredObservation>) {
+    let raw = fs::read(path).unwrap_or_else(|e| panic!("Failed reading {}: {e}", path.display()));
+    assert!(raw.len() >= header_bytes, "Truncated header in {}", path.display());
+    let hdr = raw[..header_bytes]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| u32::from_le_bytes(c))
+        .collect();
+    let stride = if legacy_8b { 8 } else { 12 };
+    let out = raw[header_bytes..]
+        .chunks_exact(stride)
+        .map(|c| {
+            let dur = u16::from_le_bytes([c[4], c[5]]);
+            let (sig, flt) = if legacy_8b {
+                (dur, 0)
+            } else {
+                (u16::from_le_bytes([c[8], c[9]]), u16::from_le_bytes([c[10], c[11]]))
+            };
+            InfraredObservation {
+                end_cycle: u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                duration: dur,
+                flags: c[6],
+                sample_gap_cycles: c[7],
+                signal_duration: sig,
+                floating_cycles: flt,
+            }
+        })
+        .collect();
+    (hdr, out)
+}
+
+fn replay_state_capture(name: &str, path: &Path, allowance_override: u32, expected: &[u8]) -> bool {
+    let (state, obs) = load_obs_file(path, 16, false);
+    assert!(state.len() == 4 && !obs.is_empty());
+    let mut dec = Decoder::new();
+    dec.set_legacy_state(if allowance_override != 0 { allowance_override } else { state[0] }, state[1], state[2]);
+    for i in 0..64u32 {
+        let q = InfraredObservation {
+            end_cycle: obs[0].end_cycle.wrapping_sub(626 * (64 - i)),
+            duration: 560, flags: 0, sample_gap_cycles: 3, signal_duration: 538, floating_cycles: 452,
+        };
+        let _ = dec.consume(&[q]);
+    }
+    dec.rearm();
+    let (mut at, mut decoded, mut damaged) = (0, 0, 0);
+    while at < obs.len() {
+        let (c, got) = dec.consume(&obs[at..]);
+        if let Some(b) = got {
+            if b.errors != 0 || decoded >= expected.len() || b.value != expected[decoded] { damaged += 1; }
+            decoded += 1;
+        }
+        if c == 0 && got.is_none() { break; }
+        at += c;
+    }
+    println!("  {name}: {decoded} of {} bytes, {damaged} errors", expected.len());
+    decoded != expected.len() || damaged != 0
+}
+
+pub fn run_hardware_captures(fixtures_dir: &Path, fw: FwConsts) -> usize {
+    println!("=== 1. Real StickS3 Hardware Captures (7 fixtures) ===");
+    let (_, timed_quiet_obs) = load_obs_file(&fixtures_dir.join("gpio5-timed-quiet.bin"), 0, false);
+    let mut total_failed = 0usize;
+    for (fname, legacy, fixture_idx) in [
+        ("gpio5-quiet.bin", true, 0usize),
+        ("gpio5-timed-quiet.bin", false, 1),
+        ("gpio5-timed-bus-load.bin", false, 2),
+        ("gpio5-post-transfer-quiet.bin", false, 3),
+    ] {
+        let (_, obs) = load_obs_file(&fixtures_dir.join(fname), 0, legacy);
+        assert_eq!(obs.len(), 8192);
+        let (mut failed, mut windows, mut false_bytes, mut errors) = (0, 0, 0, 0);
+        let mut start: isize = -64;
+        while start + fw.cal_samples as isize <= 8192 {
+            let mut dec = Decoder::new();
+            if legacy && start < 0 {
+                let mut cal = obs.clone();
+                for s in &mut cal[1024..1032] { s.signal_duration = s.signal_duration.saturating_sub(100); }
+                dec.measure_noise(&cal[..fw.cal_samples]);
+            }
+            if fixture_idx == 3 && start < 0 { dec.measure_noise(&timed_quiet_obs[..fw.cal_samples]); }
+            if start >= 0 { dec.measure_noise(&obs[start as usize..start as usize + fw.cal_samples]); }
+            let (mut at, mut bytes, mut damaged) = (0, 0, 0);
+            while at < obs.len() {
+                let (c, got) = dec.consume(&obs[at..]);
+                if let Some(b) = got { if b.errors != 0 { damaged += 1; } else { bytes += 1; } }
+                if c == 0 && got.is_none() { break; }
+                at += c;
+            }
+            windows += 1;
+            if bytes != 0 || damaged != 0 { failed += 1; }
+            false_bytes += bytes;
+            errors += damaged;
+            start += 64;
+        }
+        println!("  {fname}: {windows} cases, {failed} failed, {false_bytes} false bytes, {errors} errors");
+        total_failed += failed;
+    }
+
+    // Split-pulse HGSS capture
+    let (_, split_obs) = load_obs_file(&fixtures_dir.join("gpio5-split-pulse.bin"), 0, true);
+    let mut dec = Decoder::new();
+    dec.set_legacy_state(23 * 256, 0, 0);
+    for i in 0..64u32 {
+        let q = InfraredObservation {
+            end_cycle: split_obs[0].end_cycle.wrapping_sub(400 * (64 - i)),
+            duration: 356, flags: 0, sample_gap_cycles: 2, signal_duration: 356, floating_cycles: 0,
+        };
+        let _ = dec.consume(&[q]);
+    }
+    dec.rearm();
+    let expected = [0x67u8, 0x59u8];
+    let (mut at, mut decoded, mut damaged) = (0, 0, 0);
+    while at < split_obs.len() {
+        let (c, got) = dec.consume(&split_obs[at..]);
+        if let Some(b) = got {
+            if b.errors != 0 || decoded >= expected.len() || b.value != expected[decoded] { damaged += 1; }
+            decoded += 1;
+        }
+        if c == 0 && got.is_none() { break; }
+        at += c;
+    }
+    println!("  Split-pulse capture: {decoded} of 2 bytes, {damaged} errors");
+    if decoded != 2 || damaged != 0 { total_failed += 1; }
+
+    total_failed += usize::from(replay_state_capture(
+        "Close-range DS capture", &fixtures_dir.join("gpio5-ds-close-range.bin"), 0, &[0xfa, 0x01],
+    ));
+    total_failed += usize::from(replay_state_capture(
+        "Weak Stick-to-Stick capture (recorded allowance)",
+        &fixtures_dir.join("gpio5-stick-peer.bin"), 0, &[0xfa, 0x02, 0xf0, 0x91, 0xf3, 0xc0],
+    ));
+    total_failed += usize::from(replay_state_capture(
+        "Weak Stick-to-Stick capture (5-cycle allowance)",
+        &fixtures_dir.join("gpio5-stick-peer.bin"), 5 * 256, &[0xfa, 0x02, 0xf0, 0x91, 0xf3, 0xc0],
+    ));
+    total_failed
+}
+
+pub fn run_causal_bootstrap(fixtures_dir: &Path) -> usize {
+    let (_, cal_obs) = load_obs_file(&fixtures_dir.join("gpio5-timed-quiet.bin"), 0, false);
+    let (_, bus_obs) = load_obs_file(&fixtures_dir.join("gpio5-timed-bus-load.bin"), 0, false);
+    let (_, post_obs) = load_obs_file(&fixtures_dir.join("gpio5-post-transfer-quiet.bin"), 0, false);
+    let specs: [(&str, &[InfraredObservation], f64, f64); 6] = [
+        ("timed-bus-load", &bus_obs, 7.0, 1.0),
+        ("timed-bus-load", &bus_obs, 10.0, 1.25),
+        ("timed-bus-load", &bus_obs, 28.5, 1.25),
+        ("post-transfer-quiet", &post_obs, 7.0, 1.0),
+        ("post-transfer-quiet", &post_obs, 10.0, 1.25),
+        ("post-transfer-quiet", &post_obs, 28.5, 1.25),
+    ];
+    let total_fail = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for &(name, raw_obs, sig_ua, noise_scale) in &specs {
+            let (cal_ref, tf) = (&cal_obs, &total_fail);
+            s.spawn(move || {
+                let mut scaled = raw_obs.to_vec();
+                if noise_scale > 1.0 {
+                    let mean = raw_obs.iter().map(|o| f64::from(o.signal_duration)).sum::<f64>() / raw_obs.len() as f64;
+                    for (dst, src) in scaled.iter_mut().zip(raw_obs.iter()) {
+                        let adj = ((f64::from(src.signal_duration) - mean) * (noise_scale - 1.0)).round() as i32;
+                        let (ns, nd) = (i32::from(src.signal_duration) + adj, i32::from(src.duration) + adj);
+                        if ns > 80 && nd > 80 && ns < 1400 && nd < 1400 {
+                            dst.signal_duration = ns as u16;
+                            dst.duration = nd as u16;
+                        }
+                    }
+                }
+                let (mut failures, mut mod_obs) = (0usize, Vec::with_capacity(8192));
+                for trial in 0..32u32 {
+                    for mode in 0..2u32 {
+                        let mut dec = Decoder::new();
+                        let cal_src = if mode == 0 { &scaled[..4096] } else { &cal_ref[..4096] };
+                        dec.measure_noise(cal_src);
+                        let mut at = 0;
+                        while at < 4096 {
+                            let (c, got) = dec.consume(&cal_src[at..]);
+                            if c == 0 && got.is_none() { break; }
+                            at += c;
+                        }
+                        dec.rearm();
+                        let mut cur_rel = f64::from(cal_src[4095].end_cycle) + 10_000.0;
+                        let t0 = cur_rel + 150.0 * 635.0 + f64::from((trial * 173) % 2083);
+                        let msg: [u8; 24] = std::array::from_fn(|i| (i as u32 * 53 + trial) as u8);
+                        let mut pulses = Vec::with_capacity(240);
+                        for (i, &byte) in msg.iter().enumerate() {
+                            let serial = 0x200u32 | (u32::from(byte) << 1);
+                            for bit in 0..10u32 {
+                                if (serial & (1u32 << bit)) == 0 {
+                                    let on = t0 + ((i * 10 + bit as usize) as f64) * 2083.333;
+                                    pulses.push((on, on + 390.0));
+                                }
+                            }
+                        }
+                        let mut pcur = 0usize;
+                        mod_obs.clear();
+                        for k in (150 + trial as usize * 120)..8191 {
+                            let next_rel = raw_obs[k + 1].end_cycle.wrapping_sub(u32::from(raw_obs[k + 1].duration));
+                            let mut overhead = next_rel.wrapping_sub(raw_obs[k].end_cycle);
+                            if overhead > 500 { overhead = 72; }
+                            let (r, e) = (cur_rel, cur_rel + f64::from(scaled[k].duration) - 4.0);
+                            while pcur < pulses.len() && pulses[pcur].1 <= r { pcur += 1; }
+                            let mut shorten = 0.0;
+                            let mut p = pcur;
+                            while p < pulses.len() && pulses[p].0 < e {
+                                let ov = e.min(pulses[p].1) - r.max(pulses[p].0);
+                                if ov > 0.0 { shorten += sig_ua * ov * 0.02905; }
+                                p += 1;
+                            }
+                            let sh = shorten.round() as i32;
+                            let new_dur = (i32::from(scaled[k].duration) - sh).clamp(58, 65535);
+                            let mut new_sig = (i32::from(scaled[k].signal_duration) - sh).max(58);
+                            let (mut new_flt, mut new_gap) = (scaled[k].floating_cycles, scaled[k].sample_gap_cycles);
+                            if new_flt != 0 && new_dur < i32::from(new_flt) {
+                                new_flt = 0; new_sig = new_dur; new_gap = 17;
+                            }
+                            let new_end = r + f64::from(new_dur);
+                            mod_obs.push(InfraredObservation {
+                                end_cycle: (new_end.round() as i64) as u32,
+                                duration: new_dur as u16, flags: scaled[k].flags,
+                                sample_gap_cycles: new_gap, signal_duration: new_sig as u16, floating_cycles: new_flt,
+                            });
+                            cur_rel = (r + 224.0).max(new_end + f64::from(overhead));
+                        }
+                        let (mut rx, mut err, mut at) = (0usize, 0usize, 0usize);
+                        while at < mod_obs.len() {
+                            let (c, got) = dec.consume(&mod_obs[at..]);
+                            if let Some(b) = got {
+                                if (b.completed_cycle.wrapping_sub(t0 as u32) as i32) > 0 {
+                                    if b.errors != 0 || rx >= msg.len() || b.value != (msg[rx] ^ 0xaa) { err += 1; }
+                                    rx += 1;
+                                }
+                            }
+                            if c == 0 && got.is_none() { break; }
+                            at += c;
+                        }
+                        if rx != msg.len() || err != 0 { failures += 1; }
+                    }
+                }
+                if failures != 0 {
+                    println!("  FAIL bootstrap {name} sig={sig_ua:.1}uA scale={noise_scale:.2}x: {failures}/64 failed");
+                }
+                tf.fetch_add(failures, Ordering::Relaxed);
+            });
+        }
+    });
+    let fails = total_fail.load(Ordering::Relaxed);
+    println!("=== 2. Causal Silicon Residual Bootstrap: 6 suites (384 trace replays), {fails} failed ===");
+    fails
+}
+
+pub fn check_hardware_enclosure(fixtures_dir: &Path, sim: &EnclosureStats) -> usize {
+    fn max_quiet_span(obs: &[InfraredObservation]) -> u32 {
+        let valid: Vec<_> = obs.iter().filter(|o| (o.flags & INFRARED_ERROR_ACQUISITION_GAP) == 0).collect();
+        valid.as_chunks::<64>().0.iter().map(|w| {
+            let hi = w.iter().map(|o| o.signal_duration.saturating_sub(u16::from(o.sample_gap_cycles))).max().unwrap_or(0);
+            let lo = w.iter().map(|o| o.signal_duration).min().unwrap_or(0);
+            u32::from(hi.saturating_sub(lo))
+        }).max().unwrap_or(0)
+    }
+    let (_, q1) = load_obs_file(&fixtures_dir.join("gpio5-timed-quiet.bin"), 0, false);
+    let (_, q2) = load_obs_file(&fixtures_dir.join("gpio5-timed-bus-load.bin"), 0, false);
+    let (_, q3) = load_obs_file(&fixtures_dir.join("gpio5-post-transfer-quiet.bin"), 0, false);
+    let (_, q4) = load_obs_file(&fixtures_dir.join("gpio5-quiet.bin"), 0, true);
+    let hw_quiet = [q1, q2.clone(), q3, q4].iter().map(|v| max_quiet_span(v)).max().unwrap_or(0);
+    let bus_flts: Vec<u16> = q2.iter().filter(|o| (o.flags & 4) == 0 && o.floating_cycles > 0).map(|o| o.floating_cycles).collect();
+    let hw_flt = u32::from(bus_flts.iter().copied().max().unwrap_or(0) - bus_flts.iter().copied().min().unwrap_or(0));
+    let hw_gap = q2.iter().filter(|o| (o.flags & 4) == 0).map(|o| u32::from(o.sample_gap_cycles)).max().unwrap_or(0);
+
+    let (_, ds) = load_obs_file(&fixtures_dir.join("gpio5-ds-close-range.bin"), 16, false);
+    let mut ds_sigs: Vec<u16> = ds.iter().map(|o| o.signal_duration).collect();
+    ds_sigs.sort_unstable();
+    let ds_bg = ds_sigs[ds_sigs.len() / 2];
+    let hw_rec = ds.windows(2).filter(|w| w[0].floating_cycles == 0 && w[1].floating_cycles > 0)
+        .map(|w| u32::from(ds_bg.saturating_sub(w[1].signal_duration))).max().unwrap_or(0);
+
+    let (_, peer) = load_obs_file(&fixtures_dir.join("gpio5-stick-peer.bin"), 16, false);
+    let mut peer_sigs: Vec<u16> = peer.iter().map(|o| o.signal_duration).collect();
+    peer_sigs.sort_unstable();
+    let peer_bg = peer_sigs[peer_sigs.len() / 2];
+    let hw_weak = peer.iter().map(|o| u32::from(peer_bg.saturating_sub(o.signal_duration))).max().unwrap_or(0);
+
+    let checks = [
+        (sim.quiet_span_max >= hw_quiet, format!("quiet_span sim={} < hw={hw_quiet}", sim.quiet_span_max)),
+        (sim.bus_flt_spread >= hw_flt, format!("flt_spread sim={} < hw={hw_flt}", sim.bus_flt_spread)),
+        (sim.bus_gap_max >= hw_gap, format!("gap_max sim={} < hw={hw_gap}", sim.bus_gap_max)),
+        (sim.recovery_depth_max >= hw_rec, format!("rec_depth sim={} < hw={hw_rec}", sim.recovery_depth_max)),
+        (sim.weak_dip_min <= hw_weak, format!("weak_dip sim={} > hw={hw_weak}", sim.weak_dip_min)),
+    ];
+    let mut fails = 0;
+    for (ok, msg) in checks {
+        if !ok { println!("  ENCLOSURE FAIL: {msg}"); fails += 1; }
+    }
+    if fails == 0 {
+        println!(
+            "  Hardware statistical enclosure: PASS (quiet_span sim={}>=hw={hw_quiet}, flt_spread sim={}>=hw={hw_flt}, gap sim={}>=hw={hw_gap}, recovery sim={}>=hw={hw_rec}, weak_dip sim={}<={hw_weak}hw)",
+            sim.quiet_span_max, sim.bus_flt_spread, sim.bus_gap_max, sim.recovery_depth_max, sim.weak_dip_min
+        );
+    }
+    fails
+}

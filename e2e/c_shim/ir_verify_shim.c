@@ -1,0 +1,118 @@
+#include "infrared.h"
+#include "infrared_decoder.h"
+#include "infrared_calibration.h"
+#include "diode.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef CALIBRATION_SAMPLES
+#define CALIBRATION_SAMPLES 4096u
+#endif
+
+#ifndef CALIBRATION_TIMEOUT_US
+#define CALIBRATION_TIMEOUT_US 45000u
+#endif
+
+#ifndef RECHARGE_UNFENCED
+#define RECHARGE_UNFENCED 0
+#endif
+
+typedef struct InfraredDecoder IrDecoderOpaque;
+
+InfraredDecoder *ir_dec_new(void)
+{
+    InfraredDecoder *d = (InfraredDecoder *)calloc(1, sizeof(InfraredDecoder));
+    if (d) {
+        infrared_decoder_init(d);
+    }
+    return d;
+}
+
+void ir_dec_free(InfraredDecoder *d)
+{
+    free(d);
+}
+
+void ir_dec_init(InfraredDecoder *d)
+{
+    infrared_decoder_init(d);
+}
+
+void ir_dec_set_pad_probe(InfraredDecoder *d, uint32_t floating_blocks,
+                          uint16_t probe_dur, uint16_t probe_flt)
+{
+    infrared_decoder_set_pad_probe(d, floating_blocks, probe_dur, probe_flt);
+}
+
+void ir_dec_set_window(InfraredDecoder *d, uint32_t floating_blocks)
+{
+    infrared_decoder_set_window(d, floating_blocks);
+}
+
+void ir_dec_measure_noise(InfraredDecoder *d, const InfraredObservation *obs,
+                          unsigned count)
+{
+    infrared_decoder_measure_noise(d, obs, count);
+}
+
+void ir_dec_rearm(InfraredDecoder *d)
+{
+    infrared_decoder_rearm(d);
+}
+
+bool ir_dec_consume(InfraredDecoder *d, const InfraredObservation *obs,
+                    unsigned count, unsigned *consumed, InfraredDecodedByte *byte)
+{
+    return infrared_decoder_consume(d, obs, count, consumed, byte);
+}
+
+bool ir_dec_is_idle(const InfraredDecoder *d)
+{
+    return d->background_ready && !d->receiving_byte && !d->pulse.active;
+}
+
+void ir_dec_set_legacy_state(InfraredDecoder *d, uint32_t allowance_q8,
+                             uint32_t float_comp_q8, uint32_t float_min)
+{
+    d->jitter_allowance_q8 = allowance_q8;
+    d->floating_compensation_q8 = float_comp_q8;
+    d->floating_minimum = float_min;
+}
+
+size_t ir_dec_sizeof(void)
+{
+    return sizeof(InfraredDecoder);
+}
+
+void ir_cal_observe(InfraredCalibration *cal, uint32_t longest,
+                    bool first_pulled_deadzone)
+{
+    infrared_calibration_observe(cal, longest, first_pulled_deadzone);
+}
+
+void ir_cal_finish_probe(InfraredCalibration *cal)
+{
+    infrared_calibration_finish_probe(cal);
+}
+
+int ir_cal_adapt(InfraredCalibration *cal, uint32_t duration,
+                 uint32_t floating_cycles, bool timed_out, bool idle)
+{
+    return (int)infrared_calibration_adapt(cal, duration, floating_cycles, timed_out, idle);
+}
+
+int ir_diode_bias_state(const DiodeBiasWindow windows[3])
+{
+    return (int)diode_bias_state(windows);
+}
+
+unsigned ir_const_calibration_samples(void) { return CALIBRATION_SAMPLES; }
+unsigned ir_const_calibration_timeout_us(void) { return CALIBRATION_TIMEOUT_US; }
+unsigned ir_const_recharge_unfenced(void) { return RECHARGE_UNFENCED; }
+unsigned ir_const_initial_float_blocks(void) { return INFRARED_INITIAL_FLOAT_BLOCKS; }
+unsigned ir_const_min_sample_cycles(void) { return INFRARED_MIN_SAMPLE_CYCLES; }
+unsigned ir_const_max_quiet_variation(void) { return INFRARED_MAX_QUIET_VARIATION; }
+unsigned ir_const_measurement_blocks(void) { return INFRARED_MEASUREMENT_BLOCKS; }
+unsigned ir_const_capture_batch(void) { return INFRARED_CAPTURE_BATCH; }
+unsigned ir_const_error_acquisition_gap(void) { return INFRARED_ERROR_ACQUISITION_GAP; }

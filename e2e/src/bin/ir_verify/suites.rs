@@ -1,0 +1,797 @@
+//! Cliff table, compact sweep + torture, widened dual falsifier, Profile B
+//! Sealed Holdout, 10 s continuous quiet FAR, FS/SF diode Monte Carlo, and
+//! 3-corner Assembly Lockstep (`esp32sim` `infrared_measure.S` vs `fast_measure_silicon`).
+
+use crate::captures::check_hardware_enclosure;
+use crate::ffi::{ir_diode_bias_state, FwConsts};
+use crate::runner::{
+    calibrate_channel, drain_batch, init_decoder_from_startup, run_pool, run_silicon_full,
+    EnclosureStats, SweepJob,
+};
+use emu_core::bus::Bus;
+use stickwalker_e2e::optics::PathModel;
+use stickwalker_e2e::pad_physics::{
+    fast_sin_turns, solve_diode_node_v, DiodeBiasWindow, HoldoutInterferer, InfraredCalibration,
+    InfraredObservation, PadParams, PayloadMode, SiliconChannel, INFRARED_OBSERVATION_RECONFIGURE,
+};
+use stickwalker_e2e::Rig;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+fn frand_u(seed: &mut u32) -> f64 {
+    let mut x = *seed;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    *seed = x;
+    f64::from(x) / 4_294_967_296.0
+}
+
+/* =========================================================================
+ * Suite 3: Operating Cliff & Margin Table
+ * ========================================================================= */
+
+fn passes_4phase(ch: &SiliconChannel, len: usize, fw: FwConsts) -> bool {
+    (0..4u32).all(|p| {
+        let mut r = ch.clone();
+        r.seed = 0x7711_2233u32.wrapping_add(p * 997);
+        run_silicon_full(r, len, fw, None).errors == 0
+    })
+}
+
+fn bin_search(
+    base: &SiliconChannel, mut lo: f64, mut hi: f64, iters: usize, find_min: bool,
+    set_val: impl Fn(&mut SiliconChannel, f64), fw: FwConsts,
+) -> f64 {
+    let mut t = base.clone();
+    set_val(&mut t, if find_min { hi } else { lo });
+    if !passes_4phase(&t, 48, fw) { return if find_min { hi * 99.0 } else { -1.0 }; }
+    for _ in 0..iters {
+        let mid = 0.5 * (lo + hi);
+        let mut t = base.clone();
+        set_val(&mut t, mid);
+        if passes_4phase(&t, 48, fw) == find_min { hi = mid; } else { lo = mid; }
+    }
+    if find_min { hi } else { lo }
+}
+
+pub fn run_cliff_table(base: &SiliconChannel, fw: FwConsts) -> usize {
+    println!("=== 3. Operating Cliff & Margin Telemetry (hard gates on physics/user floors only) ===");
+    // Option<(threshold, is_upper_bound)>: None => telemetry only; Some => physics/user contract floor.
+    type Spec = (&'static str, f64, f64, usize, bool, Option<(f64, bool)>, Box<dyn Fn(&mut SiliconChannel) + Sync>, Box<dyn Fn(&mut SiliconChannel, f64) + Sync>);
+    let specs: Vec<Spec> = vec![
+        ("I_sig_min dark", 1.0, 25.0, 10, true, Some((4.0, true)), Box::new(|c| c.ambient = 0.1), Box::new(|c, v| c.signal = v)),
+        ("I_sig_min room", 1.0, 25.0, 10, true, Some((4.0, true)), Box::new(|c| c.ambient = 1.5), Box::new(|c, v| c.signal = v)),
+        ("I_sig_min lowTrip(0.825V)", 1.0, 40.0, 10, true, Some((4.5, true)), Box::new(|c| c.pad.trip_v = 0.825), Box::new(|c, v| c.signal = v)),
+        ("I_sig_min highTrip(2.475V)", 1.0, 40.0, 10, true, Some((6.0, true)), Box::new(|c| c.pad.trip_v = 2.475), Box::new(|c, v| c.signal = v)),
+        ("I_sig_min slowPad", 1.0, 60.0, 10, true, None, Box::new(|c| { c.pad.capacitance_pf = 50.0; c.pad.r_pd_kohm = 80.0; c.pad.trip_v = 1.10; }), Box::new(|c, v| c.signal = v)),
+        ("I_sig_min highC", 1.0, 100.0, 10, true, None, Box::new(|c| { c.pad.capacitance_pf = 80.0; c.pad.r_pd_kohm = 60.0; c.pad.trip_v = 1.20; }), Box::new(|c, v| c.signal = v)),
+        ("I_sig_min 20+20pp120Hz", 2.0, 120.0, 10, true, None, Box::new(|c| { c.ambient = 20.0; c.flicker_pp_ua = 20.0; }), Box::new(|c, v| c.signal = v)),
+        ("I_sig_min day120", 5.0, 200.0, 10, true, Some((30.0, true)), Box::new(|c| c.ambient = 120.0), Box::new(|c, v| c.signal = v)),
+        ("I_amb_max @60uA", 1.0, 400.0, 10, false, None, Box::new(|c| c.signal = 60.0), Box::new(|c, v| c.ambient = v)),
+        ("I_amb_max @200uA", 1.0, 600.0, 10, false, None, Box::new(|c| c.signal = 200.0), Box::new(|c, v| c.ambient = v)),
+        ("V_noise_mV @10uA", 0.0, 30.0, 10, false, None, Box::new(|c| c.signal = 10.0), Box::new(|c, v| c.poll_noise_rms = v * 1e-3)),
+        ("V_noise_mV @28.5uA", 0.0, 60.0, 10, false, None, Box::new(|c| c.signal = 28.5), Box::new(|c, v| c.poll_noise_rms = v * 1e-3)),
+        ("PWM_max 1kHz(25%)", 0.0, 30.0, 10, false, None, Box::new(|c| { c.pwm_hz = 1000.0; c.pwm_duty = 0.25; }), Box::new(|c, v| c.pwm_ua = v)),
+        ("PWM_max 1kHz(80%)", 0.0, 30.0, 10, false, None, Box::new(|c| { c.pwm_hz = 1000.0; c.pwm_duty = 0.80; }), Box::new(|c, v| c.pwm_ua = v)),
+        ("PWM_max 10kHz(25%)", 0.0, 30.0, 10, false, None, Box::new(|c| { c.pwm_hz = 10_000.0; c.pwm_duty = 0.25; }), Box::new(|c, v| c.pwm_ua = v)),
+        ("C_max linRC(@80k,1V)", 15.0, 120.0, 10, false, None, Box::new(|c| { c.pad.r_pd_kohm = 80.0; c.pad.trip_v = 1.0; c.pad.nmos_pulldown = false; }), Box::new(|c, v| c.pad.capacitance_pf = v)),
+        ("C_max NMOS(@80k,1V)", 15.0, 140.0, 10, false, None, Box::new(|c| { c.pad.r_pd_kohm = 80.0; c.pad.trip_v = 1.0; c.pad.nmos_pulldown = true; }), Box::new(|c, v| c.pad.capacitance_pf = v)),
+        ("Edge_jitter_max", 0.0, 140.0, 10, false, Some((72.0, false)), Box::new(|c| c.bit = 2117.0), Box::new(|c, v| c.edge_jitter_cycles = v)),
+        ("Width_min unsat", 100.0, 390.0, 9, true, Some((220.0, true)), Box::new(|_| {}), Box::new(|c, v| c.width = v)),
+        ("Width_max unsat", 390.0, 1400.0, 9, false, Some((1000.0, false)), Box::new(|_| {}), Box::new(|c, v| c.width = v)),
+        ("Width_max sat500", 390.0, 1400.0, 9, false, Some((1000.0, false)), Box::new(|c| { c.signal = 500.0; c.tail1 = 0.17; c.tau1 = 300.0; }), Box::new(|c, v| c.width = v)),
+        ("Baud_0x55 -%", 0.0, 5.0, 9, false, Some((2.5, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0x55), Box::new(|c, p| c.bit = 2083.333 * (1.0 - p / 100.0))),
+        ("Baud_0x55 +%", 0.0, 5.0, 9, false, Some((2.5, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0x55), Box::new(|c, p| c.bit = 2083.333 * (1.0 + p / 100.0))),
+        ("Baud_0xAA -%", 0.0, 5.0, 9, false, Some((2.5, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0xAA), Box::new(|c, p| c.bit = 2083.333 * (1.0 - p / 100.0))),
+        ("Baud_0xAA +%", 0.0, 5.0, 9, false, Some((2.5, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0xAA), Box::new(|c, p| c.bit = 2083.333 * (1.0 + p / 100.0))),
+    ];
+    let vals: Vec<f64> = std::thread::scope(|s| {
+        let handles: Vec<_> = specs.iter().map(|spec| {
+            s.spawn(move || {
+                let mut ch = base.clone();
+                (spec.6)(&mut ch);
+                bin_search(&ch, spec.1, spec.2, spec.3, spec.4, &*spec.7, fw)
+            })
+        }).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    println!(
+        "  I_sig_min: dark={:.2} room={:.2} low={:.2} high2.475V={:.2} slow={:.2} highC={:.2} flk={:.2} day120={:.2}",
+        vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7]
+    );
+    println!(
+        "  I_amb_max: @60={:.1} @200={:.1} | V_noise: @10={:.1}mV @28.5={:.1}mV | PWM: 1k25={:.2} 1k80={:.2} 10k={:.2} | C_max: lin={:.1} nmos={:.1}",
+        vals[8], vals[9], vals[10], vals[11], vals[12], vals[13], vals[14], vals[15], vals[16]
+    );
+    println!(
+        "  Jit={:.1}cyc | Width=[{:.0}..{:.0}] sat500={:.0} | Baud 0x55=[-{:.2}%,+{:.2}%] 0xAA=[-{:.2}%,+{:.2}%]",
+        vals[17], vals[18], vals[19], vals[20], vals[21], vals[22], vals[23], vals[24]
+    );
+    let mut fails = 0;
+    for (spec, &v) in specs.iter().zip(&vals) {
+        if let Some((gate, is_upper)) = spec.5 {
+            let ok = if is_upper { v <= gate } else { v >= gate };
+            if !ok {
+                println!("  PHYSICS FLOOR FAIL: {} (got {v:.2}, floor {} {gate:.2})", spec.0, if is_upper { "<=" } else { ">=" });
+                fails += 1;
+            }
+        }
+    }
+    fails
+}
+
+/* =========================================================================
+ * Suite 4: Unified Sweep + Focused Non-Redundant Torture + Enclosure
+ * ========================================================================= */
+
+pub fn run_sweep_and_torture(base: &SiliconChannel, fw: FwConsts, fixtures_dir: &Path, quick: bool) -> usize {
+    const PAYLOAD: usize = 136;
+    let mut jobs = Vec::with_capacity(900);
+
+    // 1. Core silicon corners + ambient shifts (pruned to non-redundant orthogonal grid).
+    if !quick {
+        for (c, &cap) in [10.0, 19.0, 50.0].iter().enumerate() {
+            for (r, &res) in [30.0, 45.0, 80.0].iter().enumerate() {
+                for (t, &trip) in [0.825, 1.55, 2.475].iter().enumerate() {
+                    for &sig in &[10.0, 28.5, 500.0] {
+                        let env = (c + r + t) % 4;
+                        let mut ch = base.clone();
+                        ch.pad.capacitance_pf = cap; ch.pad.r_pd_kohm = res; ch.pad.trip_v = trip;
+                        ch.signal = sig; ch.ambient = [0.1, 1.5, 15.0, 20.0][env];
+                        ch.bit = if ((c ^ r ^ env) & 1) != 0 { 2110.0 } else { 2056.0 };
+                        ch.width = if ((t ^ env) & 1) != 0 { 390.0 } else { 340.0 };
+                        ch.pad.nmos_pulldown = ((c + r + t) & 1) == 0;
+                        ch.hand_ramp = true; ch.startup_probe = true;
+                        ch.wrap_ccount = (jobs.len() & 4) != 0;
+                        ch.poll_noise_rms = 0.001;
+                        ch.seed = 0x9e37_79b9u32.wrapping_add(jobs.len() as u32 * 17);
+                        if sig >= 160.0 { ch.tail1 = 0.17; ch.tau1 = 300.0; }
+                        let mut j = SweepJob::new(
+                            format!("corner C={cap:.0} R={res:.0} trip={trip:.3} amb={:.1} sig={sig:.1}", ch.ambient),
+                            ch.clone(), PAYLOAD,
+                        );
+                        j.check_cliff = true;
+                        jobs.push(j);
+                        let (sh, sh_cyc) = [(0.15, 120_000.0), (-0.15, 120_000.0), (0.25, 3_000_000.0), (-0.25, 3_000_000.0)][(c + r + t) % 4];
+                        let mut shifted = ch;
+                        shifted.shift = sh; shifted.shift_cycles = sh_cyc; shifted.seed ^= 0x5a5a;
+                        let mut sj = SweepJob::new(
+                            format!("shift C={cap:.0} R={res:.0} trip={trip:.3} amb={:.1}{:+.0}% sig={sig:.1}", shifted.ambient, sh * 100.0),
+                            shifted, PAYLOAD,
+                        );
+                        sj.check_cliff = true;
+                        jobs.push(sj);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Weak sensitivity phase sweep (enclosure anchor for weak_dip_min).
+    for phase in 0..(if quick { 16 } else { 64 }) {
+        let mut w = base.clone();
+        w.ambient = if (phase & 1) != 0 { 1.5 } else { 0.1 };
+        w.signal = if (phase & 1) != 0 { 3.5 } else { 4.0 };
+        w.bit = [2056.0, 2071.0, 2083.0, 2110.0][(phase / 2) % 4];
+        w.width = if (phase & 1) != 0 { 390.0 } else { 350.0 };
+        w.seed = 0x91e1_0da5u32.wrapping_add(phase as u32 * 37);
+        let mut j = SweepJob::new(format!("weak{:.1} ph={phase} amb={:.1}", w.signal, w.ambient), w, PAYLOAD);
+        j.record_enclosure = phase < 16;
+        jobs.push(j);
+    }
+
+    // 3. Strong flash + recovery tail sweep (enclosure anchor for recovery_depth_max).
+    for (si, &sig) in [160.0, 500.0, 2000.0, 10_000.0].iter().enumerate() {
+        for (ti, &t1) in [0.08, 0.17, 0.34].iter().enumerate() {
+            for (li, &tau) in [200.0, 300.0, 450.0].iter().enumerate() {
+                let mut st = base.clone();
+                st.ambient = [0.1, 1.5, 20.0][(si + ti + li) % 3];
+                st.signal = sig; st.tail1 = t1; st.tau1 = tau;
+                st.bit = if ((si + li) & 1) != 0 { 2110.0 } else { 2056.0 };
+                st.width = if ((ti + li) & 1) != 0 { 390.0 } else { 350.0 };
+                st.seed = 0x7f4a_7c15u32.wrapping_add(jobs.len() as u32 * 19);
+                let mut j = SweepJob::new(format!("strong sig={sig:.0} t1={t1:.2} tau={tau:.0}"), st, PAYLOAD);
+                j.check_cliff = true;
+                j.record_enclosure = si == 1 && ti == 1 && li == 1;
+                jobs.push(j);
+            }
+        }
+    }
+
+    // 4. PWM + ripple (incl. 95 mV PWM backlight rail enclosure anchor).
+    for (fi, &hz) in [200.0, 1000.0, 4000.0, 10_000.0, 20_000.0].iter().enumerate() {
+        for (ai, &amp) in [1.0, 4.0].iter().enumerate() {
+            let mut lit = base.clone();
+            lit.signal = if ai == 0 { 10.0 } else { 28.5 };
+            lit.pwm_hz = hz; lit.pwm_ua = amp;
+            lit.pwm_duty = [0.10, 0.25, 0.50, 0.80, 0.90][(fi + ai) % 5];
+            lit.bit = if (fi & 1) != 0 { 2117.0 } else { 2050.0 };
+            lit.seed = 0xa54f_f53au32.wrapping_add(jobs.len() as u32 * 29);
+            jobs.push(SweepJob::new(format!("pwm {hz:.0}Hz {amp:.0}uA d={:.0}%", lit.pwm_duty * 100.0), lit, PAYLOAD));
+        }
+    }
+    for t in 0..2u32 {
+        let mut pr = base.clone();
+        pr.ambient = 24.0; pr.signal = 120.0; pr.ripple_v = 0.095; pr.poll_noise_rms = 0.002;
+        pr.seed = 0x42_4200 + t * 53;
+        let mut j = SweepJob::new(format!("pwm-rail-95mV t={t}"), pr, PAYLOAD);
+        j.record_enclosure = true;
+        jobs.push(j);
+    }
+
+    let sweep_end = jobs.len();
+
+    // 5. Focused structural torture cases NOT covered by sweep/falsifier
+    //    (immediate-rearm, non-stationary lull, 0 ms ambient teleport, mid-packet step,
+    //     all-256B slow pad, W1 quiet-cal->bursty-run, W4 12mA+droop, beyond-cliff sun,
+    //     CFL, NEC TV remote, Face ID, BPW34FA/VBP104FAS substitutes).
+    for samp in 0..3i32 {
+        for &sig in &[6.0, 28.5, 500.0] {
+            let mut c = base.clone();
+            c.immediate_rearm_sample = samp; c.signal = sig;
+            if sig >= 160.0 { c.tail1 = 0.17; c.tau1 = 300.0; }
+            c.seed = 0x8200 + samp as u32 * 31 + sig as u32;
+            jobs.push(SweepJob::new(format!("immediate-rearm s={samp} sig={sig:.0}"), c, 16));
+        }
+    }
+    for t in 0..2u32 {
+        let mut lull = base.clone();
+        lull.signal = 12.0; lull.poll_noise_rms = 0.003; lull.pfm_spike_v = 0.035; lull.lull_ms = 50.0;
+        lull.seed = 0x8400 + t * 59;
+        jobs.push(SweepJob::new(format!("nonstationary-lull-50ms t={t}"), lull, PAYLOAD));
+    }
+    for (i, &(sa, a, sig)) in [(0.1, 50.0, 2000.0), (0.1, 150.0, 3000.0), (150.0, 0.1, 1800.0)].iter().enumerate() {
+        let mut tp = base.clone();
+        tp.use_startup_ambient = true; tp.startup_ambient = sa; tp.ambient = a; tp.ambient_grace_ms = 0.0;
+        tp.signal = sig; tp.tail1 = 0.17; tp.tau1 = 300.0; tp.payload_mode = PayloadMode::Byte0xAA;
+        tp.min_recovery_rx = 32; tp.poll_noise_rms = 0.002; tp.pfm_spike_v = 0.025; tp.seed = 0x2300 + i as u32 * 137;
+        jobs.push(SweepJob::new(format!("teleport-0ms {sa:.1}->{a:.1}uA"), tp, 48));
+    }
+    for (i, &(sa, a, sig)) in [(1.5, 15.0, 60.0), (1.5, 40.0, 120.0), (40.0, 1.5, 60.0)].iter().enumerate() {
+        for mode in [PayloadMode::Byte0xAA, PayloadMode::Byte0x55] {
+            let mut s = base.clone();
+            s.use_startup_ambient = true; s.mid_packet_step = true; s.startup_ambient = sa; s.ambient = a;
+            s.signal = sig; s.payload_mode = mode; s.min_recovery_rx = 48; s.poll_noise_rms = 0.0015;
+            s.seed = 0x9300 + i as u32 * 40 + mode as u32 * 13;
+            jobs.push(SweepJob::new(format!("mid-step {sa:.1}->{a:.1}uA {mode:?}"), s, 64));
+        }
+    }
+    for (i, &(amb, sig, qonly)) in [(0.1, 4.0, false), (1.5, 5.0, false), (15.0, 10.0, false), (25.0, 0.0, true)].iter().enumerate() {
+        let mut s = base.clone();
+        s.no_cal_stalls = true; s.ambient = amb; s.signal = sig; s.check_no_false_only = qonly;
+        s.poll_noise_rms = 0.0015; s.seed = 0x9100 + i as u32 * 50;
+        jobs.push(SweepJob::new(format!("W1 quiet-cal->bursty amb={amb:.1} sig={sig:.1}"), s, PAYLOAD));
+    }
+    for &(cap, trip, nmos) in &[(45.0, 1.10, true), (55.0, 0.95, false), (60.0, 0.95, true)] {
+        let mut s = base.clone();
+        s.pad.capacitance_pf = cap; s.pad.r_pd_kohm = 80.0; s.pad.trip_v = trip; s.pad.nmos_pulldown = nmos;
+        s.signal = 28.5; s.payload_mode = PayloadMode::All256; s.poll_noise_rms = 0.0015;
+        s.seed = 0x9400 + cap as u32 * 37;
+        let mut j = SweepJob::new(format!("W3 all-256B C={cap:.0} trip={trip:.2} nmos={nmos}"), s, 256);
+        j.check_cliff = true;
+        jobs.push(j);
+    }
+    for (i, &sig) in [12.0, 500.0].iter().enumerate() {
+        let mut s = base.clone();
+        s.signal = sig; s.tail1 = 0.17; s.tau1 = 300.0; s.tail2 = 0.04; s.tau2 = 7200.0;
+        s.self_tx_ua = 12_000.0; s.self_tx_gap_us = 140.0; s.post_tx_pfm_v = 0.020;
+        s.post_tx_droop_v = 0.060; s.post_tx_droop_us = 500.0; s.poll_noise_rms = 0.002;
+        s.seed = 0x9500 + i as u32 * 43;
+        jobs.push(SweepJob::new(format!("W4 12mA+30us-tail+-60mV-droop sig={sig:.0}"), s, 48));
+    }
+    for &(amb, sig) in &[(500.0, 60.0), (1500.0, 60.0), (500.0, 0.5)] {
+        let mut s = base.clone();
+        s.ambient = amb; s.signal = sig; s.check_no_false_only = true;
+        s.poll_noise_rms = 0.003; s.pfm_spike_v = 0.035; s.seed = 0x3600 + amb as u32;
+        jobs.push(SweepJob::new(format!("beyond-cliff-sun amb={amb:.0} sig={sig:.1}"), s, PAYLOAD));
+    }
+    for &(rho, sig) in &[(0.70, 8.0), (0.85, 28.5)] {
+        let mut s = base.clone();
+        s.poll_noise_rms = 0.003; s.poll_noise_rho = rho; s.pfm_spike_v = 0.020; s.signal = sig;
+        s.seed = 0x9700 + (rho * 100.0) as u32;
+        jobs.push(SweepJob::new(format!("AR1-noise rho={rho:.2} sig={sig:.1}"), s, PAYLOAD));
+    }
+    for &(hz, pp, sig) in &[(50_000.0, 4.0, 22.0), (80_000.0, 6.0, 28.5), (100_000.0, 8.0, 28.5)] {
+        let mut s = base.clone();
+        s.cfl_hz = hz; s.cfl_pp_ua = pp; s.signal = sig; s.poll_noise_rms = 0.002; s.seed = 0x9800 + (hz * 1e-3) as u32;
+        jobs.push(SweepJob::new(format!("CFL {:.0}kHz {pp:.0}uApp", hz * 1e-3), s, PAYLOAD));
+    }
+    for &amp in &[50.0, 300.0] {
+        let mut tv = base.clone();
+        tv.tv_remote_ua = amp; tv.signal = 28.5; tv.poll_noise_rms = 0.002; tv.seed = 0x9900 + amp as u32;
+        jobs.push(SweepJob::new(format!("NEC-38kHz {amp:.0}uA -> RX"), tv, 48));
+
+        let mut fq = base.clone();
+        fq.faceid_ua = amp; fq.signal = 0.0; fq.check_no_false_only = true; fq.seed = 0x9a00 + amp as u32;
+        jobs.push(SweepJob::new(format!("FaceID-quiet {amp:.0}uA"), fq, 48));
+
+        let mut fr = base.clone();
+        fr.faceid_ua = amp; fr.signal = 28.5; fr.seed = 0x9a80 + amp as u32;
+        jobs.push(SweepJob::new(format!("FaceID-RX {amp:.0}uA"), fr, 48));
+    }
+    for &(trip, hyst, vdd, sig) in &[(2.475, 0.10, 3.30, 15.0), (2.325, 0.08, 3.10, 28.5)] {
+        let mut s = base.clone();
+        s.pad.trip_v = trip; s.pad.hyst_v = hyst; s.pad.vdd_v = vdd; s.signal = sig;
+        s.poll_noise_rms = 0.0025; s.pfm_spike_v = 0.020; s.seed = 0x9600 + (trip * 100.0) as u32;
+        jobs.push(SweepJob::new(format!("highTrip {trip:.3}V vdd={vdd:.2}V"), s, PAYLOAD));
+    }
+    for &(cap, edge, sig, name) in &[(75.0, 0.0, 28.5, "BPW34FA-75pF"), (19.0, 24.0, 28.5, "VBP104FAS-100ns")] {
+        let mut s = base.clone();
+        s.pad.capacitance_pf = cap; s.pulse_edge_cycles = edge; s.signal = sig; s.poll_noise_rms = 0.002;
+        s.seed = 0x9b00 + cap as u32;
+        jobs.push(SweepJob::new(format!("sub-{name}"), s, PAYLOAD));
+    }
+    // Enclosure anchor for noisy/daylight quiet span & gap.
+    let mut enc_day = base.clone();
+    enc_day.ambient = 20.0; enc_day.signal = 60.0; enc_day.poll_noise_rms = 0.002; enc_day.pfm_spike_v = 0.020;
+    enc_day.seed = 0x1000;
+    let mut ej = SweepJob::new("daylight-enclosure", enc_day, PAYLOAD);
+    ej.record_enclosure = true;
+    jobs.push(ej);
+
+    let enclosure = Mutex::new(EnclosureStats::new());
+    run_pool(&mut jobs, fw, Some(&enclosure));
+
+    let (mut sweep_fail, mut adv_fail, mut undecodable) = (0, 0, 0);
+    for (idx, j) in jobs.iter().enumerate() {
+        if idx < sweep_end && j.cliff_kind != 0 { undecodable += 1; }
+        if j.err != 0 {
+            if sweep_fail + adv_fail < 30 {
+                println!("  FAIL {} (cliff={} reconf={} silent={}) err={}", j.label, j.cliff_kind, j.reconfigures, j.wrong_silent, j.err);
+            }
+            if idx < sweep_end { sweep_fail += 1; } else { adv_fail += 1; }
+        }
+    }
+    println!(
+        "=== 4. Unified Sweep ({sweep_end} cases, {undecodable} cliff-checked quiet): {sweep_fail} failed | Torture ({} cases): {adv_fail} failed ===",
+        jobs.len() - sweep_end
+    );
+    sweep_fail + adv_fail + check_hardware_enclosure(fixtures_dir, &enclosure.into_inner().unwrap())
+}
+
+/* =========================================================================
+ * Suite 5: Widened Dual Evolutionary Falsifier (0.825..2.475 V, 5%..95% PWM)
+ * ========================================================================= */
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_falsifier_mode(
+    mode_name: &str, base: &SiliconChannel, weak_mode: bool,
+    mu: usize, lambda: usize, gens: usize, mut fseed: u32, fw: FwConsts,
+) -> (usize, usize, usize, usize) {
+    #[derive(Clone)]
+    struct Cand { g: [f64; 16], score: f64 }
+    let mut pop: Vec<Cand> = (0..mu + lambda).map(|_| Cand { g: [0.0; 16], score: -1.0 }).collect();
+    for c in &mut pop[..mu] { for x in &mut c.g { *x = frand_u(&mut fseed); } }
+    let (mut evals, mut hits, mut cliffs, mut cliff_false) = (0, 0, 0, 0);
+
+    for gen in 0..gens {
+        let (start_idx, total) = if gen == 0 { (0, mu) } else { (mu, mu + lambda) };
+        let sigma = 0.28 * (1.0 - 0.65 * (gen as f64 / gens as f64));
+        let mut gen_jobs = Vec::with_capacity(total - start_idx);
+        for bi in 0..(total - start_idx) {
+            let i = start_idx + bi;
+            if gen > 0 {
+                let parent = pop[i % mu].g;
+                for (j, &p) in parent.iter().enumerate() {
+                    pop[i].g[j] = (p + (frand_u(&mut fseed) - frand_u(&mut fseed)) * sigma).clamp(0.0, 1.0);
+                }
+            }
+            let g = pop[i].g;
+            let ev_id = (evals + bi) as u32;
+            let mut ev = base.clone();
+            ev.pad.nmos_pulldown = (ev_id & 1) != 0;
+            ev.pad.trip_v = 0.825 + g[2] * 1.650; // Full ESP32-S3 0.825..2.475 V
+            ev.use_startup_ambient = true;
+            ev.bit = 2050.0 + g[7] * 67.0;
+            ev.edge_jitter_cycles = 24.0 + g[12] * 36.0;
+            ev.payload_mode = match ((g[14] * 4.0) as u32) % 4 {
+                1 => PayloadMode::Byte0x55, 2 => PayloadMode::Byte0xAA, 3 => PayloadMode::Alt, _ => PayloadMode::Prng,
+            };
+            if weak_mode {
+                ev.pad.capacitance_pf = 10.0 + g[0] * 45.0;
+                ev.pad.r_pd_kohm = 28.0 + g[1] * 57.0;
+                ev.startup_ambient = 0.1 * 200.0_f64.powf(g[3]);
+                ev.ambient = 0.1 * 200.0_f64.powf(g[4]);
+                ev.ambient_grace_ms = 0.25 + g[13] * 5.75;
+                ev.signal = 3.5 * 7.2_f64.powf(g[5]);
+                ev.width = 338.0 + g[6] * 260.0;
+                ev.poll_noise_rms = g[8] * 0.0025;
+                ev.pfm_spike_v = g[9] * 0.025;
+                ev.post_tx_pfm_v = g[11] * 0.015;
+                ev.pad.contact_ohm = g[10] * 300.0;
+                ev.inter_byte_gap_us = if g[15] < 0.5 { 0.0 } else { (g[15] - 0.5) * 160.0 };
+            } else {
+                ev.pad.capacitance_pf = 10.0 + g[0] * 70.0;
+                ev.pad.r_pd_kohm = 25.0 + g[1] * 65.0;
+                ev.startup_ambient = 0.1 * 1500.0_f64.powf(g[3]);
+                ev.ambient = 0.1 * 1500.0_f64.powf(g[4]);
+                ev.ambient_grace_ms = 0.25 + g[13] * 7.75;
+                ev.signal = 6.0 * 500.0_f64.powf(g[5]);
+                ev.width = 300.0 + g[6] * 540.0;
+                ev.poll_noise_rms = g[8] * 0.004;
+                ev.pfm_spike_v = g[9] * 0.040;
+                ev.post_tx_pfm_v = g[11] * 0.025;
+                ev.pad.contact_ohm = g[10] * 450.0;
+                if g[15] > 0.65 {
+                    ev.pwm_hz = 200.0 * 280.0_f64.powf((g[15] - 0.65) / 0.35);
+                    ev.pwm_ua = 1.0 + g[13] * 4.0;
+                    ev.pwm_duty = 0.05 + g[14] * 0.90;
+                } else if g[15] > 0.35 {
+                    ev.flicker_hz = if (ev_id & 2) != 0 { 100.0 } else { 120.0 };
+                    ev.flicker_pp_ua = (ev.ambient * 0.9).min(30.0);
+                }
+                if ev.signal >= 60.0 { ev.tail1 = 0.17; ev.tau1 = 300.0; }
+                if ev.signal >= 1000.0 { ev.tail2 = g[12] * 0.05; ev.tau2 = 1800.0; }
+                if (ev_id & 3) == 0 {
+                    ev.self_tx_ua = 3000.0; ev.self_tx_gap_us = 140.0 + g[12] * 120.0;
+                    ev.tail1 = 0.17; ev.tau1 = 300.0;
+                    if ev.tail2 == 0.0 { ev.tail2 = 0.04; ev.tau2 = 1800.0; }
+                }
+            }
+            ev.seed = (if weak_mode { 0x9_0000 } else { 0x5_0000 }) + ev_id * 263;
+            let mut j = SweepJob::new("", ev, 48);
+            j.check_cliff = true;
+            gen_jobs.push(j);
+        }
+        run_pool(&mut gen_jobs, fw, None);
+        for (bi, j) in gen_jobs.iter().enumerate() {
+            let i = start_idx + bi;
+            cliffs += usize::from(j.cliff_kind != 0);
+            evals += 1;
+            // Black-box channel difficulty tie-breaker (zero dependence on decoder internals).
+            let hardness = if j.cliff_kind != 0 {
+                0.0
+            } else {
+                let ev = &j.ch;
+                (ev.ambient + ev.pwm_ua + 1.0) / ev.signal.max(0.1)
+                    + ev.poll_noise_rms * 200.0
+                    + ev.pfm_spike_v * 50.0
+            };
+            pop[i].score = f64::from(j.err) * 100_000.0 + hardness;
+            if j.err != 0 {
+                hits += 1;
+                if j.cliff_kind != 0 { cliff_false += 1; }
+                if hits <= 12 {
+                    let ev = &j.ch;
+                    println!(
+                        "  FALSIFIED[{mode_name}] eval {evals} (cliff={} reconf={} mode={:?}): C={:.1} R={:.1} trip={:.3} amb={:.1}->{:.1}(g={:.1}ms) sig={:.1} w={:.0} nv={:.2}mV pfm={:.0}mV pwm={:.1}uA@{:.0}Hz/{:.0}% err={}",
+                        j.cliff_kind, j.reconfigures, ev.payload_mode,
+                        ev.pad.capacitance_pf, ev.pad.r_pd_kohm, ev.pad.trip_v,
+                        ev.startup_ambient, ev.ambient, ev.ambient_grace_ms, ev.signal, ev.width,
+                        ev.poll_noise_rms * 1000.0, ev.pfm_spike_v * 1000.0,
+                        ev.pwm_ua, ev.pwm_hz, ev.pwm_duty * 100.0, j.err
+                    );
+                }
+            }
+        }
+        pop[..total].sort_by(|a, b| b.score.total_cmp(&a.score));
+    }
+    (hits, evals, cliffs, cliff_false)
+}
+
+/* =========================================================================
+ * Suite 6: Profile B — Sealed Unseen-Waveform Holdout & 10 s Quiet FAR
+ * ========================================================================= */
+
+pub fn run_profile_b_holdout(base: &SiliconChannel, fw: FwConsts) -> (usize, usize) {
+    let mut jobs = Vec::new();
+    for &hz in &[100.0, 120.0] {
+        for &cut in &[0.25, 0.50, 0.70] {
+            for &(peak, sig, qonly) in &[(20.0, 0.0, true), (50.0, 0.0, true), (20.0, 35.0, false), (40.0, 80.0, false)] {
+                let mut s = base.clone();
+                s.ambient = 2.0; s.signal = sig; s.check_no_false_only = qonly; s.poll_noise_rms = 0.002;
+                s.holdout = HoldoutInterferer::TriacDimmer { hz, cut_frac: cut, peak_ua: peak };
+                s.seed = 0xb100 + (hz as u32) * 7 + (cut * 100.0) as u32 * 3 + peak as u32;
+                let mut j = SweepJob::new(
+                    format!("Holdout-Triac {hz:.0}Hz cut={:.0}% pk={peak:.0}uA {}", cut * 100.0, if qonly { "quiet" } else { "RX" }),
+                    s, 48,
+                );
+                j.check_cliff = !qonly;
+                jobs.push(j);
+            }
+        }
+    }
+    for &hz in &[200.0, 240.0, 400.0, 500.0] {
+        for &duty in &[0.05, 0.10, 0.90, 0.95] {
+            for &(amp, sig, qonly) in &[(6.0, 0.0, true), (4.0, 28.5, false), (8.0, 60.0, false)] {
+                let mut s = base.clone();
+                s.pwm_hz = hz; s.pwm_duty = duty; s.pwm_ua = amp; s.signal = sig;
+                s.check_no_false_only = qonly; s.poll_noise_rms = 0.002;
+                s.seed = 0xb200 + (hz as u32) * 5 + (duty * 100.0) as u32 + amp as u32;
+                let mut j = SweepJob::new(
+                    format!("Holdout-LowPWM {hz:.0}Hz d={:.0}% {amp:.0}uA {}", duty * 100.0, if qonly { "quiet" } else { "RX" }),
+                    s, 48,
+                );
+                j.check_cliff = !qonly;
+                jobs.push(j);
+            }
+        }
+    }
+    for &amp in &[50.0, 150.0, 300.0] {
+        for (ki, (kname, kind)) in [
+            ("56kHz-25%", HoldoutInterferer::Remote56k25 { amp_ua: amp, burst_start: 0.0 }),
+            ("36kHz-RC5", HoldoutInterferer::RemoteRc5 { amp_ua: amp, burst_start: 0.0 }),
+            ("40kHz-SIRC", HoldoutInterferer::RemoteSonySirc { amp_ua: amp, burst_start: 0.0 }),
+        ].into_iter().enumerate() {
+            let mut s = base.clone();
+            s.signal = 28.5; s.poll_noise_rms = 0.002; s.holdout = kind;
+            s.seed = 0xb300 + amp as u32 + ki as u32 * 11;
+            jobs.push(SweepJob::new(format!("Holdout-Remote {kname} {amp:.0}uA -> 1ms RX"), s, 48));
+        }
+    }
+    for &sig in &[500.0, 2000.0, 5000.0] {
+        for &(share, tau) in &[(0.10, 200.0), (0.16, 350.0), (0.08, 600.0)] {
+            let mut s = base.clone();
+            s.signal = sig; s.power_law_tail_share = share; s.power_law_tail_tau = tau;
+            s.poll_noise_rms = 0.002; s.seed = 0xb400 + sig as u32 + tau as u32;
+            let mut j = SweepJob::new(format!("Holdout-PowerLawTail sig={sig:.0} s={share:.2} tau={tau:.0}"), s, 64);
+            j.check_cliff = true;
+            jobs.push(j);
+        }
+    }
+    for &(pfm_v, rate_hz, pink, sig, qonly) in &[
+        (0.030, 8_000.0, 0.002, 0.0, true), (0.040, 25_000.0, 0.003, 0.0, true),
+        (0.025, 10_000.0, 0.002, 12.0, false), (0.035, 20_000.0, 0.003, 28.5, false),
+        (0.030, 15_000.0, 0.0025, 500.0, false),
+    ] {
+        let mut s = base.clone();
+        s.signal = sig; s.check_no_false_only = qonly; s.poisson_pfm_v = pfm_v;
+        s.poisson_pfm_rate_hz = rate_hz; s.pink_noise_rms = pink;
+        if sig >= 160.0 { s.power_law_tail_share = 0.12; s.power_law_tail_tau = 300.0; }
+        s.seed = 0xb500 + (rate_hz * 1e-2) as u32 + sig as u32;
+        let mut j = SweepJob::new(
+            format!("Holdout-PoissonPFM+Pink {:.0}mV@{:.0}kHz {}", pfm_v * 1000.0, rate_hz * 1e-3, if qonly { "quiet" } else { "RX" }),
+            s, 64,
+        );
+        j.check_cliff = !qonly;
+        jobs.push(j);
+    }
+    for t in 0..4u32 {
+        let mut s = base.clone();
+        s.ambient = 5.0; s.signal = if t < 2 { 45.0 } else { 600.0 };
+        s.holdout = HoldoutInterferer::TriacDimmer { hz: 120.0, cut_frac: 0.45, peak_ua: 20.0 };
+        s.poisson_pfm_v = 0.025; s.poisson_pfm_rate_hz = 12_000.0; s.pink_noise_rms = 0.002;
+        if s.signal >= 160.0 { s.power_law_tail_share = 0.12; s.power_law_tail_tau = 280.0; }
+        s.pad.trip_v = if (t & 1) != 0 { 2.35 } else { 0.90 };
+        s.seed = 0xb600 + t * 53;
+        let mut j = SweepJob::new(format!("Holdout-Combined trip={:.2} sig={:.0} t={t}", s.pad.trip_v, s.signal), s, 64);
+        j.check_cliff = true;
+        jobs.push(j);
+    }
+
+    run_pool(&mut jobs, fw, None);
+    let mut fails = 0;
+    for j in &jobs {
+        if j.err != 0 {
+            if fails < 20 { println!("  HOLDOUT FAIL {} (cliff={}) err={}", j.label, j.cliff_kind, j.err); }
+            fails += 1;
+        }
+    }
+    println!("=== 6a. Profile B Sealed Unseen-Waveform Holdout: {} cases, {fails} failed ===", jobs.len());
+    (fails, jobs.len())
+}
+
+pub fn run_quiet_far(base: &SiliconChannel, fw: FwConsts, total_seconds: f64) -> usize {
+    let mk = |seed: u32, f: fn(&mut SiliconChannel)| -> SiliconChannel {
+        let mut c = base.clone();
+        c.seed = seed; c.burst_seed = seed ^ 0x51a3_9c7d;
+        f(&mut c); c
+    };
+    let envs = [
+        ("dark+bipolarPFM35mV", mk(0xf001, |c| { c.ambient = 0.2; c.poll_noise_rms = 0.003; c.pfm_spike_v = 0.035; })),
+        ("triac-120Hz-40uA", mk(0xf002, |c| { c.ambient = 2.0; c.poll_noise_rms = 0.002; c.holdout = HoldoutInterferer::TriacDimmer { hz: 120.0, cut_frac: 0.50, peak_ua: 40.0 }; })),
+        ("oled-240Hz-10%-6uA", mk(0xf003, |c| { c.pwm_hz = 240.0; c.pwm_duty = 0.10; c.pwm_ua = 6.0; c.poll_noise_rms = 0.002; })),
+        ("led-1kHz-80%-10uA", mk(0xf004, |c| { c.pwm_hz = 1000.0; c.pwm_duty = 0.80; c.pwm_ua = 10.0; c.poll_noise_rms = 0.002; })),
+        ("poissonPFM35mV+pink3mV", mk(0xf005, |c| { c.ambient = 3.0; c.poisson_pfm_v = 0.035; c.poisson_pfm_rate_hz = 15_000.0; c.pink_noise_rms = 0.003; })),
+        ("highTrip2.475V+slowPad+95mV", mk(0xf006, |c| { c.pad.trip_v = 2.475; c.pad.capacitance_pf = 55.0; c.pad.r_pd_kohm = 80.0; c.ripple_v = 0.095; c.poll_noise_rms = 0.002; })),
+        ("remotes-RC5+56kHz", mk(0xf007, |c| { c.poll_noise_rms = 0.002; c.holdout = HoldoutInterferer::RemoteRc5 { amp_ua: 200.0, burst_start: 5_000_000.0 }; })),
+        ("faceID-200uA+daylight150uA", mk(0xf008, |c| { c.ambient = 150.0; c.faceid_ua = 200.0; c.poll_noise_rms = 0.0025; c.pfm_spike_v = 0.025; })),
+    ];
+    let cycles_each = (total_seconds / envs.len() as f64) * 240_000_000.0;
+    let (total_false, total_obs) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        for &(name, ref tmpl) in &envs {
+            let (tf, to) = (&total_false, &total_obs);
+            s.spawn(move || {
+                let mut c = tmpl.clone();
+                c.signal = 0.0; c.check_no_false_only = true; c.now = 10_000.0; c.last_v = c.pad.vdd_v;
+                c.cal_phase = true; c.recharge_unfenced = fw.recharge_unfenced;
+                let (cal, startup) = calibrate_channel(&mut c, fw);
+                let mut dec = init_decoder_from_startup(&cal, &startup);
+                c.cal_phase = false;
+                let mut live_cal = InfraredCalibration::new(cal.floating_blocks);
+                live_cal.ready = true;
+                let (mut cpu1_blocks, mut pending_reconfig, mut pending_blocks) = (cal.floating_blocks, false, cal.floating_blocks);
+                let mut batch = vec![InfraredObservation::default(); fw.capture_batch];
+                let end_t = c.now + cycles_each;
+                let (mut false_bytes, mut obs_count) = (0usize, 0usize);
+                while c.now < end_t {
+                    if let HoldoutInterferer::RemoteRc5 { burst_start, .. } = &mut c.holdout {
+                        if c.now > *burst_start + 28_800_000.0 { *burst_start = c.now + 240_000.0; }
+                    }
+                    let mut bflag = 0u8;
+                    if pending_reconfig { cpu1_blocks = pending_blocks; bflag = INFRARED_OBSERVATION_RECONFIGURE; pending_reconfig = false; }
+                    for slot in &mut batch { *slot = c.fast_measure_silicon(cpu1_blocks, fw.min_sample_cycles, fw.measurement_blocks); }
+                    obs_count += batch.len();
+                    batch[0].flags |= bflag;
+                    drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |_, b| {
+                        if b.errors == 0 { false_bytes += 1; }
+                    });
+                }
+                if false_bytes != 0 { println!("  FAR FAIL [{name}]: {false_bytes} false bytes in {obs_count} obs"); }
+                tf.fetch_add(false_bytes, Ordering::Relaxed);
+                to.fetch_add(obs_count, Ordering::Relaxed);
+            });
+        }
+    });
+    let (fails, obs) = (total_false.load(Ordering::Relaxed), total_obs.load(Ordering::Relaxed));
+    println!("=== 6b. {total_seconds:.1}s Continuous Quiet FAR ({obs} obs, Box-Muller unbounded tails): {fails} false bytes ===");
+    fails
+}
+
+/* =========================================================================
+ * Suite 7: 10,000-Trial Independent FS/SF Diode Bias Monte Carlo
+ * ========================================================================= */
+
+pub fn run_diode_monte_carlo(adc_err_mv: f64, adc_clip_mv: f64) -> usize {
+    let (mut seed, mut false_rev, mut missed_rev, trials) = (0x517c_c1b7u32, 0usize, 0usize, 5000usize);
+    for reversed in [false, true] {
+        for tr in 0..trials {
+            let u = frand_u(&mut seed);
+            let i_base = if u < 0.20 { 0.0 } else if u < 0.50 { 0.1 * 200.0_f64.powf(frand_u(&mut seed)) } else { 20.0 * 70.0_f64.powf(frand_u(&mut seed)) };
+            let flk_hz = if (tr & 1) != 0 { 100.0 } else { 120.0 };
+            let flk_depth = if frand_u(&mut seed) < 0.5 { 0.0 } else { frand_u(&mut seed) * 0.9 };
+            let flk_phase = frand_u(&mut seed);
+            let (r_pu, r_pd) = (25.0 + frand_u(&mut seed) * 65.0, 25.0 + frand_u(&mut seed) * 65.0);
+            let (rc, vf_60, nvt, vdd) = (frand_u(&mut seed) * 450.0, 0.40 + frand_u(&mut seed) * 0.30, 0.026 + frand_u(&mut seed) * 0.022, 3.10 + frand_u(&mut seed) * 0.30);
+            let adc_off_mv = (frand_u(&mut seed) * 2.0 - 1.0) * adc_err_mv;
+
+            let (mut t_us, mut windows) = (0.0, [DiodeBiasWindow::default(); 3]);
+            for (sweep, win) in windows.iter_mut().enumerate() {
+                for step in 0..3usize {
+                    let bias = if (sweep & 1) != 0 { 2 - step } else { step };
+                    let (v_th, r_th) = match bias {
+                        0 => (vdd, r_pu),
+                        1 => (vdd * r_pd / (r_pu + r_pd), (r_pu * r_pd) / (r_pu + r_pd)),
+                        _ => (0.0, r_pd),
+                    };
+                    t_us += 300.0;
+                    let mut sum = 0i32;
+                    for _ in 0..8 {
+                        let i_ph = (i_base * (1.0 + flk_depth * fast_sin_turns(t_us * 1e-6 * flk_hz + flk_phase))).max(0.0);
+                        let v_node = solve_diode_node_v(v_th, r_th, i_ph, rc, vf_60, nvt, reversed);
+                        let mv = (v_node.max(0.0) * 1000.0).min(adc_clip_mv) + adc_off_mv + (frand_u(&mut seed) * 2.0 - 1.0) * 5.0;
+                        sum += mv.round() as i32;
+                        t_us += 31.0;
+                    }
+                    match bias { 0 => win.up = sum / 8, 1 => win.both = sum / 8, _ => win.down = sum / 8 }
+                }
+            }
+            let res = unsafe { ir_diode_bias_state(windows.as_ptr()) };
+            if !reversed && res == 2 {
+                if false_rev < 3 { println!("  DIODE MC FALSE REV: I={i_base:.1}uA Rpu={r_pu:.1}k Rpd={r_pd:.1}k off={adc_off_mv:.1}mV w0=({},{},{})", windows[0].up, windows[0].both, windows[0].down); }
+                false_rev += 1;
+            } else if reversed && res != 2 {
+                if missed_rev < 3 { println!("  DIODE MC MISSED REV: I={i_base:.1}uA Rpu={r_pu:.1}k Rpd={r_pd:.1}k off={adc_off_mv:.1}mV w0=({},{},{})", windows[0].up, windows[0].both, windows[0].down); }
+                missed_rev += 1;
+            }
+        }
+    }
+    println!("=== 7. Diode Bias MC (independent FS/SF Rpu/Rpd 25..90k, +/-{adc_err_mv:.0}mV, clip={adc_clip_mv:.0}mV): {} trials, {false_rev} false_rev, {missed_rev} missed_rev ===", trials * 2);
+    false_rev + missed_rev
+}
+
+/* =========================================================================
+ * Suite 8: 3-Corner Assembly Lockstep (esp32sim infrared_measure.S vs fast_measure_silicon)
+ * ========================================================================= */
+
+fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, pad: PadParams, amb: f64) -> usize {
+    let mut rig = Rig::new(rom, image, true, false, 3910).expect("Rig::new");
+    rig.machine.add_symbols(elf).expect("add_symbols");
+    {
+        let mut opt = rig.optics.borrow_mut();
+        opt.path = PathModel::Nominal;
+        opt.pad_override = Some(pad);
+        opt.ambient_override_ua = Some(amb);
+        opt.signal_override_ua = Some(28.5);
+        opt.stress_seed = 0;
+    }
+    rig.run(2200).expect("boot");
+    for _ in 0..80 {
+        if rig.frame().iter().any(|&p| p != 0) { break; }
+        rig.run(100).expect("home wait");
+    }
+    let rx_addr = rig.symbol("receiver").expect("receiver");
+    let stream_addr = rig.symbol("capture_stream").expect("capture_stream");
+    let opened_addr = rig.symbol("opened").expect("opened");
+    let obs_ptr = rig.machine.bus.read32(stream_addr + 12).expect("obs_ptr");
+    rig.optics.borrow_mut().timed = true;
+    // Price Xtensa LX7 control-transfer latency on CPU1 so .S lockstep checks
+    // real branch/loop latency (flt=456, gap>=3) against fast_measure_silicon.
+    rig.machine.cores[1].price_control = true;
+    rig.center().expect("open connect");
+
+    let mut obs = Vec::new();
+    let mut settled_blocks = fw.initial_float_blocks;
+    for _ in 0..80 {
+        rig.run(25).expect("ir step");
+        if rig.machine.bus.read8(opened_addr).unwrap_or(0) != 0 {
+            let wc = rig.machine.bus.read32(rx_addr + 12).unwrap_or(0);
+            if wc >= 4352 {
+                // requested_floating_blocks is field #9 (offset 36) in struct Receiver.
+                settled_blocks = rig.machine.bus.read32(rx_addr + 36).unwrap_or(fw.initial_float_blocks);
+                for idx in 4200..4328u32 {
+                    let a = obs_ptr + (idx & 8191) * 12;
+                    obs.push(InfraredObservation {
+                        end_cycle: rig.machine.bus.read32(a).unwrap_or(0),
+                        duration: rig.machine.bus.read16(a + 4).unwrap_or(0),
+                        flags: rig.machine.bus.read8(a + 6).unwrap_or(0),
+                        sample_gap_cycles: rig.machine.bus.read8(a + 7).unwrap_or(0),
+                        signal_duration: rig.machine.bus.read16(a + 8).unwrap_or(0),
+                        floating_cycles: rig.machine.bus.read16(a + 10).unwrap_or(0),
+                    });
+                }
+                break;
+            }
+        }
+    }
+    if obs.len() < 16 {
+        println!("  LOCKSTEP FAIL [{name}]: no observations from esp32sim CPU1");
+        return 1;
+    }
+    let median_u32 = |mut v: Vec<u32>| -> u32 { v.sort_unstable(); v[v.len() / 2] };
+    let asm_dur = median_u32(obs.iter().map(|o| u32::from(o.duration)).collect());
+    let asm_flt = median_u32(obs.iter().map(|o| u32::from(o.floating_cycles)).collect());
+    let asm_gap = median_u32(obs.iter().map(|o| u32::from(o.sample_gap_cycles)).collect());
+    let asm_per = median_u32(obs.windows(2).map(|w| w[1].end_cycle.wrapping_sub(w[0].end_cycle)).collect());
+
+    let mut fast = SiliconChannel {
+        pad, ambient: amb, bursty_stalls: false, now: 10_000.0, last_v: pad.vdd_v,
+        min_gap_cycles: asm_gap.clamp(2, 16) as u8, ..Default::default()
+    };
+    let fast_obs: Vec<_> = (0..64)
+        .map(|_| fast.fast_measure_silicon(settled_blocks, fw.min_sample_cycles, fw.measurement_blocks))
+        .collect();
+    let f_dur = median_u32(fast_obs.iter().map(|o| u32::from(o.duration)).collect());
+    let f_flt = median_u32(fast_obs.iter().map(|o| u32::from(o.floating_cycles)).collect());
+    let f_gap = median_u32(fast_obs.iter().map(|o| u32::from(o.sample_gap_cycles)).collect());
+    let f_per = median_u32(fast_obs.windows(2).map(|w| w[1].end_cycle.wrapping_sub(w[0].end_cycle)).collect());
+
+    let d_dur = asm_dur.abs_diff(f_dur);
+    let d_flt = asm_flt.abs_diff(f_flt);
+    let d_gap = asm_gap.abs_diff(f_gap);
+    let d_per = asm_per.abs_diff(f_per);
+    let gap_realistic = asm_gap >= 3;
+    let ok = gap_realistic && d_dur <= 6 && d_flt <= 4 && d_gap <= 1 && d_per <= 12;
+    println!(
+        "  Lockstep [{name}] (blocks={settled_blocks}): {} | .S(dur={asm_dur},flt={asm_flt},gap={asm_gap},per={asm_per}) vs fast(dur={f_dur},flt={f_flt},gap={f_gap},per={f_per}) | d=({d_dur},{d_flt},{d_gap},{d_per})",
+        if ok { "PASS" } else { "DIVERGED" }
+    );
+    usize::from(!ok)
+}
+
+pub fn run_assembly_lockstep(rom_path: &Path, fw_dir: &Path, fw: FwConsts) -> usize {
+    let Ok(rom) = fs::read(rom_path) else {
+        println!("=== 8. Assembly Lockstep: SKIP (no ROM) ===");
+        return 0;
+    };
+    let mut image = vec![0xffu8; 8 << 20];
+    for (off, rel) in [(0usize, "bootloader/bootloader.bin"), (0x8000, "partition_table/partition-table.bin"), (0x10000, "stickwalker.bin")] {
+        let Ok(data) = fs::read(fw_dir.join(rel)) else {
+            println!("=== 8. Assembly Lockstep: SKIP (missing {rel}) ===");
+            return 0;
+        };
+        image[off..off + data.len()].copy_from_slice(&data);
+    }
+    let Ok(elf) = fs::read(fw_dir.join("stickwalker.elf")) else {
+        println!("=== 8. Assembly Lockstep: SKIP (missing ELF) ===");
+        return 0;
+    };
+    println!("=== 8. 3-Corner Assembly Lockstep (esp32sim infrared_measure.S vs fast_measure_silicon) ===");
+    let nom = PadParams::default();
+    let slow = PadParams { capacitance_pf: 60.0, r_pd_kohm: 80.0, r_pu_kohm: 80.0, trip_v: 1.00, ..nom };
+    lockstep_one(&rom, &image, &elf, fw, "pulled-nominal", nom, 1.5)
+        + lockstep_one(&rom, &image, &elf, fw, "floating-daylight", nom, 160.0)
+        + lockstep_one(&rom, &image, &elf, fw, "slow-pad-direct-pulled", slow, 0.5)
+}

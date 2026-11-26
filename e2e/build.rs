@@ -1,0 +1,148 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn parse_u32_define(source: &str, name: &str) -> u32 {
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("#define") {
+            let mut parts = rest.split_whitespace();
+            if parts.next() == Some(name) {
+                if let Some(val) = parts.next() {
+                    let clean = val.trim_end_matches(['u', 'U']);
+                    if let Ok(n) = clean.parse::<u32>() {
+                        return n;
+                    }
+                }
+            }
+        }
+    }
+    panic!("Missing #define {name} in main/infrared/infrared_esp32.c");
+}
+
+fn check_recharge_unfenced(asm_source: &str) -> u32 {
+    let start = asm_source
+        .find(".Lrecharge_packed:")
+        .expect("Missing .Lrecharge_packed in infrared_measure.S");
+    let end = asm_source[start..]
+        .find(".Lreturn:")
+        .expect("Missing .Lreturn in infrared_measure.S");
+    let block = &asm_source[start..start + end];
+    let w1ts = block
+        .find("GPIO_OUTPUT_ENABLE_SET")
+        .expect("Missing GPIO_OUTPUT_ENABLE_SET in .Lrecharge_packed");
+    let loop_end = block[w1ts..]
+        .find(".Lnext_measurement")
+        .expect("Missing .Lnext_measurement loop in .Lrecharge_packed");
+    let window = &block[w1ts..w1ts + loop_end];
+    if window.contains("memw") {
+        0
+    } else {
+        1
+    }
+}
+
+fn compile_c(cc: &str, src: &Path, obj: &Path, includes: &[PathBuf], defines: &[String]) {
+    let mut cmd = Command::new(cc);
+    cmd.args([
+        "-std=c11",
+        "-O3",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+        "-c",
+    ]);
+    for inc in includes {
+        cmd.arg("-I").arg(inc);
+    }
+    for def in defines {
+        cmd.arg(format!("-D{def}"));
+    }
+    cmd.arg(src).arg("-o").arg(obj);
+    let status = cmd
+        .status()
+        .unwrap_or_else(|e| panic!("Failed to spawn {cc} for {}: {e}", src.display()));
+    assert!(
+        status.success(),
+        "{cc} failed compiling {} with status {status}",
+        src.display()
+    );
+}
+
+fn main() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let root = manifest_dir.parent().unwrap().to_path_buf();
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let ir_dir = root.join("main/infrared");
+    let pw_inc = root.join("pokewalker/include");
+
+    let esp32_src = fs::read_to_string(ir_dir.join("infrared_esp32.c"))
+        .expect("Failed to read main/infrared/infrared_esp32.c");
+    let cal_samples = parse_u32_define(&esp32_src, "NOISE_CALIBRATION_SAMPLES");
+    let cal_timeout_us = parse_u32_define(&esp32_src, "NOISE_CALIBRATION_TIMEOUT_US");
+    let asm_src = fs::read_to_string(ir_dir.join("infrared_measure.S"))
+        .expect("Failed to read main/infrared/infrared_measure.S");
+    let recharge_unfenced = check_recharge_unfenced(&asm_src);
+
+    let mut c_sources = vec![
+        ir_dir.join("infrared_decoder.c"),
+        manifest_dir.join("c_shim/ir_verify_shim.c"),
+    ];
+    // Automatically pick up split C units once Stage A3 introduces them.
+    for extra in ["ir_physics.c", "ir_framer.c", "infrared_session.c"] {
+        let p = ir_dir.join(extra);
+        if p.exists() {
+            c_sources.push(p);
+        }
+    }
+
+    for watched in [
+        ir_dir.join("infrared_decoder.c"),
+        ir_dir.join("infrared_decoder.h"),
+        ir_dir.join("ir_physics.c"),
+        ir_dir.join("ir_physics.h"),
+        ir_dir.join("ir_framer.c"),
+        ir_dir.join("ir_framer.h"),
+        ir_dir.join("infrared_session.c"),
+        ir_dir.join("infrared_session.h"),
+        ir_dir.join("infrared_calibration.h"),
+        ir_dir.join("infrared_timing.h"),
+        ir_dir.join("diode.h"),
+        ir_dir.join("infrared_esp32.c"),
+        ir_dir.join("infrared_measure.S"),
+        manifest_dir.join("c_shim/ir_verify_shim.c"),
+    ] {
+        println!("cargo:rerun-if-changed={}", watched.display());
+    }
+
+    let cc = env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let includes = vec![ir_dir, pw_inc];
+    let defines = vec![
+        format!("CALIBRATION_SAMPLES={cal_samples}u"),
+        format!("CALIBRATION_TIMEOUT_US={cal_timeout_us}u"),
+        format!("RECHARGE_UNFENCED={recharge_unfenced}"),
+    ];
+
+    let mut objs = Vec::new();
+    for (idx, src) in c_sources.iter().enumerate() {
+        let stem = src.file_stem().unwrap().to_string_lossy();
+        let obj = out_dir.join(format!("{idx}_{stem}.o"));
+        compile_c(&cc, src, &obj, &includes, &defines);
+        objs.push(obj);
+    }
+
+    let lib = out_dir.join("libir_firmware.a");
+    let _ = fs::remove_file(&lib);
+    let mut ar = Command::new("ar");
+    ar.arg("rcs").arg(&lib);
+    for obj in &objs {
+        ar.arg(obj);
+    }
+    let status = ar.status().expect("Failed to run ar");
+    assert!(status.success(), "ar rcs failed with {status}");
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=ir_firmware");
+}

@@ -1,0 +1,104 @@
+//! FFI bindings to the compiled production C firmware (`libir_firmware.a`).
+
+use stickwalker_e2e::pad_physics::{
+    DiodeBiasWindow, InfraredCalibration, InfraredDecodedByte, InfraredObservation,
+};
+use std::ffi::c_void;
+
+extern "C" {
+    fn ir_dec_new() -> *mut c_void;
+    fn ir_dec_free(d: *mut c_void);
+    fn ir_dec_set_pad_probe(d: *mut c_void, floating_blocks: u32, probe_dur: u16, probe_flt: u16);
+    fn ir_dec_set_window(d: *mut c_void, floating_blocks: u32);
+    fn ir_dec_measure_noise(d: *mut c_void, obs: *const InfraredObservation, count: u32);
+    fn ir_dec_rearm(d: *mut c_void);
+    fn ir_dec_consume(
+        d: *mut c_void, obs: *const InfraredObservation, count: u32,
+        consumed: *mut u32, byte: *mut InfraredDecodedByte,
+    ) -> bool;
+    fn ir_dec_is_idle(d: *const c_void) -> bool;
+    fn ir_dec_set_legacy_state(d: *mut c_void, allowance_q8: u32, float_comp_q8: u32, float_min: u32);
+    fn ir_dec_sizeof() -> usize;
+
+    pub fn ir_cal_observe(cal: *mut InfraredCalibration, longest: u32, first_pulled_deadzone: bool);
+    pub fn ir_cal_finish_probe(cal: *mut InfraredCalibration);
+    pub fn ir_cal_adapt(
+        cal: *mut InfraredCalibration, duration: u32, floating_cycles: u32,
+        timed_out: bool, idle: bool,
+    ) -> i32;
+    pub fn ir_diode_bias_state(windows: *const DiodeBiasWindow) -> i32;
+
+    fn ir_const_calibration_samples() -> u32;
+    fn ir_const_calibration_timeout_us() -> u32;
+    fn ir_const_recharge_unfenced() -> u32;
+    fn ir_const_initial_float_blocks() -> u32;
+    fn ir_const_min_sample_cycles() -> u32;
+    fn ir_const_max_quiet_variation() -> u32;
+    fn ir_const_measurement_blocks() -> u32;
+    fn ir_const_capture_batch() -> u32;
+}
+
+pub struct Decoder {
+    ptr: *mut c_void,
+}
+
+impl Decoder {
+    pub fn new() -> Self {
+        let ptr = unsafe { ir_dec_new() };
+        assert!(!ptr.is_null(), "ir_dec_new failed");
+        Self { ptr }
+    }
+    pub fn sizeof() -> usize { unsafe { ir_dec_sizeof() } }
+    pub fn set_pad_probe(&mut self, blocks: u32, probe_dur: u16, probe_flt: u16) {
+        unsafe { ir_dec_set_pad_probe(self.ptr, blocks, probe_dur, probe_flt) }
+    }
+    pub fn set_window(&mut self, blocks: u32) { unsafe { ir_dec_set_window(self.ptr, blocks) } }
+    pub fn measure_noise(&mut self, obs: &[InfraredObservation]) {
+        unsafe { ir_dec_measure_noise(self.ptr, obs.as_ptr(), obs.len() as u32) }
+    }
+    pub fn rearm(&mut self) { unsafe { ir_dec_rearm(self.ptr) } }
+    pub fn consume(&mut self, obs: &[InfraredObservation]) -> (usize, Option<InfraredDecodedByte>) {
+        let (mut consumed, mut byte) = (0u32, InfraredDecodedByte::default());
+        let got = unsafe {
+            ir_dec_consume(self.ptr, obs.as_ptr(), obs.len() as u32, &mut consumed, &mut byte)
+        };
+        (consumed as usize, got.then_some(byte))
+    }
+    pub fn is_idle(&self) -> bool { unsafe { ir_dec_is_idle(self.ptr) } }
+    pub fn set_legacy_state(&mut self, allowance_q8: u32, float_comp_q8: u32, float_min: u32) {
+        unsafe { ir_dec_set_legacy_state(self.ptr, allowance_q8, float_comp_q8, float_min) }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) { unsafe { ir_dec_free(self.ptr) } }
+}
+
+#[derive(Clone, Copy)]
+pub struct FwConsts {
+    pub cal_samples: usize,
+    pub cal_timeout_us: u32,
+    pub recharge_unfenced: bool,
+    pub initial_float_blocks: u32,
+    pub min_sample_cycles: u32,
+    pub max_quiet_variation: u32,
+    pub measurement_blocks: u32,
+    pub capture_batch: usize,
+}
+
+impl FwConsts {
+    pub fn load() -> Self {
+        unsafe {
+            Self {
+                cal_samples: ir_const_calibration_samples() as usize,
+                cal_timeout_us: ir_const_calibration_timeout_us(),
+                recharge_unfenced: ir_const_recharge_unfenced() != 0,
+                initial_float_blocks: ir_const_initial_float_blocks(),
+                min_sample_cycles: ir_const_min_sample_cycles(),
+                max_quiet_variation: ir_const_max_quiet_variation(),
+                measurement_blocks: ir_const_measurement_blocks(),
+                capture_batch: ir_const_capture_batch() as usize,
+            }
+        }
+    }
+}
