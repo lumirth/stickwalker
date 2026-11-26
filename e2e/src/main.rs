@@ -253,10 +253,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rig.machine
         .add_symbols(&fs::read(firmware.join("stickwalker.elf"))?)?;
     let receiver_addr = rig.symbol("receiver")?;
-    // Watch the entire Receiver struct (control words + 8192 * 12-byte observation ring).
-    rig.machine
-        .bus
-        .set_watch_sram_range(receiver_addr, receiver_addr + 98_432);
     if journey == "walkers" {
         return walkers::run(
             rig,
@@ -868,7 +864,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if matches!(journey, "connect" | "pair" | "send" | "return" | "gift" | "reset-all" | "reject" | "retail-peer") {
             let reboots_before_link = rig.machine.reboots;
             let story = env::var("STICK_CONNECTION").unwrap_or_default();
-            rig.optics.borrow_mut().timed = story.is_empty() && journey != "retail-peer";
+            let opened_addr = rig.symbol("opened")?;
             let link_address = *rig
                 .machine
                 .symbols
@@ -891,6 +887,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 rig.center()?;
                 rig.run(1000)?;
+                rig.machine
+                    .bus
+                    .set_watch_sram_range(receiver_addr, receiver_addr + 98_432);
                 rig.optics.borrow_mut().timed = true;
                 rig.center()?;
                 for _ in 0..180 {
@@ -916,6 +915,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Failed attempt did not return without reboot".into());
                 }
                 rig.optics.borrow_mut().timed = false;
+                rig.machine.bus.set_watch_sram_range(0, 0);
                 if story == "retry" && rig.optics.borrow().missed_probes == 0 {
                     return Err("No-peer attempt never sent a discovery probe".into());
                 }
@@ -964,6 +964,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     o.illuminate(&[0xfc ^ 0xaa], start + i * CYCLES_PER_MS);
                 }
             }
+            if journey == "pair" {
+                // An unregistered walker enters Connect on the very first Center press.
+                rig.machine
+                    .bus
+                    .set_watch_sram_range(receiver_addr, receiver_addr + 98_432);
+                rig.optics.borrow_mut().timed = true;
+            }
             rig.center()?;
             rig.run(1000)?;
             if let Some(ua) = startup_ambient_ua {
@@ -979,8 +986,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut o = rig.optics.borrow_mut();
                 o.aligned_after = o.aligned_after.max(now + aim_delay_ms * CYCLES_PER_MS);
             }
+            rig.machine
+                .bus
+                .set_watch_sram_range(receiver_addr, receiver_addr + 98_432);
             rig.optics.borrow_mut().timed = true;
-            rig.center()?;
+            let mut trace_busy_sent = false;
+            let mut trace_busy_checked = false;
+            let mut usb_rx_dec = host::protocol::Decoder::default();
+            if aim_delay_ms >= 300 {
+                // Match rig.center() (200 ms press + 180 ms release) while injecting
+                // MANAGE_TRACE as soon as OWNER_IR activates so it lands before the
+                // first 250 ms discovery-window USB poll regardless of timing jitter.
+                rig.switch("front", true);
+                for _ in 0..8 {
+                    rig.run(25)?;
+                    if !trace_busy_sent && rig.machine.bus.read8(link_address).unwrap_or(0) == 1 {
+                        rig.machine.bus.serial_input(&host::protocol::frame(
+                            host::protocol::TRACE,
+                            0x4242,
+                            &[],
+                        ));
+                        trace_busy_sent = true;
+                    }
+                }
+                rig.switch("front", false);
+                rig.run(180)?;
+            } else {
+                rig.center()?;
+            }
             let mut unplug = env::var_os("STICK_UNPLUG_ON_SEND").is_some();
             let expect_unplug = unplug;
             let mut plug = env::var_os("STICK_PLUG_ON_SEND").is_some();
@@ -990,13 +1023,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut last_tx_count = 0;
             let mut quiet_slices = 0;
             for turn in 0..800 {
+                let owner_is_ir = rig.machine.bus.read8(link_address).unwrap_or(0) == 1;
                 if usb_poll && turn % 4 == 0 {
                     // Simulate Desktop app polling MANAGE_STATUS over USB every ~100 ms during IR.
                     rig.machine
                         .bus
                         .serial_input(&host::protocol::frame(host::protocol::STATUS, turn as u16, &[]));
                 }
+                if (usb_poll || aim_delay_ms >= 300) && owner_is_ir && !trace_busy_sent {
+                    // While OWNER_IR is active, MANAGE_TRACE must reject with MANAGE_BUSY (1).
+                    rig.machine.bus.serial_input(&host::protocol::frame(
+                        host::protocol::TRACE,
+                        0x4242,
+                        &[],
+                    ));
+                    trace_busy_sent = true;
+                }
                 rig.run(25)?;
+                if trace_busy_sent && !trace_busy_checked {
+                    let still_ir = rig.machine.bus.read8(link_address).unwrap_or(0) == 1;
+                    for b in std::mem::take(&mut rig.machine.console.usb) {
+                        if let Some(raw) = usb_rx_dec.push(b) {
+                            if raw[3] == host::protocol::TRACE && raw[4..6] == 0x4242u16.to_le_bytes() {
+                                if still_ir && raw[8] != 1 {
+                                    return Err(format!(
+                                        "MANAGE_TRACE during live IR returned {}, expected MANAGE_BUSY (1)",
+                                        raw[8]
+                                    ).into());
+                                }
+                                if raw[8] == 1 {
+                                    trace_busy_checked = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 if !story.is_empty() && turn % 40 == 0 {
                     eprintln!(
                         "{story} {journey}: {:.3}s, {} frames, peer {}",
@@ -1068,6 +1129,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("Missing firmware EEPROM owner")?
                 .0;
             for _ in 0..if story.is_empty() { 1200 } else { 200 } {
+                if rig.optics.borrow().timed
+                    && rig.machine.bus.read8(opened_addr).is_ok_and(|v| v == 0)
+                {
+                    // IR sampler on CPU1 has stopped; exit quantum=1 before the post-IR flash commit.
+                    rig.optics.borrow_mut().timed = false;
+                    rig.machine.bus.set_watch_sram_range(0, 0);
+                }
                 if rig.optics.borrow().power_cut
                     || rig.pm.borrow().power_cut
                     || rig.machine.bus.read8(link).map_err(|e| format!("{e:?}"))? == 0
@@ -1077,6 +1145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 rig.run(25)?;
             }
             rig.optics.borrow_mut().timed = false;
+            rig.machine.bus.set_watch_sram_range(0, 0);
             // Publication can cut power during the post-reply wait above.
             let power_cut = rig.optics.borrow().power_cut;
             if !power_cut && !rig.pm.borrow().power_cut
@@ -1143,6 +1212,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if icon != expected {
                     return Err(format!("Diode fault icon was {icon}, expected {expected}").into());
                 }
+                if fault == DiodeFault::Reversed {
+                    let raw = management::read_trace(&mut rig)?
+                        .ok_or("Missing IR trace after diode fault rejection")?;
+                    let parsed = host::trace::IrTrace::parse(&raw)?;
+                    if parsed.header.diode_icon != 2
+                        || parsed.header.snapshot_reason != host::trace::SnapshotReason::None
+                        || !parsed.observations.is_empty()
+                    {
+                        return Err(format!(
+                            "Unexpected diode-fault trace header: {:?}",
+                            parsed.header
+                        ).into());
+                    }
+                }
                 return Ok(());
             }
             if journey == "reject" {
@@ -1179,6 +1262,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     || rig.pm.borrow().registers[6] & 8 != 0
                 {
                     return Err("The corrupted transfer did not terminate safely".into());
+                }
+                drop(optics);
+                let raw = management::read_trace(&mut rig)?
+                    .ok_or("Missing IR trace after corrupted link")?;
+                let parsed = host::trace::IrTrace::parse(&raw)?;
+                if parsed.observations.is_empty() || parsed.events.len() < 3 {
+                    return Err("Corrupted-link IR trace missing waveform or events".into());
                 }
                 return Ok(());
             }
@@ -1234,6 +1324,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let exp: Vec<u8> = rep.iter().take(16).map(|b| b ^ 0xaa).collect();
                         diag.push_str(&format!(" exp_len={} exp={:02x?}", rep.len(), exp));
                     }
+                    if let Ok(Some(raw_trace)) = management::read_trace(&mut rig) {
+                        let _ = fs::write(output.join("failed.swtrace"), &raw_trace);
+                    }
                     return Err(format!(
                         "HGSS {journey} ended with result {result} after {frames} frames.{diag} {missed:?}"
                     )
@@ -1261,6 +1354,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "Detected {} unfenced GPIO5 recharge write(s) (missing memw after W1TS)",
                     rig.machine.bus.unfenced_gpio5_recharges
                 ).into());
+            }
+            if aim_delay_ms >= 300 && !trace_busy_checked {
+                return Err("MANAGE_TRACE BUSY rejection during active IR discovery was not observed".into());
+            }
+            if env::var_os("STICK_VERIFY_TRACE").is_some() {
+                let raw = management::read_trace(&mut rig)?
+                    .ok_or("Missing IR trace after completed link")?;
+                let parsed = host::trace::IrTrace::parse(&raw)?;
+                if parsed.header.link_result != 0
+                    || parsed.header.link_packets == 0
+                    || parsed.observations.is_empty()
+                    || !parsed.events.iter().any(|e| e.kind == host::trace::EventKind::Open)
+                    || !parsed.events.iter().any(|e| e.kind == host::trace::EventKind::Tx)
+                    || !parsed.events.iter().any(|e| e.kind == host::trace::EventKind::RxPacket)
+                    || !parsed.events.iter().any(|e| e.kind == host::trace::EventKind::Close)
+                {
+                    return Err(format!(
+                        "Incomplete IR trace after {journey}: header={:?} events={} obs={}",
+                        parsed.header,
+                        parsed.events.len(),
+                        parsed.observations.len()
+                    ).into());
+                }
+                fs::write(output.join("ir.swtrace"), &raw)?;
             }
             if rig.optics.borrow().coalesced_recharges != 0 {
                 return Err(format!(

@@ -46,6 +46,11 @@ void infrared_yield(void);
 bool infrared_can_yield(void);
 void infrared_pace_idle(void);
 
+uint32_t infrared_trace_size(void);
+bool infrared_trace_read(uint32_t offset, uint8_t *out, uint16_t length);
+void infrared_trace_set_link(uint8_t result, uint8_t phase, uint8_t last_command,
+                             uint16_t packets, uint16_t damaged);
+
 #ifdef __cplusplus
 }
 #endif

@@ -118,6 +118,7 @@ void pw_host_cycle_clock(bool enabled)
 void pw_host_link_report(uint8_t result, uint8_t phase, uint8_t last_command, uint16_t packets, uint16_t damaged)
 {
     diagnostics_link(result, phase, last_command, packets, damaged);
+    infrared_trace_set_link(result, phase, last_command, packets, damaged);
 }
 
 uint64_t pw_host_now_us(void)
@@ -815,6 +816,28 @@ unsigned management_request(unsigned op, const uint8_t *in, size_t count,
     }
     if (op == MANAGE_IDENTIFY && !count) {
         identify_device();
+        return MANAGE_OK;
+    }
+    if (op == MANAGE_TRACE) {
+        uint32_t total = infrared_trace_size();
+        if (!count) {
+            memcpy(out, &total, sizeof(total));
+            *length = sizeof(total);
+            return MANAGE_OK;
+        }
+        ManagementRead page;
+        if (count != sizeof(page)) {
+            return MANAGE_INVALID;
+        }
+        memcpy(&page, in, sizeof(page));
+        if (!page.length || page.length > MANAGE_PAYLOAD - 1 ||
+            page.offset > total || page.length > total - page.offset) {
+            return MANAGE_INVALID;
+        }
+        if (!infrared_trace_read(page.offset, out, page.length)) {
+            return MANAGE_FAILED;
+        }
+        *length = page.length;
         return MANAGE_OK;
     }
     if (op == MANAGE_SETTINGS && count == sizeof(ManagementSettings)) {

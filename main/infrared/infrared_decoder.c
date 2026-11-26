@@ -328,6 +328,16 @@ charge_threshold(const InfraredDecoder *decoder, int32_t d_hi,
         int32_t floor_qv = (q_v_base * 3) >> 2;
         q_v_base = scaled > floor_qv ? scaled : floor_qv;
     }
+    /* q_nom is sized for a 3-cycle poll box; on a pulled 2-cycle dedicated-GPIO
+     * loop (min_gap == 2), analyze_quiet_window() only subtracts 2 cycles into
+     * r_hi, so half a cycle (r_cross >> 9) of poll-box quantization spills into
+     * q_v_allow and would be double-counted on top of q_nom. Leave floating
+     * (bright/daylight) thresholds untouched so saturation-tail & 120 Hz flicker
+     * noise margin stays full. */
+    if (!crossed_floating && decoder->min_gap == 2u && q_v_base > 0) {
+        int32_t q_gap_overlap = r_cross >> 9;
+        q_v_base = q_v_base > q_gap_overlap ? (q_v_base - q_gap_overlap) : 0;
+    }
     int32_t q_v_eff = q_v_base + (q_v_base >> 2);
     int32_t q_noise = q_v_eff + (r_eff_i ? mul_shr8(r_eff_i, d_hi) : 0);
     int32_t nom_q8 = start_bit ? (NOMINAL_INPUT_VARIATION * 240) : (NOMINAL_INPUT_VARIATION * 208);
@@ -1055,6 +1065,7 @@ static void INFRARED_FAST_CODE reset_framing(InfraredDecoder *decoder)
     decoder->pulse.active = false;
     decoder->pulse.saturated = false;
     decoder->pulse.peak_r = 0;
+    decoder->last_sat_crossing = 0;
     decoder->previous_r_excess = 0;
     decoder->consecutive_lit = 0;
 }
@@ -2231,9 +2242,10 @@ static void __attribute__((noinline)) INFRARED_FAST_CODE resolve_prior_block(Inf
         decoder->receiving_byte && decoder->zero_bits <= 3u) {
         reset_framing(decoder);
     } else if (decoder->receiving_byte && !decoder->byte_saturated &&
-               decoder->zero_bits == 1u && r_half > 0 &&
+               decoder->zero_bits == 1u && r_half >= (r_th >> 5) &&
                r_bg > decoder->byte_start_r_bg + (r_th >> 2) &&
                decoder->byte_peak_q <= q_th + (q_th >> 1) &&
+               mul_shr8(r_bg - decoder->byte_start_r_bg, d_rep) * 4 >= decoder->byte_peak_q &&
                decoder->byte_peak_q <=
                    q_th + mul_shr8(r_bg - decoder->byte_start_r_bg, d_rep)) {
         reset_framing(decoder);
@@ -2513,8 +2525,20 @@ drain_ready_observation_slow(InfraredDecoder *decoder, unsigned idx,
                             ((decoder->byte_peak_q >= Q_SCALE / 3 &&
                               cur->q_excess * 10 < decoder->byte_peak_q) ||
                              (cur->crossed_floating && decoder->byte_peak_q >= Q_SCALE / 4));
+    /* Keep weak split-pulse promotion off during the ~50 us neutral-bulk carrier
+     * diffusion tail after a floating saturated flash even once emit_hypothesis()
+     * clears byte_saturated/receiving_byte at the end of a byte or packet. */
+    bool recent_sat_tail = false;
+    if (decoder->last_sat_crossing != 0u) {
+        if ((uint32_t)(cur->end_cycle - decoder->last_sat_crossing) < 12000u) {
+            recent_sat_tail = cur->crossed_floating;
+        } else if (!decoder->recovering) {
+            decoder->last_sat_crossing = 0u;
+        }
+    }
     if (cur->q_excess <= q_th && q_net0 > 0 && !decoder->byte_saturated && !strong_byte_tail &&
-        !decoder->pulse.active && !decoder->recovering && !decoder->rearm_recovery) {
+        !recent_sat_tail && !decoder->pulse.active && !decoder->recovering &&
+        !decoder->rearm_recovery) {
         if (q_net0 * 4 >= q_rem0 && total_avail >= 2u) {
             unsigned idx1 = (idx + 1u) & (INFRARED_LOOKAHEAD_OBSERVATIONS - 1u);
             const InfraredDelayedObservation *nxt = &decoder->delayed[idx1];
@@ -2544,9 +2568,18 @@ drain_ready_observation_slow(InfraredDecoder *decoder, unsigned idx,
             int32_t q_gap0 = (int32_t)(((uint32_t)r_cross0 * (uint32_t)(decoder->min_gap >> 1)) >> 8);
             int32_t q_nom_pair = (decoder->receiving_byte && q_nom0 > q_gap0)
                 ? (q_nom0 - q_gap0) : q_nom0;
+            /* Avoid double-subtracting min_gap==2 poll-box overlap in promote_pair:
+             * charge_threshold() already removed q_gap_overlap from pulled q_v_base,
+             * and q_nom_pair removes q_gap0, so restore q_gap_overlap into q_v_pair. */
+            int32_t q_v_pair = q_v_part;
+            if (!cur->crossed_floating && decoder->min_gap == 2u && decoder->q_v_allow > 0) {
+                int32_t q_ovl = r_cross0 >> 9;
+                if (q_ovl > decoder->q_v_allow) q_ovl = decoder->q_v_allow;
+                q_v_pair += q_ovl + (q_ovl >> 2);
+            }
             int32_t req_clean = (q_nom0 * 5) / 4;
             int32_t req_rss = (q_rem0 * 11) / 8;
-            int32_t req_noisy = decoder->min_gap <= 4u ? (q_nom_pair + (q_v_part * 3) / 2) : req_rss;
+            int32_t req_noisy = decoder->min_gap <= 4u ? (q_nom_pair + (q_v_pair * 3) / 2) : req_rss;
             if (req_noisy > req_rss) req_noisy = req_rss;
             int32_t req_sum = pwm_line ? (q_rem0 * 3) / 2
                 : (decoder->q_v_allow > 0

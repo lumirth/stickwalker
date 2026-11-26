@@ -245,7 +245,14 @@ void IrBegin(void)
   uint32_t mac_mix = ((uint32_t)host_id[36] << 24) | ((uint32_t)host_id[37] << 16) |
                      ((uint32_t)host_id[38] << 8) | (uint32_t)host_id[39];
   uint32_t token = g_state.randomState ^ mac_mix ^ (uint32_t)pw_host_now_us();
-  if (token == 0u) token = mac_mix | 1u;
+  /* Embed one 0xAA byte (wire 0x00: 9 consecutive zero bits, the worst-case
+   * 8N1 IrDA SIR pulse-density burst) inside the handshake token while keeping
+   * 24 bits of random/MAC/time entropy. Both IR_ACK (initiator) and IR_RESPONSE
+   * (responder) carry this token during handshake, so any close-range or
+   * stretch-induced peer TIA overload on dense 0-bit bursts is caught by our
+   * closed-loop TX-width backoff before entering the data phase. */
+  if ((token & 0xFFFF00FFu) == 0u) token |= (mac_mix & 0xFFFF00FFu) | 1u;
+  token = (token & 0xFFFF00FFu) | 0x0000AA00u;
   g_state.irResult = IR_RESULT_NONE;
   g_work.irc.work.localHandshakeToken = token;
   g_work.irc.work.sessionToken = g_work.irc.work.localHandshakeToken;
@@ -507,9 +514,10 @@ void IrProtocolTick(void)
   } else if (ir_ack_pending && ir_turn == IR_LISTEN &&
              ir_ack_retries < 3u && now >= ir_ack_deadline) {
     /* On close-range retail Pokewalker links, sparse 0xFC can pass RPM841-H16
-     * while denser 0xF8 (IR_ACK) overloads its AC-coupled TIA. Narrow TX width
-     * and resend IR_ACK inside the peer's 100 ms IR_PHASE_REPLY_SENT window. */
-    uint16_t next_width = ir_tx_width_ticks > 104u ? 104u
+     * while dense 0x00 wire bursts in IR_ACK overload its AC-coupled TIA.
+     * Narrow TX width and resend IR_ACK inside the peer's 97.7 ms window;
+     * 114 ticks clears close-range Bright (+120 cyc) while still passing 5V Weak. */
+    uint16_t next_width = ir_tx_width_ticks > 114u ? 114u
                         : ir_tx_width_ticks > 84u  ? 84u
                                                    : 64u;
     ir_set_tx_width(next_width);
@@ -599,7 +607,7 @@ void IrProtocolTick(void)
     case IR_PHASE_REPLY_SENT:
       if (g_work.irc.work.handshakePhase == IR_PHASE_PROBING ||
           ir_reply_retries < PW_IR_TIMEOUT_RETRY_LIMIT) {
-        static const uint16_t reply_widths[7] = {130u, 130u, 114u, 144u, 104u, 84u, 64u};
+        static const uint16_t reply_widths[7] = {130u, 114u, 104u, 144u, 84u, 64u, 130u};
         ir_set_tx_width(reply_widths[ir_reply_retries % 7u]);
         if (ir_reply_retries < UINT8_MAX) ir_reply_retries++;
         ir_turn = IR_LISTEN;
@@ -626,6 +634,7 @@ void IrProtocolTick(void)
   if (receivedChecksum != computedChecksum) {
     g_work.irc.work.checksumFailureCount++;
     if (link_damaged < UINT16_MAX) link_damaged++;
+    pw_host_infrared_damaged();
     if (g_work.irc.work.checksumFailureCount < PW_IR_CHECKSUM_FAIL_LIMIT) {
       return;
     }

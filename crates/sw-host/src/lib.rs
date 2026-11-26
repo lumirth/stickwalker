@@ -5,6 +5,7 @@ pub mod protocol;
 pub mod release;
 pub mod save;
 pub mod settings;
+pub mod trace;
 pub mod usb;
 pub mod worker;
 pub use settings::{DeviceSettings, PaletteIndex, PaletteName, PaletteSlot, SLOT_COUNT};

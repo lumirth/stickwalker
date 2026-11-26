@@ -35,7 +35,12 @@ impl Walkers {
         while self.0.iter().any(|r| r.machine.bus.cycles() < end) {
             let index =
                 usize::from(self.0[0].machine.bus.cycles() > self.0[1].machine.bus.cycles());
-            let until = (self.0[1 - index].machine.bus.cycles() + 128).min(end);
+            let slice = if self.0.iter().any(|r| r.optics.borrow().timed) {
+                128
+            } else {
+                8192
+            };
+            let until = (self.0[1 - index].machine.bus.cycles() + slice).min(end);
             let rig = &mut self.0[index];
             rig.machine.max_cycles = until;
             match rig.machine.run(u64::MAX) {
@@ -97,12 +102,25 @@ impl Walkers {
                 .into());
             }
         }
+        let rx_addrs = [
+            address(&self.0[0], "receiver")?,
+            address(&self.0[1], "receiver")?,
+        ];
+        let opened_addrs = [
+            address(&self.0[0], "opened")?,
+            address(&self.0[1], "opened")?,
+        ];
+        for (rig, rx) in self.0.iter_mut().zip(rx_addrs) {
+            rig.machine.bus.set_watch_sram_range(rx, rx + 98_432);
+            rig.optics.borrow_mut().timed = true;
+        }
         self.center(stagger_ms)?;
         let usb_poll = env::var_os("STICK_USB_POLL_DURING_IR").is_some();
         let link = [
             address(&self.0[0], "eeprom_owner")?,
             address(&self.0[1], "eeprom_owner")?,
         ];
+        let mut saw_open = [false; 2];
         for turn in 0..400 {
             if usb_poll && turn % 4 == 0 {
                 self.0[0].machine.bus.serial_input(&host::protocol::frame(
@@ -112,6 +130,19 @@ impl Walkers {
                 ));
             }
             self.run(25)?;
+            for i in 0..2 {
+                let is_open = self.0[i]
+                    .machine
+                    .bus
+                    .read8(opened_addrs[i])
+                    .is_ok_and(|v| v != 0);
+                if is_open {
+                    saw_open[i] = true;
+                } else if saw_open[i] && self.0[i].optics.borrow().timed {
+                    self.0[i].optics.borrow_mut().timed = false;
+                    self.0[i].machine.bus.set_watch_sram_range(0, 0);
+                }
+            }
             if turn % 40 == 0 {
                 println!(
                     "Peer link {:.2}s: {} / {} transmitted frames",
@@ -126,8 +157,16 @@ impl Walkers {
                 .zip(link)
                 .all(|(rig, at)| rig.machine.bus.read8(at).is_ok_and(|active| active == 0))
             {
+                for rig in &mut self.0 {
+                    rig.optics.borrow_mut().timed = false;
+                    rig.machine.bus.set_watch_sram_range(0, 0);
+                }
                 return Ok(());
             }
+        }
+        for rig in &mut self.0 {
+            rig.optics.borrow_mut().timed = false;
+            rig.machine.bus.set_watch_sram_range(0, 0);
         }
         Err("Two walkers did not finish their exchange".into())
     }
@@ -162,11 +201,6 @@ pub fn run(
         second.machine.bus.set_approximate_cache_fast_internal(true);
     }
     second.machine.add_symbols(elf)?;
-    let receiver_b = address(&second, "receiver")?;
-    second
-        .machine
-        .bus
-        .set_watch_sram_range(receiver_b, receiver_b + 98_432);
     let path_b = match env::var("STICK_IR_PATH_B").as_deref() {
         Ok("weak") => PathModel::Weak,
         Ok("weak-low-trip") => PathModel::WeakLowTrip,
@@ -208,8 +242,6 @@ pub fn run(
     }
     first.run(2200)?;
     second.run(2200)?;
-    first.optics.borrow_mut().timed = true;
-    second.optics.borrow_mut().timed = true;
     first.machine.bus.periph.rmt.stream_symbols = true;
     second.machine.bus.periph.rmt.stream_symbols = true;
     first.optics.borrow_mut().remote = Some(Rc::downgrade(&second.optics));
@@ -268,18 +300,27 @@ pub fn run(
         .map(|rig| rig.optics.borrow().sent.len())
         .collect();
     pair.connect(stagger_ms)?;
-    for (index, rig) in pair.0.iter_mut().enumerate() {
+    for index in 0..2 {
+        let rig = &mut pair.0[index];
         let state = address(rig, "g_state")?;
-        if rig
+        let ir_result = rig
             .machine
             .bus
             .read8(state + 45)
-            .map_err(|e| format!("{e:?}"))?
-            != 5
-            || bytes(rig, eeprom[index] + 0xcec8, 40)? != gifts[index]
-        {
-            return Err("The same peer awarded a second gift on the same day".into());
+            .map_err(|e| format!("{e:?}"))?;
+        let same_gift = bytes(rig, eeprom[index] + 0xcec8, 40)? == gifts[index];
+        if ir_result != 5 || !same_gift {
+            for (i, w) in pair.0.iter_mut().enumerate() {
+                if let Ok(Some(raw)) = crate::management::read_trace(w) {
+                    let _ = fs::write(output.join(format!("failed-peer-{i}.swtrace")), raw);
+                }
+            }
+            return Err(format!(
+                "The same peer awarded a second gift on the same day (walker {index} result={ir_result} same_gift={same_gift})"
+            )
+            .into());
         }
+        let rig = &mut pair.0[index];
         crate::gameplay::dismiss_ir_result(rig)?;
         // The fixture starts one minute before midnight; both initial
         // encounters finish first, then this wait crosses the day boundary.
@@ -306,7 +347,8 @@ pub fn run(
     let mut sram_reads = Vec::new();
     let mut sram_writes = Vec::new();
     let mut unfenced = Vec::new();
-    for (index, rig) in pair.0.iter_mut().enumerate() {
+    for index in 0..2 {
+        let rig = &mut pair.0[index];
         let receiver_addr = address(rig, "receiver")?;
         // overflow_turn is at word offset 8 (byte offset 32) in Receiver.
         let overflow_turn = rig
@@ -381,7 +423,17 @@ pub fn run(
         if bytes(rig, eeprom[index] + 0xde24 + 8, 40)? != identities[1 - index]
             || bytes(rig, eeprom[index] + 0xcecc, 2)? == [0, 0]
         {
-            return Err("A peer could not earn a new gift after midnight".into());
+            let state = address(rig, "g_state")?;
+            let res = rig.machine.bus.read8(state + 45).unwrap_or(255);
+            for (i, w) in pair.0.iter_mut().enumerate() {
+                if let Ok(Some(raw)) = crate::management::read_trace(w) {
+                    let _ = fs::write(output.join(format!("failed-midnight-{i}.swtrace")), raw);
+                }
+            }
+            return Err(format!(
+                "A peer could not earn a new gift after midnight (walker {index} result={res})"
+            )
+            .into());
         }
         fs::write(
             output.join(format!("peer-{index}-flash.bin")),

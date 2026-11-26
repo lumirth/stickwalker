@@ -11,3 +11,7 @@ emu-core = { path = "../build/esp32sim/emu-core" }
 host = { package = "sw-host", path = "../crates/sw-host" }
 
 crc32fast = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

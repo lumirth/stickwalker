@@ -263,6 +263,44 @@ impl Info {
     }
 }
 
+pub fn read_trace(session: &mut Session) -> Result<Option<Vec<u8>>> {
+    let size_reply = session
+        .request(protocol::TRACE, &[])
+        .context("Couldn’t query IR trace from the Stick.")?;
+    ensure!(
+        size_reply.len() == 4,
+        "The Stick returned an invalid IR trace size."
+    );
+    let total = u32::from_le_bytes(size_reply.try_into().unwrap()) as usize;
+    if total == 0 {
+        return Ok(None);
+    }
+    let max_size = crate::trace::HEADER_SIZE
+        + crate::trace::MAX_EVENTS * crate::trace::EVENT_SIZE
+        + crate::trace::MAX_OBS * crate::trace::OBS_SIZE
+        + 4;
+    ensure!(
+        total <= max_size,
+        "The Stick reported an oversized IR trace ({total} bytes)."
+    );
+    let mut bytes = Vec::with_capacity(total);
+    while bytes.len() < total {
+        let count = (total - bytes.len()).min(protocol::CHUNK);
+        let mut request = (bytes.len() as u32).to_le_bytes().to_vec();
+        request.extend((count as u16).to_le_bytes());
+        let page = session
+            .request(protocol::TRACE, &request)
+            .context("Couldn’t read the IR trace. Try again.")?;
+        ensure!(
+            page.len() == count,
+            "The Stick sent an incomplete IR trace. Try again."
+        );
+        bytes.extend(page);
+    }
+    crate::trace::IrTrace::parse(&bytes)?;
+    Ok(Some(bytes))
+}
+
 pub fn read_eeprom(session: &mut Session) -> Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(save::EEPROM);
     while bytes.len() < save::EEPROM {

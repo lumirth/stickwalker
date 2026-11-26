@@ -12,6 +12,7 @@ pub const READ: u8 = 3;
 pub const WRITE: u8 = 4;
 pub const PREPARE: u8 = 5;
 pub const IDENTIFY: u8 = 6;
+pub const TRACE: u8 = 7;
 pub const SAVE_SIZE: usize = 65536;
 pub const CHUNK: usize = 4080;
 

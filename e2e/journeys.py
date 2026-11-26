@@ -113,8 +113,16 @@ def run(args, output: Path) -> None:
         print("clock", flush=True)
 
     def run_send_root():
-        sent, clock = send("send", carry=True, STICK_IR_PATH="weak-low-trip", STICK_POWER="expansion")
+        sent, clock = send("send", carry=True, STICK_IR_PATH="weak-low-trip", STICK_POWER="expansion",
+                           STICK_VERIFY_TRACE="1")
         sent_course(sent)
+        trace_file = output / "send/ir.swtrace"
+        assert trace_file.is_file(), "Missing ir.swtrace from send journey"
+        subprocess.run([sys.executable, ROOT / "e2e/trace.py", "inspect", trace_file],
+                       cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+        rep = subprocess.run([sys.executable, ROOT / "e2e/trace.py", "replay", trace_file],
+                             cwd=ROOT, check=True, capture_output=True, text=True)
+        assert "0 errors" in rep.stdout, f"Unexpected trace replay output: {rep.stdout}"
         return sent, clock
 
     def faulted(name, fault):

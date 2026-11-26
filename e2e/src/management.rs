@@ -42,6 +42,25 @@ fn snapshot(rig: &mut Rig) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+pub(super) fn read_trace(rig: &mut Rig) -> Result<Option<Vec<u8>>> {
+    let size_bytes = request(rig, protocol::TRACE, &[])?;
+    assert_eq!(size_bytes.len(), 4);
+    let total = u32::from_le_bytes(size_bytes.try_into().unwrap()) as usize;
+    if total == 0 {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(total);
+    while bytes.len() < total {
+        let count = (total - bytes.len()).min(protocol::CHUNK);
+        let mut body = (bytes.len() as u32).to_le_bytes().to_vec();
+        body.extend((count as u16).to_le_bytes());
+        let page = request(rig, protocol::TRACE, &body)?;
+        assert_eq!(page.len(), count);
+        bytes.extend(page);
+    }
+    host::trace::IrTrace::parse(&bytes)?;
+    Ok(Some(bytes))
+}
 pub fn check(rig: &mut Rig, output: &Path) -> Result<()> {
     rig.machine
         .bus
@@ -49,6 +68,13 @@ pub fn check(rig: &mut Rig, output: &Path) -> Result<()> {
     let info = request(rig, protocol::STATUS, &[])?;
     assert_eq!(info.len(), 283);
     assert_eq!(info[225], 1);
+    assert!(read_trace(rig)?.is_none(), "Unexpected IR trace before any Connect");
+    let mut bad_trace = 0u32.to_le_bytes().to_vec();
+    bad_trace.extend(16u16.to_le_bytes());
+    assert_eq!(
+        request(rig, protocol::TRACE, &bad_trace).unwrap_err().to_string(),
+        format!("Management {} failed: 2", protocol::TRACE)
+    );
     request(rig, protocol::IDENTIFY, &[])?;
     let mut prefs = info[74..225].to_vec();
     prefs[0] = 5;

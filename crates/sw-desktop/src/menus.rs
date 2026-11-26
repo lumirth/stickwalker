@@ -63,7 +63,7 @@ pub(crate) fn refresh_menus(cx: &mut App) {
                     .disabled(!state.access.can_install() || locked || state.preparing_install),
                 MenuItem::separator(),
                 MenuItem::action("Diagnostics", ShowDiagnostics)
-                    .disabled(state.access != DeviceAccess::Ready),
+                    .disabled(!state.access.can_write_save()),
             ],
         },
     ]);

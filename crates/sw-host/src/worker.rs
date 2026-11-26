@@ -32,6 +32,7 @@ pub enum Command {
     CleanInstall,
     InstallPackage(Box<Package>),
     Export(PathBuf),
+    ExportTrace(PathBuf),
     Reset,
     Import(save::EepromImage),
     SetSettings {
@@ -44,7 +45,7 @@ impl Command {
         let access = connection.access();
         match self {
             Self::SetSettings { .. } | Self::Export(_) => access == DeviceAccess::Ready,
-            Self::Import(_) | Self::Reset => access.can_write_save(),
+            Self::ExportTrace(_) | Self::Import(_) | Self::Reset => access.can_write_save(),
             Self::Update | Self::CleanInstall | Self::InstallPackage(_) => access.can_install(),
             _ => true,
         }
@@ -59,6 +60,7 @@ impl Command {
                 | Self::CleanInstall
                 | Self::InstallPackage(_)
                 | Self::Export(_)
+                | Self::ExportTrace(_)
                 | Self::Import(_)
                 | Self::Reset
         )
@@ -440,6 +442,7 @@ impl WorkerState<'_> {
         if work.operation.is_some() {
             self.state.status = match work.command {
                 Command::Export(_) => Some("Exporting EEPROM…".into()),
+                Command::ExportTrace(_) => Some("Saving IR trace…".into()),
                 Command::Import(_) => Some("Importing EEPROM…".into()),
                 _ => None,
             };
@@ -497,6 +500,13 @@ impl WorkerState<'_> {
                 let bytes = self
                     .active
                     .with_session(|session, _| usb::read_eeprom(session))?;
+                save::atomic_write(&path, &bytes)?;
+            }
+            Command::ExportTrace(path) => {
+                let bytes = self
+                    .active
+                    .with_session(|session, _| usb::read_trace(session))?
+                    .context("No IR trace recorded yet. Run Connect on the Stick first.")?;
                 save::atomic_write(&path, &bytes)?;
             }
             Command::Import(image) => self.active.with_session(|session, info| {

@@ -14,6 +14,7 @@ use std::{sync::atomic::Ordering, time::Duration};
 #[derive(Clone, Copy)]
 pub(super) enum FileAction {
     Export,
+    ExportTrace,
     Import,
     Package,
 }
@@ -456,7 +457,7 @@ impl StickView {
         let available = match action {
             FileAction::Package => access.can_install(),
             FileAction::Export => access == DeviceAccess::Ready,
-            FileAction::Import => access.can_write_save(),
+            FileAction::ExportTrace | FileAction::Import => access.can_write_save(),
         };
         if self.locked() || !available {
             return;
@@ -471,9 +472,13 @@ impl StickView {
         let target = self.state.connection.target();
         cx.spawn_in(window, async move |view, cx| {
             let result = match action {
-                FileAction::Export => {
+                FileAction::Export | FileAction::ExportTrace => {
+                    let default_name = match action {
+                        FileAction::ExportTrace => "stickwalker-trace.swtrace",
+                        _ => "eeprom.bin",
+                    };
                     let Ok(prompt) =
-                        cx.update(|_, cx| cx.prompt_for_new_path(&directory, Some("eeprom.bin")))
+                        cx.update(|_, cx| cx.prompt_for_new_path(&directory, Some(default_name)))
                     else {
                         return;
                     };
@@ -558,7 +563,10 @@ impl StickView {
                             cx.notify();
                         }
                         (_, Some(Ok(package))) => view.confirm_package(package, window, cx),
-                        _ => view.send(Command::Export(path)),
+                        _ => view.send(match action {
+                            FileAction::ExportTrace => Command::ExportTrace(path),
+                            _ => Command::Export(path),
+                        }),
                     }
                 });
             } else if let Ok(Err(error)) = result {
@@ -575,50 +583,37 @@ impl StickView {
         let Some(info) = self.state.connection.info() else {
             return;
         };
-        let detail = match &info.diagnostics {
-            None => "This firmware keeps no diagnostics. Update the Stick to record them.".to_string(),
-            Some(diagnostics) => {
-                let mut lines = Vec::new();
-                if diagnostics.resets == 0 {
-                    lines.push("No unexpected restarts.".to_string());
-                } else {
-                    lines.push(format!("Unexpected restarts: {}", diagnostics.resets));
-                    for reset in &diagnostics.recent {
-                        lines.push(format!(
-                            "{} while {}, {} s after starting",
-                            reset.cause, reset.activity, reset.uptime_s
-                        ));
-                    }
-                }
-                lines.push(String::new());
-                lines.push(match &diagnostics.link {
-                    None => "No connection since the Stick last lost power.".to_string(),
-                    Some(link) => format!(
-                        "Last connection: {}. {} packets received, {} damaged. Last command 0x{:02X}.",
-                        link.outcome, link.packets, link.damaged, link.last_command
-                    ),
-                });
-                if let Some(ir) = &diagnostics.ir {
-                    lines.push(format!(
-                        "IR telemetry: diode {}, rail {} mV, float {} blk, bg {} cyc, allow {:.2} cyc, alpha {}, tx {} ticks, reconf {}, ovf {}, framing {}.",
-                        ir.diode,
-                        ir.rail_mv,
-                        ir.floating_blocks,
-                        ir.background_cycles,
-                        f32::from(ir.allowance_q8) / 256.0,
-                        ir.alpha_q8,
-                        ir.tx_pulse_ticks,
-                        ir.reconfigures,
-                        ir.overflows,
-                        ir.framing_errors
-                    ));
-                }
-                lines.join("\n")
-            }
+        let detail = host::trace::format_diagnostics(info);
+        let has_diag = info.diagnostics.is_some();
+        let can_save_trace = info
+            .diagnostics
+            .as_ref()
+            .is_some_and(|d| d.ir.is_some())
+            && self.state.connection.access().can_write_save()
+            && !self.locked();
+        let buttons: &[&str] = if !has_diag {
+            &["OK"]
+        } else if can_save_trace {
+            &["OK", "Copy", "Save Trace…"]
+        } else {
+            &["OK", "Copy"]
         };
-        let answer = w.prompt(PromptLevel::Info, "Diagnostics", Some(&detail), &["OK"], cx);
-        cx.spawn_in(w, async move |_, _| {
-            let _ = answer.await;
+        let target = self.state.connection.target();
+        let answer = w.prompt(PromptLevel::Info, "Diagnostics", Some(&detail), buttons, cx);
+        cx.spawn_in(w, async move |view, cx| match answer.await {
+            Ok(1) => {
+                let _ = cx.update(|_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(detail));
+                });
+            }
+            Ok(2) => {
+                let _ = view.update_in(cx, |view, window, cx| {
+                    if target == view.state.connection.target() {
+                        view.files(FileAction::ExportTrace, window, cx);
+                    }
+                });
+            }
+            _ => {}
         })
         .detach();
     }
