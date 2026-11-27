@@ -138,9 +138,9 @@ ir_charge_threshold_at(const InfraredDecoder *decoder, int32_t d_hi,
         q_nom -= q_off;
     }
     int32_t thresh = q_noise + q_nom;
-    /* Minimum physical comparator/rail noise floor (~1.5% of VDD-V_trip, ~25 mV
-     * on nominal 1.75 V swing) so slow pads reject post-TX boost PFM spikes. */
-    if (thresh < 960) thresh = 960;
+    /* Minimum physical comparator/rail noise floor (~2.0% of VDD-V_trip, ~35 mV
+     * on nominal 1.75 V swing) so slow pads reject bipolar post-TX boost PFM spikes. */
+    if (thresh < 1344) thresh = 1344;
     if (thresh > IR_Q_SCALE) thresh = IR_Q_SCALE;
     return thresh;
 }

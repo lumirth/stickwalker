@@ -921,23 +921,16 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                         }
                         continue;
                     }
-                    uint32_t prev_blocks = live_calibration.floating_blocks;
                     InfraredAdaptAction action = infrared_calibration_adapt(
                         &live_calibration, dur, flt, timed_out, idle);
-                    if (__builtin_expect(action != INFRARED_ADAPT_NONE, 0)) {
+                    if (__builtin_expect(action == INFRARED_ADAPT_NOW, 0)) {
                         publish_word(&receiver.requested_floating_blocks,
                                      live_calibration.floating_blocks);
-                        if (action == INFRARED_ADAPT_NOW) {
-                            live_calibration.ready = false;
-                            uint32_t expected = RECEIVE_LISTEN;
-                            __atomic_compare_exchange_n(&receiver.requested_mode, &expected,
-                                                        RECEIVE_RECONFIGURE, false,
-                                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED);
-                        } else {
-                            /* Never lock out emergency downward adaptation while passively
-                             * listening for a deferred TX handoff. */
-                            live_calibration.floating_blocks = prev_blocks;
-                        }
+                        live_calibration.ready = false;
+                        uint32_t expected = RECEIVE_LISTEN;
+                        __atomic_compare_exchange_n(&receiver.requested_mode, &expected,
+                                                    RECEIVE_RECONFIGURE, false,
+                                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED);
                         adapt_allowed = false;
                     }
                 }

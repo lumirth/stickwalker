@@ -97,15 +97,13 @@ static inline void infrared_calibration_finish_probe(InfraredCalibration *calibr
 typedef enum {
     INFRARED_ADAPT_NONE = 0,
     INFRARED_ADAPT_NOW = 1,
-    INFRARED_ADAPT_DEFER = 2,
 } InfraredAdaptAction;
 
 /* Continuously adapt floating_blocks during idle listening (e.g., when a user
  * presses Connect under a bright lamp and then aims at a dark DS cartridge, or
  * lifts the Stick from a dark palm into a lit room).
- * Downward timeout emergencies and sustained APB-switch deadzone blindness
- * (64 consecutive idle samples with gap >= 20 cycles) apply immediately;
- * optional bright sensitivity optimizations defer cleanly to RECEIVE_TRANSMIT. */
+ * Downward timeout emergencies, APB-switch deadzone blindness, and bright
+ * headroom adjustments apply cleanly between observations while idle. */
 static inline __attribute__((always_inline)) InfraredAdaptAction
 infrared_calibration_adapt(InfraredCalibration *calibration, uint32_t duration,
                            uint32_t floating_cycles, bool timed_out, bool idle)

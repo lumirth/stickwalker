@@ -62,6 +62,15 @@ impl Walkers {
                 rig.switch("front", false);
             }
             self.run(180)
+        } else if stagger_ms >= 200 {
+            self.0[0].switch("front", true);
+            self.run(200)?;
+            self.0[0].switch("front", false);
+            self.run(stagger_ms - 200)?;
+            self.0[1].switch("front", true);
+            self.run(200)?;
+            self.0[1].switch("front", false);
+            self.run(180)
         } else {
             self.0[0].switch("front", true);
             self.run(stagger_ms)?;

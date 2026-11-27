@@ -1318,6 +1318,7 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
     bool closed_hyps = false;
     bool no_pwm = (decoder->r_i_allow == 0 && decoder->r_i_guard == 0);
     int32_t r_bg = decoder->r_bg;
+    int32_t q_th_flt = no_pwm ? ir_charge_threshold_at(decoder, 240, r_bg, true, !receiving) : 0;
     unsigned head = w->delayed_head;
     unsigned ready = w->ready_count;
     unsigned drained = 0u;
@@ -1330,15 +1331,10 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         if (cur->q_excess > 0) {
             int32_t cur_d = ir_delayed_d_hi(cur);
             if (no_pwm && cur->crossed_floating && cur_d <= 160) break;
-            int32_t q_th = ir_charge_threshold_at(decoder, cur_d, r_bg,
-                                                  cur->crossed_floating, !receiving);
+            int32_t q_th = (no_pwm && cur->crossed_floating)
+                ? q_th_flt
+                : ir_charge_threshold_at(decoder, cur_d, r_bg, cur->crossed_floating, !receiving);
             if (cur->q_excess * 4 >= q_th) break;
-            if (!receiving &&
-                (ready < 3u ||
-                 w->delayed[(head + 1u) & LOOKAHEAD_MASK].q_excess * 2 > q_th ||
-                 w->delayed[(head + 2u) & LOOKAHEAD_MASK].q_excess * 2 > q_th)) {
-                break;
-            }
         }
         uint32_t crossing = cur->end_cycle;
         uint16_t dur = cur->duration;
@@ -1350,6 +1346,7 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
             track_quiet_noise(decoder, cur, release);
             if (w->qw_samples == 0u) {
                 no_pwm = (decoder->r_i_allow == 0 && decoder->r_i_guard == 0);
+                if (no_pwm) q_th_flt = ir_charge_threshold_at(decoder, 240, r_bg, true, true);
             }
         } else if (!closed_hyps) {
             reset_quiet_window(decoder);

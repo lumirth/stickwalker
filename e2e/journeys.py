@@ -286,11 +286,13 @@ def run(args, output: Path) -> None:
     add("daylight-send", checked_send("daylight-send", STICK_IR_PATH="daylight", STICK_SEED="1"), priority=64)
     add("cache-timed-send", checked_send("cache-timed-send", STICK_CACHE_TIMING="1", STICK_IR_PATH="weak", STICK_SEED="1"), priority=63)
     add("aim-lamp-to-dark", checked_send("aim-lamp-to-dark", STICK_IR_PATH="slow-pad", STICK_STARTUP_AMBIENT_UA="35", STICK_SEED="1"), priority=62)
+    add("slow-pad-daylight-to-dark", checked_send("slow-pad-daylight-to-dark", STICK_IR_PATH="slow-pad", STICK_STARTUP_AMBIENT_UA="150", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_SEED="2"), priority=62)
     add("self-sat-fast-reply", checked_send("self-sat-fast-reply", STICK_IR_PATH="weak", STICK_SELF_ECHO="1", STICK_FAST_REPLY="1", STICK_SEED="1"), priority=61)
     add("saggy-usb-send", checked_send("saggy-usb-send", STICK_POWER="usb", STICK_USB_MV="4550", STICK_IR_PATH="weak", STICK_SEED="1"), priority=60)
     add("low-boost-battery-send", checked_send("low-boost-battery-send", STICK_POWER="battery", STICK_BOOST_MV="4600", STICK_IR_PATH="weak", STICK_SEED="1"), priority=60)
     add("usb-poll-during-ir", checked_send("usb-poll-during-ir", STICK_USB_POLL_DURING_IR="1", STICK_IR_PATH="weak", STICK_SEED="1"), priority=60)
     add("high-trip-send", checked_send("high-trip-send", STICK_IR_PATH="high-trip", STICK_SELF_ECHO="1", STICK_FAST_REPLY="1", STICK_SEED="1"), priority=59)
+    add("sun-contact-high-trip", checked_send("sun-contact-high-trip", STICK_IR_PATH="high-trip", STICK_AMBIENT_UA="180", STICK_SIGNAL_UA="80", STICK_CONTACT_OHM="400", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_SEED="2"), priority=59)
     add("loose-header-contact", checked_send("loose-header-contact", STICK_CONTACT_OHM="400", STICK_IR_PATH="bright", STICK_SELF_ECHO="1", STICK_SEED="1"), priority=59)
     add("lost-commit-reply", checked_send("lost-commit-reply", STICK_LOSE_COMMIT_REPLY="1", STICK_IR_PATH="slow-pad", STICK_FAST_REPLY="1"), priority=58)
     add("usb-insertion", checked_send("usb-insertion", STICK_PLUG_ON_SEND="1", STICK_POWER="battery", STICK_IR_PATH="bright"), priority=58)
@@ -331,9 +333,17 @@ def run(args, output: Path) -> None:
     add("peers-usb-poll", peers("peers-usb-poll", STICK_IR_PATH="weak", STICK_IR_PATH_B="slow-pad",
                                 STICK_USB_POLL_DURING_IR="1", STICK_SEED="4", STICK_PEER_STAGGER_MS="19"), deps=("send",), priority=91)
     add("peers-cloned-seed", peers("peers-cloned-seed", same_seed=True, STICK_IR_PATH="nominal", STICK_SEED="1"), deps=("send",), priority=91)
+    add("peers-stagger-asym", peers("peers-stagger-asym", STICK_POWER="battery",
+                                    STICK_IR_PATH="high-trip", STICK_IR_PATH_B="weak-low-trip",
+                                    STICK_SEED="8", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1",
+                                    STICK_PEER_STAGGER_MS="750"), deps=("send",), priority=92)
 
     # Retail Pokewalker peer journeys.
     add("retail-peer", retail_peer(), deps=("send",), priority=84)
+    add("retail-peer-droop-ack-drop", retail_peer("retail-peer-droop-ack-drop", path="slow-pad",
+                                                  STICK_DROP_IR_ACK="1", STICK_CR2032_DROOP="0.35",
+                                                  STICK_CLOCK_SKEW_PPM="20000", STICK_RETAIL_SYMMETRIC="1",
+                                                  STICK_SEED="2"), deps=("send",), priority=85)
     add("retail-peer-bright", retail_peer("retail-peer-bright", path="bright", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
     add("retail-peer-daylight", retail_peer("retail-peer-daylight", path="daylight", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
     add("retail-peer-slow-pad", retail_peer("retail-peer-slow-pad", path="slow-pad", STICK_INTER_BYTE_GAP_US="20",

@@ -1310,9 +1310,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     drop(optics);
                     let mut diag = String::new();
                     if let Some((&dec, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "decoder") {
-                        let r_bg = rig.machine.bus.read32(dec + 20).unwrap_or(0) as i32;
-                        let q_v = rig.machine.bus.read32(dec + 48).unwrap_or(0) as i32;
-                        let r_i = rig.machine.bus.read32(dec + 52).unwrap_or(0) as i32;
+                        let r_bg = rig.machine.bus.read32(dec + 4).unwrap_or(0) as i32;
+                        let q_v = rig.machine.bus.read32(dec + 8).unwrap_or(0) as i32;
+                        let r_i = rig.machine.bus.read32(dec + 12).unwrap_or(0) as i32;
                         diag.push_str(&format!(" r_bg={r_bg} qv={q_v} ri={r_i}"));
                     }
                     if let Some((&dmg, _)) = rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "link_damaged") {

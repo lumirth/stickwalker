@@ -393,6 +393,8 @@ int main(int argc, char **argv) {
                 str(ROOT / "pokewalker/include"),
                 str(harness),
                 str(ROOT / "main/infrared/infrared_decoder.c"),
+                str(ROOT / "main/infrared/ir_physics.c"),
+                str(ROOT / "main/infrared/ir_framer.c"),
                 "-o",
                 str(exe),
             ],
