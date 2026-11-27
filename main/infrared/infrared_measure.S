@@ -82,8 +82,13 @@ infrared_capture_batch:
     rsr.ccount a9
     rsr.lcount a10
     sub a10, a14, a10
-    slli a10, a10, 1
     sub a4, a9, a7
+    bnei a10, 3, .Lfloating_gap_normal
+    /* First in-loop read (READ #2) follows pre-loop READ #1 across loop setup
+     * (bbci + rsr.ccount + loop + redundant bbci): exact span is a9 - a7 - 2. */
+    addi a4, a4, 3
+.Lfloating_gap_normal:
+    slli a10, a10, 1
     sub a10, a4, a10
     addi a10, a10, 1
     movi a14, 0
@@ -136,8 +141,13 @@ infrared_capture_batch:
     rsr.ccount a9
     rsr.lcount a10
     sub a10, a15, a10
-    slli a10, a10, 1
     sub a4, a9, a4
+    bnei a10, 3, .Lpulled_gap_normal
+    /* First in-loop read (READ #2) follows pre-loop READ #1 across loop setup:
+     * exact inter-read span is (a9 - 4) - (a4 - 2) = a9 - a4 - 2. */
+    addi a4, a4, 3
+.Lpulled_gap_normal:
+    slli a10, a10, 1
     sub a10, a4, a10
     addi a10, a10, 1
 .Lminimum_gap:
