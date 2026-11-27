@@ -206,11 +206,10 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     }
     if (min_g < 255u) decoder->min_gap = min_g;
 
-    /* Run the same ~1-bit (2083-cycle) trough-anchored local contrast operator
-     * across <= 128 evenly spaced blocks to measure voltage noise (q_v_allow)
-     * and intra-block HF optical modulation (r_i_allow). Low-frequency stepped
-     * waves (< 4 kHz) are tracked directly at their plateaus via symmetric
-     * step-up / step-down in resolve_prior_block(). */
+    /* Run the 1-bit (2083-cycle) trough-anchored local contrast operator for
+     * voltage noise (q_v_allow) while scanning each full contiguous 1/128 slice
+     * with consecutive-pair extrema (same operator as track_quiet_noise) so
+     * kHz-range stepped PWM edges are detected at OPEN without skipping slices. */
     int32_t chunk_q[128], chunk_ri[128], chunk_base[128], chunk_peak[128];
     uint8_t chunk_narrow_burst[128];
     unsigned nc = 0u;
@@ -222,6 +221,11 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
         if (pos < next_sample_pos) {
             pos = next_sample_pos;
         }
+        unsigned slice_end = ((nc + 1u) * count) / 128u;
+        if (slice_end <= pos) slice_end = pos + 1u;
+        if (slice_end > count) slice_end = count;
+        if (slice_end - pos > 48u) slice_end = pos + 48u;
+
         uint32_t c_start = observations[pos].end_cycle - observations[pos].duration;
         unsigned end = pos;
         bool ok = true;
@@ -301,6 +305,58 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
             int32_t pair_r = next_r < prev_r ? next_r : prev_r;
             if (pair_r > max_ri) max_ri = pair_r;
         }
+        /* Scan all 1-bit (<= 2083-cycle) sub-blocks across the full 1/128 slice
+         * with 2-sample boundary overlap using consecutive-pair extrema: catches
+         * stepped kHz-range PWM edges anywhere in the slice while staying ~0 on
+         * smooth 100/120 Hz flicker (<= 0.1 uA per bit) and single-sample spikes. */
+        int32_t slice_max_hi = INT32_MIN;
+        if (slice_end > pos + 1u) {
+            unsigned sub = pos;
+            while (sub < slice_end) {
+                unsigned k0 = (sub > pos + 1u) ? (sub - 2u) : pos;
+                uint32_t sub_start = observations[sub].end_cycle - observations[sub].duration;
+                unsigned sub_end = sub;
+                while (sub_end < slice_end && sub_end - sub < 32u) {
+                    const InfraredObservation *so = &observations[sub_end];
+                    if (so->flags || so->duration > INFRARED_MAX_OBSERVATION_CYCLES) {
+                        sub_end++;
+                        break;
+                    }
+                    uint32_t rel = so->end_cycle - so->duration;
+                    if (sub_end > sub && (uint32_t)(rel - sub_start) >= IR_LOOKAHEAD_BLOCK_CYCLES) {
+                        break;
+                    }
+                    sub_end++;
+                }
+                int32_t sub_hi = INT32_MIN, sub_lo = INT32_MAX;
+                bool sp_has = false;
+                int32_t sp_prev_lo = 0, sp_prev_dark = 0;
+                for (unsigned k = k0; k < sub_end; ++k) {
+                    const InfraredObservation *so = &observations[k];
+                    if (so->flags || so->duration > INFRARED_MAX_OBSERVATION_CYCLES) {
+                        sp_has = false;
+                        continue;
+                    }
+                    IrObsMetrics sm = ir_obs_to_charge_rate(decoder, so);
+                    if (sp_has) {
+                        int32_t pr_hi = sm.r_lo < sp_prev_lo ? sm.r_lo : sp_prev_lo;
+                        int32_t pr_lo = sm.r_dark > sp_prev_dark ? sm.r_dark : sp_prev_dark;
+                        if (pr_hi > sub_hi) sub_hi = pr_hi;
+                        if (pr_lo < sub_lo) sub_lo = pr_lo;
+                    }
+                    sp_prev_lo = sm.r_lo;
+                    sp_prev_dark = sm.r_dark;
+                    sp_has = true;
+                }
+                if (sub_hi > slice_max_hi) slice_max_hi = sub_hi;
+                if (sub_hi > INT32_MIN && sub_lo < INT32_MAX && sub_hi > sub_lo) {
+                    int32_t sub_ri = sub_hi - sub_lo;
+                    if (sub_ri > max_ri) max_ri = sub_ri;
+                }
+                if (sub_end <= sub) break;
+                sub = sub_end;
+            }
+        }
         /* Measure true contiguous duration across chunk boundaries so sustained
          * PWM plateaus (>= 4800 cyc) are never stripped while IrDA startup probes
          * straddling a boundary (<= IR_MAX_FLAT_PULSE_CYCLES) still strip cleanly. */
@@ -336,7 +392,7 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
         chunk_q[nc] = max_q;
         chunk_ri[nc] = max_ri;
         chunk_base[nc] = base;
-        chunk_peak[nc] = base + max_ri;
+        chunk_peak[nc] = (slice_max_hi > INT32_MIN) ? slice_max_hi : (base + max_ri);
         chunk_narrow_burst[nc] = (max_q >= IR_Q_SCALE / 20 && !wide_lit &&
                                   (max_lit_run <= 2u || max_lit_cyc <= IR_MAX_FLAT_PULSE_CYCLES)) ? 1u : 0u;
         nc++;
@@ -1329,11 +1385,10 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
          * canonical ir_charge_threshold_at() — zero duplicated threshold math. */
         if (cur->preceding_r_bg != r_bg) break;
         if (cur->q_excess > 0) {
-            int32_t cur_d = ir_delayed_d_hi(cur);
-            if (no_pwm && cur->crossed_floating && cur_d <= 160) break;
             int32_t q_th = (no_pwm && cur->crossed_floating)
                 ? q_th_flt
-                : ir_charge_threshold_at(decoder, cur_d, r_bg, cur->crossed_floating, !receiving);
+                : ir_charge_threshold_at(decoder, ir_delayed_d_hi(cur), r_bg,
+                                         cur->crossed_floating, !receiving);
             if (cur->q_excess * 4 >= q_th) break;
         }
         uint32_t crossing = cur->end_cycle;

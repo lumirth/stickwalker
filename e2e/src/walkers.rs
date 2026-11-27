@@ -274,19 +274,31 @@ pub fn run(
         let history = bytes(rig, eeprom[index] + 0xde24 + 8, 40)?;
         if history != identities[1 - index] {
             let state = address(rig, "g_state")?;
+            let ir_result = rig
+                .machine
+                .bus
+                .read8(state + 45)
+                .map_err(|e| format!("{e:?}"))?;
             rig.snapshot(output, &format!("failed-peer-{index}"))?;
             fs::write(
                 output.join(format!("failed-peer-{index}-console.txt")),
                 &rig.machine.console.all,
             )?;
-            return Err(format!(
-                "Walker {index} did not record its peer: result {}",
-                rig.machine
-                    .bus
-                    .read8(state + 45)
-                    .map_err(|e| format!("{e:?}"))?
-            )
-            .into());
+            for (i, w) in pair.0.iter_mut().enumerate() {
+                if let Ok(Some(raw)) = crate::management::read_trace(w) {
+                    let _ = fs::write(output.join(format!("failed-peer-{i}.swtrace")), raw);
+                }
+                let _ = fs::write(
+                    output.join(format!("failed-peer-{i}-wire.txt")),
+                    w.optics
+                        .borrow()
+                        .sent
+                        .iter()
+                        .map(|wire| crate::peer::hex(wire) + "\n")
+                        .collect::<String>(),
+                );
+            }
+            return Err(format!("Walker {index} did not record its peer: result {ir_result}").into());
         }
         // (4000 + 3000) * 10 wraps at 16 bits before adding daily totals.
         // 4464 + 4500 + 3500 selects item 2 for A and item 3 for B.

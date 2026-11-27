@@ -80,11 +80,12 @@ fn main() {
     };
 
     let elapsed = t0.elapsed().as_secs_f64();
-    let hard_fails = hw_fails + cliff_fails + enclosure_fails + falsifier_cliff_false + diode_fails + lockstep_fails;
-    let total_fails = hard_fails + boot_fails + sweep_fails + falsifier_hits + holdout_fails + far_fails;
+    let hard_fails = hw_fails + cliff_fails + enclosure_fails + diode_fails + lockstep_fails;
+    let total_fails = hard_fails + boot_fails + sweep_fails + falsifier_hits + falsifier_cliff_false
+        + holdout_fails + far_fails;
 
     println!(
-        "\nSUMMARY ({elapsed:.2}s): hard={hard_fails} [hw={hw_fails} cliff={cliff_fails} enc={enclosure_fails} cliff_false={falsifier_cliff_false} diode={diode_fails} lockstep={lockstep_fails}] | telemetry [bootstrap={boot_fails} sweep+torture={sweep_fails} falsifier={falsifier_hits} holdout={holdout_fails} far={far_fails}] | TOTAL={total_fails}"
+        "\nSUMMARY ({elapsed:.2}s): hard={hard_fails} [hw={hw_fails} cliff={cliff_fails} enc={enclosure_fails} diode={diode_fails} lockstep={lockstep_fails}] | telemetry [bootstrap={boot_fails} sweep+torture={sweep_fails} falsifier={falsifier_hits}(cliff_false={falsifier_cliff_false}) holdout={holdout_fails} far={far_fails}] | TOTAL={total_fails}"
     );
     if !baseline && (hard_fails != 0 || (strict && total_fails != 0)) {
         std::process::exit(1);
