@@ -1354,24 +1354,6 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                     break;
                 }
                 int32_t sd = ir_delayed_d_hi(s);
-                int32_t s_own_bg;
-                if (k < w->ready_count) {
-                    s_own_bg = s->preceding_r_bg;
-                } else {
-                    s_own_bg = decoder->r_bg > base_bg ? decoder->r_bg : base_bg;
-                    /* s is in the unresolved prior block: account for the two-block
-                     * quiet floor (two_floor) that resolve_prior_block() is about to
-                     * apply, so a split pulse straddling a 1-tick baseline rise cannot
-                     * defer to s and then drop below threshold once prior resolves. */
-                    if (w->prior_count > 0u && w->current_count > 0u) {
-                        int32_t pc = w->prior_min_clean < INT32_MAX ? w->prior_min_clean : w->prior_min_lo;
-                        int32_t cc = w->cur_min_clean < INT32_MAX ? w->cur_min_clean : w->cur_min_lo;
-                        if (pc < INT32_MAX && cc < INT32_MAX) {
-                            int32_t tf = (pc < cc ? pc : cc) - r_half;
-                            if (tf > s_own_bg) s_own_bg = tf;
-                        }
-                    }
-                }
                 int32_t sq = (k < w->ready_count && s->preceding_r_bg == base_bg)
                     ? s->q_excess : (s->q_lo - ir_mul_shr8(base_bg, sd));
                 int32_t sq_th = ir_charge_threshold_at(decoder, sd, base_bg, s->crossed_floating,
@@ -1382,8 +1364,24 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                 if (sq_net <= 0 || (k == 1u && sq_net * 4 < sq_rem)) break;
                 if (k == 1u) {
                     /* Only defer to s if s itself will exceed threshold under its own
-                     * baseline; prevents split pulses straddling a small r_bg nudge
-                     * from falling through the crack between cur and s. */
+                     * baseline; when s is in the unresolved prior block, include the
+                     * two-block quiet floor (two_floor) that resolve_prior_block() is
+                     * about to apply so a split pulse straddling a 1-tick baseline rise
+                     * cannot defer to s and then drop below threshold once prior resolves. */
+                    int32_t s_own_bg;
+                    if (k < w->ready_count) {
+                        s_own_bg = s->preceding_r_bg;
+                    } else {
+                        s_own_bg = decoder->r_bg > base_bg ? decoder->r_bg : base_bg;
+                        if (w->prior_count > 0u && w->current_count > 0u) {
+                            int32_t pc = w->prior_min_clean < INT32_MAX ? w->prior_min_clean : w->prior_min_lo;
+                            int32_t cc = w->cur_min_clean < INT32_MAX ? w->cur_min_clean : w->cur_min_lo;
+                            if (pc < INT32_MAX && cc < INT32_MAX) {
+                                int32_t tf = (pc < cc ? pc : cc) - r_half;
+                                if (tf > s_own_bg) s_own_bg = tf;
+                            }
+                        }
+                    }
                     int32_t sq_own = (s_own_bg == base_bg)
                         ? sq : (s->q_lo - ir_mul_shr8(s_own_bg, sd));
                     int32_t sq_own_th = (s_own_bg == base_bg)
