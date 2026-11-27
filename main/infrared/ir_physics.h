@@ -29,7 +29,11 @@ typedef struct {
     bool deadzone;
 } IrObsMetrics;
 
-extern const uint32_t IR_R_SCALE_DIV[512];
+enum {
+    IR_R_SCALE_DIV_LEN = 640
+};
+
+extern const uint32_t IR_R_SCALE_DIV[IR_R_SCALE_DIV_LEN];
 
 static inline int32_t ir_clamp_i32(int32_t v, int32_t lo, int32_t hi)
 {
@@ -38,7 +42,7 @@ static inline int32_t ir_clamp_i32(int32_t v, int32_t lo, int32_t hi)
 
 static inline __attribute__((always_inline)) int32_t ir_r_scale_div(int32_t d)
 {
-    if (__builtin_expect((uint32_t)d < 512u, 1)) {
+    if (__builtin_expect((uint32_t)d < (uint32_t)IR_R_SCALE_DIV_LEN, 1)) {
         return (int32_t)IR_R_SCALE_DIV[(uint32_t)d];
     }
     return IR_R_SCALE / d;

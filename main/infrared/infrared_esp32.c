@@ -570,8 +570,19 @@ static void measure_receiver_noise(void)
         elapsed_us += sum / 240u;
         elapsed_rem = sum % 240u;
     }
-    // Keep the measured background, but start the first receive turn cleanly.
-    rearm_receive_turn(published);
+    // Keep the measured background, but advance past observations captured
+    // while measure_noise() ran so turn 2 starts with zero ring backlog.
+    uint32_t latest = acquire_word(&receiver.write_count);
+    if (latest != published && latest > 0u) {
+        uint32_t cycle = receiver.observations[(latest - 1u) & (OBSERVATION_CAPACITY - 1u)].end_cycle;
+        uint32_t delta = cycle - consumed_cycle;
+        consumed_cycle = cycle;
+        elapsed_cycles += delta;
+        uint32_t sum = elapsed_rem + delta;
+        elapsed_us += sum / 240u;
+        elapsed_rem = sum % 240u;
+    }
+    rearm_receive_turn(latest);
 }
 
 bool infrared_open(void)
@@ -867,7 +878,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             publish_word(&receiver.read_count, read_count);
             if (__builtin_expect(decoder.win.last_batch_fast_floating, 0)) {
                 /* Every observation in this batch was verified by enqueue_floating_batch()
-                 * to have flags == 0, floating_cycles == 0, and duration < 512, so none
+                 * to have flags == 0, floating_cycles == 0, and duration < 640, so none
                  * can reconfigure, time out, or advance any calibration streak. */
                 if (__builtin_expect((live_calibration.dark_streak |
                                       live_calibration.deadzone_streak |

@@ -378,6 +378,9 @@ pub fn run(
             .read32(receiver_addr + 32)
             .map_err(|e| format!("{e:?}"))?;
         if overflow_turn != 0 {
+            if let Ok(Some(raw)) = crate::management::read_trace(rig) {
+                let _ = fs::write(output.join(format!("failed-overflow-{index}.swtrace")), raw);
+            }
             return Err(format!("Walker {index} suffered an IR ring overflow (turn {overflow_turn})").into());
         }
         if rig.machine.bus.unfenced_gpio5_recharges != 0 {
