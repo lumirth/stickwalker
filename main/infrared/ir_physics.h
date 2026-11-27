@@ -17,7 +17,8 @@ enum {
     IR_MIN_R_PD = IR_R_SCALE / 1800,
     IR_MAX_R_PD = IR_R_SCALE / 20,
     /* Minimum physical comparator/rail noise floor (~2.0% of VDD-V_trip, ~35 mV
-     * on nominal 1.75 V swing) so slow pads reject bipolar post-TX boost PFM spikes. */
+     * on nominal 1.75 V swing) so slow pads reject bipolar post-TX boost PFM spikes
+     * without dropping split pulses on low-trip direct-pulled pads. */
     IR_MIN_CHARGE_THRESHOLD = 1344
 };
 

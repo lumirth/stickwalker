@@ -48,11 +48,9 @@ noise_ri_floor(const InfraredDecoder *decoder, bool is_flt, int32_t *q_poll_out)
     uint32_t min_g = decoder->min_gap >= 2u ? decoder->min_gap : 3u;
     int32_t q_box = (int32_t)(((int64_t)r_cross * (int64_t)(min_g >> 1)) >> 8);
     *q_poll_out = q_poll;
-    int32_t floor = (q_box > q_poll ? q_box : q_poll) * 2;
-    /* Require optical AC modulation to exceed half the physical comparator/rail
-     * noise floor (~18 mV) so supply ripple + 120 Hz slope never trip PWM mode. */
-    if (floor < IR_MIN_CHARGE_THRESHOLD / 2) floor = IR_MIN_CHARGE_THRESHOLD / 2;
-    return floor;
+    /* Independent polling-quantization box and physical comparator/rail ripple
+     * (~18 mV) add on every crossing; optical PWM modulation must exceed their sum. */
+    return (q_box > q_poll ? q_box : q_poll) * 2 + (IR_MIN_CHARGE_THRESHOLD / 2);
 }
 
 static inline bool INFRARED_FAST_CODE
@@ -272,11 +270,6 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
             prev_r = pm.r_lo - base;
             has_prev = true;
         }
-        unsigned lit_run = 0u, max_lit_run = 0u;
-        uint32_t lit_cyc = 0u, max_lit_cyc = 0u;
-        bool starts_lit = false, ends_lit = false;
-        unsigned start_lit_run = 0u;
-        uint32_t start_lit_cyc = 0u;
         for (unsigned k = pos; k < end; ++k) {
             IrObsMetrics m = ir_obs_to_charge_rate(decoder, &observations[k]);
             int32_t qx = m.q_lo - ir_mul_shr8(base, m.d_hi);
@@ -288,21 +281,6 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
             }
             prev_r = rx;
             has_prev = true;
-            if (qx >= IR_Q_SCALE / 20) {
-                if (k == pos) starts_lit = true;
-                lit_run++;
-                lit_cyc += (uint32_t)m.d_hi;
-                if (starts_lit && lit_run == (k - pos + 1u)) {
-                    start_lit_run = lit_run;
-                    start_lit_cyc = lit_cyc;
-                }
-                if (k + 1u == end) ends_lit = true;
-                if (lit_run > max_lit_run) max_lit_run = lit_run;
-                if (lit_cyc > max_lit_cyc) max_lit_cyc = lit_cyc;
-            } else {
-                lit_run = 0u;
-                lit_cyc = 0u;
-            }
         }
         if (has_prev && end < count && !observations[end].flags &&
             observations[end].duration <= INFRARED_MAX_OBSERVATION_CYCLES) {
@@ -363,44 +341,84 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
                 sub = sub_end;
             }
         }
-        /* Measure true contiguous duration across chunk boundaries so sustained
-         * PWM plateaus (>= 4800 cyc) are never stripped while IrDA startup probes
-         * straddling a boundary (<= IR_MAX_FLAT_PULSE_CYCLES) still strip cleanly. */
-        bool wide_lit = false;
-        if (starts_lit) {
-            unsigned r = start_lit_run;
-            uint32_t c = start_lit_cyc;
-            for (unsigned j = pos; j > 0u && c <= IR_MAX_FLAT_PULSE_CYCLES; --j) {
-                const InfraredObservation *bo = &observations[j - 1u];
-                if (bo->flags || bo->duration > INFRARED_MAX_OBSERVATION_CYCLES) { wide_lit = true; break; }
-                IrObsMetrics bm = ir_obs_to_charge_rate(decoder, bo);
-                if (bm.q_lo - ir_mul_shr8(base, bm.d_hi) < IR_Q_SCALE / 20) break;
-                r++;
-                c += (uint32_t)bm.d_hi;
+        int32_t peak = (slice_max_hi > INT32_MIN) ? slice_max_hi : (base + max_ri);
+        int32_t d_slice = c_d_sum / (int32_t)n;
+        if (d_slice < 8) d_slice = 8;
+        int32_t peak_r = peak > base ? (peak - base) : 0;
+        int32_t slice_q = ir_mul_shr8(peak_r, d_slice);
+        int32_t burst_q = max_q > slice_q ? max_q : slice_q;
+        /* Measure contiguous half-peak pulse body across the FULL slice [pos..slice_end]
+         * (including boundary extensions) so saturated or split IrDA startup pings
+         * (body <= 2 samples or <= 1250 cyc) strip cleanly while sustained PWM plateaus,
+         * Face ID floods, and 38 kHz remote pulses (> 1250 cyc) are never stripped. */
+        bool narrow = false;
+        if (burst_q >= IR_MIN_CHARGE_THRESHOLD / 2) {
+            int32_t body_r = peak_r >> 1;
+            int32_t min_body_r = ir_div_shl8(IR_MIN_CHARGE_THRESHOLD / 2, d_slice);
+            if (body_r < min_body_r) body_r = min_body_r;
+            unsigned body_run = 0u, max_body_run = 0u, start_body_run = 0u;
+            uint32_t body_cyc = 0u, max_body_cyc = 0u, start_body_cyc = 0u;
+            bool starts_body = false, ends_body = false, wide_body = false;
+            unsigned scan_end = slice_end > end ? slice_end : end;
+            for (unsigned k = pos; k < scan_end; ++k) {
+                const InfraredObservation *so = &observations[k];
+                if (so->flags || so->duration > INFRARED_MAX_OBSERVATION_CYCLES) {
+                    body_run = 0u;
+                    body_cyc = 0u;
+                    continue;
+                }
+                IrObsMetrics sm = ir_obs_to_charge_rate(decoder, so);
+                if (sm.r_lo - base >= body_r) {
+                    if (k == pos) starts_body = true;
+                    body_run++;
+                    body_cyc += (uint32_t)sm.d_hi;
+                    if (starts_body && body_run == (k - pos + 1u)) {
+                        start_body_run = body_run;
+                        start_body_cyc = body_cyc;
+                    }
+                    if (k + 1u == scan_end) ends_body = true;
+                    if (body_run > max_body_run) max_body_run = body_run;
+                    if (body_cyc > max_body_cyc) max_body_cyc = body_cyc;
+                } else {
+                    body_run = 0u;
+                    body_cyc = 0u;
+                }
             }
-            if (r > max_lit_run) max_lit_run = r;
-            if (c > max_lit_cyc) max_lit_cyc = c;
-        }
-        if (ends_lit) {
-            unsigned r = lit_run;
-            uint32_t c = lit_cyc;
-            for (unsigned j = end; j < count && c <= IR_MAX_FLAT_PULSE_CYCLES; ++j) {
-                const InfraredObservation *ao = &observations[j];
-                if (ao->flags || ao->duration > INFRARED_MAX_OBSERVATION_CYCLES) { wide_lit = true; break; }
-                IrObsMetrics am = ir_obs_to_charge_rate(decoder, ao);
-                if (am.q_lo - ir_mul_shr8(base, am.d_hi) < IR_Q_SCALE / 20) break;
-                r++;
-                c += (uint32_t)am.d_hi;
+            if (starts_body) {
+                unsigned r = start_body_run;
+                uint32_t c = start_body_cyc;
+                for (unsigned j = pos; j > 0u && c <= IR_MAX_FLAT_PULSE_CYCLES; --j) {
+                    const InfraredObservation *bo = &observations[j - 1u];
+                    if (bo->flags || bo->duration > INFRARED_MAX_OBSERVATION_CYCLES) { wide_body = true; break; }
+                    IrObsMetrics bm = ir_obs_to_charge_rate(decoder, bo);
+                    if (bm.r_lo - base < body_r) break;
+                    r++;
+                    c += (uint32_t)bm.d_hi;
+                }
+                if (r > max_body_run) max_body_run = r;
+                if (c > max_body_cyc) max_body_cyc = c;
             }
-            if (r > max_lit_run) max_lit_run = r;
-            if (c > max_lit_cyc) max_lit_cyc = c;
+            if (ends_body) {
+                unsigned r = body_run;
+                uint32_t c = body_cyc;
+                for (unsigned j = scan_end; j < count && c <= IR_MAX_FLAT_PULSE_CYCLES; ++j) {
+                    const InfraredObservation *ao = &observations[j];
+                    if (ao->flags || ao->duration > INFRARED_MAX_OBSERVATION_CYCLES) { wide_body = true; break; }
+                    IrObsMetrics am = ir_obs_to_charge_rate(decoder, ao);
+                    if (am.r_lo - base < body_r) break;
+                    r++;
+                    c += (uint32_t)am.d_hi;
+                }
+                if (r > max_body_run) max_body_run = r;
+                if (c > max_body_cyc) max_body_cyc = c;
+            }
+            narrow = !wide_body && (max_body_run <= 2u || max_body_cyc <= IR_MAX_FLAT_PULSE_CYCLES);
         }
         chunk_q[nc] = max_q;
         chunk_ri[nc] = max_ri;
         chunk_base[nc] = base;
-        chunk_peak[nc] = (slice_max_hi > INT32_MIN) ? slice_max_hi : (base + max_ri);
-        chunk_narrow_burst[nc] = (max_q >= IR_Q_SCALE / 20 && !wide_lit &&
-                                  (max_lit_run <= 2u || max_lit_cyc <= IR_MAX_FLAT_PULSE_CYCLES)) ? 1u : 0u;
+        chunk_peak[nc] = peak;
+        chunk_narrow_burst[nc] = narrow ? 1u : 0u;
         nc++;
         next_sample_pos = (nc * count) / 128u;
         pos = end;
@@ -410,21 +428,40 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     int32_t d_avg = (int32_t)(d_sum / d_cnt);
     if (d_avg < 8) d_avg = 8;
 
-    /* Strip only sparse localized IrDA startup probes (< 12.5% of chunks
-     * exceeding 3x median + Q_SCALE/20) so continuous carriers/PWM are never stripped. */
+    decoder->cal_d_ref = (uint16_t)d_avg;
+    ir_set_noise_d_ref(decoder, (uint16_t)d_avg);
+    decoder->win.quiet_d_est = (uint16_t)d_avg;
+    decoder->cal_floating = !decoder->direct_pulled && decoder->floating_minimum == 0u;
+
     int32_t tmp[128];
+    for (unsigned i = 0; i < nc; ++i) tmp[i] = chunk_base[i];
+    ir_sort_i32(tmp, nc);
+    decoder->r_bg = tmp[nc / 2u];
+    int32_t q_poll = 0;
+    int32_t q_ri_floor = noise_ri_floor(decoder, decoder->cal_floating, &q_poll);
+
+    /* Strip only sparse localized IrDA startup probes (< 25% of chunks):
+     * - single-sample q_v spikes stay unstripped below Q_SCALE/12 so PFM noise is measured;
+     * - consecutive-pair optical pulses (chunk_ri) strip above q_ri_floor (exact match
+     *   to the PWM trigger threshold, leaving zero blind gap) so split startup pings
+     *   never masquerade as continuous room PWM. */
     for (unsigned i = 0; i < nc; ++i) tmp[i] = chunk_q[i];
     ir_sort_i32(tmp, nc);
     int32_t q_med = tmp[nc / 2u];
     int32_t burst_floor = q_med * 4 + IR_Q_SCALE / 12;
+    int32_t ri_burst_floor = q_ri_floor;
     unsigned n_burst = 0u;
     for (unsigned i = 0; i < nc; ++i) {
-        if (chunk_narrow_burst[i] && chunk_q[i] > burst_floor) n_burst++;
+        if (chunk_narrow_burst[i] &&
+            (chunk_q[i] > burst_floor || ir_mul_shr8(chunk_ri[i], d_avg) > ri_burst_floor)) {
+            n_burst++;
+        }
     }
-    if (n_burst > 0u && n_burst * 8u < nc) {
+    if (n_burst > 0u && n_burst * 4u < nc) {
         unsigned kept = 0u;
         for (unsigned i = 0; i < nc; ++i) {
-            if (!(chunk_narrow_burst[i] && chunk_q[i] > burst_floor)) {
+            if (!(chunk_narrow_burst[i] &&
+                  (chunk_q[i] > burst_floor || ir_mul_shr8(chunk_ri[i], d_avg) > ri_burst_floor))) {
                 chunk_q[kept] = chunk_q[i];
                 chunk_ri[kept] = chunk_ri[i];
                 chunk_base[kept] = chunk_base[i];
@@ -439,17 +476,12 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     ir_sort_i32(chunk_base, nc);
     ir_sort_i32(chunk_peak, nc);
 
-    decoder->cal_d_ref = (uint16_t)d_avg;
-    ir_set_noise_d_ref(decoder, (uint16_t)d_avg);
-    decoder->win.quiet_d_est = (uint16_t)d_avg;
-    decoder->cal_floating = !decoder->direct_pulled && decoder->floating_minimum == 0u;
     decoder->r_bg = chunk_base[nc / 2u];
+    q_ri_floor = noise_ri_floor(decoder, decoder->cal_floating, &q_poll);
 
     unsigned idx95 = nc > 3u ? (nc * 95u) / 100u : nc - 1u;
     if (idx95 >= nc) idx95 = nc - 1u;
     unsigned lo_i = nc > 4u ? (nc / 20u) : 0u;
-    int32_t q_poll = 0;
-    int32_t q_ri_floor = noise_ri_floor(decoder, decoder->cal_floating, &q_poll);
 
     for (unsigned i = 0; i < nc; ++i) tmp[i] = chunk_q[i];
     ir_sort_i32(tmp, nc);

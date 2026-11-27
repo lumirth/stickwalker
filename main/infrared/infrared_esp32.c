@@ -43,9 +43,9 @@
 #define DMA_SYMBOL_CAPACITY 1536u
 // The Stick's own 940 nm flashes can saturate its diode and inject deep-bulk
 // minority carriers that diffuse out over tens of microseconds. Hold GPIO5
-// reverse-biased at 3.3 V until both 70 us after the last flash and 35 us
-// after the stop bit, well before the fastest reply at 140 us.
-#define TRANSMIT_RECOVERY_CYCLES 16800u
+// reverse-biased at 3.3 V until both 90 us after the last flash and 35 us
+// after the stop bit, still well before the fastest reply at 140 us.
+#define TRANSMIT_RECOVERY_CYCLES 21600u
 #define TRANSMIT_FRAME_TAIL_CYCLES 8400u
 // Pace empty polls on CPU0 using CCOUNT so idle waiting does not contend with
 // CPU1's sampler over shared DRAM or IRAM (window traps / esp_timer calls).
