@@ -81,13 +81,25 @@ fn main() {
 
     let elapsed = t0.elapsed().as_secs_f64();
     let hard_fails = hw_fails + cliff_fails + enclosure_fails + diode_fails + lockstep_fails;
+    // Generous regression-guard budgets so CI (including --quick without stickwalker.elf)
+    // fails on genuine optical/FAR/bootstrap regressions without inviting per-case overfitting.
+    // Profile B Sealed Holdout and general falsifier hits remain strictly non-gating telemetry.
+    let (max_sweep, max_boot, max_far, max_cliff_false) = if quick {
+        (25usize, 80usize, 10usize, 5usize)
+    } else {
+        (60usize, 80usize, 30usize, 25usize)
+    };
+    let budget_fails = usize::from(sweep_fails > max_sweep)
+        + usize::from(boot_fails > max_boot)
+        + usize::from(far_fails > max_far)
+        + usize::from(falsifier_cliff_false > max_cliff_false);
     let total_fails = hard_fails + boot_fails + sweep_fails + falsifier_hits + falsifier_cliff_false
         + holdout_fails + far_fails;
 
     println!(
-        "\nSUMMARY ({elapsed:.2}s): hard={hard_fails} [hw={hw_fails} cliff={cliff_fails} enc={enclosure_fails} diode={diode_fails} lockstep={lockstep_fails}] | telemetry [bootstrap={boot_fails} sweep+torture={sweep_fails} falsifier={falsifier_hits}(cliff_false={falsifier_cliff_false}) holdout={holdout_fails} far={far_fails}] | TOTAL={total_fails}"
+        "\nSUMMARY ({elapsed:.2}s): hard={hard_fails} [hw={hw_fails} cliff={cliff_fails} enc={enclosure_fails} diode={diode_fails} lockstep={lockstep_fails}] | budgets={budget_fails} [bootstrap={boot_fails}/{max_boot} sweep+torture={sweep_fails}/{max_sweep} cliff_false={falsifier_cliff_false}/{max_cliff_false} far={far_fails}/{max_far}] | telemetry [falsifier={falsifier_hits} holdout={holdout_fails}] | TOTAL={total_fails}"
     );
-    if !baseline && (hard_fails != 0 || (strict && total_fails != 0)) {
+    if !baseline && (hard_fails != 0 || budget_fails != 0 || (strict && total_fails != 0)) {
         std::process::exit(1);
     }
 }

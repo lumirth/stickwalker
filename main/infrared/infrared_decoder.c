@@ -10,7 +10,9 @@ enum {
     FAST_NOISE_WINDOWS = 3,
     LIVE_NOISE_WINDOWS = 16,
     LIVE_NOISE_MIN_CYCLES = 1440000, /* >= 6.0 ms spans >= 1 full 100/120 Hz half-cycle & 200+ Hz PWM */
-    LOOKAHEAD_MASK = INFRARED_LOOKAHEAD_OBSERVATIONS - 1u
+    LOOKAHEAD_MASK = INFRARED_LOOKAHEAD_OBSERVATIONS - 1u,
+    PAIR_PROMOTE_NUM = 5,
+    PAIR_PROMOTE_DEN = 4
 };
 
 static void INFRARED_FAST_CODE reset_for_reacquire(InfraredDecoder *decoder);
@@ -46,7 +48,11 @@ noise_ri_floor(const InfraredDecoder *decoder, bool is_flt, int32_t *q_poll_out)
     uint32_t min_g = decoder->min_gap >= 2u ? decoder->min_gap : 3u;
     int32_t q_box = (int32_t)(((int64_t)r_cross * (int64_t)(min_g >> 1)) >> 8);
     *q_poll_out = q_poll;
-    return (q_box > q_poll ? q_box : q_poll) * 2;
+    int32_t floor = (q_box > q_poll ? q_box : q_poll) * 2;
+    /* Require optical AC modulation to exceed half the physical comparator/rail
+     * noise floor (~18 mV) so supply ripple + 120 Hz slope never trip PWM mode. */
+    if (floor < IR_MIN_CHARGE_THRESHOLD / 2) floor = IR_MIN_CHARGE_THRESHOLD / 2;
+    return floor;
 }
 
 static inline bool INFRARED_FAST_CODE
@@ -517,7 +523,9 @@ static void INFRARED_FAST_CODE commit_live_noise(InfraredDecoder *decoder)
     }
 
     decoder->q_v_allow = q_v >= decoder->q_v_allow ? q_v : (decoder->q_v_allow * 7 + q_v) / 8;
-    decoder->r_i_allow = r_i >= decoder->r_i_allow ? r_i : (decoder->r_i_allow * 3 + r_i) / 4;
+    int32_t next_ri = r_i >= decoder->r_i_allow ? r_i : (decoder->r_i_allow * 3 + r_i) / 4;
+    if (r_i == 0 && ir_mul_shr8(next_ri, d_avg) <= (q_ri_floor >> 2)) next_ri = 0;
+    decoder->r_i_allow = next_ri;
     decoder->r_i_guard = 0;
     ir_set_noise_d_ref(decoder, (uint16_t)d_avg);
     w->live_windows = 0;
@@ -1106,7 +1114,10 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t cur_span)
 
     decoder->r_bg = r_bg;
     bool big_up = step_up && r_bg > old_r_bg + r_th;
-    bool step_down = r_bg < old_r_bg;
+    /* Only run the falling-edge prefix freeze on genuine optical step-downs
+     * (> r_th, symmetric with big_up); sub-threshold baseline refinements apply
+     * uniformly so split weak pulses never keep a stale higher baseline. */
+    bool step_down = r_bg < old_r_bg - r_th;
     if (r_bg < old_r_bg - r_th * 6 || r_bg > old_r_bg + r_th * 6) {
         reset_quiet_window(decoder);
         if (big_up) {
@@ -1298,8 +1309,7 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         int32_t q_rem0 = q_th > q_ri0 ? q_th - q_ri0 : 256;
         unsigned total_avail = (unsigned)w->ready_count + w->prior_count + w->current_count;
 
-        if (q_net0 > 0 && total_avail >= 2u &&
-            (q_net0 * 4 >= q_rem0 || (cur->crossed_floating && cur_d <= 160 && r_half == 0))) {
+        if (q_net0 > 0 && total_avail >= 2u && q_net0 * 4 >= q_rem0) {
             int32_t base_bg = cur->preceding_r_bg;
             uint32_t run_start = cur->end_cycle - cur->duration;
             int32_t sum_net = q_net0;
@@ -1312,6 +1322,9 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                     break;
                 }
                 int32_t sd = ir_delayed_d_hi(s);
+                int32_t s_own_bg = (k < w->ready_count)
+                    ? s->preceding_r_bg
+                    : (decoder->r_bg > base_bg ? decoder->r_bg : base_bg);
                 int32_t sq = (k < w->ready_count && s->preceding_r_bg == base_bg)
                     ? s->q_excess : (s->q_lo - ir_mul_shr8(base_bg, sd));
                 int32_t sq_th = ir_charge_threshold_at(decoder, sd, base_bg, s->crossed_floating,
@@ -1320,19 +1333,31 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                 int32_t sq_net = sq - sq_ri;
                 int32_t sq_rem = sq_th > sq_ri ? sq_th - sq_ri : 256;
                 if (sq_net <= 0 || (k == 1u && sq_net * 4 < sq_rem)) break;
-                if (k == 1u && sq > sq_th && !(q_net0 * 2 >= q_rem0 && sq <= sq_th + (sq_th >> 2))) {
+                if (k == 1u) {
+                    /* Only defer to s if s itself will exceed threshold under its own
+                     * baseline; prevents split pulses straddling a small r_bg nudge
+                     * from falling through the crack between cur and s. */
+                    int32_t sq_own = (s_own_bg == base_bg)
+                        ? sq : (s->q_lo - ir_mul_shr8(s_own_bg, sd));
+                    int32_t sq_own_th = (s_own_bg == base_bg)
+                        ? sq_th : ir_charge_threshold_at(decoder, sd, s_own_bg, s->crossed_floating,
+                                                         !decoder->receiving_byte);
+                    if (sq_own > sq_own_th &&
+                        !(q_net0 * 2 >= q_rem0 && sq_own <= sq_own_th + (sq_own_th >> 2))) {
+                        break;
+                    }
+                } else if (sq > sq_th) {
                     break;
                 }
-                if (k > 1u && sq > sq_th) break;
                 sum_net += sq_net;
                 run_n++;
             }
             if (run_n >= 2u) {
                 /* Textbook sqrt(N) RSS headroom above single-sample noise allowance;
-                 * require 1.5x on idle noisy START bits to reject correlated rail bumps. */
+                 * require 1.5x on idle noisy/PWM START bits to reject correlated bumps. */
                 int32_t req_sum = (run_n == 2u)
-                    ? ((r_half > 0 || (decoder->q_v_allow * 4 >= q_rem0 && !decoder->receiving_byte))
-                           ? ((q_rem0 * 3) / 2) : ((q_rem0 * 5) / 4))
+                    ? ((q_ri0 * 4 >= q_rem0 || (decoder->q_v_allow * 4 >= q_rem0 && !decoder->receiving_byte))
+                           ? ((q_rem0 * 3) / 2) : ((q_rem0 * PAIR_PROMOTE_NUM) / PAIR_PROMOTE_DEN))
                     : ((q_rem0 * 13) / 8);
                 if (sum_net >= req_sum) {
                     bool localized = (run_n == total_avail);
@@ -1387,8 +1412,8 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         if (!__builtin_expect(flt_const && same_bg && cur->q_excess < q_th_flt_q4, 1)) {
             if (!same_bg) {
                 /* Only skip dark/tiny-excess floating samples across baseline step-downs
-                 * (336 == 1344/4 is strictly below 25% of ir_charge_threshold_at's floor). */
-                if (!flt_const || cur->q_excess >= 336) break;
+                 * strictly below 25% of IR_MIN_CHARGE_THRESHOLD. */
+                if (!flt_const || cur->q_excess >= IR_MIN_CHARGE_THRESHOLD / 4) break;
             } else if (cur->q_excess > 0) {
                 int32_t cur_d = ir_delayed_d_hi(cur);
                 int32_t q_th = flt_const
@@ -1402,7 +1427,7 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                     if (cur_d > 160) {
                         /* Exact algebraic equivalent of drain_one_slow for floating d > 160
                          * with r_i == 0: run_n <= 2 and q_th == q_th_flt is constant. */
-                        if ((cur->q_excess + nx->q_excess) * 4 >= q_th * 5) break;
+                        if ((cur->q_excess + nx->q_excess) * PAIR_PROMOTE_DEN >= q_th * PAIR_PROMOTE_NUM) break;
                     } else if (nx->q_excess * 4 >= q_th) {
                         break;
                     }

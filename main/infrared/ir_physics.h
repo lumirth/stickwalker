@@ -15,7 +15,10 @@ enum {
     IR_MAX_STRETCHED_PULSE_CYCLES = 1450,
     IR_MAX_FLAT_PULSE_CYCLES = 1250,
     IR_MIN_R_PD = IR_R_SCALE / 1800,
-    IR_MAX_R_PD = IR_R_SCALE / 20
+    IR_MAX_R_PD = IR_R_SCALE / 20,
+    /* Minimum physical comparator/rail noise floor (~2.0% of VDD-V_trip, ~35 mV
+     * on nominal 1.75 V swing) so slow pads reject bipolar post-TX boost PFM spikes. */
+    IR_MIN_CHARGE_THRESHOLD = 1344
 };
 
 typedef struct {
@@ -106,50 +109,10 @@ ir_poll_box_charge(const InfraredDecoder *decoder, bool crossed_floating)
     return (int32_t)(((int64_t)r_cross * (int64_t)half_box) >> 8);
 }
 
-static inline __attribute__((always_inline)) int32_t
-ir_charge_threshold_at(const InfraredDecoder *decoder, int32_t d_hi,
-                       int32_t r_bg_eff, bool crossed_floating, bool start_bit)
-{
-    int32_t r_cross = ir_crossing_rate_at(decoder, r_bg_eff, crossed_floating);
-    int32_t r_eff_i = (decoder->r_i_allow >> 1) + (decoder->r_i_allow >> 3) + decoder->r_i_guard;
-    if (crossed_floating && !decoder->cal_floating &&
-        decoder->noise_d_ref == decoder->cal_d_ref) {
-        r_eff_i += (decoder->r_i_allow >> 3);
-    }
-    int32_t q_v_base = decoder->q_v_allow;
-    if (!crossed_floating && !decoder->cal_floating && q_v_base > 0 &&
-        decoder->win.quiet_d_est > 0u && decoder->win.quiet_d_est < decoder->noise_d_ref) {
-        uint32_t ratio_q12 = ((uint32_t)decoder->win.quiet_d_est * decoder->noise_d_inv_q16) >> 4;
-        int32_t scaled = (int32_t)(((uint32_t)q_v_base * ratio_q12) >> 12);
-        int32_t floor_qv = (q_v_base * 3) >> 2;
-        q_v_base = scaled > floor_qv ? scaled : floor_qv;
-    }
-    /* Extreme-value headroom: 1.56x on START (covers >5 sigma tails over 10s FAR
-     * and cross-capture residual bootstrap) and 1.25x on grid-locked data bits. */
-    int32_t q_v_eff = start_bit
-        ? (q_v_base + (q_v_base >> 1) + (q_v_base >> 4))
-        : (q_v_base + (q_v_base >> 2));
-    int32_t q_noise = q_v_eff + (r_eff_i ? ir_mul_shr8(r_eff_i, d_hi) : 0);
-    int32_t nom_q8 = start_bit
-        ? (IR_NOMINAL_INPUT_VARIATION * 240)
-        : (IR_NOMINAL_INPUT_VARIATION * 208);
-    int32_t q_nom = __builtin_expect((uint32_t)r_cross < (1u << 21), 1)
-        ? (int32_t)(((uint32_t)nom_q8 * (uint32_t)r_cross) >> 16)
-        : (int32_t)(((int64_t)nom_q8 * r_cross) >> 16);
-    if (!start_bit && !crossed_floating && decoder->min_gap > 4u) {
-        int32_t q_off = (int32_t)(((int64_t)r_cross * (int64_t)((decoder->min_gap >> 1) - 2u)) >> 8);
-        if (q_off > (q_nom >> 1)) q_off = q_nom >> 1;
-        q_nom -= q_off;
-    }
-    int32_t thresh = q_noise + q_nom;
-    /* Minimum physical comparator/rail noise floor (~2.0% of VDD-V_trip, ~35 mV
-     * on nominal 1.75 V swing) so slow pads reject bipolar post-TX boost PFM spikes. */
-    if (thresh < 1344) thresh = 1344;
-    if (thresh > IR_Q_SCALE) thresh = IR_Q_SCALE;
-    return thresh;
-}
+int32_t ir_charge_threshold_at(const InfraredDecoder *decoder, int32_t d_hi,
+                               int32_t r_bg_eff, bool crossed_floating, bool start_bit);
 
-static inline __attribute__((always_inline)) int32_t
+static inline int32_t
 ir_charge_threshold(const InfraredDecoder *decoder, int32_t d_hi,
                     bool crossed_floating, bool start_bit)
 {
