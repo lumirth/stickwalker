@@ -85,6 +85,10 @@ impl Rig {
         let mut machine = esp32s3::soc::machine(mac);
         machine.bus.set_psram_size(8 << 20)?;
         machine.bus.enforce_cache_disable = true;
+        // Price Xtensa LX7 control-transfer latency on CPU1 (IR sampler core) across all
+        // E2E journeys so infrared_measure.S runs with realistic branch/loop timing instead
+        // of unpriced 1-cycle loops.
+        machine.cores[1].price_control = true;
         machine.dbg.stop_on_unimplemented = true;
         machine.load_rom(rom)?;
         machine.console.capture = true;

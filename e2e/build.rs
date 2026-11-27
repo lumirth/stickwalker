@@ -43,6 +43,36 @@ fn check_recharge_unfenced(asm_source: &str) -> u32 {
     }
 }
 
+fn parse_diode_drive_params(diode_src: &str) -> (u32, u32) {
+    let start = diode_src
+        .find("bias_and_drive_check")
+        .expect("Missing bias_and_drive_check in main/infrared/diode.c");
+    let end = diode_src[start..]
+        .find("restore(pin);")
+        .expect("Missing restore(pin) in bias_and_drive_check");
+    let block = &diode_src[start..start + end];
+    let drive_cap = if block.contains("GPIO_DRIVE_CAP_3") {
+        3
+    } else if block.contains("GPIO_DRIVE_CAP_2") {
+        2
+    } else if block.contains("GPIO_DRIVE_CAP_1") {
+        1
+    } else if block.contains("GPIO_DRIVE_CAP_0") {
+        0
+    } else {
+        panic!("Missing GPIO_DRIVE_CAP_* in bias_and_drive_check");
+    };
+    let mv_idx = block
+        .find("mv >=")
+        .expect("Missing mv >= threshold in bias_and_drive_check");
+    let rest = block[mv_idx + 5..].trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let drive_mv: u32 = digits
+        .parse()
+        .expect("Failed parsing mv >= threshold in bias_and_drive_check");
+    (drive_cap, drive_mv)
+}
+
 fn compile_c(cc: &str, src: &Path, obj: &Path, includes: &[PathBuf], defines: &[String]) {
     let mut cmd = Command::new(cc);
     cmd.args([
@@ -85,6 +115,9 @@ fn main() {
     let asm_src = fs::read_to_string(ir_dir.join("infrared_measure.S"))
         .expect("Failed to read main/infrared/infrared_measure.S");
     let recharge_unfenced = check_recharge_unfenced(&asm_src);
+    let diode_src = fs::read_to_string(ir_dir.join("diode.c"))
+        .expect("Failed to read main/infrared/diode.c");
+    let (diode_drive_cap, diode_drive_mv) = parse_diode_drive_params(&diode_src);
 
     let mut c_sources = vec![
         ir_dir.join("infrared_decoder.c"),
@@ -110,6 +143,7 @@ fn main() {
         ir_dir.join("infrared_calibration.h"),
         ir_dir.join("infrared_timing.h"),
         ir_dir.join("diode.h"),
+        ir_dir.join("diode.c"),
         ir_dir.join("infrared_esp32.c"),
         ir_dir.join("infrared_measure.S"),
         manifest_dir.join("c_shim/ir_verify_shim.c"),
@@ -123,6 +157,8 @@ fn main() {
         format!("CALIBRATION_SAMPLES={cal_samples}u"),
         format!("CALIBRATION_TIMEOUT_US={cal_timeout_us}u"),
         format!("RECHARGE_UNFENCED={recharge_unfenced}"),
+        format!("DIODE_DRIVE_CAP={diode_drive_cap}u"),
+        format!("DIODE_DRIVE_MV={diode_drive_mv}u"),
     ];
 
     let mut objs = Vec::new();

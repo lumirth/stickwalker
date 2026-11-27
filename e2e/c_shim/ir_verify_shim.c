@@ -18,6 +18,14 @@
 #define RECHARGE_UNFENCED 0
 #endif
 
+#ifndef DIODE_DRIVE_CAP
+#define DIODE_DRIVE_CAP 0u
+#endif
+
+#ifndef DIODE_DRIVE_MV
+#define DIODE_DRIVE_MV 1150u
+#endif
+
 typedef struct InfraredDecoder IrDecoderOpaque;
 
 InfraredDecoder *ir_dec_new(void)
@@ -72,14 +80,6 @@ bool ir_dec_is_idle(const InfraredDecoder *d)
     return d->background_ready && !d->receiving_byte && !d->pulse.active;
 }
 
-void ir_dec_set_legacy_state(InfraredDecoder *d, uint32_t allowance_q8,
-                             uint32_t float_comp_q8, uint32_t float_min)
-{
-    d->jitter_allowance_q8 = allowance_q8;
-    d->floating_compensation_q8 = float_comp_q8;
-    d->floating_minimum = float_min;
-}
-
 size_t ir_dec_sizeof(void)
 {
     return sizeof(InfraredDecoder);
@@ -116,3 +116,5 @@ unsigned ir_const_max_quiet_variation(void) { return INFRARED_MAX_QUIET_VARIATIO
 unsigned ir_const_measurement_blocks(void) { return INFRARED_MEASUREMENT_BLOCKS; }
 unsigned ir_const_capture_batch(void) { return INFRARED_CAPTURE_BATCH; }
 unsigned ir_const_error_acquisition_gap(void) { return INFRARED_ERROR_ACQUISITION_GAP; }
+unsigned ir_const_diode_drive_cap(void) { return DIODE_DRIVE_CAP; }
+unsigned ir_const_diode_drive_mv(void) { return DIODE_DRIVE_MV; }

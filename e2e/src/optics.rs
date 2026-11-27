@@ -180,6 +180,7 @@ pub struct Optics {
     pub lost_reply: bool,
     pub power_cut: bool,
     pub drop_frame_pulse: Option<usize>,
+    pub dropped_pulse: bool,
     pub exchanges: usize,
     pub missed: Option<String>,
     pub timed: bool,
@@ -229,7 +230,7 @@ pub struct Optics {
     pub ambient_override_ua: Option<f64>,
     pub cr2032_droop_frac: f64,
     pub drop_ir_ack_once: bool,
-    dropped_ir_ack: bool,
+    pub dropped_ir_ack: bool,
     pub coalesced_recharges: u64,
     pre_recharge_voltage: f64,
     last_tx_end: Option<u64>,
@@ -261,6 +262,7 @@ impl Optics {
             lost_reply: false,
             power_cut: false,
             drop_frame_pulse: None,
+            dropped_pulse: false,
             exchanges: 0,
             missed: None,
             timed: false,
@@ -948,6 +950,7 @@ impl Optics {
                 if serial & (1 << bit) == 0 {
                     if drop && bit != 0 {
                         drop = false;
+                        self.dropped_pulse = true;
                         continue;
                     }
                     self.rng ^= self.rng << 13;
@@ -1029,17 +1032,26 @@ impl Optics {
         tick: u32,
         is_retail_walker: bool,
     ) -> Result<Vec<u8>, ()> {
+        // Provenance: IrDA SIR 1.1 pulse width is 1.41..2.23 us (338..535 cyc @ 240 MHz;
+        // nominal 3/16 bit = 1.625 us = 390 cyc = 130 ticks @ 80 MHz).
+        // ROHM RPM841-H16 datasheet specifies 4-8 uW/cm^2..500 mW/cm^2 dynamic range at
+        // standard 1.63 us pulses; H8/38606 SCI3 16x oversampler requires >= 1/16 bit
+        // (~130 cyc) post-TIA and rejects severe saturation stretch bleeding past ~2.4 us.
+        // Inferred envelope shifts (bounded conservative estimates, not datasheet cliffs):
+        // weak optical drive narrows effective comparator pulse slightly (-30 cyc = -125 ns);
+        // close-range bright overdrive widens modestly (+48 cyc = +200 ns, keeping nominal
+        // 130-tick pulses cleanly inside spec while allowing explicit tx_stretch_cycles tests).
         let envelope_delta_cycles: i64 = match self.path {
             PathModel::Weak | PathModel::WeakLowTrip => -30,
-            PathModel::Bright => 120,
-            PathModel::Daylight => 36,
+            PathModel::Bright => 48,
+            PathModel::Daylight => 24,
             _ => 0,
         };
         // Supply-rail voltage shifts IR928-6C forward drive current: sagging USB (~4.45 V)
         // narrows effective optical width slightly; hot 5.25 V rail stretches turn-off.
         let rail_delta_cycles: i64 = ((i64::from(self.last_rail_mv) - 5000) * 32) / 500;
         let min_tia = if is_retail_walker { 305.0 } else { 250.0 };
-        let max_tia_overload = if is_retail_walker { 515.0 } else { 565.0 };
+        let max_tia_overload = if is_retail_walker { 580.0 } else { 620.0 };
 
         let mut pulses: Vec<(f64, f64)> = Vec::new();
         let mut cursor = 0.0_f64;
@@ -1049,10 +1061,10 @@ impl Optics {
             let second = f64::from(((word >> 16) & 0x7fff) * tick);
             let high = word & 0x8000 != 0;
             if high {
-                // Consecutive 0-bit bursts (e.g. wire 0x00) accumulate LED carrier/TIA
-                // AC-coupling droop/stretch at close range or under heavy stretch.
+                // Consecutive 0-bit bursts (e.g. wire 0x00) accumulate modest LED/TIA
+                // turn-off tail stretch under strong close-range overdrive or explicit stretch.
                 let density_stretch = if matches!(self.path, PathModel::Bright) || self.tx_stretch_cycles > 0 {
-                    zero_run.min(8) * 5
+                    zero_run.min(8) * 4
                 } else {
                     0
                 };
@@ -1064,8 +1076,9 @@ impl Optics {
                     + density_stretch)
                     .max(0) as f64;
                 if raw_opt >= min_tia {
-                    // Past TIA overload, AC-coupled saturation stretches the comparator tail
-                    // sharply so it bleeds into subsequent bit slots on the 16x oversampler.
+                    // Past TIA overload (> 2.42 us, above IrDA SIR's 2.23 us legal ceiling),
+                    // AC-coupled saturation holds the comparator low past the H8's 15-clock
+                    // stretcher so it re-triggers into the next bit cell.
                     let shaped = if raw_opt > max_tia_overload {
                         raw_opt + (raw_opt - max_tia_overload) * 50.0
                     } else {
@@ -1265,10 +1278,11 @@ impl Optics {
         if self.drop_ir_ack_once
             && !self.dropped_ir_ack
             && is_retail_walker
-            && wire == [0xf8 ^ 0xaa]
+            && wire.len() == 8
+            && wire[0] == (0xf8 ^ 0xaa)
         {
-            // Simulate a weak-link loss of the Stick's IR_ACK (0xF8) so the retail
-            // peer times out and tests whether bidirectional TX-width recovery works.
+            // Simulate a weak-link loss of the Stick's 8-byte IR_ACK (cmd 0xF8) so the
+            // retail peer times out and exercises IR_ACK retry recovery.
             self.dropped_ir_ack = true;
             return;
         }
@@ -1451,15 +1465,15 @@ mod tests {
         let payload = [0x56u8, 0xaa, 0x00, 0xff, 0x55, 0xa8, 0x71, 0xb0];
         let mut optics = Optics::new();
         optics.path = PathModel::Nominal;
-        optics.tx_stretch_cycles = 165;
-        // 130 ticks = 390 + 165 = 555 cycles > 515 retail TIA overload -> must reject.
+        optics.tx_stretch_cycles = 220;
+        // 130 ticks = 390 + 220 = 610 cycles > 580 retail TIA overload -> must reject.
         let nominal_words = encode_rmt(&payload, 130);
         assert_ne!(
             optics.sci3_receive_frame(12345, &nominal_words, 3, true).ok(),
             Some(payload.to_vec())
         );
-        // Narrowed rescue width (102 ticks = 306 + 165 = 471 <= 515) -> must decode cleanly.
-        let rescue_words = encode_rmt(&payload, 102);
+        // Spec-legal narrower width (116 ticks = 348 + 220 = 568 <= 580) -> must decode cleanly.
+        let rescue_words = encode_rmt(&payload, 116);
         assert_eq!(
             optics.sci3_receive_frame(12345, &rescue_words, 3, true),
             Ok(payload.to_vec())
@@ -1472,16 +1486,17 @@ mod tests {
 
     #[test]
     fn sci3_bright_asymmetry_probe_passes_while_dense_zero_overloads() {
-        // On Bright close-range retail links, sparse 0xFC (wire 0x56, max zero_run=1)
-        // passes at nominal 130 ticks while dense 0xAA (wire 0x00, 9 zero-bits)
-        // triggers AC-coupled TIA overload until adaptive TX rescue narrows to 102 ticks.
+        // Under heavy close-range stretch, sparse 0xFC (wire 0x56, max zero_run=1)
+        // stays below 580 cycles at 130 ticks while dense 0xAA (wire 0x00, 9 zero-bits)
+        // exceeds 580 until a spec-legal 116-tick pulse restores margin.
         let mut optics = Optics::new();
         optics.path = PathModel::Bright;
+        optics.tx_stretch_cycles = 140;
         let probe = [0xfcu8 ^ 0xaa];
         let dense = [0x00u8; 8];
         let probe_130 = encode_rmt(&probe, 130);
         let dense_130 = encode_rmt(&dense, 130);
-        let dense_102 = encode_rmt(&dense, 102);
+        let dense_116 = encode_rmt(&dense, 116);
         assert_eq!(
             optics.sci3_receive_frame(12345, &probe_130, 3, true),
             Ok(probe.to_vec())
@@ -1491,7 +1506,7 @@ mod tests {
             Some(dense.to_vec())
         );
         assert_eq!(
-            optics.sci3_receive_frame(12345, &dense_102, 3, true),
+            optics.sci3_receive_frame(12345, &dense_116, 3, true),
             Ok(dense.to_vec())
         );
     }

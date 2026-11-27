@@ -1278,6 +1278,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             if expect_link_loss {
+                if !optics.dropped_pulse {
+                    return Err("STICK_DROP_PULSE_IN_REPLY never dropped a reply pulse".into());
+                }
                 if optics.peer.as_ref().is_some_and(|peer| peer.result == 15)
                     || rig.pm.borrow().registers[6] & 8 != 0
                 {
@@ -1298,6 +1301,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("HGSS acknowledged a send whose commit reply was lost".into());
                 }
                 return Ok(());
+            }
+            if optics.drop_ir_ack_once && !optics.dropped_ir_ack {
+                return Err("STICK_DROP_IR_ACK never dropped an 8-byte IR_ACK packet".into());
             }
             if optics.cut.is_some() {
                 return Err("The requested power cut was never reached".into());

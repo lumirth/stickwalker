@@ -289,6 +289,8 @@ def run(args, output: Path) -> None:
     add("slow-pad-daylight-to-dark", checked_send("slow-pad-daylight-to-dark", STICK_IR_PATH="slow-pad", STICK_STARTUP_AMBIENT_UA="150", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_SEED="2"), priority=62)
     add("self-sat-fast-reply", checked_send("self-sat-fast-reply", STICK_IR_PATH="weak", STICK_SELF_ECHO="1", STICK_FAST_REPLY="1", STICK_SEED="1"), priority=61)
     add("saggy-usb-send", checked_send("saggy-usb-send", STICK_POWER="usb", STICK_USB_MV="4550", STICK_IR_PATH="weak", STICK_SEED="1"), priority=60)
+    add("ds-send-dim-tx", checked_send("ds-send-dim-tx", STICK_POWER="usb", STICK_USB_MV="4500", STICK_TX_STRETCH_CYCLES="-45", STICK_IR_PATH="nominal", STICK_SEED="1"), priority=60)
+    add("ds-send-stretched-tx", checked_send("ds-send-stretched-tx", STICK_TX_STRETCH_CYCLES="150", STICK_IR_PATH="weak", STICK_SEED="1"), priority=60)
     add("low-boost-battery-send", checked_send("low-boost-battery-send", STICK_POWER="battery", STICK_BOOST_MV="4600", STICK_IR_PATH="weak", STICK_SEED="1"), priority=60)
     add("usb-poll-during-ir", checked_send("usb-poll-during-ir", STICK_USB_POLL_DURING_IR="1", STICK_IR_PATH="weak", STICK_SEED="1"), priority=60)
     add("high-trip-send", checked_send("high-trip-send", STICK_IR_PATH="high-trip", STICK_SELF_ECHO="1", STICK_FAST_REPLY="1", STICK_SEED="1"), priority=59)
@@ -342,7 +344,7 @@ def run(args, output: Path) -> None:
     add("retail-peer", retail_peer(), deps=("send",), priority=84)
     add("retail-peer-droop-ack-drop", retail_peer("retail-peer-droop-ack-drop", path="slow-pad",
                                                   STICK_DROP_IR_ACK="1", STICK_CR2032_DROOP="0.35",
-                                                  STICK_CLOCK_SKEW_PPM="20000", STICK_RETAIL_SYMMETRIC="1",
+                                                  STICK_CLOCK_SKEW_PPM="20000", STICK_RETAIL_RESPONDER="1",
                                                   STICK_SEED="2"), deps=("send",), priority=85)
     add("retail-peer-bright", retail_peer("retail-peer-bright", path="bright", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
     add("retail-peer-daylight", retail_peer("retail-peer-daylight", path="daylight", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
@@ -355,13 +357,16 @@ def run(args, output: Path) -> None:
     add("retail-peer-pwm-room", retail_peer("retail-peer-pwm-room", path="pwm-room", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
     add("retail-peer-collision", retail_peer("retail-peer-collision", path="weak-low-trip", STICK_RETAIL_SYMMETRIC="1",
                                              STICK_FORCE_COLLISION="1"), deps=("send",), priority=84)
+    add("retail-peer-weak-droop", retail_peer("retail-peer-weak-droop", path="weak",
+                                              STICK_CR2032_DROOP="0.30", STICK_RETAIL_SYMMETRIC="1",
+                                              STICK_SEED="3"), deps=("send",), priority=84)
     add("retail-peer-stretched", retail_peer("retail-peer-stretched", STICK_TX_STRETCH_CYCLES="115"), deps=("send",), priority=84)
-    add("retail-peer-heavy-stretch", retail_peer("retail-peer-heavy-stretch", STICK_TX_STRETCH_CYCLES="170"), deps=("send",), priority=84)
+    add("retail-peer-heavy-stretch", retail_peer("retail-peer-heavy-stretch", STICK_TX_STRETCH_CYCLES="205"), deps=("send",), priority=84)
     add("retail-peer-slow-eeprom", retail_peer("retail-peer-slow-eeprom", STICK_SLOW_PEER_EEPROM="1"), deps=("send",), priority=84)
     add("retail-peer-initiator", retail_peer("retail-peer-initiator", STICK_RETAIL_RESPONDER="1", STICK_APPROACH_MS="400",
                                              STICK_TX_STRETCH_CYCLES="115"), deps=("send",), priority=85)
     add("retail-peer-responder-overload", retail_peer("retail-peer-responder-overload", path="bright", STICK_RETAIL_RESPONDER="1",
-                                                      STICK_APPROACH_MS="350", STICK_TX_STRETCH_CYCLES="165"), deps=("send",), priority=85)
+                                                      STICK_APPROACH_MS="350", STICK_TX_STRETCH_CYCLES="195"), deps=("send",), priority=85)
 
     # Chained & remaining send-dependent journeys.
     add("gameplay", gameplay, deps=("send",), priority=80)

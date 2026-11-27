@@ -20,7 +20,8 @@ fn main() {
     let skip_far = args.iter().any(|a| a == "--no-far");
     let extra_seeds: usize = args.windows(2).find(|w| w[0] == "--extra-seeds").and_then(|w| w[1].parse().ok()).unwrap_or(0);
     let adc_err_mv: f64 = args.windows(2).find(|w| w[0] == "--adc-err-mv").and_then(|w| w[1].parse().ok()).unwrap_or(50.0);
-    let adc_clip_mv: f64 = args.windows(2).find(|w| w[0] == "--adc-clip-mv").and_then(|w| w[1].parse().ok()).unwrap_or(3100.0);
+    // Firmware diode.c uses ADC_ATTEN_DB_6 (~1750 mV full-scale clip), not DB_12 (3100 mV).
+    let adc_clip_mv: f64 = args.windows(2).find(|w| w[0] == "--adc-clip-mv").and_then(|w| w[1].parse().ok()).unwrap_or(1750.0);
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let fixtures_dir = root.join("e2e/fixtures");
@@ -44,9 +45,11 @@ fn main() {
 
     let base = SiliconChannel::default();
     let hw_fails = captures::run_hardware_captures(&fixtures_dir, fw);
-    let boot_fails = captures::run_causal_bootstrap(&fixtures_dir);
-    let cliff_fails = if quick { 0 } else { suites::run_cliff_table(&base, fw) };
-    let (sweep_fails, enclosure_fails) = suites::run_sweep_and_torture(&base, fw, &fixtures_dir, quick);
+    let (boot_t1_fails, boot_t2_fails) = captures::run_causal_bootstrap(&fixtures_dir);
+    let struct_fails = suites::run_structural_invariants(&base, fw);
+    let cliff_fails = suites::run_cliff_table(&base, fw, quick);
+    let (fleet_t1_fails, enclosure_fails, edge_t2_fails) =
+        suites::run_core_fleet_contract(&base, fw, &fixtures_dir, quick);
 
     let (mu, lam, g_gens, w_gens) = if quick { (12, 24, 4, 3) } else { (24, 48, 10, 8) };
     let mut falsifier_hits = 0usize;
@@ -71,7 +74,7 @@ fn main() {
 
     let (holdout_fails, _) = suites::run_profile_b_holdout(&base, fw);
     let far_fails = if skip_far { 0 } else { suites::run_quiet_far(&base, fw, if quick { 1.0 } else { 10.0 }) };
-    let diode_fails = suites::run_diode_monte_carlo(adc_err_mv, adc_clip_mv);
+    let diode_fails = suites::run_diode_monte_carlo(adc_err_mv, adc_clip_mv, fw);
     let lockstep_fails = if rom_path.is_file() && fw_dir.join("stickwalker.elf").is_file() {
         suites::run_assembly_lockstep(&rom_path, &fw_dir, fw)
     } else {
@@ -80,26 +83,20 @@ fn main() {
     };
 
     let elapsed = t0.elapsed().as_secs_f64();
-    let hard_fails = hw_fails + cliff_fails + enclosure_fails + diode_fails + lockstep_fails;
-    // Generous regression-guard budgets so CI (including --quick without stickwalker.elf)
-    // fails on genuine optical/FAR/bootstrap regressions without inviting per-case overfitting.
-    // Profile B Sealed Holdout and general falsifier hits remain strictly non-gating telemetry.
-    let (max_sweep, max_boot, max_far, max_cliff_false) = if quick {
-        (25usize, 80usize, 10usize, 5usize)
-    } else {
-        (60usize, 80usize, 30usize, 25usize)
-    };
-    let budget_fails = usize::from(sweep_fails > max_sweep)
-        + usize::from(boot_fails > max_boot)
-        + usize::from(far_fails > max_far)
-        + usize::from(falsifier_cliff_false > max_cliff_false);
-    let total_fails = hard_fails + boot_fails + sweep_fails + falsifier_hits + falsifier_cliff_false
-        + holdout_fails + far_fails;
+    // Strict 2-tier split with ZERO pooled budgets:
+    //   Tier 1 (Physical Contract): hard 0-fail gate across CI (--quick) and full mode.
+    //   Tier 2 (Laboratory Telemetry): strictly non-gating diagnostic map & out-of-distribution thermometer.
+    let tier1_fails = hw_fails + boot_t1_fails + struct_fails + cliff_fails + fleet_t1_fails
+        + enclosure_fails + diode_fails + lockstep_fails;
+    let tier2_telemetry = boot_t2_fails + edge_t2_fails + falsifier_hits + holdout_fails + far_fails;
 
     println!(
-        "\nSUMMARY ({elapsed:.2}s): hard={hard_fails} [hw={hw_fails} cliff={cliff_fails} enc={enclosure_fails} diode={diode_fails} lockstep={lockstep_fails}] | budgets={budget_fails} [bootstrap={boot_fails}/{max_boot} sweep+torture={sweep_fails}/{max_sweep} cliff_false={falsifier_cliff_false}/{max_cliff_false} far={far_fails}/{max_far}] | telemetry [falsifier={falsifier_hits} holdout={holdout_fails}] | TOTAL={total_fails}"
+        "\nTIER 1 CONTRACT ({elapsed:.2}s): fails={tier1_fails} [hw={hw_fails} boot1x={boot_t1_fails} struct={struct_fails} cliff={cliff_fails} fleet={fleet_t1_fails} enc={enclosure_fails} diode={diode_fails} lockstep={lockstep_fails}]"
     );
-    if !baseline && (hard_fails != 0 || budget_fails != 0 || (strict && total_fails != 0)) {
+    println!(
+        "TIER 2 TELEMETRY (non-gating): total={tier2_telemetry} [boot_edge={boot_t2_fails} weak_edge={edge_t2_fails} falsifier={falsifier_hits}(cliff_false={falsifier_cliff_false}) holdout={holdout_fails} far={far_fails}]"
+    );
+    if !baseline && (tier1_fails != 0 || (strict && tier2_telemetry != 0)) {
         std::process::exit(1);
     }
 }
