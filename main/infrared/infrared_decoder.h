@@ -13,10 +13,10 @@
 enum {
     INFRARED_OBSERVATION_RECONFIGURE = 0x40u,
     INFRARED_OBSERVATION_REARM = 0x80u,
-    INFRARED_LOOKAHEAD_OBSERVATIONS = 64,
+    INFRARED_LOOKAHEAD_OBSERVATIONS = 32,
     INFRARED_MAX_QUIET_VARIATION = 128,
-    INFRARED_MAX_HYPOTHESES = 32,
-    INFRARED_NOISE_HIST_CAP = 32
+    INFRARED_MAX_HYPOTHESES = 20,
+    INFRARED_NOISE_HIST_CAP = 16
 };
 
 typedef struct {
@@ -24,8 +24,6 @@ typedef struct {
     uint16_t duration;
     uint8_t flags;
     uint8_t sample_gap_cycles;
-    // Light comparison removes measured floating-phase timing variation.
-    // duration remains the actual elapsed interval used to locate pulses.
     uint16_t signal_duration;
     uint16_t floating_cycles;
 } InfraredObservation;
@@ -51,11 +49,26 @@ typedef struct {
 
 _Static_assert(sizeof(InfraredDelayedObservation) == 32u, "Power-of-2 lookahead slot");
 
+typedef enum {
+    IR_RX_IDLE = 0,
+    IR_RX_PULSE = 1,
+    IR_RX_HOLD = 2
+} IrRxState;
+
 typedef struct {
-    uint32_t first_release;
+    uint32_t first_crossing;
+    uint32_t last_release;
+    uint32_t hold_start;
+    uint32_t hold_until;
     int32_t peak_r;
-    bool saturated;
+    int32_t prev_r;
+    uint8_t state;
+    uint8_t hold_quiet;
+    uint8_t hold_elev;
     bool active;
+    bool saturated;
+    bool hold_rearm;
+    bool hold_non_irda;
 } InfraredPulse;
 
 typedef struct {
@@ -68,128 +81,106 @@ typedef struct {
 } InfraredByteHypothesis;
 
 typedef struct {
+    uint32_t start_earliest;
+    uint32_t start_latest;
+    uint32_t quiet_bound;
+    int32_t byte_peak_q;
+    int32_t byte_start_r_bg;
+    uint16_t zero_bits;
+    uint8_t hyp_count;
+    uint8_t framing_errors;
+    uint8_t consecutive_lit;
+    bool byte_saturated;
+    bool quiet_ready;
+    InfraredByteHypothesis hyps[INFRARED_MAX_HYPOTHESES];
+} IrFramer;
+
+typedef struct {
     uint32_t previous_end;
     uint32_t processed_cycle;
-
-    /* Physical pad constant: pull-down discharge rate in R_SCALE = (1<<24) / cyc,
-     * measured directly by the 16-sample 2-point startup probe (or legacy OLS). */
-    int32_t r_pd;
-    uint16_t probe_dur;
-    uint16_t probe_flt;
-    uint8_t min_gap;
-    bool direct_pulled;
-
-    /* Background photocurrent rate tracker (R_SCALE = 1<<24 units, linear in I_amb). */
-    int32_t r_bg;
-    bool background_ready;
-    unsigned sample_count;
-    uint8_t acquire_dips;
+    uint32_t block_start;
+    uint32_t prior_span_cyc;
     uint32_t acquire_start_cycle;
     uint32_t acquire_dip_start;
-    int32_t acquire_r_min_hi;
+    int32_t acquire_min1;
+    int32_t acquire_min2;
+    uint32_t last_sat_crossing;
+    uint32_t rearm_noise_until;
+    uint32_t qw_last_cycle;
+    uint32_t qw_next_cycle;
+    uint32_t live_cycles;
+    uint32_t live_d_sum;
+    int32_t cur_min_lo;
+    int32_t cur_min_dark;
+    int32_t cur_min2_dark;
+    int32_t cur_min_clean;
+    int32_t cur_max_lo;
+    int32_t cur_max_d;
+    int32_t cur_max_p;
+    int32_t prior_min_lo;
+    int32_t prior_min_dark;
+    int32_t prior_min2_dark;
+    int32_t prior_min_clean;
+    int32_t prior_max_lo;
+    int32_t prior_max_d;
+    int32_t prior_max_p;
+    int32_t qw_max_q;
+    int32_t qw_max_qd;
+    int32_t qw_min_qd;
+    int32_t qw_max_ri;
+    int32_t qw_min_ri;
+    int32_t qw_prev_r;
+    int32_t qw_prev_r_dark;
+    uint32_t qw_d_sum;
+    uint16_t quiet_d_est;
+    uint8_t delayed_head;
+    uint8_t ready_count;
+    uint8_t prior_count;
+    uint8_t current_count;
+    uint8_t sample_count;
+    uint8_t acquire_dips;
+    uint8_t qw_samples;
+    uint8_t live_windows;
+    bool cur_max_d_floating;
+    bool prior_max_d_floating;
+    bool cur_has_sat;
+    bool prior_has_sat;
+    bool r_pd_provisional;
+    bool fast_noise_pending;
+    bool qw_valid;
+    bool qw_cooldown;
+    bool rearm_noise_holdoff;
+    bool last_batch_fast_floating;
+    bool qw_qd_has;
+    int32_t live_q[INFRARED_NOISE_HIST_CAP];
+    int32_t live_ri[INFRARED_NOISE_HIST_CAP];
+    InfraredDelayedObservation delayed[INFRARED_LOOKAHEAD_OBSERVATIONS];
+} IrWindow;
 
-    /* Two-component physical noise floor:
-     *   q_v_allow: voltage/PFM threshold noise (Q_SCALE = 65536, ambient-invariant)
-     *   r_i_allow: optical PWM/current noise   (R_SCALE = 1<<24, ambient-invariant)
-     *   r_i_guard: temporary startup quantization uncertainty after bright->dark jump */
+typedef struct {
+    int32_t r_pd;
+    int32_t r_bg;
     int32_t q_v_allow;
     int32_t r_i_allow;
     int32_t r_i_guard;
+    uint16_t probe_dur;
+    uint16_t probe_flt;
     uint16_t cal_d_ref;
     uint16_t noise_d_ref;
     uint32_t noise_d_inv_q16;
-    bool cal_floating;
-    bool fast_noise_pending;
-    bool last_batch_fast_floating;
-
-    /* External telemetry & legacy replay compatibility fields (kept synced). */
     uint32_t background_q8;
     uint32_t jitter_allowance_q8;
     uint32_t floating_compensation_q8;
     uint32_t floating_minimum;
     int32_t byte_peak_depth;
-
-    /* Pulse / recovery / byte framing state. */
+    uint8_t min_gap;
+    bool direct_pulled;
+    bool cal_floating;
+    bool background_ready;
     bool receiving_byte;
-    bool byte_saturated;
-    bool recovering;
-    uint8_t recovering_quiet;
-    uint8_t rearm_recovery;
-    uint8_t framing_errors;
-    uint8_t consecutive_lit;
-    int32_t previous_r_excess;
-    uint16_t quiet_d_est;
-    uint32_t first_sat_release;
-    uint32_t last_sat_crossing;
-    uint32_t rearm_tail_start;
-    uint32_t non_irda_until;
-    uint32_t non_irda_run_start;
-    bool non_irda_squelch;
-    bool non_irda_in_mark;
-    bool quiet_ready;
-    uint32_t quiet_bound;
     InfraredPulse pulse;
-    uint32_t start_earliest;
-    uint32_t start_latest;
-    uint32_t start_reference;
-    int32_t byte_peak_q;
-    int32_t byte_start_r_bg;
-    uint16_t zero_bits;
-    uint8_t hyp_count;
-    InfraredByteHypothesis hyps[INFRARED_MAX_HYPOTHESES];
-
-    /* ~1-bit (2083-cycle) lookahead ring metadata (kept in low struct offsets
-     * for single-instruction Xtensa loads inside infrared_decoder_consume). */
-    unsigned delayed_head;
-    unsigned ready_count;
-    unsigned prior_count;
-    unsigned current_count;
-    uint32_t block_start;
-    int32_t cur_min_lo;
-    int32_t cur_min_hi;
-    int32_t cur_min2_hi;
-    int32_t cur_min_clean;
-    int32_t cur_max_lo;
-    int32_t cur_max_d;
-    bool cur_max_d_floating;
-    bool cur_has_sat;
-    int32_t prior_min_lo;
-    int32_t prior_min_hi;
-    int32_t prior_min2_hi;
-    int32_t prior_min_clean;
-    int32_t prior_max_lo;
-    int32_t prior_max_d;
-    bool prior_max_d_floating;
-    bool prior_has_sat;
-    uint32_t prior_span_cyc;
-
-    /* Live 64-sample contiguous quiet-window noise tracker. */
-    uint8_t quiet_window_samples;
-    bool quiet_window_valid;
-    bool qw_cooldown_active;
-    bool rearm_noise_holdoff;
-    uint32_t qw_last_cycle;
-    uint32_t qw_next_cycle;
-    uint32_t rearm_noise_until;
-    int32_t qw_d[64];
-    int32_t qw_q_lo[64];
-    int32_t qw_r_lo[64];
-    int32_t qw_r_dark[64];
-    int32_t qw_r_hi[64];
-    uint8_t live_windows;
-    uint8_t live_up_steps;
-    uint8_t live_down_steps;
-    int32_t live_step_ri;
-    uint32_t live_cycles;
-    int64_t live_var_sum;
-    int64_t live_cov1_sum;
-    int64_t live_cov2_sum;
-    int32_t live_q_v[INFRARED_NOISE_HIST_CAP];
-    int32_t live_r_i[INFRARED_NOISE_HIST_CAP];
-    int32_t live_r_med[INFRARED_NOISE_HIST_CAP];
-    uint32_t live_d_sum;
-
-    InfraredDelayedObservation delayed[INFRARED_LOOKAHEAD_OBSERVATIONS];
+    IrFramer framer;
+    IrWindow win;
 } InfraredDecoder;
 
 void infrared_decoder_init(InfraredDecoder *decoder);
@@ -206,5 +197,10 @@ size_t infrared_encode_frame(const uint8_t *bytes, size_t length, uint32_t *symb
 size_t infrared_encode_frame_width(const uint8_t *bytes, size_t length, uint32_t *symbols,
                                    size_t capacity, uint32_t pulse_ticks,
                                    uint32_t *last_pulse_tick, uint32_t *total_ticks);
+
+static inline bool infrared_decoder_is_idle(const InfraredDecoder *decoder)
+{
+    return decoder->background_ready && !decoder->receiving_byte && !decoder->pulse.active;
+}
 
 #endif

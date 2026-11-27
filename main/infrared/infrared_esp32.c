@@ -14,12 +14,9 @@
 #include "driver/gpio.h"
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_tx.h"
-#include "esp_app_desc.h"
 #include "esp_attr.h"
-#include "esp_heap_caps.h"
 #include "esp_pm.h"
 #include "esp_private/esp_clk.h"
-#include "esp_rom_crc.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -130,381 +127,6 @@ static uint16_t session_reconfigures;
 static uint16_t session_overflows;
 static uint16_t session_framing_errors;
 static bool session_started;
-
-typedef struct {
-    IrTraceHeader header;
-    IrTraceEvent events[IR_TRACE_MAX_EVENTS];
-    uint32_t crc32;
-    bool ready;
-} IrTraceMeta;
-
-typedef struct {
-    uint8_t floating_blocks;
-    uint8_t min_gap;
-    uint8_t cal_floating;
-    uint8_t direct_pulled;
-    uint16_t probe_dur;
-    uint16_t probe_flt;
-    uint16_t cal_d_ref;
-    uint16_t noise_d_ref;
-    int32_t r_pd;
-    int32_t r_bg;
-    int32_t q_v_allow;
-    int32_t r_i_allow;
-    int32_t r_i_guard;
-    uint32_t floating_minimum;
-} TraceDecoderSnap;
-
-static IrTraceMeta *trace_buf;
-static InfraredObservation *trace_obs;
-static uint16_t trace_obs_cap;
-static uint64_t trace_start_us;
-static uint32_t trace_turn_start_idx;
-static TraceDecoderSnap trace_turn_dec;
-static bool trace_turn_has_rx;
-static bool trace_turn_has_err;
-static uint32_t trace_turn_err_idx;
-static uint32_t trace_turn_err_cycle;
-static uint8_t trace_rx_first[5];
-static uint8_t trace_rx_count;
-static uint8_t trace_rx_errors;
-static uint32_t trace_rx_start_us;
-static int32_t trace_rx_peak_depth;
-static uint8_t trace_prev_blocks;
-static uint16_t trace_tail_write;
-static bool trace_tail_wrapped;
-
-static inline uint32_t trace_rel_us(uint64_t abs_us)
-{
-    if (abs_us <= trace_start_us) return 0u;
-    uint64_t d = abs_us - trace_start_us;
-    return d > UINT32_MAX ? UINT32_MAX : (uint32_t)d;
-}
-
-static inline uint32_t trace_pack4(const uint8_t *b, size_t len)
-{
-    uint32_t v = 0u;
-    if (len > 1u) v |= (uint32_t)b[1];
-    if (len > 2u) v |= (uint32_t)b[2] << 8;
-    if (len > 3u) v |= (uint32_t)b[3] << 16;
-    if (len > 4u) v |= (uint32_t)b[4] << 24;
-    return v;
-}
-
-static void trace_capture_dec_snap(TraceDecoderSnap *out, uint8_t floating_blocks)
-{
-    *out = (TraceDecoderSnap){
-        .floating_blocks = floating_blocks,
-        .min_gap = decoder.min_gap,
-        .cal_floating = decoder.cal_floating ? 1u : 0u,
-        .direct_pulled = decoder.direct_pulled ? 1u : 0u,
-        .probe_dur = decoder.probe_dur,
-        .probe_flt = decoder.probe_flt,
-        .cal_d_ref = decoder.cal_d_ref,
-        .noise_d_ref = decoder.noise_d_ref,
-        .r_pd = decoder.r_pd,
-        .r_bg = decoder.r_bg,
-        .q_v_allow = decoder.q_v_allow,
-        .r_i_allow = decoder.r_i_allow,
-        .r_i_guard = decoder.r_i_guard,
-        .floating_minimum = decoder.floating_minimum,
-    };
-}
-
-static void trace_apply_dec_snap(IrTraceHeader *h, const TraceDecoderSnap *s)
-{
-    h->snap_floating_blocks = s->floating_blocks;
-    h->snap_min_gap = s->min_gap;
-    h->snap_cal_floating = s->cal_floating;
-    h->snap_direct_pulled = s->direct_pulled;
-    h->snap_probe_dur = s->probe_dur;
-    h->snap_probe_flt = s->probe_flt;
-    h->snap_cal_d_ref = s->cal_d_ref;
-    h->snap_noise_d_ref = s->noise_d_ref;
-    h->snap_r_pd = s->r_pd;
-    h->snap_r_bg = s->r_bg;
-    h->snap_q_v_allow = s->q_v_allow;
-    h->snap_r_i_allow = s->r_i_allow;
-    h->snap_r_i_guard = s->r_i_guard;
-    h->snap_floating_minimum = s->floating_minimum;
-}
-
-static void trace_push_event(uint32_t rel_us, IrTraceEventKind kind,
-                             uint8_t a, uint8_t b, uint8_t c, uint32_t v0, uint32_t v1)
-{
-    if (!trace_buf) return;
-    IrTraceEvent ev = {
-        .time_us = rel_us, .kind = (uint8_t)kind,
-        .a = a, .b = b, .c = c, .v0 = v0, .v1 = v1,
-    };
-    uint16_t n = trace_buf->header.event_count;
-    if (n < IR_TRACE_MAX_EVENTS) {
-        trace_buf->events[n] = ev;
-        trace_buf->header.event_count = (uint16_t)(n + 1u);
-    } else {
-        /* Preserve the first IR_TRACE_HEAD_EVENTS (startup/handshake) and ring-buffer
-         * the trailing slots so final retries, errors, and CLOSE are never lost. */
-        const uint16_t tail_cap = (uint16_t)(IR_TRACE_MAX_EVENTS - IR_TRACE_HEAD_EVENTS);
-        trace_buf->events[IR_TRACE_HEAD_EVENTS + trace_tail_write] = ev;
-        trace_tail_write = (uint16_t)((trace_tail_write + 1u) % tail_cap);
-        trace_tail_wrapped = true;
-        if (trace_buf->header.session_dropped_events < UINT16_MAX) {
-            trace_buf->header.session_dropped_events++;
-        }
-    }
-}
-
-static void trace_linearize_tail(void)
-{
-    if (!trace_buf || !trace_tail_wrapped || trace_tail_write == 0u) return;
-    const uint16_t tail_cap = (uint16_t)(IR_TRACE_MAX_EVENTS - IR_TRACE_HEAD_EVENTS);
-    IrTraceEvent *tail = &trace_buf->events[IR_TRACE_HEAD_EVENTS];
-    /* In-place three-reversal rotation by trace_tail_write: O(N), zero extra RAM. */
-    for (uint16_t lo = 0u, hi = (uint16_t)(trace_tail_write - 1u); lo < hi; ++lo, --hi) {
-        IrTraceEvent tmp = tail[lo]; tail[lo] = tail[hi]; tail[hi] = tmp;
-    }
-    for (uint16_t lo = trace_tail_write, hi = (uint16_t)(tail_cap - 1u); lo < hi; ++lo, --hi) {
-        IrTraceEvent tmp = tail[lo]; tail[lo] = tail[hi]; tail[hi] = tmp;
-    }
-    for (uint16_t lo = 0u, hi = (uint16_t)(tail_cap - 1u); lo < hi; ++lo, --hi) {
-        IrTraceEvent tmp = tail[lo]; tail[lo] = tail[hi]; tail[hi] = tmp;
-    }
-    trace_tail_write = 0u;
-    trace_tail_wrapped = false;
-}
-
-static void trace_flush_rx_burst(void)
-{
-    if (!trace_rx_count && !trace_rx_errors) return;
-    trace_push_event(trace_rx_start_us, IR_TRACE_EVT_RX_PACKET,
-                     trace_rx_count ? trace_rx_first[0] : 0u,
-                     trace_rx_count, trace_rx_errors,
-                     trace_pack4(trace_rx_first, trace_rx_count),
-                     (uint32_t)trace_rx_peak_depth);
-    trace_rx_count = 0u;
-    trace_rx_errors = 0u;
-    trace_rx_peak_depth = 0;
-}
-
-static void trace_compute_crc(void)
-{
-    if (!trace_buf) return;
-    uint32_t crc = esp_rom_crc32_le(0u, (const uint8_t *)&trace_buf->header,
-                                    sizeof(trace_buf->header));
-    if (trace_buf->header.event_count) {
-        crc = esp_rom_crc32_le(crc, (const uint8_t *)trace_buf->events,
-                               (uint32_t)trace_buf->header.event_count * sizeof(IrTraceEvent));
-    }
-    if (trace_buf->header.obs_count && trace_obs) {
-        crc = esp_rom_crc32_le(crc, (const uint8_t *)trace_obs,
-                               (uint32_t)trace_buf->header.obs_count * sizeof(InfraredObservation));
-    }
-    trace_buf->crc32 = crc;
-}
-
-/* Copy up to trace_obs_cap raw observations ONLY while CPU1 is paused
- * (RECEIVE_TRANSMIT or RECEIVE_OFF) so GPIO5 sampling sees zero bus contention. */
-static void trace_maybe_snapshot_paused(uint32_t available, bool at_close)
-{
-    if (!trace_buf || !trace_obs || !trace_obs_cap || !available) return;
-    IrTraceSnapReason want = IR_TRACE_SNAP_NONE;
-    if (trace_turn_has_err) {
-        want = IR_TRACE_SNAP_ERROR;
-    } else if (trace_turn_has_rx) {
-        want = IR_TRACE_SNAP_RX;
-    } else if (at_close) {
-        want = IR_TRACE_SNAP_QUIET;
-    }
-    if (want == IR_TRACE_SNAP_NONE || want <= (IrTraceSnapReason)trace_buf->header.snapshot_reason) {
-        return;
-    }
-
-    uint32_t oldest = available > OBSERVATION_CAPACITY ? available - OBSERVATION_CAPACITY : 0u;
-    uint32_t floor_idx = trace_turn_start_idx > oldest ? trace_turn_start_idx : oldest;
-    if (floor_idx >= available) return;
-
-    uint32_t cap = trace_obs_cap;
-    uint32_t end_idx = available;
-    uint32_t start_idx;
-    uint32_t trigger_cycle = 0u;
-    if (want == IR_TRACE_SNAP_ERROR && trace_turn_err_idx >= floor_idx &&
-        trace_turn_err_idx <= available) {
-        uint32_t post = cap >> 2;
-        uint32_t target_end = trace_turn_err_idx + post;
-        if (target_end < end_idx) end_idx = target_end;
-        start_idx = end_idx > cap ? end_idx - cap : 0u;
-        if (start_idx < floor_idx) start_idx = floor_idx;
-        trigger_cycle = trace_turn_err_cycle;
-    } else {
-        start_idx = end_idx > cap ? end_idx - cap : 0u;
-        if (start_idx < floor_idx) start_idx = floor_idx;
-    }
-
-    uint32_t count = end_idx - start_idx;
-    if (!count) return;
-    if (count > cap) {
-        start_idx = end_idx - cap;
-        count = cap;
-    }
-
-    uint32_t ring_off = start_idx & (OBSERVATION_CAPACITY - 1u);
-    uint32_t first = OBSERVATION_CAPACITY - ring_off;
-    if (first > count) first = count;
-    memcpy(trace_obs, &receiver.observations[ring_off],
-           first * sizeof(InfraredObservation));
-    if (count > first) {
-        memcpy(trace_obs + first, &receiver.observations[0],
-               (count - first) * sizeof(InfraredObservation));
-    }
-
-    TraceDecoderSnap snap;
-    if (start_idx == trace_turn_start_idx) {
-        snap = trace_turn_dec;
-    } else {
-        trace_capture_dec_snap(&snap, (uint8_t)live_calibration.floating_blocks);
-    }
-    trace_apply_dec_snap(&trace_buf->header, &snap);
-    trace_buf->header.snapshot_reason = (uint8_t)want;
-    trace_buf->header.obs_count = (uint16_t)count;
-    trace_buf->header.obs_first_index = start_idx;
-    trace_buf->header.snap_trigger_cycle = trigger_cycle;
-}
-
-static void trace_session_begin(void)
-{
-    if (!trace_buf) {
-        trace_buf = heap_caps_malloc(sizeof(IrTraceMeta),
-                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
-    if (trace_buf && !trace_obs) {
-        static const uint16_t caps[] = {IR_TRACE_MAX_OBS, 1024u, 512u};
-        for (unsigned i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i) {
-            trace_obs = heap_caps_malloc((size_t)caps[i] * sizeof(InfraredObservation),
-                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            if (trace_obs) {
-                trace_obs_cap = caps[i];
-                break;
-            }
-        }
-    }
-    trace_start_us = pw_host_now_us();
-    trace_turn_start_idx = 0u;
-    trace_turn_has_rx = false;
-    trace_turn_has_err = false;
-    trace_turn_err_idx = 0u;
-    trace_turn_err_cycle = 0u;
-    trace_rx_count = 0u;
-    trace_rx_errors = 0u;
-    trace_rx_peak_depth = 0;
-    trace_prev_blocks = INFRARED_INITIAL_FLOAT_BLOCKS;
-    trace_tail_write = 0u;
-    trace_tail_wrapped = false;
-    memset(&trace_turn_dec, 0, sizeof(trace_turn_dec));
-    if (!trace_buf) return;
-
-    trace_buf->ready = false;
-    memset(&trace_buf->header, 0, sizeof(trace_buf->header));
-    trace_buf->header.magic[0] = IR_TRACE_MAGIC0;
-    trace_buf->header.magic[1] = IR_TRACE_MAGIC1;
-    trace_buf->header.magic[2] = IR_TRACE_MAGIC2;
-    trace_buf->header.magic[3] = IR_TRACE_MAGIC3;
-    trace_buf->header.version = IR_TRACE_VERSION;
-    trace_buf->header.link_result = 0xffu;
-    const esp_app_desc_t *app = esp_app_get_description();
-    if (app) {
-        memcpy(trace_buf->header.fw_version, app->version, sizeof(trace_buf->header.fw_version));
-        memcpy(trace_buf->header.fw_build, app->app_elf_sha256, sizeof(trace_buf->header.fw_build));
-    }
-}
-
-static void trace_session_finalize(void)
-{
-    if (!trace_buf) return;
-    trace_flush_rx_burst();
-    uint64_t now_us = pw_host_now_us();
-    uint32_t dur_us = trace_rel_us(now_us);
-    trace_push_event(dur_us, IR_TRACE_EVT_CLOSE,
-                     session_diode_icon,
-                     (uint8_t)(tx_pulse_ticks > UINT8_MAX ? UINT8_MAX : tx_pulse_ticks),
-                     (uint8_t)(session_framing_errors > UINT8_MAX ? UINT8_MAX : session_framing_errors),
-                     (uint32_t)decoder.r_bg, (uint32_t)decoder.q_v_allow);
-    trace_linearize_tail();
-    if (trace_buf->header.snapshot_reason == IR_TRACE_SNAP_NONE) {
-        TraceDecoderSnap snap;
-        trace_capture_dec_snap(&snap, (uint8_t)live_calibration.floating_blocks);
-        trace_apply_dec_snap(&trace_buf->header, &snap);
-    }
-    Battery bat = board_battery();
-    trace_buf->header.diode_icon = session_diode_icon;
-    trace_buf->header.power_external = bat.external ? 1u : 0u;
-    trace_buf->header.battery_mv = bat.millivolts;
-    trace_buf->header.rail_mv = board_ir_rail_mv();
-    trace_buf->header.final_tx_pulse_ticks =
-        (uint8_t)(tx_pulse_ticks > UINT8_MAX ? UINT8_MAX : tx_pulse_ticks);
-    trace_buf->header.session_reconfigures = session_reconfigures;
-    trace_buf->header.session_overflows = session_overflows;
-    trace_buf->header.session_framing_errors = session_framing_errors;
-    trace_buf->header.session_duration_us = dur_us;
-    trace_compute_crc();
-    trace_buf->ready = true;
-}
-
-uint32_t infrared_trace_size(void)
-{
-    if (!trace_buf || !trace_buf->ready) return 0u;
-    return (uint32_t)sizeof(IrTraceHeader) +
-           (uint32_t)trace_buf->header.event_count * (uint32_t)sizeof(IrTraceEvent) +
-           (uint32_t)trace_buf->header.obs_count * (uint32_t)sizeof(InfraredObservation) +
-           (uint32_t)sizeof(uint32_t);
-}
-
-bool infrared_trace_read(uint32_t offset, uint8_t *out, uint16_t length)
-{
-    uint32_t total = infrared_trace_size();
-    if (!out || !total || offset > total || length > total - offset) {
-        return false;
-    }
-    const uint8_t *parts[4] = {
-        (const uint8_t *)&trace_buf->header,
-        (const uint8_t *)trace_buf->events,
-        (const uint8_t *)trace_obs,
-        (const uint8_t *)&trace_buf->crc32,
-    };
-    const uint32_t sizes[4] = {
-        (uint32_t)sizeof(IrTraceHeader),
-        (uint32_t)trace_buf->header.event_count * (uint32_t)sizeof(IrTraceEvent),
-        (uint32_t)trace_buf->header.obs_count * (uint32_t)sizeof(InfraredObservation),
-        (uint32_t)sizeof(uint32_t),
-    };
-    uint32_t pos = 0u;
-    uint32_t rem = length;
-    uint32_t cur = offset;
-    for (unsigned i = 0; i < 4u && rem > 0u; ++i) {
-        if (cur < pos + sizes[i]) {
-            uint32_t start = cur - pos;
-            uint32_t take = sizes[i] - start;
-            if (take > rem) take = rem;
-            memcpy(out, parts[i] + start, take);
-            out += take;
-            cur += take;
-            rem -= take;
-        }
-        pos += sizes[i];
-    }
-    return rem == 0u;
-}
-
-void infrared_trace_set_link(uint8_t result, uint8_t phase, uint8_t last_command,
-                             uint16_t packets, uint16_t damaged)
-{
-    if (!trace_buf || !trace_buf->ready) return;
-    trace_buf->header.link_result = result;
-    trace_buf->header.link_phase = phase;
-    trace_buf->header.link_last_command = last_command;
-    trace_buf->header.link_packets = packets;
-    trace_buf->header.link_damaged = damaged;
-    trace_compute_crc();
-}
 
 #if CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t cpu_clock_lock;
@@ -892,12 +514,7 @@ static void rearm_receive_turn(uint32_t consumed)
     live_calibration.deadzone_streak = 0;
     infrared_decoder_set_window(&decoder, actual_blocks);
     infrared_decoder_rearm(&decoder);
-    trace_turn_start_idx = consumed;
-    trace_turn_has_rx = false;
-    trace_turn_has_err = false;
-    trace_turn_err_idx = 0u;
-    trace_turn_err_cycle = 0u;
-    trace_capture_dec_snap(&trace_turn_dec, (uint8_t)actual_blocks);
+    ir_trace_begin_turn(consumed, &decoder, (uint8_t)actual_blocks);
 }
 
 static void measure_receiver_noise(void)
@@ -1043,15 +660,8 @@ bool infrared_open(void)
         .floating_blocks = acquire_word(&receiver.requested_floating_blocks),
         .ready = true
     };
-    trace_prev_blocks = (uint8_t)live_calibration.floating_blocks;
-    trace_capture_dec_snap(&trace_turn_dec, trace_prev_blocks);
-    if (trace_buf) {
-        trace_buf->header.snap_epoch_cycle = receiver.epoch_cycle;
-    }
-    trace_push_event(trace_rel_us(epoch_us + elapsed_us), IR_TRACE_EVT_OPEN,
-                     trace_prev_blocks, decoder.min_gap,
-                     (uint8_t)(decoder.cal_d_ref > 2040u ? 255u : (decoder.cal_d_ref >> 3)),
-                     (uint32_t)decoder.r_bg, (uint32_t)decoder.q_v_allow);
+    ir_trace_on_open(epoch_us + elapsed_us, receiver.epoch_cycle,
+                     (uint8_t)live_calibration.floating_blocks, &decoder);
     opened = true;
     return true;
 
@@ -1172,8 +782,10 @@ bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us)
     /* Transmitting takes ownership of the half-duplex port. Samples from
      * the previous receive turn cannot belong to the next reply. CPU1 is now
      * paused in RECEIVE_TRANSMIT, so snapshotting the ring has zero impact. */
-    trace_flush_rx_burst();
-    trace_maybe_snapshot_paused(acquire_word(&receiver.write_count), false);
+    ir_trace_flush_rx();
+    ir_trace_snapshot_paused(receiver.observations, OBSERVATION_CAPACITY,
+                             acquire_word(&receiver.write_count), &decoder,
+                             (uint8_t)live_calibration.floating_blocks, false);
     discard_observations();
     rmt_transmit_config_t configuration = {
         .loop_count = 0,
@@ -1196,12 +808,7 @@ bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us)
      * even if the receiver is slow to listen again; the next receive turn
      * fails instead. */
     *ended_us = transmit_ended_us ? transmit_ended_us : pw_host_now_us();
-    trace_push_event(trace_rel_us(*ended_us), IR_TRACE_EVT_TX,
-                     bytes[0],
-                     (uint8_t)(tx_pulse_ticks > UINT8_MAX ? UINT8_MAX : tx_pulse_ticks),
-                     (uint8_t)(length > UINT8_MAX ? UINT8_MAX : length),
-                     trace_pack4(bytes, length),
-                     (total_ticks + 40u) / 80u);
+    ir_trace_on_tx(*ended_us, bytes, length, tx_pulse_ticks, (total_ticks + 40u) / 80u);
     listen_failed = !wait_for_mode(RECEIVE_LISTEN, MODE_CHANGE_TIMEOUT_US);
     last_poll_empty = false;
     return true;
@@ -1221,18 +828,13 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
     }
     uint32_t pace = (decoder.receiving_byte || decoder.pulse.active)
         ? ACTIVE_POLL_PACE_CYCLES : EMPTY_POLL_PACE_CYCLES;
-    if (last_poll_empty && !decoder.ready_count &&
+    if (last_poll_empty && !decoder.win.ready_count &&
         (uint32_t)(cycle_count() - last_empty_poll_cycle) < pace) {
         return false;
     }
     if (acquire_word(&receiver.overflow_turn) == receiver.receive_turn) {
         if (session_overflows < UINT16_MAX) session_overflows++;
-        trace_push_event(trace_rel_us(epoch_us + elapsed_us), IR_TRACE_EVT_RX_ERROR,
-                         INFRARED_ERROR_OVERRUN, trace_rx_count,
-                         (uint8_t)live_calibration.floating_blocks,
-                         (uint32_t)decoder.r_bg, (uint32_t)decoder.q_v_allow);
-        if (trace_rx_errors < UINT8_MAX) trace_rx_errors++;
-        trace_flush_rx_burst();
+        ir_trace_on_overrun(epoch_us + elapsed_us, (uint8_t)live_calibration.floating_blocks, &decoder);
         discard_observations();
         event->value = 0;
         event->errors = INFRARED_ERROR_OVERRUN;
@@ -1246,7 +848,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
     uint32_t available = acquire_word(&receiver.write_count);
     uint32_t last_cycle = consumed_cycle;
     bool progressed = read_count != available;
-    while (read_count != available || decoder.ready_count) {
+    while (read_count != available || decoder.win.ready_count) {
         unsigned offset = read_count & (OBSERVATION_CAPACITY - 1u);
         unsigned count = available - read_count;
         if (count > 256u) {
@@ -1263,7 +865,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             read_count += consumed;
             last_cycle = observations[consumed - 1u].end_cycle;
             publish_word(&receiver.read_count, read_count);
-            if (__builtin_expect(decoder.last_batch_fast_floating, 0)) {
+            if (__builtin_expect(decoder.win.last_batch_fast_floating, 0)) {
                 /* Every observation in this batch was verified by enqueue_floating_batch()
                  * to have flags == 0, floating_cycles == 0, and duration < 512, so none
                  * can reconfigure, time out, or advance any calibration streak. */
@@ -1278,7 +880,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                 }
             } else {
             bool adapt_allowed = !received || (decoded.errors & INFRARED_ERROR_ACQUISITION_GAP);
-            bool idle = decoder.background_ready && !decoder.receiving_byte && !decoder.pulse.active;
+            bool idle = infrared_decoder_is_idle(&decoder);
             bool need_bright = live_calibration.floating_blocks < INFRARED_INITIAL_FLOAT_BLOCKS;
             for (unsigned i = 0; i < consumed; ++i) {
                 uint8_t flg = observations[i].flags;
@@ -1286,10 +888,8 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                     if (session_reconfigures < UINT16_MAX) session_reconfigures++;
                     live_calibration.floating_blocks = acquire_word(&receiver.actual_floating_blocks);
                     infrared_decoder_set_window(&decoder, live_calibration.floating_blocks);
-                    trace_push_event(trace_rel_us(epoch_us + elapsed_us), IR_TRACE_EVT_RECONFIG,
-                                     (uint8_t)live_calibration.floating_blocks, trace_prev_blocks, 0u,
-                                     (uint32_t)decoder.r_bg, (uint32_t)decoder.q_v_allow);
-                    trace_prev_blocks = (uint8_t)live_calibration.floating_blocks;
+                    ir_trace_on_reconfig(epoch_us + elapsed_us,
+                                         (uint8_t)live_calibration.floating_blocks, &decoder);
                     live_calibration.ready = true;
                     live_calibration.dark_streak = 0;
                     live_calibration.dark_longest = 0;
@@ -1356,30 +956,9 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             event->errors = decoded.errors;
             event->kind = INFRARED_EVENT_BYTE;
             last_event_us = event->time_us;
-            if (decoded.errors) {
-                if (trace_rx_errors < UINT8_MAX) trace_rx_errors++;
-                if (!trace_turn_has_err) {
-                    trace_turn_has_err = true;
-                    trace_turn_err_idx = read_count;
-                    trace_turn_err_cycle = decoded.completed_cycle;
-                }
-                trace_push_event(trace_rel_us(event->time_us), IR_TRACE_EVT_RX_ERROR,
-                                 decoded.errors, trace_rx_count,
-                                 (uint8_t)live_calibration.floating_blocks,
-                                 (uint32_t)decoder.r_bg, (uint32_t)decoder.q_v_allow);
-            } else {
-                trace_turn_has_rx = true;
-                if (trace_rx_count == 0u) {
-                    trace_rx_start_us = trace_rel_us(event->time_us);
-                }
-                if (trace_rx_count < sizeof(trace_rx_first)) {
-                    trace_rx_first[trace_rx_count] = decoded.value;
-                }
-                if (trace_rx_count < UINT8_MAX) trace_rx_count++;
-                if (decoder.byte_peak_depth > trace_rx_peak_depth) {
-                    trace_rx_peak_depth = decoder.byte_peak_depth;
-                }
-            }
+            ir_trace_on_rx_byte(event->time_us, read_count, decoded.completed_cycle,
+                                decoded.value, decoded.errors,
+                                (uint8_t)live_calibration.floating_blocks, &decoder);
             return true;
         }
     }
@@ -1387,14 +966,14 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
     if (progressed) {
         account_for_cycles(last_cycle);
     }
-    if (decoder.processed_cycle && !decoder.receiving_byte && !decoder.pulse.active) {
-        uint32_t quiet_cycle = decoder.processed_cycle - INFRARED_MAX_PULSE_CYCLES -
+    if (decoder.win.processed_cycle && !decoder.receiving_byte && !decoder.pulse.active) {
+        uint32_t quiet_cycle = decoder.win.processed_cycle - INFRARED_MAX_PULSE_CYCLES -
                                INFRARED_RELEASE_LEAD_CYCLES;
         uint32_t pending_cycles = last_cycle - quiet_cycle;
         if (elapsed_cycles >= pending_cycles) {
             uint64_t quiet_us = elapsed_us_minus(pending_cycles);
             if (quiet_us > last_event_us) {
-                trace_flush_rx_burst();
+                ir_trace_flush_rx();
                 last_empty_poll_cycle = cycle_count();
                 last_poll_empty = true;
                 *event = (InfraredEvent){.time_us = quiet_us, .kind = INFRARED_EVENT_QUIET};
@@ -1421,7 +1000,7 @@ void infrared_pace_idle(void)
      * spinning app_main -> pw_tick -> IrProtocolTick -> infrared_receive, which
      * triggers millions of Xtensa register-window overflow traps in IRAM and
      * contends with CPU1's sampler. */
-    if (opened && last_poll_empty && !decoder.ready_count) {
+    if (opened && last_poll_empty && !decoder.win.ready_count) {
         uint32_t pace = (decoder.receiving_byte || decoder.pulse.active)
             ? ACTIVE_POLL_PACE_CYCLES : EMPTY_POLL_PACE_CYCLES;
         while ((uint32_t)(cycle_count() - last_empty_poll_cycle) < pace) {
@@ -1457,7 +1036,7 @@ bool pw_host_infrared_open(void)
     session_overflows = 0;
     session_framing_errors = 0;
     session_started = true;
-    trace_session_begin();
+    ir_trace_begin(pw_host_now_us());
     DiodeProbe probe = diode_probe();
     session_diode_icon = (uint8_t)probe.icon;
     display_diode(probe.icon);
@@ -1482,7 +1061,9 @@ bool pw_host_infrared_open(void)
     while (display_tick() <= (uint64_t)esp_timer_get_time()) {}
     if (!probe.receive_safe || !board_ir_power(true)) {
         record_ir_telemetry();
-        trace_session_finalize();
+        ir_trace_finalize(pw_host_now_us(), session_diode_icon, tx_pulse_ticks,
+                          session_reconfigures, session_overflows, session_framing_errors,
+                          &decoder, (uint8_t)live_calibration.floating_blocks);
         session_started = false;
         return false;
     }
@@ -1492,7 +1073,9 @@ bool pw_host_infrared_open(void)
         display_diode(DIODE_REVERSED);
         while (display_tick() <= (uint64_t)esp_timer_get_time()) {}
         record_ir_telemetry();
-        trace_session_finalize();
+        ir_trace_finalize(pw_host_now_us(), session_diode_icon, tx_pulse_ticks,
+                          session_reconfigures, session_overflows, session_framing_errors,
+                          &decoder, (uint8_t)live_calibration.floating_blocks);
         session_started = false;
         return false;
     }
@@ -1518,9 +1101,13 @@ void infrared_stop(void)
     pw_host_cycle_clock(false);
     infrared_close();
     if (session_started) {
-        trace_maybe_snapshot_paused(acquire_word(&receiver.write_count), true);
+        ir_trace_snapshot_paused(receiver.observations, OBSERVATION_CAPACITY,
+                                 acquire_word(&receiver.write_count), &decoder,
+                                 (uint8_t)live_calibration.floating_blocks, true);
         record_ir_telemetry();
-        trace_session_finalize();
+        ir_trace_finalize(pw_host_now_us(), session_diode_icon, tx_pulse_ticks,
+                          session_reconfigures, session_overflows, session_framing_errors,
+                          &decoder, (uint8_t)live_calibration.floating_blocks);
         session_started = false;
     }
     display_backlight_dc(false);
@@ -1560,16 +1147,8 @@ void pw_host_infrared_tx_width(uint16_t ticks)
 
 void pw_host_infrared_damaged(void)
 {
-    if (!trace_buf) return;
-    if (!trace_turn_has_err) {
-        trace_turn_has_err = true;
-        trace_turn_err_idx = receiver.read_count;
-        trace_turn_err_cycle = consumed_cycle;
-    }
-    trace_push_event(trace_rel_us(epoch_us + elapsed_us), IR_TRACE_EVT_RX_ERROR,
-                     0x08u, trace_rx_count,
-                     (uint8_t)live_calibration.floating_blocks,
-                     (uint32_t)decoder.r_bg, (uint32_t)decoder.q_v_allow);
+    ir_trace_on_damaged(epoch_us + elapsed_us, receiver.read_count, consumed_cycle,
+                        (uint8_t)live_calibration.floating_blocks, &decoder);
 }
 
 void infrared_yield(void)

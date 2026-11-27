@@ -92,4 +92,28 @@ typedef struct {
 _Static_assert(sizeof(IrTraceHeader) == 128u, "IR trace header wire size");
 _Static_assert(sizeof(IrTraceEvent) == 16u, "IR trace event wire size");
 
+void ir_trace_begin(uint64_t now_us);
+void ir_trace_begin_turn(uint32_t start_idx, const InfraredDecoder *decoder,
+                         uint8_t floating_blocks);
+void ir_trace_on_open(uint64_t abs_us, uint32_t epoch_cycle, uint8_t floating_blocks,
+                      const InfraredDecoder *decoder);
+void ir_trace_on_tx(uint64_t abs_us, const uint8_t *bytes, size_t length,
+                    uint32_t tx_pulse_ticks, uint32_t duration_us);
+void ir_trace_on_reconfig(uint64_t abs_us, uint8_t floating_blocks,
+                          const InfraredDecoder *decoder);
+void ir_trace_on_overrun(uint64_t abs_us, uint8_t floating_blocks,
+                         const InfraredDecoder *decoder);
+void ir_trace_on_rx_byte(uint64_t abs_us, uint32_t read_idx, uint32_t completed_cycle,
+                         uint8_t value, uint8_t errors, uint8_t floating_blocks,
+                         const InfraredDecoder *decoder);
+void ir_trace_on_damaged(uint64_t abs_us, uint32_t read_idx, uint32_t cycle,
+                         uint8_t floating_blocks, const InfraredDecoder *decoder);
+void ir_trace_flush_rx(void);
+void ir_trace_snapshot_paused(const InfraredObservation *ring, uint32_t ring_capacity,
+                              uint32_t available, const InfraredDecoder *decoder,
+                              uint8_t floating_blocks, bool at_close);
+void ir_trace_finalize(uint64_t now_us, uint8_t diode_icon, uint32_t tx_pulse_ticks,
+                       uint16_t reconfigures, uint16_t overflows, uint16_t framing_errors,
+                       const InfraredDecoder *decoder, uint8_t floating_blocks);
+
 #endif
