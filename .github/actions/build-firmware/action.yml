@@ -20,5 +20,4 @@ runs:
         IDF_TOOLS_PATH="$PWD/.deps/idf-tools" .deps/esp-idf/install.sh esp32s3
     - shell: bash
       run: |
-        tools/build.sh build
-        python3 tools/package.py firmware
+        tools/build.sh --keep-loose build

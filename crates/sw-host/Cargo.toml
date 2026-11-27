@@ -12,15 +12,13 @@ serde_json = "1"
 serialport = "4.9"
 espflash = { version = "=4.7.0", default-features = false, features = ["serialport"] }
 crc32fast = "1"
+flate2 = "1"
 sha2 = "0.10"
 directories = "6"
 ureq = { version = "3", features = ["json"] }
 semver = { version = "1", features = ["serde"] }
 littlefs2-sys = { version = "=0.4.1", features = ["malloc"] }
 tempfile = "3"
-
-[dev-dependencies]
-flate2 = "1"
 
 [lib]
 name = "host"

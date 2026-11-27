@@ -76,7 +76,7 @@ fn the_cache_holds_only_the_package_the_feed_lists() {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(), ["0.1.10"]);
+    assert_eq!(names(), ["0.1.10.swfw"]);
     let cached = Package::cached(cache).unwrap();
     assert_eq!(cached.manifest.version, Version::new(0, 1, 10));
     let unchanged = Package::fetch(Some(&cached.manifest), |url, _| {
@@ -100,7 +100,7 @@ fn the_cache_holds_only_the_package_the_feed_lists() {
     };
     assert!(error.to_string().contains("stickwalker.bin"));
     assert!(updates.selection().is_some_and(|f| f.version == cached.manifest.version));
-    assert_eq!(names(), ["0.1.10"]);
+    assert_eq!(names(), ["0.1.10.swfw"]);
 
     let mut rollback = assets("0.1.9");
     updates.request(Request::Check, &wake, |current| {
@@ -111,9 +111,9 @@ fn the_cache_holds_only_the_package_the_feed_lists() {
     inbox.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(matches!(updates.finish(), Some((true, Ok(())))));
     assert!(updates.selection().is_some_and(|f| f.version == Version::new(0, 1, 9)));
-    assert_eq!(names(), ["0.1.9"]);
+    assert_eq!(names(), ["0.1.9.swfw"]);
 
-    fs::write(cache.join("0.1.9/stickwalker.bin"), b"partial").unwrap();
+    fs::write(cache.join("0.1.9.swfw"), b"partial").unwrap();
     assert!(Package::cached(cache).is_none());
 }
 

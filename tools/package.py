@@ -16,7 +16,9 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
+import zipfile
 
 root = Path(__file__).resolve().parents[1]
 
@@ -81,11 +83,56 @@ def submit_notarization(path):
     subprocess.run([*args, "--wait"], check=True)
 
 
-def firmware():
+SWFW_ZIP_DATE = (1980, 1, 1, 0, 0, 0)
+SWFW_ZIP_ATTR = 0o100644 << 16
+FLASH_LIMIT = 8 << 20
+MANIFEST_LIMIT = 64 * 1024
+
+
+def firmware_artwork(build: Path) -> str:
+    built = build / "esp-idf/pokewalker/artwork/rom_assets.h"
+    placeholder = root / "pokewalker/port/include/rom_assets.h"
+    if built.is_file() and placeholder.is_file() and built.read_bytes() != placeholder.read_bytes():
+        return "rom"
+    return "placeholder"
+
+
+def write_swfw(path: Path, files: dict[str, bytes]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=path.parent, prefix=f".{path.name}.", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                for name in sorted(files):
+                    info = zipfile.ZipInfo(filename=name, date_time=SWFW_ZIP_DATE)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info.create_system = 3
+                    info.external_attr = SWFW_ZIP_ATTR
+                    zf.writestr(info, files[name], compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+
+
+def firmware(keep_loose: bool = False):
     build = root / "build/firmware"
     out = root / "dist/firmware"
+    if out.exists():
+        for entry in out.iterdir():
+            if entry.is_dir():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
     out.mkdir(parents=True, exist_ok=True)
     images = []
+    payload_files: dict[str, bytes] = {}
     layout = partitions()
     flash = json.loads((build / "flasher_args.json").read_bytes())
     for kind, key in [("bootloader", "bootloader"), ("partitions", "partition-table"), ("application", "app")]:
@@ -93,7 +140,7 @@ def firmware():
         offset = int(flash[key]["offset"], 0)
         name = Path(source).name
         content = (build / source).read_bytes()
-        shutil.copyfile(build / source, out / name)
+        payload_files[name] = content
         images.append(
             dict(
                 kind=kind,
@@ -102,13 +149,15 @@ def firmware():
                 sha256=hashlib.sha256(content).hexdigest(),
             )
         )
-    (out / "firmware.json").write_text(
+    version = json.loads((build / "project_description.json").read_bytes())["project_version"]
+    manifest_bytes = (
         json.dumps(
             dict(
                 schema=1,
                 product="StickS3",
-                version=json.loads((build / "project_description.json").read_bytes())["project_version"],
+                version=version,
                 storage="SWK6",
+                artwork=firmware_artwork(build),
                 state=layout["walker2"],
                 settings=layout["nvs"],
                 images=images,
@@ -116,20 +165,57 @@ def firmware():
             indent=2,
         )
         + "\n"
-    )
-    check_firmware()
-    print(out / "firmware.json")
+    ).encode("utf-8")
+    payload_files["firmware.json"] = manifest_bytes
+    bundle = out / f"stickwalker-{version}.swfw"
+    write_swfw(bundle, payload_files)
+    if keep_loose:
+        for name, data in payload_files.items():
+            (out / name).write_bytes(data)
+    check_firmware(bundle)
+    if keep_loose:
+        check_firmware(out)
+    print(bundle)
 
 
-def check_firmware(firmware_dir=None, release=False):
-    if firmware_dir is None:
-        firmware_dir = root / "dist/firmware"
-    manifest_file = firmware_dir / "firmware.json"
-    if not manifest_file.is_file():
-        raise SystemExit(f"Missing firmware manifest: {manifest_file}")
-    manifest = json.loads(manifest_file.read_bytes())
+def _read_swfw_entries(bundle: Path) -> dict[str, bytes]:
+    expected_names = {"firmware.json", *FIRMWARE_IMAGES}
+    entries: dict[str, bytes] = {}
+    try:
+        with zipfile.ZipFile(bundle, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) != len(expected_names):
+                raise SystemExit(f"Invalid .swfw entry count in {bundle.name}.")
+            for info in infos:
+                name = info.filename
+                if name in entries or name not in expected_names:
+                    raise SystemExit(f"Unexpected or duplicate .swfw entry: {name}")
+                mode = (info.external_attr >> 16) & 0o170000
+                if mode == 0o120000 or info.is_dir():
+                    raise SystemExit(f"Disallowed .swfw entry type: {name}")
+                if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise SystemExit(f"Unsupported compression method for {name}")
+                limit = MANIFEST_LIMIT if name == "firmware.json" else FLASH_LIMIT
+                if info.file_size > limit:
+                    raise SystemExit(f"{name} exceeds size limit in {bundle.name}.")
+                data = zf.read(info)
+                if len(data) != info.file_size or len(data) > limit:
+                    raise SystemExit(f"Size mismatch for {name} in {bundle.name}.")
+                entries[name] = data
+    except zipfile.BadZipFile as error:
+        raise SystemExit(f"Invalid .swfw archive {bundle}: {error}")
+    if set(entries) != expected_names:
+        raise SystemExit(f"Incomplete .swfw archive: {bundle.name}")
+    return entries
+
+
+def _validate_firmware_payload(files: dict[str, bytes], release: bool = False) -> dict:
+    manifest = json.loads(files["firmware.json"])
     if (manifest.get("schema"), manifest.get("product"), manifest.get("storage")) != (1, "StickS3", "SWK6"):
         raise SystemExit("Invalid Stickwalker firmware manifest.")
+    artwork = manifest.get("artwork")
+    if artwork is not None and artwork not in ("placeholder", "rom"):
+        raise SystemExit(f"Invalid artwork value in firmware manifest: {artwork}")
     expected = (root / "VERSION").read_text().strip()
     if manifest["version"] != expected and (release or not manifest["version"].startswith(expected + "-dev")):
         raise SystemExit(f"Firmware version {manifest['version']} does not match {expected}.")
@@ -141,23 +227,23 @@ def check_firmware(firmware_dir=None, release=False):
     regions = {"bootloader": (0, 0x8000), "partitions": (0x8000, 0x1000),
                "application": (layout["factory"]["offset"], layout["factory"]["size"])}
     for image in images:
-        path = firmware_dir / image["file"]
-        if not path.is_file() or path.stat().st_size == 0:
-            raise SystemExit(f"Missing or empty firmware image: {path.name}")
+        name = image["file"]
+        data = files.get(name)
+        if not data:
+            raise SystemExit(f"Missing or empty firmware image: {name}")
         kind = image["kind"]
         offset, capacity = regions[kind]
-        if image["offset"] != offset or path.stat().st_size > capacity:
-            raise SystemExit(f"{path.name} does not fit its flash region.")
-        data = path.read_bytes()
+        if image["offset"] != offset or len(data) > capacity:
+            raise SystemExit(f"{name} does not fit its flash region.")
         if hashlib.sha256(data).hexdigest() != image["sha256"].lower():
-            raise SystemExit(f"Checksum mismatch for firmware image: {path.name}")
+            raise SystemExit(f"Checksum mismatch for firmware image: {name}")
         if kind == "application":
             if len(data) < 208 or data[0] != 0xe9 or struct.unpack_from("<I", data, 32)[0] != 0xabcd5432:
                 raise SystemExit("Invalid ESP application descriptor in stickwalker.bin.")
             if data[48:80].rstrip(b"\0") != manifest["version"].encode("ascii"):
                 raise SystemExit("The version in stickwalker.bin does not match firmware.json.")
 
-    table = (firmware_dir / "partition-table.bin").read_bytes()
+    table = files["partition-table.bin"]
     actual = {}
     for at in range(0, len(table) - 31, 32):
         magic, _, _, offset, size, label, _ = struct.unpack_from("<HBBII16sI", table, at)
@@ -167,6 +253,35 @@ def check_firmware(firmware_dir=None, release=False):
     if (actual != layout or manifest["state"] != layout["walker2"]
             or manifest["settings"] != layout["nvs"]):
         raise SystemExit("The firmware package and partition table disagree.")
+    return manifest
+
+
+def check_firmware(firmware_target=None, release=False):
+    target = Path(firmware_target) if firmware_target is not None else (root / "dist/firmware")
+    if target.is_file():
+        if target.read_bytes()[:4] == b"PK\x03\x04":
+            return _validate_firmware_payload(_read_swfw_entries(target), release=release)
+        target = target.parent
+    if not target.is_dir():
+        raise SystemExit(f"Missing firmware package: {target}")
+    bundles = sorted(target.glob("*.swfw"))
+    manifest_file = target / "firmware.json"
+    result = None
+    if bundles:
+        if len(bundles) != 1:
+            raise SystemExit(f"Expected a single .swfw bundle in {target}, found {len(bundles)}.")
+        result = _validate_firmware_payload(_read_swfw_entries(bundles[0]), release=release)
+    if manifest_file.is_file():
+        files = {"firmware.json": manifest_file.read_bytes()}
+        for name in FIRMWARE_IMAGES:
+            path = target / name
+            if not path.is_file() or path.stat().st_size == 0:
+                raise SystemExit(f"Missing or empty firmware image: {name}")
+            files[name] = path.read_bytes()
+        result = _validate_firmware_payload(files, release=release)
+    if result is None:
+        raise SystemExit(f"Missing firmware bundle or manifest in {target}")
+    return result
 
 
 def desktop(a):
@@ -335,8 +450,10 @@ def desktop(a):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("firmware", help="package the existing ESP-IDF build")
+    fw = commands.add_parser("firmware", help="package the existing ESP-IDF build as .swfw")
+    fw.add_argument("--keep-loose", action="store_true", help="also keep loose firmware.json and .bin files")
     check = commands.add_parser("check-firmware", help="verify the firmware version and image checksums")
+    check.add_argument("path", nargs="?", type=Path, help="optional .swfw bundle or firmware directory")
     check.add_argument("--release", action="store_true", help="require the exact VERSION")
     release = commands.add_parser("check-desktop-release", help="verify inputs for a desktop release")
     release.add_argument("tag")
@@ -348,10 +465,10 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     if args.command == "firmware":
-        firmware()
+        firmware(keep_loose=args.keep_loose)
     elif args.command == "check-desktop-release":
         check_desktop_release(args.tag)
     elif args.command == "check-firmware":
-        check_firmware(release=args.release)
+        check_firmware(args.path, release=args.release)
     else:
         desktop(args)
