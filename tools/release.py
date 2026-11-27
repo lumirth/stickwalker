@@ -3,13 +3,123 @@
 
 import argparse
 import base64
+from datetime import date
+import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import tempfile
 
-from package import APPCAST_NAME, APP_ID, FIRMWARE_IMAGES, RELEASE_URL, check_firmware, desktop_version, update_key, root
+from package import (
+    APPCAST_NAME,
+    APP_ID,
+    FIRMWARE_IMAGES,
+    RELEASE_URL,
+    check_firmware,
+    desktop_version,
+    root,
+    update_key,
+    write_swfw,
+)
+
+CATALOG_NAME = "versions.json"
+_SEMVER_RE = re.compile(
+    r"^(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)"
+    r"(?:-(?P<pre>[0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
+)
+
+
+def parse_semver_key(version: str):
+    match = _SEMVER_RE.match(version)
+    if not match:
+        raise ValueError(f"Invalid semantic version: {version}")
+    major, minor, patch = int(match["major"]), int(match["minor"]), int(match["patch"])
+    pre = match["pre"]
+    if pre is None:
+        return (major, minor, patch, 1, ())
+    parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split("."))
+    return (major, minor, patch, 0, parts)
+
+
+def load_catalog(path: Path | None) -> dict:
+    if path is None or not path.is_file():
+        return {"schema": 1, "latest": "", "versions": []}
+    catalog = json.loads(path.read_text(encoding="utf-8"))
+    if catalog.get("schema") != 1 or not isinstance(catalog.get("versions"), list):
+        raise SystemExit(f"Invalid {CATALOG_NAME} format.")
+    return catalog
+
+
+def upsert_catalog_entry(
+    catalog: dict,
+    *,
+    version: str,
+    storage: str,
+    file_name: str,
+    sha256: str,
+    released: str,
+    notes: str | None = None,
+    set_latest: bool = True,
+) -> dict:
+    parse_semver_key(version)
+    if len(sha256) != 64 or any(c not in "0123456789abcdefABCDEF" for c in sha256):
+        raise ValueError(f"Invalid sha256 digest: {sha256}")
+    entry = {
+        "version": version,
+        "storage": storage,
+        "file": file_name,
+        "sha256": sha256.lower(),
+        "released": released,
+        "yanked": False,
+    }
+    if notes:
+        entry["notes"] = notes
+    versions = [e for e in catalog.get("versions", []) if e.get("version") != version]
+    versions.append(entry)
+    versions.sort(key=lambda e: parse_semver_key(e["version"]), reverse=True)
+    latest = version if (set_latest or not catalog.get("latest")) else catalog["latest"]
+    if not any(e["version"] == latest and not e.get("yanked", False) for e in versions):
+        raise SystemExit(f"Catalog latest version {latest!r} is missing or yanked.")
+    return {"schema": 1, "latest": latest, "versions": versions}
+
+
+def set_catalog_latest(catalog: dict, version: str) -> dict:
+    parse_semver_key(version)
+    versions = list(catalog.get("versions", []))
+    match = next((e for e in versions if e.get("version") == version), None)
+    if match is None:
+        raise SystemExit(f"Version {version} is not in {CATALOG_NAME}.")
+    if match.get("yanked", False):
+        raise SystemExit(f"Cannot set yanked version {version} as latest.")
+    versions.sort(key=lambda e: parse_semver_key(e["version"]), reverse=True)
+    return {"schema": 1, "latest": version, "versions": versions}
+
+
+def yank_catalog_version(catalog: dict, version: str) -> dict:
+    parse_semver_key(version)
+    if catalog.get("latest") == version:
+        raise SystemExit(
+            f"Cannot yank current latest version {version}. Run set-latest for another version first."
+        )
+    updated = []
+    found = False
+    for entry in catalog.get("versions", []):
+        copy = dict(entry)
+        if copy.get("version") == version:
+            copy["yanked"] = True
+            found = True
+        updated.append(copy)
+    if not found:
+        raise SystemExit(f"Version {version} is not in {CATALOG_NAME}.")
+    updated.sort(key=lambda e: parse_semver_key(e["version"]), reverse=True)
+    return {"schema": 1, "latest": catalog["latest"], "versions": updated}
+
+
+def format_catalog(catalog: dict) -> str:
+    return json.dumps(catalog, indent=2) + "\n"
 
 
 def run(*args):
@@ -196,22 +306,102 @@ def publish(tag):
                 )
             run("gh", "release", "edit", tag, "--latest")
         elif tag == "firmware-v" + (root / "VERSION").read_text().strip():
+            version = (root / "VERSION").read_text().strip()
             assets = folder / "firmware"
+            swfw_name = f"stickwalker-{version}.swfw"
             patterns = [arg for name in ("firmware.json", *FIRMWARE_IMAGES) for arg in ("--pattern", name)]
             run("gh", "release", "download", tag, "--dir", str(assets), *patterns)
-            check_firmware(assets, release=True)
+            swfw_download = subprocess.run(
+                ["gh", "release", "download", tag, "--dir", str(assets), "--pattern", swfw_name],
+                cwd=root,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            swfw_path = assets / swfw_name
+            if swfw_download.returncode != 0 or not swfw_path.is_file():
+                payload_files = {
+                    name: (assets / name).read_bytes()
+                    for name in ("firmware.json", *FIRMWARE_IMAGES)
+                }
+                write_swfw(swfw_path, payload_files)
+                run("gh", "release", "upload", tag, str(swfw_path), "--clobber")
+            manifest = check_firmware(assets, release=True)
+            swfw_sha256 = hashlib.sha256(swfw_path.read_bytes()).hexdigest()
             run("gh", "release", "edit", tag, "--draft=false", "--latest=false")
-            exists = subprocess.run(["gh", "release", "view", "firmware-feed"], cwd=root,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            exists = subprocess.run(
+                ["gh", "release", "view", "firmware-feed"],
+                cwd=root,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode == 0
+            catalog_path = folder / CATALOG_NAME
             if not exists:
-                run("gh", "release", "create", "firmware-feed", "--prerelease", "--latest=false",
-                    "--title", "Firmware update feed", "--notes", "Latest Stickwalker firmware manifest.")
-            # Payloads live in the immutable versioned release.
-            run("gh", "release", "upload", "firmware-feed", str(assets / "firmware.json"), "--clobber")
+                run(
+                    "gh", "release", "create", "firmware-feed",
+                    "--prerelease", "--latest=false",
+                    "--title", "Firmware update feed",
+                    "--notes", "Latest Stickwalker firmware manifest and version catalog.",
+                )
+            else:
+                subprocess.run(
+                    ["gh", "release", "download", "firmware-feed", "--dir", str(folder), "--pattern", CATALOG_NAME],
+                    cwd=root,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            catalog = upsert_catalog_entry(
+                load_catalog(catalog_path),
+                version=version,
+                storage=manifest["storage"],
+                file_name=swfw_name,
+                sha256=swfw_sha256,
+                released=date.today().isoformat(),
+            )
+            catalog_path.write_text(format_catalog(catalog), encoding="utf-8")
+            # Payloads live in the immutable versioned release; advertise both legacy and catalog feeds.
+            run(
+                "gh", "release", "upload", "firmware-feed",
+                str(assets / "firmware.json"),
+                str(catalog_path),
+                "--clobber",
+            )
         else:
             raise SystemExit(
                 "Use a firmware-v or desktop-v tag matching this checkout."
             )
+
+
+def set_latest_firmware(version: str):
+    parse_semver_key(version)
+    with tempfile.TemporaryDirectory(prefix="stickwalker-feed-") as temp:
+        folder = Path(temp)
+        run("gh", "release", "download", "firmware-feed", "--dir", str(folder), "--pattern", CATALOG_NAME)
+        catalog_path = folder / CATALOG_NAME
+        catalog = set_catalog_latest(load_catalog(catalog_path), version)
+        catalog_path.write_text(format_catalog(catalog), encoding="utf-8")
+        legacy_dir = folder / "legacy"
+        run(
+            "gh", "release", "download", f"firmware-v{version}",
+            "--dir", str(legacy_dir),
+            "--pattern", "firmware.json",
+        )
+        run(
+            "gh", "release", "upload", "firmware-feed",
+            str(legacy_dir / "firmware.json"),
+            str(catalog_path),
+            "--clobber",
+        )
+
+
+def yank_firmware(version: str):
+    parse_semver_key(version)
+    with tempfile.TemporaryDirectory(prefix="stickwalker-feed-") as temp:
+        folder = Path(temp)
+        run("gh", "release", "download", "firmware-feed", "--dir", str(folder), "--pattern", CATALOG_NAME)
+        catalog_path = folder / CATALOG_NAME
+        catalog = yank_catalog_version(load_catalog(catalog_path), version)
+        catalog_path.write_text(format_catalog(catalog), encoding="utf-8")
+        run("gh", "release", "upload", "firmware-feed", str(catalog_path), "--clobber")
 
 
 if __name__ == "__main__":
@@ -220,8 +410,16 @@ if __name__ == "__main__":
     commands.add_parser("credentials")
     publish_command = commands.add_parser("publish")
     publish_command.add_argument("tag")
+    latest_command = commands.add_parser("set-latest", help="point firmware-feed at an existing firmware version")
+    latest_command.add_argument("version")
+    yank_command = commands.add_parser("yank", help="mark a non-latest firmware version yanked in versions.json")
+    yank_command.add_argument("version")
     args = parser.parse_args()
     if args.command == "credentials":
         credentials()
-    else:
+    elif args.command == "publish":
         publish(args.tag)
+    elif args.command == "set-latest":
+        set_latest_firmware(args.version)
+    else:
+        yank_firmware(args.version)

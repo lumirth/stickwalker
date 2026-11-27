@@ -53,6 +53,7 @@ pub(crate) fn refresh_menus(cx: &mut App) {
             items: vec![
                 MenuItem::action("Check for Firmware Updates", CheckFirmware)
                     .disabled(locked || state.checking_firmware),
+                MenuItem::action("Firmware Versions…", FirmwareVersions).disabled(locked),
                 MenuItem::action("Open Firmware…", OpenPackage)
                     .disabled(!state.access.can_install() || locked),
                 MenuItem::action(state.install_label.clone(), Install).disabled(!state.can_install),
@@ -105,6 +106,7 @@ pub fn forward_device_actions(root: Div, owner: AnyWindowHandle) -> Div {
             Box::new(ResetWalker),
             Box::new(EraseInstall),
             Box::new(CheckFirmware),
+            Box::new(FirmwareVersions),
             Box::new(Install),
             Box::new(OpenPackage),
             Box::new(ShowDiagnostics),

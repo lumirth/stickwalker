@@ -25,6 +25,9 @@ if ! git -C "$simulator" apply --reverse --check "$root/e2e/esp32s3.patch"; then
     echo "The StickS3 emulator patch does not match $simulator" >&2
     exit 1
 fi
+if [[ "${1:-}" == "--prepare-only" ]]; then
+    exit 0
+fi
 if [[ "${1:-}" == "--build-only" ]]; then
     cargo build --quiet --release --locked --manifest-path e2e/Cargo.toml
     exit 0

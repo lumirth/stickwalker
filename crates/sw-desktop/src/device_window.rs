@@ -5,6 +5,7 @@ mod tests;
 use crate::palette_window::selector::{PaletteSelected, PaletteSelector};
 use crate::palette_window::{PaletteAction, PaletteChanged, PaletteEditor};
 use crate::updater::{AppUpdate, Updates};
+use crate::versions_window::{VersionEvent, VersionsWindow};
 use crate::*;
 
 use host::worker::{Command, ConnectionState, Presentation, Worker};
@@ -44,6 +45,8 @@ pub struct StickView {
     pub(super) palette: Entity<PaletteSelector>,
     editor: Option<(AnyWindowHandle, Entity<PaletteEditor>)>,
     _editor_subscription: Option<Subscription>,
+    versions: Option<(AnyWindowHandle, Entity<VersionsWindow>)>,
+    _versions_subscription: Option<Subscription>,
     _tasks: Vec<Task<()>>,
     #[cfg(debug_assertions)]
     pub(super) preview: Option<u8>,
@@ -186,6 +189,8 @@ impl StickView {
             palette,
             editor: None,
             _editor_subscription: None,
+            versions: None,
+            _versions_subscription: None,
             _tasks: tasks,
             #[cfg(debug_assertions)]
             preview: None,
@@ -353,6 +358,15 @@ impl StickView {
             app.menu = next;
             refresh_menus(cx);
         }
+        if let Some((handle, versions)) = self.versions.clone() {
+            let snapshot = self.state.clone();
+            let locked = self.locked();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, _, cx| {
+                    versions.update(cx, |v, cx| v.receive(snapshot, locked, cx))
+                });
+            });
+        }
         self.finish_exit(cx);
         cx.notify();
     }
@@ -493,7 +507,7 @@ impl StickView {
                             prompt: Some(
                                 match action {
                                     FileAction::Import => "Import EEPROM",
-                                    _ => "Open firmware.json",
+                                    _ => "Open Firmware (.swfw or firmware.json)",
                                 }
                                 .into(),
                             ),
@@ -653,31 +667,308 @@ impl StickView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let installed = self
-            .state
-            .connection
-            .info()
-            .is_some_and(|info| info.build == package.build());
-        let title = format!(
-            "Install {} on {}?",
-            package.manifest.version,
-            self.device_label()
-        );
-        let detail = if matches!(self.state.connection, ConnectionState::Unmanaged { .. }) {
-            REPLACES_SOFTWARE
-        } else if installed {
-            "This build is already on the Stick. Your save and settings are kept."
+        let info = self.state.connection.info();
+        let installed_same = info.is_some_and(|i| i.build == package.build());
+        let downgrade = info.is_some_and(|i| {
+            host::flash::is_downgrade(&i.version, &package.manifest.version)
+        });
+        let artwork_note = if package.manifest.artwork.as_deref() == Some("rom") {
+            "Includes custom ROM artwork. "
         } else {
-            "Your save and settings are kept."
+            ""
+        };
+        let title = if downgrade {
+            format!(
+                "Downgrade to {} on {}?",
+                package.manifest.version,
+                self.device_label()
+            )
+        } else {
+            format!(
+                "Install {} on {}?",
+                package.manifest.version,
+                self.device_label()
+            )
+        };
+        let detail = if matches!(self.state.connection, ConnectionState::Unmanaged { .. }) {
+            format!("{artwork_note}{REPLACES_SOFTWARE}")
+        } else if downgrade {
+            let current = info.map(|i| i.version.as_str()).unwrap_or_default();
+            format!(
+                "{artwork_note}Downgrades Stickwalker from {current} to {}. All firmware images will be written; your save and settings are kept for compatible SWK6 storage.",
+                package.manifest.version
+            )
+        } else if installed_same {
+            format!("{artwork_note}This build is already on the Stick. Your save and settings are kept.")
+        } else {
+            format!("{artwork_note}Your save and settings are kept.")
         };
         self.confirm(
             &title,
-            detail,
-            "Install",
+            &detail,
+            if downgrade { "Downgrade" } else { "Install" },
             Command::InstallPackage(Box::new(package)),
             w,
             cx,
         );
+    }
+
+    pub(super) fn handle_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_dropped_paths(paths.paths(), window, cx);
+    }
+
+    pub(super) fn handle_dropped_paths(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = paths.iter().find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| {
+                    let lower = name.to_ascii_lowercase();
+                    lower.ends_with(".swfw") || lower == "firmware.json"
+                })
+        }) else {
+            return;
+        };
+        self.clear_local_error(cx);
+        if self.locked() || !self.state.connection.access().can_install() {
+            return;
+        }
+        self.pending_install = None;
+        self.refresh_shell(cx);
+        let source = path.clone();
+        let target = self.state.connection.target();
+        cx.spawn_in(window, async move |view, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { host::release::Package::open(&source) })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                if view.locked() || target != view.state.connection.target() {
+                    return;
+                }
+                match loaded {
+                    Ok(package) => view.confirm_package(package, window, cx),
+                    Err(error) => {
+                        view.local_error = Some(error.to_string());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_versions(&mut self, cx: &mut Context<Self>) {
+        self.clear_local_error(cx);
+        if self.locked() {
+            return;
+        }
+        if let Some((handle, _)) = self.versions.clone()
+            && handle.update(cx, |_, w, _| w.activate_window()).is_ok()
+        {
+            return;
+        }
+        let snapshot = self.state.clone();
+        let locked = self.locked();
+        let owner = self.window;
+        match gpui_kit::open_window(crate::versions_window::window_options(cx), cx, |w, cx| {
+            cx.new(|cx| VersionsWindow::new(snapshot, locked, owner, w, cx))
+        }) {
+            Ok((handle, versions)) => {
+                self._versions_subscription =
+                    Some(cx.subscribe(&versions, |v, _, event: &VersionEvent, cx| {
+                        match event {
+                            VersionEvent::Refresh => {
+                                if !v.locked() && !v.state.checking_firmware {
+                                    v.clear_local_error(cx);
+                                    v.latest_check = CheckFeedback::Firmware;
+                                    v.send(Command::CheckFirmware);
+                                    cx.notify();
+                                }
+                            }
+                            VersionEvent::OpenLocal => {
+                                let main_window = v.window;
+                                let entity = cx.weak_entity();
+                                cx.defer(move |cx| {
+                                    let _ = main_window.update(cx, |_, w, cx| {
+                                        w.activate_window();
+                                        let _ = entity.update(cx, |v, cx| {
+                                            v.files(FileAction::Package, w, cx)
+                                        });
+                                    });
+                                });
+                            }
+                            VersionEvent::Select(version) => {
+                                let version = version.clone();
+                                let main_window = v.window;
+                                let entity = cx.weak_entity();
+                                cx.defer(move |cx| {
+                                    let _ = main_window.update(cx, |_, w, cx| {
+                                        w.activate_window();
+                                        let _ = entity.update(cx, |v, cx| {
+                                            v.request_version_install(version, w, cx)
+                                        });
+                                    });
+                                });
+                            }
+                        }
+                    }));
+                self.versions = Some((handle, versions));
+                if self.state.catalog.is_empty() && !self.state.checking_firmware {
+                    self.latest_check = CheckFeedback::Firmware;
+                    self.send(Command::CheckFirmware);
+                }
+            }
+            Err(error) => {
+                self.local_error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn request_version_install(
+        &mut self,
+        version: host::release::Version,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_local_error(cx);
+        if self.locked() || !self.state.connection.access().can_install() {
+            return;
+        }
+        let info = self.state.connection.info();
+        let downgrade = info.is_some_and(|i| host::flash::is_downgrade(&i.version, &version));
+        let reinstall = info
+            .and_then(|i| host::release::Version::parse(&i.version).ok())
+            .is_some_and(|v| v == version);
+        let unmanaged = matches!(self.state.connection, ConnectionState::Unmanaged { .. });
+        let target = self.state.connection.target();
+        let epoch = self.connection_epoch;
+        let cached = self
+            .state
+            .catalog
+            .iter()
+            .any(|row| row.version == version && row.cached);
+
+        let title = if downgrade {
+            format!("Downgrade to {version} on {}?", self.device_label())
+        } else if reinstall {
+            format!("Reinstall {version} on {}?", self.device_label())
+        } else if unmanaged {
+            format!("Install {version} on {}?", self.device_label())
+        } else {
+            format!("Update to {version} on {}?", self.device_label())
+        };
+        let detail = if unmanaged {
+            REPLACES_SOFTWARE.to_owned()
+        } else if downgrade {
+            let current = info.map(|i| i.version.as_str()).unwrap_or_default();
+            format!(
+                "Downgrades Stickwalker from {current} to {version}. All firmware images will be written; your save and settings are kept for compatible SWK6 storage."
+            )
+        } else if reinstall {
+            "Reinstalls this firmware version. Your save and settings are kept.".into()
+        } else {
+            "Updates Stickwalker to this version. Your save and settings are kept.".into()
+        };
+        let action_btn = if downgrade {
+            "Downgrade"
+        } else if reinstall {
+            "Reinstall"
+        } else if unmanaged {
+            "Install"
+        } else {
+            "Update"
+        };
+
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(&detail),
+            &["Cancel", action_btn],
+            cx,
+        );
+        cx.spawn_in(w, async move |view, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let _ = view.update(cx, |v, cx| {
+                if !target
+                    .as_ref()
+                    .zip(v.state.connection.target().as_ref())
+                    .is_some_and(|(expected, current)| expected.matches(current))
+                    || epoch != v.connection_epoch
+                    || v.locked()
+                    || !v.state.connection.access().can_install()
+                {
+                    return;
+                }
+                if cached {
+                    if let Err(error) = v.worker.commands.send(
+                        v.state.connection.target(),
+                        Command::InstallVersion(version),
+                    ) {
+                        v.local_error = Some(error.to_string());
+                        v.refresh_shell(cx);
+                    }
+                } else if let Some(dev_target) = v.state.connection.target() {
+                    let (ready_tx, ready_rx) = async_channel::bounded(1);
+                    if let Err(error) = v.worker.commands.send(
+                        None,
+                        Command::DownloadVersion {
+                            version: version.clone(),
+                            ready: ready_tx,
+                        },
+                    ) {
+                        v.local_error = Some(error.to_string());
+                        v.refresh_shell(cx);
+                        return;
+                    }
+                    v.latest_check = CheckFeedback::Firmware;
+                    v.state.status = Some(format!("Downloading firmware {version}…"));
+                    v.refresh_shell(cx);
+                    cx.spawn(async move |view, cx| {
+                        let outcome = ready_rx.recv().await;
+                        let _ = view.update(cx, |v, cx| {
+                            v.state.status = None;
+                            match outcome {
+                                Ok(Ok(pkg)) => {
+                                    if v.state
+                                        .connection
+                                        .target()
+                                        .is_some_and(|cur| dev_target.matches(&cur))
+                                        && !v.locked()
+                                    {
+                                        v.send(Command::InstallPackage(pkg));
+                                    }
+                                }
+                                Ok(Err(err)) => {
+                                    v.local_error = Some(err);
+                                }
+                                Err(_) => {
+                                    v.local_error = Some(
+                                        "Couldn’t download firmware. Check your connection or open a local .swfw file."
+                                            .into(),
+                                    );
+                                }
+                            }
+                            v.refresh_shell(cx);
+                        });
+                    })
+                    .detach();
+                }
+            });
+        })
+        .detach();
     }
     fn confirm_import(
         &self,

@@ -125,7 +125,7 @@ pub fn run_cliff_table(base: &SiliconChannel, fw: FwConsts) -> usize {
  * Suite 4: Unified Sweep + Focused Non-Redundant Torture + Enclosure
  * ========================================================================= */
 
-pub fn run_sweep_and_torture(base: &SiliconChannel, fw: FwConsts, fixtures_dir: &Path, quick: bool) -> usize {
+pub fn run_sweep_and_torture(base: &SiliconChannel, fw: FwConsts, fixtures_dir: &Path, quick: bool) -> (usize, usize) {
     const PAYLOAD: usize = 136;
     let mut jobs = Vec::with_capacity(900);
 
@@ -347,7 +347,10 @@ pub fn run_sweep_and_torture(base: &SiliconChannel, fw: FwConsts, fixtures_dir: 
         "=== 4. Unified Sweep ({sweep_end} cases, {undecodable} cliff-checked quiet): {sweep_fail} failed | Torture ({} cases): {adv_fail} failed ===",
         jobs.len() - sweep_end
     );
-    sweep_fail + adv_fail + check_hardware_enclosure(fixtures_dir, &enclosure.into_inner().unwrap())
+    (
+        sweep_fail + adv_fail,
+        check_hardware_enclosure(fixtures_dir, &enclosure.into_inner().unwrap()),
+    )
 }
 
 /* =========================================================================

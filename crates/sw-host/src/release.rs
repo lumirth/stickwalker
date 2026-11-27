@@ -9,7 +9,11 @@ use std::{collections::BTreeMap, fs, path::Path, sync::LazyLock, time::Duration}
 pub use semver::Version;
 pub const FEED: &str =
     "https://github.com/lumirth/stickwalker/releases/download/firmware-feed/firmware.json";
+pub const CATALOG_FEED: &str =
+    "https://github.com/lumirth/stickwalker/releases/download/firmware-feed/versions.json";
+pub const CACHE_LIMIT: usize = 5;
 const INVALID_PACKAGE: &str = "This firmware package is invalid or damaged. Download it again.";
+const INVALID_CATALOG: &str = "Couldn’t read the firmware version catalog.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
@@ -72,6 +76,66 @@ pub struct Manifest {
     pub settings: Region,
     pub images: Vec<Image>,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogEntry {
+    pub version: Version,
+    pub storage: String,
+    pub file: AssetName,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<String>,
+    #[serde(default)]
+    pub yanked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Catalog {
+    pub schema: u32,
+    pub latest: Version,
+    pub versions: Vec<CatalogEntry>,
+}
+
+impl Catalog {
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        let mut catalog: Self = serde_json::from_slice(bytes).context(INVALID_CATALOG)?;
+        ensure!(
+            catalog.schema == 1 && !catalog.versions.is_empty(),
+            INVALID_CATALOG
+        );
+        for (i, entry) in catalog.versions.iter().enumerate() {
+            ensure!(
+                entry.sha256.len() == 64 && entry.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+                INVALID_CATALOG
+            );
+            ensure!(
+                !catalog.versions[..i]
+                    .iter()
+                    .any(|prev| prev.version == entry.version),
+                INVALID_CATALOG
+            );
+        }
+        ensure!(
+            catalog
+                .versions
+                .iter()
+                .any(|e| e.version == catalog.latest && !e.yanked),
+            INVALID_CATALOG
+        );
+        catalog.versions.sort_by(|a, b| b.version.cmp(&a.version));
+        Ok(catalog)
+    }
+
+    pub fn entry(&self, version: &Version) -> Option<&CatalogEntry> {
+        self.versions.iter().find(|e| &e.version == version)
+    }
+
+    pub fn latest_entry(&self) -> Option<&CatalogEntry> {
+        self.entry(&self.latest)
+    }
+}
+
 #[derive(Clone)]
 pub struct Package {
     pub manifest: Manifest,
@@ -272,54 +336,156 @@ impl Package {
             .map(Vec::as_slice)
             .context(INVALID_PACKAGE)
     }
-    /// A version becomes available offline once its verified `.swfw` archive is written atomically.
+    /// Store this verified `.swfw` archive atomically and retain up to `CACHE_LIMIT`
+    /// most recently used `.swfw` files for offline updates and downgrades.
     pub(super) fn store(&self, cache: &Path) -> Result<()> {
         let file_name = format!("{}.swfw", self.manifest.version);
+        let version_str = self.manifest.version.to_string();
         atomic_write(&cache.join(&file_name), &self.to_swfw_bytes()?)?;
+        let legacy_dir = cache.join(&version_str);
+        if legacy_dir.is_dir() {
+            let _ = fs::remove_dir_all(&legacy_dir);
+        }
+        let mut bundles = Vec::new();
+        let mut legacy_dirs = Vec::new();
         for entry in fs::read_dir(cache)? {
             let entry = entry?;
-            if entry.file_name() != file_name.as_str() {
-                if entry.file_type()?.is_dir() {
-                    fs::remove_dir_all(entry.path())?;
+            let path = entry.path();
+            let name = entry.file_name().into_string().unwrap_or_default();
+            if entry.file_type()?.is_dir() {
+                if let Ok(ver) = Version::parse(&name) {
+                    let mtime = entry.metadata().and_then(|m| m.modified()).ok();
+                    legacy_dirs.push((mtime, ver, path));
                 } else {
-                    fs::remove_file(entry.path())?;
+                    let _ = fs::remove_dir_all(&path);
                 }
+            } else if let Some(stem) = name.strip_suffix(".swfw")
+                && let Ok(ver) = Version::parse(stem)
+            {
+                let mtime = entry.metadata().and_then(|m| m.modified()).ok();
+                bundles.push((mtime, ver, path));
+            } else {
+                let _ = fs::remove_file(&path);
             }
+        }
+        bundles.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        for (_, _, path) in bundles.iter().skip(CACHE_LIMIT) {
+            let _ = fs::remove_file(path);
+        }
+        let keep_legacy = CACHE_LIMIT.saturating_sub(bundles.len().min(CACHE_LIMIT));
+        legacy_dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        for (_, _, path) in legacy_dirs.iter().skip(keep_legacy) {
+            let _ = fs::remove_dir_all(path);
         }
         Ok(())
     }
 
-    pub(super) fn cached(cache: &Path) -> Option<Self> {
-        let mut versions = fs::read_dir(cache)
-            .ok()?
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let name = entry.file_name().into_string().ok()?;
-                let path = entry.path();
-                if let Some(stem) = name.strip_suffix(".swfw")
-                    && entry.file_type().ok()?.is_file()
-                {
-                    let version = Version::parse(stem).ok()?;
-                    return Some((version, path, true));
-                }
-                if entry.file_type().ok()?.is_dir() {
-                    let version = Version::parse(&name).ok()?;
-                    return Some((version, path.join("firmware.json"), false));
-                }
+    pub(super) fn cached_versions(cache: &Path) -> Vec<Version> {
+        let Ok(entries) = fs::read_dir(cache) else {
+            return Vec::new();
+        };
+        let mut versions = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let candidate = if ft.is_file() {
+                name.strip_suffix(".swfw")
+                    .and_then(|stem| Version::parse(stem).ok())
+                    .map(|ver| (ver, entry.path()))
+            } else if ft.is_dir() {
+                Version::parse(&name)
+                    .ok()
+                    .map(|ver| (ver, entry.path().join("firmware.json")))
+            } else {
                 None
-            })
-            .collect::<Vec<_>>();
-        // Prefer newest version, and prefer `.swfw` over legacy directories on tie.
-        versions.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
-        versions.into_iter().find_map(|(version, path, _)| {
-            Self::open(&path)
-                .ok()
-                .filter(|p| p.manifest.version == version)
-        })
+            };
+            if let Some((ver, path)) = candidate
+                && !versions.contains(&ver)
+                && Self::open(&path)
+                    .ok()
+                    .is_some_and(|p| p.manifest.version == ver)
+            {
+                versions.push(ver);
+            }
+        }
+        versions.sort_unstable_by(|a, b| b.cmp(a));
+        versions
     }
 
-    pub(super) fn latest(current: Option<&Manifest>) -> Result<Option<Self>> {
-        Self::fetch(current, get)
+    pub(super) fn open_cached(cache: &Path, version: &Version) -> Option<Self> {
+        let swfw = cache.join(format!("{version}.swfw"));
+        if swfw.is_file()
+            && let Ok(pkg) = Self::open(&swfw)
+            && &pkg.manifest.version == version
+        {
+            return Some(pkg);
+        }
+        let legacy = cache.join(version.to_string()).join("firmware.json");
+        if legacy.is_file()
+            && let Ok(pkg) = Self::open(&legacy)
+            && &pkg.manifest.version == version
+        {
+            return Some(pkg);
+        }
+        None
+    }
+
+    pub(super) fn cached(cache: &Path) -> Option<Self> {
+        Self::cached_versions(cache)
+            .into_iter()
+            .find_map(|ver| Self::open_cached(cache, &ver))
+    }
+
+    pub(super) fn download_catalog_entry(entry: &CatalogEntry) -> Result<Self> {
+        Self::fetch_catalog_entry(entry, get)
+    }
+
+    pub(super) fn fetch_catalog_entry(
+        entry: &CatalogEntry,
+        mut read: impl FnMut(&str, usize) -> Result<Vec<u8>>,
+    ) -> Result<Self> {
+        let url = format!(
+            "https://github.com/lumirth/stickwalker/releases/download/firmware-v{}/{}",
+            entry.version, entry.file.0
+        );
+        let bytes = read(&url, archive::SWFW_MAX_BYTES)?;
+        ensure!(
+            hash(&bytes).eq_ignore_ascii_case(&entry.sha256),
+            "Firmware file {} is incomplete or damaged.",
+            entry.file.0
+        );
+        let pkg = Self::from_swfw_bytes(&bytes)?;
+        ensure!(
+            pkg.manifest.version == entry.version && pkg.manifest.storage == entry.storage,
+            INVALID_PACKAGE
+        );
+        Ok(pkg)
+    }
+
+    pub(super) fn latest_with_catalog(
+        current: Option<&Manifest>,
+    ) -> Result<(Option<Catalog>, Option<Self>)> {
+        Self::fetch_with_catalog(current, get)
+    }
+
+    pub(super) fn fetch_with_catalog(
+        current: Option<&Manifest>,
+        mut read: impl FnMut(&str, usize) -> Result<Vec<u8>>,
+    ) -> Result<(Option<Catalog>, Option<Self>)> {
+        if let Ok(catalog_bytes) = read(CATALOG_FEED, MANIFEST_LIMIT)
+            && let Ok(catalog) = Catalog::parse(&catalog_bytes)
+            && let Some(entry) = catalog.latest_entry().cloned()
+        {
+            if current.is_some_and(|m| m.version == entry.version && m.storage == entry.storage) {
+                return Ok((Some(catalog), None));
+            }
+            let pkg = Self::fetch_catalog_entry(&entry, read)?;
+            return Ok((Some(catalog), Some(pkg)));
+        }
+        let pkg = Self::fetch(current, read)?;
+        Ok((None, pkg))
     }
 
     pub(super) fn fetch(

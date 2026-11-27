@@ -28,9 +28,14 @@ pub enum Command {
     DismissError,
     CheckFirmware,
     DownloadFirmware(async_channel::Sender<()>),
+    DownloadVersion {
+        version: Version,
+        ready: async_channel::Sender<std::result::Result<Box<Package>, String>>,
+    },
     Update,
     CleanInstall,
     InstallPackage(Box<Package>),
+    InstallVersion(Version),
     Export(PathBuf),
     ExportTrace(PathBuf),
     Reset,
@@ -46,7 +51,10 @@ impl Command {
         match self {
             Self::SetSettings { .. } | Self::Export(_) => access == DeviceAccess::Ready,
             Self::ExportTrace(_) | Self::Import(_) | Self::Reset => access.can_write_save(),
-            Self::Update | Self::CleanInstall | Self::InstallPackage(_) => access.can_install(),
+            Self::Update
+                | Self::CleanInstall
+                | Self::InstallPackage(_)
+                | Self::InstallVersion(_) => access.can_install(),
             _ => true,
         }
     }
@@ -59,6 +67,7 @@ impl Command {
             Self::Update
                 | Self::CleanInstall
                 | Self::InstallPackage(_)
+                | Self::InstallVersion(_)
                 | Self::Export(_)
                 | Self::ExportTrace(_)
                 | Self::Import(_)
@@ -94,6 +103,7 @@ struct Work {
 enum Message {
     Command(Box<Work>),
     FirmwareReady,
+    VersionCached,
 }
 
 #[derive(Clone)]
@@ -228,11 +238,22 @@ impl Firmware {
             .is_none_or(|current| self.version.cmp_precedence(&current).is_gt())
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirmwareVersionInfo {
+    pub version: Version,
+    pub storage: String,
+    pub released: Option<String>,
+    pub notes: Option<String>,
+    pub yanked: bool,
+    pub is_latest: bool,
+    pub cached: bool,
+}
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Presentation {
     pub ports: Vec<Port>,
     pub connection: ConnectionState,
     pub firmware: Option<Firmware>,
+    pub catalog: Vec<FirmwareVersionInfo>,
     pub status: Option<String>,
     pub firmware_feedback: Option<String>,
     pub checking_firmware: bool,
@@ -349,12 +370,14 @@ struct WorkerState<'a> {
 
 impl WorkerState<'_> {
     fn fetch(&mut self, reason: Request) {
-        self.firmware.request(reason, self.wake, Package::latest);
+        self.firmware
+            .request(reason, self.wake, Package::latest_with_catalog);
     }
 
     fn publish(&mut self) {
         self.state.connection = self.active.presentation();
         self.state.firmware = self.firmware.selection();
+        self.state.catalog = self.firmware.catalog_view();
         self.state.hardware_busy = self.busy.load(Ordering::Acquire);
         publish(self.events, &self.state, &mut self.last_sent);
     }
@@ -486,6 +509,9 @@ impl WorkerState<'_> {
                     self.fetch(Request::Install(reply));
                 }
             }
+            Command::DownloadVersion { version, ready } => {
+                self.firmware.download_version(version, ready, self.wake);
+            }
             Command::SetSettings { revision, settings } => {
                 self.active.with_session(|session, info| {
                     session.request(protocol::SETTINGS, &settings.palette_bytes())?;
@@ -522,6 +548,13 @@ impl WorkerState<'_> {
             Command::Update => self.flash(None, false)?,
             Command::CleanInstall => self.flash(None, true)?,
             Command::InstallPackage(package) => self.flash(Some(&package), false)?,
+            Command::InstallVersion(version) => {
+                let package = self
+                    .firmware
+                    .load_cached(&version)
+                    .with_context(|| format!("Firmware {version} isn’t downloaded yet."))?;
+                self.flash(Some(&package), false)?;
+            }
         }
         Ok(())
     }
@@ -549,6 +582,10 @@ impl WorkerState<'_> {
         let expected = info.and_then(|i| usb::mac_id(&i.mac));
         let title = if fresh || info.is_none() {
             "Installing Stickwalker…"
+        } else if info
+            .is_some_and(|i| crate::flash::is_downgrade(&i.version, &package.manifest.version))
+        {
+            "Downgrading Stickwalker…"
         } else if info.is_some_and(|i| i.build == package.build()) {
             "Reinstalling Stickwalker…"
         } else {
@@ -619,6 +656,9 @@ fn run(
         {
             Ok(Message::FirmwareReady) => {
                 worker.firmware_ready();
+            }
+            Ok(Message::VersionCached) => {
+                worker.firmware.refresh_cached();
             }
             Ok(Message::Command(mut work)) => {
                 if matches!(work.command, Command::Shutdown) {

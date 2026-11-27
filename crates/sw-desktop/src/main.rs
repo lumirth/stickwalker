@@ -12,9 +12,9 @@ mod assets;
 #[cfg(debug_assertions)]
 mod debug_states;
 mod palette_window;
-
 mod preferences;
 mod updater;
+mod versions_window;
 
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{
@@ -47,6 +47,7 @@ actions!(
         EraseInstall,
         CheckAppUpdates,
         CheckFirmware,
+        FirmwareVersions,
         Install,
         ExportEeprom,
         ImportEeprom,

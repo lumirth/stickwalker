@@ -278,3 +278,215 @@ fn diagnostics_copies_summary_and_opens_trace_save_dialog(cx: &mut TestAppContex
     cx.simulate_new_path_selection(|_| Some(out.path().to_owned()));
     cx.run_until_parked();
 }
+
+fn sample_swfw_bytes(version: &str, artwork: Option<&str>) -> Vec<u8> {
+    use host::release::{AssetName, Image, ImageKind, Manifest, Package, Region, Version, hash};
+
+    let mut app = vec![0u8; 208];
+    app[0] = 0xe9;
+    app[32..36].copy_from_slice(&0xabcd5432u32.to_le_bytes());
+    app[48..48 + version.len()].copy_from_slice(version.as_bytes());
+    let mut table = Vec::new();
+    for (name, at, size) in [
+        ("nvs", 0x9000u32, 0x6000u32),
+        ("factory", 0x10000, 0x200000),
+        ("walker2", 0x610000, 0x1f0000),
+    ] {
+        let mut row = [0u8; 32];
+        row[..2].copy_from_slice(&[0xaa, 0x50]);
+        row[4..8].copy_from_slice(&at.to_le_bytes());
+        row[8..12].copy_from_slice(&size.to_le_bytes());
+        row[12..12 + name.len()].copy_from_slice(name.as_bytes());
+        table.extend(row);
+    }
+    let boot = vec![0xe9, 0x01, 0x02];
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("bootloader.bin"), &boot).unwrap();
+    std::fs::write(dir.path().join("partition-table.bin"), &table).unwrap();
+    std::fs::write(dir.path().join("stickwalker.bin"), &app).unwrap();
+    let manifest = Manifest {
+        schema: 1,
+        product: "StickS3".into(),
+        version: Version::parse(version).unwrap(),
+        storage: "SWK6".into(),
+        artwork: artwork.map(str::to_owned),
+        state: Region {
+            offset: 0x610000,
+            size: 0x1f0000,
+        },
+        settings: Region {
+            offset: 0x9000,
+            size: 0x6000,
+        },
+        images: vec![
+            Image {
+                kind: ImageKind::Bootloader,
+                offset: 0,
+                file: AssetName::try_from("bootloader.bin".to_owned()).unwrap(),
+                sha256: hash(&boot),
+            },
+            Image {
+                kind: ImageKind::Partitions,
+                offset: 0x8000,
+                file: AssetName::try_from("partition-table.bin".to_owned()).unwrap(),
+                sha256: hash(&table),
+            },
+            Image {
+                kind: ImageKind::Application,
+                offset: 0x10000,
+                file: AssetName::try_from("stickwalker.bin".to_owned()).unwrap(),
+                sha256: hash(&app),
+            },
+        ],
+    };
+    let manifest_path = dir.path().join("firmware.json");
+    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    Package::open(&manifest_path)
+        .unwrap()
+        .to_swfw_bytes()
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn firmware_versions_window_and_downgrade_confirmation(cx: &mut TestAppContext) {
+    use host::release::Version;
+    use host::usb::{DeviceMode, Info, Port};
+    use host::worker::{ConnectionState, FirmwareVersionInfo, Presentation};
+
+    let (window, view) = open_device(cx);
+    let port = Port {
+        path: "COM6".into(),
+        serial: "70:04:1D:DC:1A:21".into(),
+    };
+    let info = Info {
+        version: "0.2.0".into(),
+        build: "abcdef0123456789".into(),
+        mac: port.serial.clone(),
+        mode: DeviceMode::Ready,
+        millivolts: 4100,
+        settings: host::DeviceSettings::default(),
+        power: 1,
+        diagnostics: None,
+    };
+    let catalog = vec![
+        FirmwareVersionInfo {
+            version: Version::new(0, 2, 0),
+            storage: "SWK6".into(),
+            released: Some("2026-11-26".into()),
+            notes: Some("Latest release".into()),
+            yanked: false,
+            is_latest: true,
+            cached: true,
+        },
+        FirmwareVersionInfo {
+            version: Version::new(0, 1, 0),
+            storage: "SWK6".into(),
+            released: Some("2026-10-01".into()),
+            notes: Some("Initial release".into()),
+            yanked: false,
+            is_latest: false,
+            cached: true,
+        },
+    ];
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.receive(
+                Presentation {
+                    ports: vec![port.clone()],
+                    connection: ConnectionState::Ready { port, info },
+                    catalog,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+        });
+        w.dispatch_action(Box::new(crate::FirmwareVersions), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let versions_entity = cx.update(|cx| view.read(cx).versions.as_ref().map(|(_, e)| e.clone()));
+    assert!(versions_entity.is_some());
+
+    // Selecting an older cached version prompts for downgrade confirmation.
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.request_version_install(Version::new(0, 1, 0), w, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Downgrade");
+    cx.run_until_parked();
+    // Preview worker command channel is closed, confirming approval reached worker dispatch.
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).local_error.as_deref(),
+            Some("The Stick connection closed.")
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn dropping_a_swfw_bundle_prompts_and_rejects_corrupt_files(cx: &mut TestAppContext) {
+    use host::usb::{DeviceMode, Info, Port};
+    use host::worker::{ConnectionState, Presentation};
+
+    let (window, view) = open_device(cx);
+    let port = Port {
+        path: "COM7".into(),
+        serial: "70:04:1D:DC:1A:22".into(),
+    };
+    let info = Info {
+        version: "0.2.0".into(),
+        build: "abcdef0123456789".into(),
+        mac: port.serial.clone(),
+        mode: DeviceMode::Ready,
+        millivolts: 4100,
+        settings: host::DeviceSettings::default(),
+        power: 1,
+        diagnostics: None,
+    };
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.receive(
+                Presentation {
+                    ports: vec![port.clone()],
+                    connection: ConnectionState::Ready { port, info },
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let valid_path = dir.path().join("stickwalker-0.1.0.swfw");
+    std::fs::write(&valid_path, sample_swfw_bytes("0.1.0", Some("rom"))).unwrap();
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.handle_dropped_paths(std::slice::from_ref(&valid_path), w, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    cx.update(|cx| assert!(view.read(cx).local_error.is_none()));
+
+    let bad_path = dir.path().join("corrupt.swfw");
+    std::fs::write(&bad_path, b"PK\x03\x04not-a-valid-bundle").unwrap();
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.handle_dropped_paths(std::slice::from_ref(&bad_path), w, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    cx.update(|cx| assert!(view.read(cx).local_error.is_some()));
+}

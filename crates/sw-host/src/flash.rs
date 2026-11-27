@@ -121,10 +121,25 @@ fn find_restarted<T>(
     None
 }
 
+pub fn is_downgrade(installed: &str, target: &crate::release::Version) -> bool {
+    crate::release::Version::parse(installed)
+        .ok()
+        .is_some_and(|current| target.cmp_precedence(&current).is_lt())
+}
+
 fn app_fits(table: &[u8], offset: usize, size: usize, settings: (usize, usize)) -> bool {
     crate::release::partition(table, "factory")
         .is_some_and(|(at, capacity)| at == offset && size <= capacity)
         && crate::release::partition(table, "nvs") == Some(settings)
+}
+
+fn should_write_app_only(
+    storage: &InstallStorage,
+    managed: bool,
+    full_write: bool,
+    fits: bool,
+) -> bool {
+    *storage == InstallStorage::Current && managed && !full_write && fits
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -193,6 +208,7 @@ pub fn install(
     let build = package.build();
     let mut expected_mac = crate::usb::mac_id(&port.serial);
     let mut managed = false;
+    let mut full_write = fresh;
     if let Some(mut session) = session {
         let info = Info::read(&mut session)?;
         let connected_mac =
@@ -206,6 +222,9 @@ pub fn install(
             info.mode != DeviceMode::Linking,
             "Finish the IR link on your Stick first."
         );
+        if is_downgrade(&info.version, &manifest.version) {
+            full_write = true;
+        }
         if !fresh && info.mode == DeviceMode::Ready {
             session.request(protocol::PREPARE, &[])?;
             managed = true;
@@ -268,15 +287,18 @@ pub fn install(
                 migrated = crate::legacy::migrated_preferences(&nvs);
             }
             // A save fault is repaired live after boot; reinstalling never clears it.
-            if storage == InstallStorage::Current
-                && managed
-                && app_fits(
+            // Downgrades always write all three images (bootloader, partitions, app).
+            if should_write_app_only(
+                &storage,
+                managed,
+                full_write,
+                app_fits(
                     &table,
                     app.offset,
                     app_bytes.len(),
                     (manifest.settings.offset, manifest.settings.size),
-                )
-            {
+                ),
+            ) {
                 writes.push((*app, app_bytes));
             } else {
                 writes.extend(images.iter().map(|(image, bytes)| (*image, bytes)));
@@ -481,6 +503,21 @@ mod tests {
         assert!(app_fits(&table, 0x10000, 0x60000, (0x9000, 0x6000)));
         assert!(!app_fits(&table, 0x10000, 0x60001, (0x9000, 0x6000)));
         assert!(!app_fits(&table, 0x10000, 0x60000, (0x9000, 0x5000)));
+    }
+
+    #[test]
+    fn downgrade_forces_full_three_image_write() {
+        use crate::release::Version;
+        assert!(is_downgrade("0.2.0", &Version::new(0, 1, 9)));
+        assert!(is_downgrade("0.2.0-dev+g1234", &Version::new(0, 1, 9)));
+        assert!(!is_downgrade("0.2.0", &Version::new(0, 2, 0)));
+        assert!(!is_downgrade("0.1.9", &Version::new(0, 2, 0)));
+        assert!(!is_downgrade("0.2.0-dev+g1234", &Version::new(0, 2, 0)));
+        assert!(!is_downgrade("candidate-2026-10-30", &Version::new(0, 2, 0)));
+
+        assert!(should_write_app_only(&InstallStorage::Current, true, false, true));
+        assert!(!should_write_app_only(&InstallStorage::Current, true, true, true));
+        assert!(!should_write_app_only(&InstallStorage::NativeBanks, true, false, true));
     }
 
     #[test]

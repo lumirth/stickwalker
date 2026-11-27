@@ -463,6 +463,7 @@ impl Render for StickView {
             .on_action(cx.listener(|v, _: &ShowDiagnostics, w, cx| v.show_diagnostics(w, cx)))
             .on_action(cx.listener(|v, _: &EraseInstall, w, cx| v.reset(true, w, cx)))
             .on_action(cx.listener(|v, _: &OpenPackage, w, cx| v.files(FileAction::Package, w, cx)))
+            .on_action(cx.listener(|v, _: &FirmwareVersions, _, cx| v.open_versions(cx)))
             .on_action(cx.listener(|v, _: &CheckFirmware, _, cx| {
                 if !v.locked() && !v.state.checking_firmware {
                     v.clear_local_error(cx);
@@ -473,6 +474,7 @@ impl Render for StickView {
             }))
             .on_action(cx.listener(|v, _: &Install, w, cx| v.install(w, cx)))
             .on_action(cx.listener(|v, _: &CheckAppUpdates, _, cx| v.app_update(cx)))
+            .on_drop(cx.listener(|v, paths: &ExternalPaths, w, cx| v.handle_drop(paths, w, cx)))
             .child(
                 TitleBar::new()
                     .on_close_window(

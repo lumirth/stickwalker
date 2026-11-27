@@ -5,6 +5,8 @@ import subprocess
 import sys
 
 root = Path(__file__).resolve().parent.parent
+if not (root / "build/esp32sim/.git").exists():
+    subprocess.run([str(root / "e2e/run"), "--prepare-only"], cwd=root, check=True)
 cmd = [
     "cargo",
     "run",

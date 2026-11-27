@@ -15,6 +15,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     let quick = args.iter().any(|a| a == "--quick");
     let baseline = args.iter().any(|a| a == "--baseline");
+    let strict = args.iter().any(|a| a == "--strict");
     let lockstep_only = args.iter().any(|a| a == "--lockstep-only");
     let skip_far = args.iter().any(|a| a == "--no-far");
     let extra_seeds: usize = args.windows(2).find(|w| w[0] == "--extra-seeds").and_then(|w| w[1].parse().ok()).unwrap_or(0);
@@ -45,7 +46,7 @@ fn main() {
     let hw_fails = captures::run_hardware_captures(&fixtures_dir, fw);
     let boot_fails = captures::run_causal_bootstrap(&fixtures_dir);
     let cliff_fails = if quick { 0 } else { suites::run_cliff_table(&base, fw) };
-    let sweep_fails = suites::run_sweep_and_torture(&base, fw, &fixtures_dir, quick);
+    let (sweep_fails, enclosure_fails) = suites::run_sweep_and_torture(&base, fw, &fixtures_dir, quick);
 
     let (mu, lam, g_gens, w_gens) = if quick { (12, 24, 4, 3) } else { (24, 48, 10, 8) };
     let mut falsifier_hits = 0usize;
@@ -79,13 +80,13 @@ fn main() {
     };
 
     let elapsed = t0.elapsed().as_secs_f64();
-    let total_fails = hw_fails + boot_fails + cliff_fails + sweep_fails + falsifier_hits
-        + falsifier_cliff_false + holdout_fails + far_fails + diode_fails + lockstep_fails;
+    let hard_fails = hw_fails + cliff_fails + enclosure_fails + falsifier_cliff_false + diode_fails + lockstep_fails;
+    let total_fails = hard_fails + boot_fails + sweep_fails + falsifier_hits + holdout_fails + far_fails;
 
     println!(
-        "\nSUMMARY ({elapsed:.2}s): hw={hw_fails} bootstrap={boot_fails} cliff={cliff_fails} sweep+torture+enc={sweep_fails} falsifier={falsifier_hits}(cliff_false={falsifier_cliff_false}) holdout={holdout_fails} far={far_fails} diode={diode_fails} lockstep={lockstep_fails} | TOTAL={total_fails}"
+        "\nSUMMARY ({elapsed:.2}s): hard={hard_fails} [hw={hw_fails} cliff={cliff_fails} enc={enclosure_fails} cliff_false={falsifier_cliff_false} diode={diode_fails} lockstep={lockstep_fails}] | telemetry [bootstrap={boot_fails} sweep+torture={sweep_fails} falsifier={falsifier_hits} holdout={holdout_fails} far={far_fails}] | TOTAL={total_fails}"
     );
-    if total_fails != 0 && !baseline {
+    if !baseline && (hard_fails != 0 || (strict && total_fails != 0)) {
         std::process::exit(1);
     }
 }

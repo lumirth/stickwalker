@@ -64,19 +64,21 @@ fn release(version: &str) -> Package {
 }
 
 #[test]
-fn the_cache_holds_only_the_package_the_feed_lists() {
+fn lru_cache_retains_up_to_five_swfw_versions_and_supports_catalog_feed() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path();
     for version in ["0.1.9", "0.1.10"] {
         release(version).store(cache).unwrap();
     }
     let names = || {
-        fs::read_dir(cache)
+        let mut list = fs::read_dir(cache)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        list.sort();
+        list
     };
-    assert_eq!(names(), ["0.1.10.swfw"]);
+    assert_eq!(names(), ["0.1.10.swfw", "0.1.9.swfw"]);
     let cached = Package::cached(cache).unwrap();
     assert_eq!(cached.manifest.version, Version::new(0, 1, 10));
     let unchanged = Package::fetch(Some(&cached.manifest), |url, _| {
@@ -93,6 +95,7 @@ fn the_cache_holds_only_the_package_the_feed_lists() {
         Package::fetch(current, move |url, _| {
             Ok(damaged.remove(url.rsplit('/').next().unwrap()).unwrap())
         })
+        .map(|p| (None, p))
     });
     inbox.recv_timeout(Duration::from_secs(5)).unwrap();
     let Some((true, Err(error))) = updates.finish() else {
@@ -100,21 +103,66 @@ fn the_cache_holds_only_the_package_the_feed_lists() {
     };
     assert!(error.to_string().contains("stickwalker.bin"));
     assert!(updates.selection().is_some_and(|f| f.version == cached.manifest.version));
-    assert_eq!(names(), ["0.1.10.swfw"]);
+    assert_eq!(names(), ["0.1.10.swfw", "0.1.9.swfw"]);
 
-    let mut rollback = assets("0.1.9");
-    updates.request(Request::Check, &wake, |current| {
-        Package::fetch(current, move |url, _| {
-            Ok(rollback.remove(url.rsplit('/').next().unwrap()).unwrap())
+    // Storing 4 more versions (6 total) evicts down to CACHE_LIMIT (5).
+    for version in ["0.1.11", "0.1.12", "0.1.13", "0.1.14"] {
+        std::thread::sleep(Duration::from_millis(15));
+        release(version).store(cache).unwrap();
+    }
+    assert_eq!(names().len(), crate::release::CACHE_LIMIT);
+    assert!(names().contains(&"0.1.14.swfw".to_owned()));
+
+    // Catalog feed + .swfw SHA-256 verification + catalog_view merge
+    let pkg_15 = release("0.1.15");
+    let swfw_15 = pkg_15.to_swfw_bytes().unwrap();
+    let catalog_json = serde_json::to_vec(&serde_json::json!({
+        "schema": 1,
+        "latest": "0.1.15",
+        "versions": [
+            {
+                "version": "0.1.15",
+                "storage": "SWK6",
+                "file": "stickwalker-0.1.15.swfw",
+                "sha256": hash(&swfw_15),
+                "released": "2026-11-26",
+                "yanked": false,
+                "notes": "Unified IR decoder"
+            },
+            {
+                "version": "0.1.14",
+                "storage": "SWK6",
+                "file": "stickwalker-0.1.14.swfw",
+                "sha256": hash(&release("0.1.14").to_swfw_bytes().unwrap()),
+                "yanked": true
+            }
+        ]
+    }))
+    .unwrap();
+    updates.request(Request::Check, &wake, move |current| {
+        Package::fetch_with_catalog(current, move |url, _| {
+            if url == crate::release::CATALOG_FEED {
+                Ok(catalog_json.clone())
+            } else if url.ends_with("stickwalker-0.1.15.swfw") {
+                Ok(swfw_15.clone())
+            } else {
+                anyhow::bail!("unexpected url {url}")
+            }
         })
     });
     inbox.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(matches!(updates.finish(), Some((true, Ok(())))));
-    assert!(updates.selection().is_some_and(|f| f.version == Version::new(0, 1, 9)));
-    assert_eq!(names(), ["0.1.9.swfw"]);
+    assert_eq!(
+        updates.selection().unwrap().version,
+        Version::new(0, 1, 15)
+    );
+    let view = updates.catalog_view();
+    assert!(view.iter().any(|v| v.version == Version::new(0, 1, 15) && v.is_latest && v.cached));
+    assert!(view.iter().any(|v| v.version == Version::new(0, 1, 14) && v.yanked && v.cached));
 
-    fs::write(cache.join("0.1.9.swfw"), b"partial").unwrap();
-    assert!(Package::cached(cache).is_none());
+    // Corrupting the cached .swfw makes open_cached reject it cleanly.
+    fs::write(cache.join("0.1.15.swfw"), b"partial").unwrap();
+    assert!(Package::open_cached(cache, &Version::new(0, 1, 15)).is_none());
 }
 
 #[test]
@@ -164,7 +212,7 @@ fn download_feedback_depends_on_who_requested_it() {
     };
     worker.publish();
     let target = worker.state.connection.target();
-    fn offline(_: Option<&Manifest>) -> Result<Option<Package>> {
+    fn offline(_: Option<&Manifest>) -> Result<(Option<Catalog>, Option<Package>)> {
         anyhow::bail!("offline")
     }
     worker.firmware.request(Request::Background, &wake, offline);
@@ -215,7 +263,7 @@ fn download_feedback_depends_on_who_requested_it() {
     let (reply, result) = async_channel::bounded(1);
     worker
         .firmware
-        .request(Request::Background, &wake, |_| Ok(Some(release("0.1.0"))));
+        .request(Request::Background, &wake, |_| Ok((None, Some(release("0.1.0")))));
     worker.execute(Command::DownloadFirmware(reply)).unwrap();
     inbox.recv_timeout(Duration::from_secs(5)).unwrap();
     worker.firmware_ready();
