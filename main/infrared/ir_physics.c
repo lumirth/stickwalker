@@ -67,19 +67,33 @@ ir_charge_threshold_at(const InfraredDecoder *decoder, int32_t d_hi,
         ? (q_v_base + (q_v_base >> 1) + (q_v_base >> 4))
         : (q_v_base + (q_v_base >> 2));
     int32_t q_noise = q_v_eff + (r_eff_i ? ir_mul_shr8(r_eff_i, d_hi) : 0);
-    int32_t nom_q8 = start_bit
-        ? (IR_NOMINAL_INPUT_VARIATION * 240)
-        : (IR_NOMINAL_INPUT_VARIATION * 208);
-    int32_t q_nom = __builtin_expect((uint32_t)r_cross < (1u << 21), 1)
-        ? (int32_t)(((uint32_t)nom_q8 * (uint32_t)r_cross) >> 16)
-        : (int32_t)(((int64_t)nom_q8 * r_cross) >> 16);
-    if (!start_bit && !crossed_floating && decoder->min_gap > 4u) {
-        int32_t q_off = (int32_t)(((int64_t)r_cross * (int64_t)((decoder->min_gap >> 1) - 2u)) >> 8);
-        if (q_off > (q_nom >> 1)) q_off = q_nom >> 1;
-        q_nom -= q_off;
+    int32_t q_nom;
+    if (decoder->min_gap >= 7u) {
+        /* Legacy 8-cycle capture fixtures retain their 8-cycle poll box. */
+        int32_t nom_q8 = start_bit
+            ? (IR_NOMINAL_INPUT_VARIATION * 240)
+            : (IR_NOMINAL_INPUT_VARIATION * 208);
+        q_nom = __builtin_expect((uint32_t)r_cross < (1u << 21), 1)
+            ? (int32_t)(((uint32_t)nom_q8 * (uint32_t)r_cross) >> 16)
+            : (int32_t)(((int64_t)nom_q8 * r_cross) >> 16);
+        if (!start_bit && !crossed_floating) {
+            int32_t q_off = (int32_t)(((int64_t)r_cross * (int64_t)((decoder->min_gap >> 1) - 2u)) >> 8);
+            if (q_off > (q_nom >> 1)) q_off = q_nom >> 1;
+            q_nom -= q_off;
+        }
+    } else {
+        /* Current 2-cycle .S poll loops: separate poll-box quantization (2.5 / 2.25 cyc)
+         * from fixed comparator margin (~1.0% / 0.8% of swing) so fast 30 kOhm pads
+         * are not penalized 3x by a legacy 8-cycle duration allowance. */
+        int32_t poll_q8 = start_bit ? 640 : 576;
+        int32_t q_box = __builtin_expect((uint32_t)r_cross < (1u << 21), 1)
+            ? (int32_t)(((uint32_t)poll_q8 * (uint32_t)r_cross) >> 16)
+            : (int32_t)(((int64_t)poll_q8 * r_cross) >> 16);
+        q_nom = q_box + (start_bit ? 640 : 512);
     }
     int32_t thresh = q_noise + q_nom;
-    if (thresh < IR_MIN_CHARGE_THRESHOLD) thresh = IR_MIN_CHARGE_THRESHOLD;
+    int32_t min_th = start_bit ? IR_MIN_START_CHARGE_THRESHOLD : IR_MIN_CHARGE_THRESHOLD;
+    if (thresh < min_th) thresh = min_th;
     if (thresh > IR_Q_SCALE) thresh = IR_Q_SCALE;
     return thresh;
 }
@@ -95,6 +109,34 @@ void ir_sort_i32(int32_t *a, unsigned n)
         }
         a[j] = key;
     }
+}
+
+static int32_t ir_estimate_local_alpha_q8(const InfraredObservation *observations,
+                                          unsigned count, uint8_t max_gap, int64_t min_var)
+{
+    int64_t var = 0, cov = 0;
+    for (unsigned i = 1u; i < count; ++i) {
+        const InfraredObservation *a = &observations[i - 1u];
+        const InfraredObservation *b = &observations[i];
+        if (a->flags || b->flags || !a->floating_cycles || !b->floating_cycles ||
+            (max_gap && (a->sample_gap_cycles > max_gap || b->sample_gap_cycles > max_gap)) ||
+            a->duration <= a->floating_cycles + 8u ||
+            b->duration <= b->floating_cycles + 8u ||
+            a->duration > INFRARED_MAX_OBSERVATION_CYCLES ||
+            b->duration > INFRARED_MAX_OBSERVATION_CYCLES) {
+            continue;
+        }
+        int32_t df = (int32_t)b->floating_cycles - (int32_t)a->floating_cycles;
+        int32_t dp = ((int32_t)b->duration - (int32_t)b->floating_cycles) -
+                     ((int32_t)a->duration - (int32_t)a->floating_cycles);
+        int32_t adf = df < 0 ? -df : df;
+        int32_t adp = dp < 0 ? -dp : dp;
+        if (adf < 1 || adf > 120 || adp > 80) continue;
+        if (max_gap && (adf < 6 || adp > adf + 4)) continue;
+        var += (int64_t)df * df;
+        cov += (int64_t)df * (-dp);
+    }
+    return (var >= min_var && cov > 0) ? ir_clamp_i32((int32_t)((cov * 256) / var), 0, 240) : 0;
 }
 
 void ir_calibrate_r_pd(InfraredDecoder *decoder,
@@ -222,6 +264,24 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
                 (int64_t)decoder->r_pd * p_off_max > ((int64_t)IR_Q_SCALE << 8) + ((int64_t)IR_Q_SCALE << 2)) {
                 decoder->r_pd = ir_clamp_i32(IR_R_SCALE / p_off_max, IR_MIN_R_PD, IR_MAX_R_PD);
             }
+            /* Nonlinear pull-down (linear-RC / triode) tangent correction: -dp/df
+             * directly measures I_amb / (I_amb + I_pd(V_sw)) at the switch voltage. */
+            if (flt_pos * 2u >= ns && f_cal > 0) {
+                int32_t alpha_q8 = ir_estimate_local_alpha_q8(observations, count, 5u, 2400);
+                if (alpha_q8 >= 48) {
+                    int32_t p_cal = d_cal > f_cal ? d_cal - f_cal : 16;
+                    int32_t denom = p_cal + ((alpha_q8 * f_cal) >> 8);
+                    if (denom < 16) denom = 16;
+                    int32_t r_loc = ir_clamp_i32(
+                        (int32_t)(((int64_t)(256 - alpha_q8) * (IR_R_SCALE / 256)) / denom),
+                        IR_MIN_R_PD, IR_MAX_R_PD);
+                    int32_t r_lo_cap = decoder->r_pd >> 1;
+                    if (r_lo_cap < IR_MIN_R_PD) r_lo_cap = IR_MIN_R_PD;
+                    if (r_loc < decoder->r_pd) {
+                        decoder->r_pd = r_loc > r_lo_cap ? r_loc : r_lo_cap;
+                    }
+                }
+            }
         }
         return;
     }
@@ -232,24 +292,7 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
         decoder->r_pd = ir_clamp_i32(IR_R_SCALE / d_cal, IR_MIN_R_PD, IR_MAX_R_PD);
         return;
     }
-    int64_t var = 0, cov = 0;
-    for (unsigned i = 1u; i < count; ++i) {
-        const InfraredObservation *a = &observations[i - 1u];
-        const InfraredObservation *b = &observations[i];
-        if (a->flags || b->flags || !a->floating_cycles || !b->floating_cycles ||
-            a->duration <= a->floating_cycles || b->duration <= b->floating_cycles ||
-            a->duration > INFRARED_MAX_OBSERVATION_CYCLES ||
-            b->duration > INFRARED_MAX_OBSERVATION_CYCLES) {
-            continue;
-        }
-        int32_t df = (int32_t)b->floating_cycles - (int32_t)a->floating_cycles;
-        int32_t dp = ((int32_t)b->duration - (int32_t)b->floating_cycles) -
-                     ((int32_t)a->duration - (int32_t)a->floating_cycles);
-        if (df == 0 || df > 120 || df < -120 || dp > 80 || dp < -80) continue;
-        var += (int64_t)df * df;
-        cov += (int64_t)df * (-dp);
-    }
-    int32_t alpha_q8 = (var >= 800 && cov > 0) ? ir_clamp_i32((int32_t)((cov * 256) / var), 0, 240) : 0;
+    int32_t alpha_q8 = ir_estimate_local_alpha_q8(observations, count, 0u, 800);
     int32_t p_cal = d_cal > f_cal ? d_cal - f_cal : 16;
     int32_t denom = p_cal + ((alpha_q8 * f_cal) >> 8);
     if (denom < 16) denom = 16;

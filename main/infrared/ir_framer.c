@@ -26,6 +26,7 @@ void INFRARED_FAST_CODE ir_framer_reset(InfraredDecoder *decoder)
     decoder->framer.hyp_count = 0;
     decoder->framer.byte_saturated = false;
     decoder->framer.quiet_ready = false;
+    decoder->framer.start_stalled = false;
     decoder->framer.consecutive_lit = 0;
     decoder->framer.zero_bits = 0;
 }
@@ -41,23 +42,39 @@ const InfraredByteHypothesis *INFRARED_FAST_CODE
 ir_framer_select_best(const InfraredDecoder *decoder)
 {
     const IrFramer *f = &decoder->framer;
+    /* Sum feasible start-time support across disjoint intervals sharing the
+     * same zero_bits mask so splitting a true byte across two sub-intervals
+     * never under-weights it against a wider spurious single interval. */
+    uint32_t zb_width[INFRARED_MAX_HYPOTHESES];
     uint32_t max_w = 0;
     for (unsigned i = 0; i < f->hyp_count; ++i) {
-        uint32_t w = f->hyps[i].start_latest - f->hyps[i].start_earliest;
-        if (w > max_w) max_w = w;
+        uint16_t zb = f->hyps[i].zero_bits;
+        uint32_t total = 0;
+        for (unsigned j = 0; j < f->hyp_count; ++j) {
+            if (f->hyps[j].zero_bits == zb) {
+                total += f->hyps[j].start_latest - f->hyps[j].start_earliest;
+            }
+        }
+        zb_width[i] = total;
+        if (total > max_w) max_w = total;
     }
     const InfraredByteHypothesis *best = NULL;
+    uint32_t best_total = 0;
     uint32_t best_width = 0;
     unsigned best_bits = UINT32_MAX;
     for (unsigned i = 0; i < f->hyp_count; ++i) {
         const InfraredByteHypothesis *h = &f->hyps[i];
-        uint32_t w = h->start_latest - h->start_earliest;
-        if ((w < 280u && w * 2u < max_w) || w * 5u < max_w * 2u) {
+        uint32_t total = zb_width[i];
+        if ((total < 280u && total * 2u < max_w) || total * 5u < max_w * 2u) {
             continue;
         }
+        uint32_t w = h->start_latest - h->start_earliest;
         unsigned bits = popcount16(h->zero_bits);
-        if (!best || bits < best_bits || (bits == best_bits && w > best_width)) {
+        if (!best || bits < best_bits ||
+            (bits == best_bits &&
+             (total > best_total || (total == best_total && w > best_width)))) {
             best = h;
+            best_total = total;
             best_width = w;
             best_bits = bits;
         }
@@ -226,25 +243,46 @@ ir_framer_try_retire_early(InfraredDecoder *decoder, uint32_t crossing, uint32_t
     uint32_t min_from_latest = 9u * IR_MINIMUM_BIT_CYCLES - 200u;
     const InfraredByteHypothesis *best_ret = NULL;
     for (unsigned pass = 0; pass < 2u && !best_ret; ++pass) {
+        bool elig[INFRARED_MAX_HYPOTHESES];
+        uint32_t zb_width[INFRARED_MAX_HYPOTHESES];
         uint32_t max_ret_w = 0;
-        for (unsigned stage = 0; stage < 2u; ++stage) {
-            for (unsigned hi = 0; hi < f->hyp_count; ++hi) {
-                const InfraredByteHypothesis *h = &f->hyps[hi];
-                if (!h->last_bit_closed) continue;
-                bool ok = pass == 0
+        for (unsigned hi = 0; hi < f->hyp_count; ++hi) {
+            const InfraredByteHypothesis *h = &f->hyps[hi];
+            bool ok = h->last_bit_closed &&
+                (pass == 0
                     ? ((int32_t)(crossing - h->start_earliest) >= (int32_t)(10u * IR_MINIMUM_BIT_CYCLES))
-                    : ((int32_t)(p_lat - h->start_earliest) >= (int32_t)min_next_start);
-                if (!ok || (int32_t)(crossing - h->start_latest) < (int32_t)min_from_latest) continue;
-                uint32_t w = h->start_latest - h->start_earliest;
-                if (stage == 0) {
-                    if (w > max_ret_w) max_ret_w = w;
-                } else if (!((w < 280u && w * 2u < max_ret_w) || w * 5u < max_ret_w * 2u)) {
-                    if (!best_ret || popcount16(h->zero_bits) < popcount16(best_ret->zero_bits) ||
-                        (popcount16(h->zero_bits) == popcount16(best_ret->zero_bits) &&
-                         w > (best_ret->start_latest - best_ret->start_earliest))) {
-                        best_ret = h;
-                    }
+                    : ((int32_t)(p_lat - h->start_earliest) >= (int32_t)min_next_start)) &&
+                ((int32_t)(crossing - h->start_latest) >= (int32_t)min_from_latest);
+            elig[hi] = ok;
+            zb_width[hi] = 0;
+        }
+        for (unsigned hi = 0; hi < f->hyp_count; ++hi) {
+            if (!elig[hi]) continue;
+            uint16_t zb = f->hyps[hi].zero_bits;
+            uint32_t total = 0;
+            for (unsigned hj = 0; hj < f->hyp_count; ++hj) {
+                if (elig[hj] && f->hyps[hj].zero_bits == zb) {
+                    total += f->hyps[hj].start_latest - f->hyps[hj].start_earliest;
                 }
+            }
+            zb_width[hi] = total;
+            if (total > max_ret_w) max_ret_w = total;
+        }
+        uint32_t best_ret_total = 0;
+        for (unsigned hi = 0; hi < f->hyp_count; ++hi) {
+            if (!elig[hi]) continue;
+            const InfraredByteHypothesis *h = &f->hyps[hi];
+            uint32_t total = zb_width[hi];
+            if ((total < 280u && total * 2u < max_ret_w) || total * 5u < max_ret_w * 2u) {
+                continue;
+            }
+            uint32_t w = h->start_latest - h->start_earliest;
+            if (!best_ret || popcount16(h->zero_bits) < popcount16(best_ret->zero_bits) ||
+                (popcount16(h->zero_bits) == popcount16(best_ret->zero_bits) &&
+                 (total > best_ret_total ||
+                  (total == best_ret_total && w > (best_ret->start_latest - best_ret->start_earliest))))) {
+                best_ret = h;
+                best_ret_total = total;
             }
         }
     }
@@ -273,6 +311,7 @@ ir_framer_emit(InfraredDecoder *decoder, const InfraredByteHypothesis *best,
     decoder->receiving_byte = false;
     decoder->framer.hyp_count = 0;
     decoder->framer.byte_saturated = false;
+    decoder->framer.start_stalled = false;
     decoder->framer.framing_errors = 0;
     return true;
 }

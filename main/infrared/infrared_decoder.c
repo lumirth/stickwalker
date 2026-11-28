@@ -7,7 +7,7 @@
 enum {
     ACQUIRE_MIN_SAMPLES = 4,
     ACQUIRE_MIN_CYCLES = 1200,
-    FAST_NOISE_WINDOWS = 3,
+    FAST_NOISE_WINDOWS = 2,
     LIVE_NOISE_WINDOWS = 16,
     LIVE_NOISE_MIN_CYCLES = 1440000, /* >= 6.0 ms spans >= 1 full 100/120 Hz half-cycle & 200+ Hz PWM */
     LOOKAHEAD_MASK = INFRARED_LOOKAHEAD_OBSERVATIONS - 1u,
@@ -78,6 +78,7 @@ static void INFRARED_FAST_CODE reset_quiet_window(InfraredDecoder *decoder)
     decoder->win.qw_max_q = 0;
     decoder->win.qw_max_qd = INT32_MIN;
     decoder->win.qw_min_qd = INT32_MAX;
+    decoder->win.qw_min2_qd = INT32_MAX;
     decoder->win.qw_max_ri = INT32_MIN;
     decoder->win.qw_min_ri = INT32_MAX;
     decoder->win.qw_prev_r = 0;
@@ -156,6 +157,7 @@ void infrared_decoder_rearm(InfraredDecoder *decoder)
     decoder->win.live_windows = 0;
     decoder->win.live_cycles = 0;
     decoder->win.live_d_sum = 0;
+    decoder->win.fast_noise_pending = true;
     decoder->pulse.state = IR_RX_HOLD;
     decoder->pulse.hold_rearm = true;
     decoder->pulse.prev_r = INT32_MAX;
@@ -198,7 +200,7 @@ reject(InfraredDecoder *decoder, uint32_t cycle, uint8_t error, InfraredDecodedB
 void infrared_decoder_measure_noise(InfraredDecoder *decoder,
                                     const InfraredObservation *observations, unsigned count)
 {
-    if (!observations || count < 64u) return;
+    if (!observations || count < 16u) return;
     ir_calibrate_r_pd(decoder, observations, count);
 
     uint8_t min_g = 255u;
@@ -209,6 +211,7 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
         }
     }
     if (min_g < 255u) decoder->min_gap = min_g;
+    uint8_t clean_gap_max = decoder->min_gap ? (uint8_t)(decoder->min_gap + 2u) : 5u;
 
     /* Run the 1-bit (2083-cycle) trough-anchored local contrast operator for
      * voltage noise (q_v_allow) while scanning each full contiguous 1/128 slice
@@ -234,6 +237,7 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
         unsigned end = pos;
         bool ok = true;
         int32_t min1 = INT32_MAX, min2 = INT32_MAX;
+        int32_t min_lo = INT32_MAX;
         int32_t c_d_sum = 0;
         while (end < count && end - pos < 48u) {
             const InfraredObservation *o = &observations[end];
@@ -247,8 +251,11 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
                 break;
             }
             IrObsMetrics m = ir_obs_to_charge_rate(decoder, o);
-            if (m.r_dark < min1) { min2 = min1; min1 = m.r_dark; }
-            else if (m.r_dark < min2) { min2 = m.r_dark; }
+            if (m.r_lo < min_lo) min_lo = m.r_lo;
+            if (o->sample_gap_cycles <= clean_gap_max || m.deadzone) {
+                if (m.r_dark < min1) { min2 = min1; min1 = m.r_dark; }
+                else if (m.r_dark < min2) { min2 = m.r_dark; }
+            }
             c_d_sum += m.d_hi;
             end++;
         }
@@ -257,7 +264,8 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
             pos = end;
             continue;
         }
-        int32_t base = (n >= 6u && min2 < INT32_MAX) ? min2 : min1;
+        int32_t base = (n >= 6u && min2 < INT32_MAX) ? min2
+            : (min1 < INT32_MAX ? min1 : min_lo);
         d_sum += (uint32_t)c_d_sum;
         d_cnt += n;
 
@@ -510,6 +518,11 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     decoder->q_v_allow = q_v;
     decoder->r_i_allow = r_i;
     decoder->r_i_guard = 0;
+    if (nc < 4u) {
+        /* Short startup tail (< 4 quiet blocks): trigger immediate fast live-noise
+         * update once traffic-free observations arrive. */
+        decoder->win.fast_noise_pending = true;
+    }
 }
 
 /* =========================================================================
@@ -603,10 +616,12 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
             if (!w->qw_qd_has) {
                 w->qw_max_qd = qd;
                 w->qw_min_qd = qd;
+                w->qw_min2_qd = INT32_MAX;
                 w->qw_qd_has = true;
             } else {
                 if (qd > w->qw_max_qd) w->qw_max_qd = qd;
-                if (qd < w->qw_min_qd) w->qw_min_qd = qd;
+                if (qd < w->qw_min_qd) { w->qw_min2_qd = w->qw_min_qd; w->qw_min_qd = qd; }
+                else if (qd < w->qw_min2_qd) { w->qw_min2_qd = qd; }
             }
         }
         if (w->qw_samples > 0u) {
@@ -628,19 +643,33 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
         int32_t win_ri = (w->qw_max_ri > INT32_MIN && w->qw_min_ri < INT32_MAX &&
                           w->qw_max_ri > w->qw_min_ri)
             ? (w->qw_max_ri - w->qw_min_ri) : 0;
-        int32_t q_span = (w->qw_qd_has && w->qw_max_qd > w->qw_min_qd)
-            ? ((w->qw_max_qd - w->qw_min_qd) >> 1) : 0;
-        /* Remove extra hardware poll-box half-width beyond q_poll when min_gap > 4. */
-        if (q_span > 0 && decoder->min_gap > 4u) {
-            bool is_flt = !decoder->direct_pulled && decoder->floating_minimum == 0u;
-            int32_t rc = ir_crossing_rate(decoder, is_flt);
-            int32_t extra = (int32_t)(((int64_t)rc * (int64_t)((decoder->min_gap >> 1) - 2u)) >> 8);
-            q_span = q_span > extra ? (q_span - extra) : 0;
+        bool is_flt = !decoder->direct_pulled && decoder->floating_minimum == 0u;
+        uint32_t min_g = decoder->min_gap >= 2u ? decoder->min_gap : 3u;
+        int32_t rc = ir_crossing_rate(decoder, is_flt);
+        int32_t q_win = w->qw_max_q;
+        if (w->qw_qd_has && w->qw_max_qd > w->qw_min_qd) {
+            if (decoder->r_i_allow > 0) {
+                /* Under HF AC modulation (r_i_allow > 0), r_bg tracks the midpoint,
+                 * so use the baseline-invariant symmetric half-span q_span. */
+                int32_t q_span = (w->qw_max_qd - w->qw_min_qd) >> 1;
+                if (min_g > 4u) {
+                    int32_t extra = (int32_t)(((int64_t)rc * (int64_t)((min_g >> 1) - 2u)) >> 8);
+                    q_span = q_span > extra ? (q_span - extra) : 0;
+                }
+                q_win = q_span;
+            } else {
+                /* Without HF PWM, measure peak excursion above the 2nd-lowest
+                 * quiet sample (trough-referenced, matching measure_noise() so
+                 * positive-skewed PFM spikes are not under-counted 2x). */
+                int32_t min_ref = w->qw_min2_qd < INT32_MAX ? w->qw_min2_qd : w->qw_min_qd;
+                int32_t dark_off = (int32_t)(((int64_t)rc * (int64_t)(min_g >> 1)) >> 8);
+                int32_t q_trough = w->qw_max_qd > min_ref + dark_off
+                    ? (w->qw_max_qd - min_ref - dark_off) : 0;
+                if (q_trough > q_win) q_win = q_trough;
+            }
         }
-        /* Under HF AC modulation (r_i_allow > 0), use the baseline-invariant
-         * symmetric half-span q_span so r_bg offset never bleeds into q_v_allow. */
-        int32_t q_win = (decoder->r_i_allow > 0 && w->qw_qd_has)
-            ? q_span : (q_span > w->qw_max_q ? q_span : w->qw_max_q);
+        int32_t q_poll = 0;
+        int32_t q_ri_floor = noise_ri_floor(decoder, is_flt, &q_poll);
         int32_t expected_q = decoder->q_v_allow + (decoder->q_v_allow >> 1) +
                              ir_mul_shr8(decoder->r_i_allow >> 1, d_avg) + 512;
         if (decoder->noise_d_ref && d_avg * 2 > (int32_t)decoder->noise_d_ref * 3) {
@@ -661,7 +690,14 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
             if (q_win > w->live_q[slot]) w->live_q[slot] = q_win;
             if (win_ri > w->live_ri[slot]) w->live_ri[slot] = win_ri;
         }
-        if (w->fast_noise_pending && w->live_windows >= FAST_NOISE_WINDOWS) {
+        if (w->fast_noise_pending && w->live_windows == 1u) {
+            /* Guard the 2nd quiet window against immediate post-rearm voltage noise
+             * jumps without double-counting HF AC/CFL modulation (r_i_allow / win_ri). */
+            if (decoder->r_i_allow == 0 && ir_mul_shr8(win_ri, d_avg) <= q_ri_floor) {
+                int32_t q_prov = q_win > q_poll ? (((q_win - q_poll) * 3) >> 2) : 0;
+                if (q_prov > decoder->q_v_allow) decoder->q_v_allow = q_prov;
+            }
+        } else if (w->fast_noise_pending && w->live_windows >= FAST_NOISE_WINDOWS) {
             commit_live_noise(decoder);
         } else if (w->live_windows >= LIVE_NOISE_WINDOWS && w->live_cycles >= LIVE_NOISE_MIN_CYCLES) {
             commit_live_noise(decoder);
@@ -726,6 +762,7 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
                 return try_emit_on_stop(decoder, release, crossing, item->crossed_floating, true, byte);
             }
         } else {
+            uint8_t prev_hold_quiet = p->hold_quiet;
             p->hold_quiet = 0;
             p->hold_elev = 0;
             if (p->hold_rearm && p->prev_r == INT32_MAX) {
@@ -760,9 +797,12 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
                 }
                 reset_pulse_state(decoder);
             } else {
-            int32_t min_jump = p->hold_rearm ? (p->prev_r >> 2) : (p->prev_r >> 1);
+            int32_t prev_tail = p->prev_r > r_half_now ? (p->prev_r - r_half_now) : 0;
+            if (!p->hold_rearm && !p->hold_non_irda && prev_hold_quiet > 0u) prev_tail = 0;
+            int32_t min_jump = p->hold_rearm ? (prev_tail >> 2) : (prev_tail >> 1);
             if (r_thresh > min_jump) min_jump = r_thresh;
-            bool rising_flash = (r_excess - p->prev_r) > min_jump;
+            bool rising_flash = (!p->hold_rearm && !p->hold_non_irda && prev_hold_quiet > 0u) ||
+                                (r_excess - prev_tail) > min_jump;
             uint32_t min_dead = (is_sat && r_excess > p->prev_r * 2)
                 ? 1400u : (IR_MINIMUM_BIT_CYCLES - 400u);
             bool past_deadtime = p->hold_rearm ||
@@ -990,16 +1030,25 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
     uint32_t earliest_same = release - INFRARED_RELEASE_LEAD_CYCLES - same_span;
     uint32_t latest = crossing + INFRARED_INPUT_JITTER_CYCLES;
 
-    /* Replace an unconfirmed weak START blip if a >=6x stronger flash arrives. */
+    /* Replace an unconfirmed weak START blip if a >=6x stronger flash arrives.
+     * Preserve a START whose immediately preceding sample was bus-stalled
+     * (masking the pulse's first half) when the stronger flash lands on-grid;
+     * still replace it if off-grid below. */
+    bool weak_start_cand = false;
     if (decoder->receiving_byte && f->zero_bits == 1u && !f->byte_saturated) {
         int32_t q_ref = ir_charge_threshold(decoder, w->quiet_d_est > 16u ? (int32_t)w->quiet_d_est : d_hi,
                                             item->crossed_floating, true);
         if (q_thresh > q_ref) q_ref = q_thresh;
-        if (f->byte_peak_q <= q_ref * 2 && (is_sat || q_excess >= q_ref * 4) &&
-            q_excess >= f->byte_peak_q * 6 &&
-            ((f->hyp_count > 0u && f->hyps[0].last_bit_closed) ||
-             (int32_t)(release - f->start_latest) >= 600)) {
-            ir_framer_reset(decoder);
+        bool strong_next = f->byte_peak_q <= q_ref * 2 && (is_sat || q_excess >= q_ref * 4) &&
+                           q_excess >= f->byte_peak_q * 6 &&
+                           ((f->hyp_count > 0u && f->hyps[0].last_bit_closed) ||
+                            (int32_t)(release - f->start_latest) >= 600);
+        if (strong_next) {
+            if (!f->start_stalled) {
+                ir_framer_reset(decoder);
+            } else {
+                weak_start_cand = true;
+            }
         }
     }
 
@@ -1008,6 +1057,10 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
                             earliest_new, earliest_same, latest, q_excess, is_sat)) {
         if (ir_framer_try_retire_early(decoder, crossing, latest, item->crossed_floating, byte)) {
             completed = true;
+            ir_framer_feed_lit(decoder, release, crossing, same_span,
+                               earliest_new, earliest_same, latest, q_excess, is_sat);
+        } else if (weak_start_cand) {
+            ir_framer_reset(decoder);
             ir_framer_feed_lit(decoder, release, crossing, same_span,
                                earliest_new, earliest_same, latest, q_excess, is_sat);
         } else if (!f->byte_saturated && f->consecutive_lit >= 12u) {
@@ -1076,14 +1129,21 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t cur_span)
 
     bool in_hold = decoder->pulse.state == IR_RX_HOLD || decoder->pulse.saturated ||
                    decoder->pulse.hold_non_irda;
+    bool pre_tail_rearm = decoder->pulse.state == IR_RX_HOLD &&
+                          decoder->pulse.hold_rearm &&
+                          decoder->pulse.prev_r == INT32_MAX;
     bool hold_tail_only = decoder->pulse.state == IR_RX_HOLD &&
                           !decoder->pulse.hold_rearm && !decoder->pulse.hold_non_irda;
     bool quiet_block = w->prior_max_lo <= old_r_bg + r_th;
     unsigned head = w->delayed_head;
     /* Never raise r_bg using a bus-stalled sample's r_dark (which equals upper
-     * bound r_hi); fall back to the safe lower bound r_lo when no clean sample exists. */
+     * bound r_hi) OR let a clean pulse sample override a lower stalled quiet sample;
+     * fall back to the safe lower bound r_lo when no clean sample exists. */
     int32_t clean_base = w->prior_min_clean < INT32_MAX ? w->prior_min_clean : w->prior_min_lo;
+    if (clean_base > w->prior_min_dark) clean_base = w->prior_min_dark;
     int32_t cur_clean = w->cur_min_clean < INT32_MAX ? w->cur_min_clean : w->cur_min_lo;
+    if (cur_clean > w->cur_min_dark) cur_clean = w->cur_min_dark;
+    bool cur_all_hi = w->current_count > 0u && w->cur_min_lo > old_r_bg + r_th;
     bool cur_tail_high = w->current_count >= 5u &&
         w->delayed[(head + count + w->current_count - 1u) & LOOKAHEAD_MASK].r_dark > old_r_bg + r_th;
     int32_t cur_trough = (cur_tail_high && w->cur_min2_dark < INT32_MAX)
@@ -1110,14 +1170,14 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t cur_span)
     int32_t hi_target = clean_base - r_half;
     int32_t two_floor = (w->current_count > 0u
         ? (clean_base < cur_clean ? clean_base : cur_clean) : clean_base) - r_half;
-    bool gentle_up = !in_hold && !w->prior_has_sat &&
+    bool gentle_up = (!in_hold || (pre_tail_rearm && quiet_block)) && !w->prior_has_sat &&
                      ((quiet_block && hi_target > old_r_bg) ||
                       (two_floor > old_r_bg &&
                        ((two_floor <= old_r_bg + r_th &&
                          !(d_rep >= 800 &&
                            two_floor > (decoder->receiving_byte ? decoder->framer.byte_start_r_bg : old_r_bg) +
                                            (r_th >> 2))) ||
-                        (count >= 3u && w->current_count >= 3u && !w->cur_has_sat &&
+                        (cur_all_hi && count >= 3u && w->current_count >= 3u && !w->cur_has_sat &&
                          w->quiet_d_est < 800u && d_rep < 800))));
     int32_t lo_target = trough + r_half;
 
@@ -1240,8 +1300,12 @@ acquire_background(InfraredDecoder *decoder, const InfraredObservation *obs, con
         return;
     }
 
-    if (w->r_pd_provisional && !m->crossed_floating && m->p_hi >= 24) {
-        ir_refine_provisional_r_pd(decoder, m->p_hi, m->d_hi);
+    IrObsMetrics local_m;
+    if (w->r_pd_provisional && !m->crossed_floating && m->p_hi >= 24 &&
+        ir_refine_provisional_r_pd(decoder, m->p_hi, m->d_hi)) {
+        local_m = ir_obs_to_charge_rate(decoder, obs);
+        m = &local_m;
+        w->sample_count = 0u;
     }
     int32_t r_half = (decoder->r_i_allow + decoder->r_i_guard) >> 1;
     if (w->sample_count == 0u) {
@@ -1415,9 +1479,19 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         }
     }
 
+    bool was_receiving = decoder->receiving_byte;
+    const InfraredDelayedObservation *prev = &w->delayed[(idx - 1u) & LOOKAHEAD_MASK];
+    bool prev_stalled = !was_receiving && prev->duration > 0u &&
+                        prev->end_cycle == w->processed_cycle &&
+                        prev->r_hi == prev->r_dark &&
+                        ir_mul_shr8(prev->r_hi - prev->preceding_r_bg, ir_delayed_d_hi(prev)) > q_th * 2;
     w->delayed_head = (uint8_t)((idx + 1u) & LOOKAHEAD_MASK);
     w->ready_count--;
-    return decode_observation(decoder, cur, q_th, promoted, byte);
+    bool res = decode_observation(decoder, cur, q_th, promoted, byte);
+    if (!was_receiving && decoder->receiving_byte && prev_stalled) {
+        decoder->framer.start_stalled = true;
+    }
+    return res;
 }
 
 static bool __attribute__((noinline)) INFRARED_FAST_CODE
@@ -1662,8 +1736,14 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
                     *consumed = index - 1u;
                     return false;
                 }
+                decoder->floating_minimum = 0;
                 decoder->framer.framing_errors = 0;
                 reset_for_reacquire(decoder);
+                if (flags & INFRARED_OBSERVATION_REARM) {
+                    infrared_decoder_rearm(decoder);
+                    w->rearm_noise_holdoff = true;
+                    w->rearm_noise_until = obs->end_cycle + 36000u;
+                }
                 w->previous_end = obs->end_cycle;
                 *consumed = index;
                 return false;

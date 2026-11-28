@@ -16,10 +16,13 @@ enum {
     IR_MAX_FLAT_PULSE_CYCLES = 1250,
     IR_MIN_R_PD = IR_R_SCALE / 1800,
     IR_MAX_R_PD = IR_R_SCALE / 20,
-    /* Minimum physical comparator/rail noise floor (~2.0% of VDD-V_trip, ~35 mV
-     * on nominal 1.75 V swing) so slow pads reject bipolar post-TX boost PFM spikes
-     * without dropping split pulses on low-trip direct-pulled pads. */
-    IR_MIN_CHARGE_THRESHOLD = 1344
+    /* Minimum physical comparator/rail noise floor:
+     * - Grid-locked data bits: 1344 (~2.0% of VDD-V_trip, preserves weak split
+     *   pulses on low-trip direct-pulled pads).
+     * - Idle START bit: 1856 (~2.8% of VDD-V_trip, rejects post-TX 35 mV boost
+     *   PFM spikes even when startup calibrated on a silent 0 mV rail). */
+    IR_MIN_CHARGE_THRESHOLD = 1344,
+    IR_MIN_START_CHARGE_THRESHOLD = 1856
 };
 
 typedef struct {

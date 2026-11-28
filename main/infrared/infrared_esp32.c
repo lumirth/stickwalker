@@ -548,9 +548,13 @@ static void measure_receiver_noise(void)
     infrared_decoder_set_pad_probe(&decoder, settled_blocks,
                                    (uint16_t)(probe_packed & 0xffffu),
                                    (uint16_t)(probe_packed >> 16));
-    if (published > clean_start) {
+    /* If a late startup flag left < 64 trailing samples before timeout, pass the
+     * full buffer (measure_noise skips flagged records) rather than exiting uncalibrated. */
+    if (published - clean_start >= 64u) {
         infrared_decoder_measure_noise(&decoder, receiver.observations + clean_start,
                                        published - clean_start);
+    } else if (published >= 16u) {
+        infrared_decoder_measure_noise(&decoder, receiver.observations, published);
     }
     // Seed background_ready and floating_minimum from the trailing quiet window
     // without re-running live quiet analysis across all 4096 samples while CPU1

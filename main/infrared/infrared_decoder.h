@@ -92,6 +92,7 @@ typedef struct {
     uint8_t consecutive_lit;
     bool byte_saturated;
     bool quiet_ready;
+    bool start_stalled;
     InfraredByteHypothesis hyps[INFRARED_MAX_HYPOTHESES];
 } IrFramer;
 
@@ -127,6 +128,7 @@ typedef struct {
     int32_t qw_max_q;
     int32_t qw_max_qd;
     int32_t qw_min_qd;
+    int32_t qw_min2_qd;
     int32_t qw_max_ri;
     int32_t qw_min_ri;
     int32_t qw_prev_r;
