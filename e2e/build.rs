@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn parse_u32_define(source: &str, name: &str) -> u32 {
+fn parse_u32_define_opt(source: &str, name: &str) -> Option<u32> {
     for line in source.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("#define") {
@@ -12,13 +12,18 @@ fn parse_u32_define(source: &str, name: &str) -> u32 {
                 if let Some(val) = parts.next() {
                     let clean = val.trim_end_matches(['u', 'U']);
                     if let Ok(n) = clean.parse::<u32>() {
-                        return n;
+                        return Some(n);
                     }
                 }
             }
         }
     }
-    panic!("Missing #define {name} in main/infrared/infrared_esp32.c");
+    None
+}
+
+fn parse_u32_define(source: &str, name: &str) -> u32 {
+    parse_u32_define_opt(source, name)
+        .unwrap_or_else(|| panic!("Missing #define {name}"))
 }
 
 fn check_recharge_unfenced(asm_source: &str) -> u32 {
@@ -115,9 +120,19 @@ fn main() {
     let asm_src = fs::read_to_string(ir_dir.join("infrared_measure.S"))
         .expect("Failed to read main/infrared/infrared_measure.S");
     let recharge_unfenced = check_recharge_unfenced(&asm_src);
-    let diode_src = fs::read_to_string(ir_dir.join("diode.c"))
-        .expect("Failed to read main/infrared/diode.c");
-    let (diode_drive_cap, diode_drive_mv) = parse_diode_drive_params(&diode_src);
+    let diode_h = fs::read_to_string(ir_dir.join("diode.h"))
+        .expect("Failed to read main/infrared/diode.h");
+    let (diode_drive_cap, diode_drive_mv) = match (
+        parse_u32_define_opt(&diode_h, "DIODE_WEAK_DRIVE_CAP"),
+        parse_u32_define_opt(&diode_h, "DIODE_WEAK_DRIVE_MV"),
+    ) {
+        (Some(cap), Some(mv)) => (cap, mv),
+        _ => {
+            let diode_src = fs::read_to_string(ir_dir.join("diode.c"))
+                .expect("Failed to read main/infrared/diode.c");
+            parse_diode_drive_params(&diode_src)
+        }
+    };
 
     let mut c_sources = vec![
         ir_dir.join("infrared_decoder.c"),

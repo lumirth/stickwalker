@@ -1052,10 +1052,10 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
     let asm_gap = median_u32(obs.iter().map(|o| u32::from(o.sample_gap_cycles)).collect());
     let asm_per = median_u32(obs.windows(2).map(|w| w[1].end_cycle.wrapping_sub(w[0].end_cycle)).collect());
 
-    // Honest non-circular lockstep: run fast_measure_silicon at its real-silicon
-    // min_gap_cycles (3), NEVER copying asm_gap from esp32sim. Under price_control=true,
-    // esp32sim models Xtensa LOOP setup at 5 cyc (asm_gap=6 vs silicon's 3), so check
-    // bounded agreement without circularly equating gap.
+    // Honest non-circular lockstep: run fast_measure_silicon at real-silicon
+    // min_gap_cycles (3), NEVER copying asm_gap from esp32sim. With aligned LX7
+    // LOOP setup priced at 2 cycles in esp32sim, both .S and fast_measure_silicon
+    // must lockstep on dur, flt, gap=3, and per.
     let mut fast = SiliconChannel {
         pad, ambient: amb, bursty_stalls: false, now: 10_000.0, last_v: pad.vdd_v,
         ..Default::default()
@@ -1072,8 +1072,8 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
     let d_flt = asm_flt.abs_diff(f_flt);
     let d_gap = asm_gap.abs_diff(f_gap);
     let d_per = asm_per.abs_diff(f_per);
-    let gap_realistic = (3..=7).contains(&asm_gap);
-    let ok = gap_realistic && d_dur <= 12 && d_flt <= 8 && d_gap <= 4 && d_per <= 16;
+    let gap_realistic = (2..=4).contains(&asm_gap);
+    let ok = gap_realistic && d_dur <= 6 && d_flt <= 4 && d_gap <= 1 && d_per <= 8;
     println!(
         "  Lockstep [{name}] (blocks={settled_blocks}): {} | .S(dur={asm_dur},flt={asm_flt},gap={asm_gap},per={asm_per}) vs fast(dur={f_dur},flt={f_flt},gap={f_gap},per={f_per}) | d=({d_dur},{d_flt},{d_gap},{d_per})",
         if ok { "PASS" } else { "DIVERGED" }

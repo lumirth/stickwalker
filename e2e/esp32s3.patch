@@ -1272,10 +1272,21 @@ index 72a3c3a..891d251 100644
          p.rtc.ram.write(0x38, cause | (cause << 6));
          p.rtc.ram.write(0x98, 0);                       // watchdog disarmed by the reset; the ROM re-arms it
 diff --git a/xtensa-lx7/src/exec.rs b/xtensa-lx7/src/exec.rs
-index a0dcd30..4ff8662 100644
+index a0dcd30..578a2fc 100644
 --- a/xtensa-lx7/src/exec.rs
 +++ b/xtensa-lx7/src/exec.rs
-@@ -524,7 +524,8 @@ pub(crate) fn exec_insn<B: Bus>(cpu: &mut Cpu, bus: &mut B, i: &Insn) -> Result<
+@@ -489,7 +489,9 @@ pub(crate) fn control_price(op: Op, taken: bool) -> u32 {
+     match op {
+         J | Call0 | Call4 | Call8 | Call12 | Ret | RetN | Retw | RetwN => 2,
+         Jx | Callx0 | Callx4 | Callx8 | Callx12 => 5,
+-        Loop | Loopnez | Loopgtz => 4,
++        // Aligned LX7 LOOP setup costs 2 cycles (1 base + 1 extra), verified on real
++        // ESP32-S3 captures (gpio5-stick-peer.bin / gpio5-ds-close-range.bin: gap=3).
++        Loop | Loopnez | Loopgtz => 1,
+         Quou | Quos => 3,
+         Remu | Rems => 4,
+         Rfe | Rfi | Rfwo | Rfwu | Rfde | Rfue | Rfme => 2,
+@@ -524,7 +526,8 @@ pub(crate) fn exec_insn<B: Bus>(cpu: &mut Cpu, bus: &mut B, i: &Insn) -> Result<
      match i.op {
          // ------------------------------------------------------------ control
          Ill | IllN => return Err(cpu.raise(exc::ILLEGAL)),

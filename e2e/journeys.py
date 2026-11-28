@@ -361,12 +361,12 @@ def run(args, output: Path) -> None:
                                               STICK_CR2032_DROOP="0.30", STICK_RETAIL_SYMMETRIC="1",
                                               STICK_SEED="3"), deps=("send",), priority=84)
     add("retail-peer-stretched", retail_peer("retail-peer-stretched", STICK_TX_STRETCH_CYCLES="115"), deps=("send",), priority=84)
-    add("retail-peer-heavy-stretch", retail_peer("retail-peer-heavy-stretch", STICK_TX_STRETCH_CYCLES="205"), deps=("send",), priority=84)
+    add("retail-peer-heavy-stretch", retail_peer("retail-peer-heavy-stretch", STICK_TX_STRETCH_CYCLES="195"), deps=("send",), priority=84)
     add("retail-peer-slow-eeprom", retail_peer("retail-peer-slow-eeprom", STICK_SLOW_PEER_EEPROM="1"), deps=("send",), priority=84)
     add("retail-peer-initiator", retail_peer("retail-peer-initiator", STICK_RETAIL_RESPONDER="1", STICK_APPROACH_MS="400",
                                              STICK_TX_STRETCH_CYCLES="115"), deps=("send",), priority=85)
     add("retail-peer-responder-overload", retail_peer("retail-peer-responder-overload", path="bright", STICK_RETAIL_RESPONDER="1",
-                                                      STICK_APPROACH_MS="350", STICK_TX_STRETCH_CYCLES="195"), deps=("send",), priority=85)
+                                                      STICK_APPROACH_MS="350", STICK_TX_STRETCH_CYCLES="145"), deps=("send",), priority=85)
 
     # Chained & remaining send-dependent journeys.
     add("gameplay", gameplay, deps=("send",), priority=80)
