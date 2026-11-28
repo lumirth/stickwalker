@@ -668,21 +668,20 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
             } else {
                 /* Without HF PWM, measure peak excursion above the 2nd-lowest
                  * quiet sample (trough-referenced, anchored to fixed qw_base_r).
-                 * Both endpoints use r_dark, so commit_live_noise()'s q_poll
-                 * already covers the 2-cycle poll box; only subtract the extra
-                 * poll width on legacy min_g > 4 captures. */
+                 * Subtract half a cycle beyond q_poll on min_g <= 4 (covering
+                 * clean gap <= min_g + 2) or the extra poll width on min_g > 4. */
                 int32_t min_ref = w->qw_min2_qd < INT32_MAX ? w->qw_min2_qd : w->qw_min_qd;
                 int32_t q_trough = w->qw_max_qd > min_ref ? (w->qw_max_qd - min_ref) : 0;
-                if (min_g > 4u) {
-                    int32_t extra = (int32_t)(((int64_t)rc * (int64_t)((min_g >> 1) - 2u)) >> 8);
-                    q_trough = q_trough > extra ? (q_trough - extra) : 0;
-                }
+                int32_t extra = min_g > 4u
+                    ? (int32_t)(((int64_t)rc * (int64_t)((min_g >> 1) - 2u)) >> 8)
+                    : (rc >> 9);
+                q_trough = q_trough > extra ? (q_trough - extra) : 0;
                 if (q_trough > q_win) q_win = q_trough;
             }
         }
         int32_t q_poll = 0;
         int32_t q_ri_floor = noise_ri_floor(decoder, is_flt, &q_poll);
-        int32_t expected_q = decoder->q_v_allow + (decoder->q_v_allow >> 1) +
+        int32_t expected_q = q_poll + decoder->q_v_allow + (decoder->q_v_allow >> 1) +
                              ir_mul_shr8(decoder->r_i_allow >> 1, d_avg) + 512;
         if (decoder->noise_d_ref && d_avg * 2 > (int32_t)decoder->noise_d_ref * 3) {
             w->fast_noise_pending = true;
@@ -715,6 +714,14 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
             commit_live_noise(decoder);
         } else if (w->live_windows >= LIVE_NOISE_WINDOWS && w->live_cycles >= LIVE_NOISE_MIN_CYCLES) {
             commit_live_noise(decoder);
+        } else if (d_avg < 160 && decoder->r_i_allow == 0 && !w->fast_noise_pending &&
+                   w->live_windows >= INFRARED_NOISE_HIST_CAP && w->qw_last_cycle) {
+            /* Once 16 daylight windows are buffered, stride subsequent windows by
+             * 400 us until LIVE_NOISE_MIN_CYCLES (6 ms) elapses instead of running
+             * track_quiet_noise() on every 1 us daylight observation. */
+            w->qw_next_cycle = w->qw_last_cycle + 96000u;
+            w->qw_cooldown = true;
+            w->live_cycles += 96000u;
         }
     }
     reset_quiet_window(decoder);
@@ -739,18 +746,18 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
     int32_t q_excess = item->q_excess;
     int32_t r_excess = item->r_lo - item->preceding_r_bg;
     int32_t r_excess_hi = item->r_hi - item->preceding_r_bg;
-    int32_t r_thresh = ir_div_shl8(q_thresh, d_hi > 8 ? d_hi : 8);
-    if (r_thresh < 256) r_thresh = 256;
 
     w->processed_cycle = crossing;
     bool illuminated = q_excess > q_thresh || promoted;
     bool is_sat = illuminated && ir_is_saturated_charge(q_excess, d_hi, item->crossed_floating);
 
     /* ---- State 2: RX_HOLD (self-TX tail, post-sat tail, or over-wide mark hold) ---- */
-    int32_t r_half_now = (decoder->r_i_allow + decoder->r_i_guard) >> 1;
-    int32_t q_ri_half = r_half_now ? ir_mul_shr8(r_half_now, d_hi) : 0;
-    int32_t q_dark_cap = (q_thresh + q_ri_half) >> 1;
-    if (p->state == IR_RX_HOLD) {
+    if (__builtin_expect(p->state == IR_RX_HOLD, 0)) {
+        int32_t r_thresh = ir_div_shl8(q_thresh, d_hi > 8 ? d_hi : 8);
+        if (r_thresh < 256) r_thresh = 256;
+        int32_t r_half_now = (decoder->r_i_allow + decoder->r_i_guard) >> 1;
+        int32_t q_ri_half = r_half_now ? ir_mul_shr8(r_half_now, d_hi) : 0;
+        int32_t q_dark_cap = (q_thresh + q_ri_half) >> 1;
         if (!illuminated) {
             bool dark_ok = (r_excess_hi <= r_thresh) && (q_excess <= q_dark_cap);
             if (p->hold_rearm && p->prev_r == INT32_MAX && dark_ok) {
@@ -933,6 +940,11 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
                 return reject(decoder, crossing, INFRARED_ERROR_FRAMING, byte);
             }
             if (was_sat) {
+                int32_t r_thresh = ir_div_shl8(q_thresh, d_hi > 8 ? d_hi : 8);
+                if (r_thresh < 256) r_thresh = 256;
+                int32_t r_half_now = (decoder->r_i_allow + decoder->r_i_guard) >> 1;
+                int32_t q_ri_half = r_half_now ? ir_mul_shr8(r_half_now, d_hi) : 0;
+                int32_t q_dark_cap = (q_thresh + q_ri_half) >> 1;
                 p->state = IR_RX_HOLD;
                 p->active = true;
                 p->saturated = false;
@@ -1107,6 +1119,41 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
  * Trough-Anchored Lookahead Block Resolver (Symmetric Step-Up & Step-Down!)
  * ========================================================================= */
 
+static inline int32_t INFRARED_FAST_CODE
+ir_charge_threshold_fast_flt(const InfraredDecoder *decoder, int32_t r_bg_eff, bool start_bit)
+{
+    int32_t r_cross = r_bg_eff > (IR_R_SCALE / 2000) ? r_bg_eff : (IR_R_SCALE / 2000);
+    int32_t q_v_base = decoder->q_v_allow;
+    int32_t q_v_eff = start_bit
+        ? (q_v_base + (q_v_base >> 1) + (q_v_base >> 4))
+        : (q_v_base + (q_v_base >> 2));
+    int32_t poll_q8 = start_bit ? 832 : 704;
+    int32_t q_box = __builtin_expect((uint32_t)r_cross < (1u << 21), 1)
+        ? (int32_t)(((uint32_t)poll_q8 * (uint32_t)r_cross) >> 16)
+        : (int32_t)(((int64_t)poll_q8 * r_cross) >> 16);
+    int32_t thresh = q_v_eff + q_box + (start_bit ? 640 : 512);
+    int32_t min_th = start_bit ? IR_MIN_START_CHARGE_THRESHOLD : IR_MIN_CHARGE_THRESHOLD;
+    if (thresh < min_th) thresh = min_th;
+    if (thresh > IR_Q_SCALE) thresh = IR_Q_SCALE;
+    return thresh;
+}
+
+static int32_t __attribute__((noinline)) INFRARED_FAST_CODE
+clamp_stalled_block_lo(const InfraredDecoder *decoder, unsigned start, unsigned n,
+                       int32_t base, int32_t min_lo, int32_t r_slack)
+{
+    if (min_lo == INT32_MAX || base <= min_lo + r_slack) return base;
+    int32_t dz_q_floor = IR_Q_SCALE - ir_mul_shr8(decoder->r_pd, 8);
+    int32_t ndz_lo = INT32_MAX;
+    for (unsigned i = 0; i < n; ++i) {
+        const InfraredDelayedObservation *sl = &decoder->win.delayed[(start + i) & LOOKAHEAD_MASK];
+        if ((sl->crossed_floating || sl->q_lo < dz_q_floor) && sl->r_lo < ndz_lo) {
+            ndz_lo = sl->r_lo;
+        }
+    }
+    return (ndz_lo < INT32_MAX && base > ndz_lo + r_slack) ? (ndz_lo + r_slack) : base;
+}
+
 static void __attribute__((noinline)) INFRARED_FAST_CODE
 resolve_prior_block(InfraredDecoder *decoder, uint32_t cur_span)
 {
@@ -1138,7 +1185,10 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t cur_span)
 
     int32_t old_r_bg = decoder->r_bg;
     int32_t r_bg = old_r_bg;
-    int32_t q_th = ir_charge_threshold_at(decoder, d_rep, old_r_bg, w->prior_max_d_floating, true);
+    int32_t q_th = (w->prior_max_d_floating && decoder->r_i_allow == 0 &&
+                    decoder->r_i_guard == 0 && decoder->min_gap < 7u)
+        ? ir_charge_threshold_fast_flt(decoder, old_r_bg, true)
+        : ir_charge_threshold_at(decoder, d_rep, old_r_bg, w->prior_max_d_floating, true);
     int32_t r_th = ir_div_shl8(q_th, d_rep);
 
     bool in_hold = decoder->pulse.state == IR_RX_HOLD || decoder->pulse.saturated ||
@@ -1154,46 +1204,44 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t cur_span)
      * bound r_hi) OR let a lone clean flash override stalled quiet samples in
      * the same block: a clean sample's r_dark exceeds its r_lo by only
      * (min_g >> 1) cycles, so clamp against min_lo + ((min_g >> 1) + 1) cyc. */
-    int32_t r_cross = ir_crossing_rate_at(decoder, old_r_bg, w->prior_max_d_floating);
-    int32_t r_cross_cur = ir_crossing_rate_at(decoder, old_r_bg, w->cur_max_d_floating);
-    uint32_t min_g = decoder->min_gap >= 2u ? decoder->min_gap : 3u;
-    int32_t r_lo_slack = (int32_t)(((int64_t)r_cross * (int64_t)((min_g >> 1) + 1u)) / d_rep);
-    int32_t d_cur = w->cur_max_d > 16 ? w->cur_max_d : d_rep;
-    int32_t r_lo_slack_cur = (int32_t)(((int64_t)r_cross_cur * (int64_t)((min_g >> 1) + 1u)) / d_cur);
     int32_t clean_base = w->prior_min_clean < INT32_MAX ? w->prior_min_clean : w->prior_min_lo;
     if (clean_base > w->prior_min_dark) clean_base = w->prior_min_dark;
-    int32_t dz_q_floor = IR_Q_SCALE - ir_mul_shr8(decoder->r_pd, 8);
-    if (w->prior_min_lo < INT32_MAX && clean_base > w->prior_min_lo + r_lo_slack) {
-        int32_t ndz_lo = INT32_MAX;
-        for (unsigned i = 0; i < count; ++i) {
-            const InfraredDelayedObservation *sl = &w->delayed[(head + i) & LOOKAHEAD_MASK];
-            if ((sl->crossed_floating || sl->q_lo < dz_q_floor) && sl->r_lo < ndz_lo) {
-                ndz_lo = sl->r_lo;
-            }
-        }
-        if (ndz_lo < INT32_MAX && clean_base > ndz_lo + r_lo_slack) {
-            clean_base = ndz_lo + r_lo_slack;
-        }
-    }
     int32_t cur_clean = w->cur_min_clean < INT32_MAX ? w->cur_min_clean : w->cur_min_lo;
     if (cur_clean > w->cur_min_dark) cur_clean = w->cur_min_dark;
-    if (w->cur_min_lo < INT32_MAX && cur_clean > w->cur_min_lo + r_lo_slack_cur) {
-        int32_t ndz_lo = INT32_MAX;
-        for (unsigned i = 0; i < w->current_count; ++i) {
-            const InfraredDelayedObservation *sl = &w->delayed[(head + count + i) & LOOKAHEAD_MASK];
-            if ((sl->crossed_floating || sl->q_lo < dz_q_floor) && sl->r_lo < ndz_lo) {
-                ndz_lo = sl->r_lo;
-            }
-        }
-        if (ndz_lo < INT32_MAX && cur_clean > ndz_lo + r_lo_slack_cur) {
-            cur_clean = ndz_lo + r_lo_slack_cur;
-        }
-    }
     bool cur_all_hi = w->current_count > 0u && w->cur_min_lo > old_r_bg + r_th;
     bool cur_tail_high = w->current_count >= 5u &&
         w->delayed[(head + count + w->current_count - 1u) & LOOKAHEAD_MASK].r_lo > old_r_bg + r_th;
+    int32_t r_lo_slack_cur = 0;
+    bool need_cur_slack = (w->cur_min_lo < INT32_MAX && cur_clean > w->cur_min_lo) ||
+                          (cur_tail_high && w->cur_min2_dark < INT32_MAX);
+    if (__builtin_expect((w->prior_min_lo < INT32_MAX && clean_base > w->prior_min_lo) || need_cur_slack, 0)) {
+        uint32_t min_g = decoder->min_gap >= 2u ? decoder->min_gap : 3u;
+        uint32_t slack_cyc = (min_g >> 1) + 1u;
+        int32_t r_cross = ir_crossing_rate_at(decoder, old_r_bg, w->prior_max_d_floating);
+        int32_t r_lo_slack = __builtin_expect((uint32_t)r_cross < (1u << 23) && slack_cyc <= 256u, 1)
+            ? (int32_t)(((uint32_t)r_cross * slack_cyc) / (uint32_t)d_rep)
+            : (int32_t)(((int64_t)r_cross * (int64_t)slack_cyc) / d_rep);
+        if (w->prior_min_lo < INT32_MAX && clean_base > w->prior_min_lo + r_lo_slack) {
+            clean_base = clamp_stalled_block_lo(decoder, head, count, clean_base,
+                                                w->prior_min_lo, r_lo_slack);
+        }
+        if (need_cur_slack) {
+            int32_t r_cross_cur = ir_crossing_rate_at(decoder, old_r_bg, w->cur_max_d_floating);
+            int32_t d_cur = w->cur_max_d > 16 ? w->cur_max_d : d_rep;
+            r_lo_slack_cur = (r_cross_cur == r_cross && d_cur == d_rep)
+                ? r_lo_slack
+                : (__builtin_expect((uint32_t)r_cross_cur < (1u << 23) && slack_cyc <= 256u, 1)
+                       ? (int32_t)(((uint32_t)r_cross_cur * slack_cyc) / (uint32_t)d_cur)
+                       : (int32_t)(((int64_t)r_cross_cur * (int64_t)slack_cyc) / d_cur));
+            if (w->cur_min_lo < INT32_MAX && cur_clean > w->cur_min_lo + r_lo_slack_cur) {
+                cur_clean = clamp_stalled_block_lo(decoder, head + count, w->current_count,
+                                                   cur_clean, w->cur_min_lo, r_lo_slack_cur);
+            }
+        }
+    }
     int32_t cur_trough = cur_clean;
-    if (cur_tail_high && w->cur_min2_dark < INT32_MAX) {
+    if (__builtin_expect(cur_tail_high && w->cur_min2_dark < INT32_MAX, 0)) {
+        int32_t dz_q_floor = IR_Q_SCALE - ir_mul_shr8(decoder->r_pd, 8);
         int32_t lo1 = INT32_MAX, lo2 = INT32_MAX;
         for (unsigned i = 0; i < w->current_count; ++i) {
             const InfraredDelayedObservation *sl = &w->delayed[(head + count + i) & LOOKAHEAD_MASK];
@@ -1509,11 +1557,13 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                                                          !decoder->receiving_byte);
                     if (sq_own > sq_own_th) {
                         if (!decoder->receiving_byte &&
+                            !ir_is_saturated_charge(sq_own, sd, s->crossed_floating) &&
+                            sq_own < cur->q_excess * 6 &&
                             cur->q_excess > ir_charge_threshold_at(decoder, cur_d, base_bg,
                                                                    cur->crossed_floating, false)) {
-                            /* Next sample is already a confirmed START pulse, so cur
-                             * needs only the data-bit threshold (no lone-blip idle FAR
-                             * risk) to preserve the true leading edge of a split START. */
+                            /* Next sample is already a confirmed non-saturated START
+                             * pulse, so cur needs only the data-bit threshold to
+                             * preserve the true leading edge of a split START. */
                             promoted = true;
                             break;
                         }
@@ -1584,7 +1634,11 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
     bool closed_hyps = false;
     bool no_pwm = (decoder->r_i_allow == 0 && decoder->r_i_guard == 0);
     int32_t r_bg = decoder->r_bg;
-    int32_t q_th_flt = no_pwm ? ir_charge_threshold_at(decoder, 240, r_bg, true, !receiving) : 0;
+    int32_t q_th_flt = no_pwm
+        ? (decoder->min_gap < 7u
+               ? ir_charge_threshold_fast_flt(decoder, r_bg, !receiving)
+               : ir_charge_threshold_at(decoder, 240, r_bg, true, !receiving))
+        : 0;
     int32_t q_th_flt_q4 = q_th_flt >> 2;
     unsigned head = w->delayed_head;
     unsigned ready = w->ready_count;
@@ -1614,7 +1668,14 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                          * with r_i == 0: run_n <= 2 and q_th == q_th_flt is constant. */
                         if ((cur->q_excess + nx->q_excess) * PAIR_PROMOTE_DEN >= q_th * PAIR_PROMOTE_NUM) break;
                     } else if (nx->q_excess * 4 >= q_th) {
-                        break;
+                        if (ready <= 2u ||
+                            (cur->q_excess + nx->q_excess) * PAIR_PROMOTE_DEN >= q_th * PAIR_PROMOTE_NUM) {
+                            break;
+                        }
+                        const InfraredDelayedObservation *nx2 = &w->delayed[(head + 2u) & LOOKAHEAD_MASK];
+                        if (nx2->preceding_r_bg != r_bg || !nx2->crossed_floating || nx2->q_excess > 0) {
+                            break;
+                        }
                     }
                 }
             }
@@ -1625,14 +1686,35 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         head = (head + 1u) & LOOKAHEAD_MASK;
         ready--;
         drained++;
-        if (!receiving) {
+        if (receiving) {
+            if (!closed_hyps) {
+                reset_quiet_window(decoder);
+                ir_framer_close_bits(decoder);
+                closed_hyps = true;
+            }
+            if (__builtin_expect(dur >= INFRARED_MIN_PULSE_CYCLES, 0)) {
+                record_quiet_bound(decoder, release, crossing, dur);
+            }
+            if (__builtin_expect(ir_later(release, stop_end), 0)) {
+                w->delayed_head = (uint8_t)head;
+                w->ready_count = (uint8_t)ready;
+                w->processed_cycle = crossing;
+                w->quiet_d_est = (uint16_t)ir_delayed_d_hi(cur);
+                decoder->framer.consecutive_lit = 0;
+                return ir_framer_emit(decoder, ir_framer_select_best(decoder),
+                                      crossing, cur->crossed_floating, byte);
+            }
+        } else {
             if (same_bg) {
-                if (!w->qw_cooldown || w->fast_noise_pending || !ir_earlier(release, w->qw_next_cycle)) {
+                if (__builtin_expect(!w->qw_cooldown || w->fast_noise_pending ||
+                                     !ir_earlier(release, w->qw_next_cycle), 0)) {
                     track_quiet_noise(decoder, cur, release);
                     if (w->qw_samples == 0u) {
                         no_pwm = (decoder->r_i_allow == 0 && decoder->r_i_guard == 0);
                         if (no_pwm) {
-                            q_th_flt = ir_charge_threshold_at(decoder, 240, r_bg, true, true);
+                            q_th_flt = decoder->min_gap < 7u
+                                ? ir_charge_threshold_fast_flt(decoder, r_bg, true)
+                                : ir_charge_threshold_at(decoder, 240, r_bg, true, true);
                             q_th_flt_q4 = q_th_flt >> 2;
                         }
                     }
@@ -1640,20 +1722,9 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
             } else {
                 reset_quiet_window(decoder);
             }
-        } else if (!closed_hyps) {
-            reset_quiet_window(decoder);
-            ir_framer_close_bits(decoder);
-            closed_hyps = true;
-        }
-        record_quiet_bound(decoder, release, crossing, dur);
-        if (receiving && ir_later(release, stop_end)) {
-            w->delayed_head = (uint8_t)head;
-            w->ready_count = (uint8_t)ready;
-            w->processed_cycle = crossing;
-            w->quiet_d_est = (uint16_t)ir_delayed_d_hi(cur);
-            decoder->framer.consecutive_lit = 0;
-            return ir_framer_emit(decoder, ir_framer_select_best(decoder),
-                                  crossing, cur->crossed_floating, byte);
+            if (__builtin_expect(dur >= INFRARED_MIN_PULSE_CYCLES, 0)) {
+                record_quiet_bound(decoder, release, crossing, dur);
+            }
         }
     }
     if (drained > 0u) {
@@ -1668,7 +1739,8 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
 }
 
 static unsigned __attribute__((noinline)) INFRARED_FAST_CODE
-enqueue_floating_batch(InfraredDecoder *decoder, const InfraredObservation *obs, unsigned count)
+enqueue_floating_batch(InfraredDecoder *decoder, const InfraredObservation *obs, unsigned count,
+                       bool *rotate_out, uint32_t *rot_release_out)
 {
     IrWindow *w = &decoder->win;
     uint8_t min_g = decoder->min_gap;
@@ -1751,7 +1823,8 @@ enqueue_floating_batch(InfraredDecoder *decoder, const InfraredObservation *obs,
             if (ir_is_saturated_charge(qx, (int32_t)min_d_hi, true)) w->cur_has_sat = true;
         }
     }
-    if (need_rotate && w->current_count > 0u) rotate_blocks(decoder, rot_release);
+    *rotate_out = need_rotate && w->current_count > 0u;
+    *rot_release_out = rot_release;
     return n;
 }
 
@@ -1787,7 +1860,11 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
                              (observations[index].flags | observations[index].floating_cycles) == 0u &&
                              (uint32_t)(observations[index].duration - 12u) <
                                  (uint32_t)(IR_R_SCALE_DIV_LEN - 12u), 0)) {
-            unsigned n_fast = enqueue_floating_batch(decoder, observations + index, count - index);
+            bool need_rotate = false;
+            uint32_t rot_release = 0u;
+            unsigned n_fast = enqueue_floating_batch(decoder, observations + index, count - index,
+                                                     &need_rotate, &rot_release);
+            if (need_rotate) rotate_blocks(decoder, rot_release);
             if (n_fast > 0u || w->ready_count) {
                 index += n_fast;
                 continue;

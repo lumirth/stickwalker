@@ -59,10 +59,17 @@ const InfraredByteHypothesis *INFRARED_FAST_CODE
 ir_framer_select_best(const InfraredDecoder *decoder)
 {
     const IrFramer *f = &decoder->framer;
+    if (f->hyp_count <= 1u) return &f->hyps[0];
     /* Sum fixed-baud start-time support across disjoint intervals sharing the
      * same zero_bits mask so splitting a true byte across sub-intervals never
      * under-weights it, while preventing -1.6%/+1.6% baud-mixing from inflating
      * shifted false hypotheses. */
+    uint32_t w0[INFRARED_MAX_HYPOTHESES], w1[INFRARED_MAX_HYPOTHESES], w2[INFRARED_MAX_HYPOTHESES];
+    for (unsigned i = 0; i < f->hyp_count; ++i) {
+        w0[i] = hyp_rate_width(&f->hyps[i], 0u);
+        w1[i] = hyp_rate_width(&f->hyps[i], 1u);
+        w2[i] = hyp_rate_width(&f->hyps[i], 2u);
+    }
     uint32_t zb_width[INFRARED_MAX_HYPOTHESES];
     uint32_t max_w = 0;
     for (unsigned i = 0; i < f->hyp_count; ++i) {
@@ -70,9 +77,9 @@ ir_framer_select_best(const InfraredDecoder *decoder)
         uint32_t s0 = 0, s1 = 0, s2 = 0;
         for (unsigned j = 0; j < f->hyp_count; ++j) {
             if (f->hyps[j].zero_bits == zb) {
-                s0 += hyp_rate_width(&f->hyps[j], 0u);
-                s1 += hyp_rate_width(&f->hyps[j], 1u);
-                s2 += hyp_rate_width(&f->hyps[j], 2u);
+                s0 += w0[j];
+                s1 += w1[j];
+                s2 += w2[j];
             }
         }
         uint32_t total = s0 > s1 ? s0 : s1;
@@ -90,7 +97,8 @@ ir_framer_select_best(const InfraredDecoder *decoder)
         if ((total < 280u && total * 2u < max_w) || total * 5u < max_w * 2u) {
             continue;
         }
-        uint32_t w = hyp_width(h);
+        uint32_t w = w0[i] > w1[i] ? w0[i] : w1[i];
+        if (w2[i] > w) w = w2[i];
         unsigned bits = popcount16(h->zero_bits);
         if (!best || bits < best_bits ||
             (bits == best_bits &&
@@ -109,6 +117,12 @@ static void INFRARED_FAST_CODE sync_envelope(InfraredDecoder *decoder)
     IrFramer *f = &decoder->framer;
     uint32_t ee = f->hyps[0].start_earliest;
     uint32_t ll = f->hyps[0].start_latest;
+    if (f->hyp_count == 1u) {
+        f->start_earliest = ee;
+        f->start_latest = ll;
+        f->zero_bits = f->hyps[0].zero_bits;
+        return;
+    }
     for (unsigned i = 1u; i < f->hyp_count; ++i) {
         if (ir_earlier(f->hyps[i].start_earliest, ee)) ee = f->hyps[i].start_earliest;
         if (ir_later(f->hyps[i].start_latest, ll)) ll = f->hyps[i].start_latest;
