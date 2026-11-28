@@ -1137,17 +1137,59 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t cur_span)
     bool quiet_block = w->prior_max_lo <= old_r_bg + r_th;
     unsigned head = w->delayed_head;
     /* Never raise r_bg using a bus-stalled sample's r_dark (which equals upper
-     * bound r_hi) OR let a clean pulse sample override a lower stalled quiet sample;
-     * fall back to the safe lower bound r_lo when no clean sample exists. */
+     * bound r_hi) OR let a lone clean flash override stalled quiet samples in
+     * the same block: a clean sample's r_dark exceeds its r_lo by only
+     * (min_g >> 1) cycles, so clamp against min_lo + ((min_g >> 1) + 1) cyc. */
+    int32_t r_cross = ir_crossing_rate_at(decoder, old_r_bg, w->prior_max_d_floating);
+    int32_t r_cross_cur = ir_crossing_rate_at(decoder, old_r_bg, w->cur_max_d_floating);
+    uint32_t min_g = decoder->min_gap >= 2u ? decoder->min_gap : 3u;
+    int32_t r_lo_slack = (int32_t)(((int64_t)r_cross * (int64_t)((min_g >> 1) + 1u)) / d_rep);
+    int32_t d_cur = w->cur_max_d > 16 ? w->cur_max_d : d_rep;
+    int32_t r_lo_slack_cur = (int32_t)(((int64_t)r_cross_cur * (int64_t)((min_g >> 1) + 1u)) / d_cur);
     int32_t clean_base = w->prior_min_clean < INT32_MAX ? w->prior_min_clean : w->prior_min_lo;
     if (clean_base > w->prior_min_dark) clean_base = w->prior_min_dark;
+    int32_t dz_q_floor = IR_Q_SCALE - ir_mul_shr8(decoder->r_pd, 8);
+    if (w->prior_min_lo < INT32_MAX && clean_base > w->prior_min_lo + r_lo_slack) {
+        int32_t ndz_lo = INT32_MAX;
+        for (unsigned i = 0; i < count; ++i) {
+            const InfraredDelayedObservation *sl = &w->delayed[(head + i) & LOOKAHEAD_MASK];
+            if ((sl->crossed_floating || sl->q_lo < dz_q_floor) && sl->r_lo < ndz_lo) {
+                ndz_lo = sl->r_lo;
+            }
+        }
+        if (ndz_lo < INT32_MAX && clean_base > ndz_lo + r_lo_slack) {
+            clean_base = ndz_lo + r_lo_slack;
+        }
+    }
     int32_t cur_clean = w->cur_min_clean < INT32_MAX ? w->cur_min_clean : w->cur_min_lo;
     if (cur_clean > w->cur_min_dark) cur_clean = w->cur_min_dark;
+    if (w->cur_min_lo < INT32_MAX && cur_clean > w->cur_min_lo + r_lo_slack_cur) {
+        int32_t ndz_lo = INT32_MAX;
+        for (unsigned i = 0; i < w->current_count; ++i) {
+            const InfraredDelayedObservation *sl = &w->delayed[(head + count + i) & LOOKAHEAD_MASK];
+            if ((sl->crossed_floating || sl->q_lo < dz_q_floor) && sl->r_lo < ndz_lo) {
+                ndz_lo = sl->r_lo;
+            }
+        }
+        if (ndz_lo < INT32_MAX && cur_clean > ndz_lo + r_lo_slack_cur) {
+            cur_clean = ndz_lo + r_lo_slack_cur;
+        }
+    }
     bool cur_all_hi = w->current_count > 0u && w->cur_min_lo > old_r_bg + r_th;
     bool cur_tail_high = w->current_count >= 5u &&
-        w->delayed[(head + count + w->current_count - 1u) & LOOKAHEAD_MASK].r_dark > old_r_bg + r_th;
-    int32_t cur_trough = (cur_tail_high && w->cur_min2_dark < INT32_MAX)
-        ? w->cur_min2_dark : cur_clean;
+        w->delayed[(head + count + w->current_count - 1u) & LOOKAHEAD_MASK].r_lo > old_r_bg + r_th;
+    int32_t cur_trough = cur_clean;
+    if (cur_tail_high && w->cur_min2_dark < INT32_MAX) {
+        int32_t lo1 = INT32_MAX, lo2 = INT32_MAX;
+        for (unsigned i = 0; i < w->current_count; ++i) {
+            const InfraredDelayedObservation *sl = &w->delayed[(head + count + i) & LOOKAHEAD_MASK];
+            int32_t rl = (!sl->crossed_floating && sl->q_lo >= dz_q_floor) ? sl->r_dark : sl->r_lo;
+            if (rl < lo1) { lo2 = lo1; lo1 = rl; }
+            else if (rl < lo2) { lo2 = rl; }
+        }
+        cur_trough = w->cur_min2_dark;
+        if (lo2 < INT32_MAX && cur_trough > lo2 + r_lo_slack_cur) cur_trough = lo2 + r_lo_slack_cur;
+    }
     int32_t flat_tol = r_th * 2 + (cur_trough > old_r_bg ? ((cur_trough - old_r_bg) >> 2) : 0);
     bool cur_flat = w->current_count >= 3u && (w->cur_max_lo - w->cur_min_lo) <= flat_tol;
     bool prior_flat = !in_hold && !w->prior_has_sat && count >= 3u && w->prior_span_cyc >= 1200u &&
@@ -1207,6 +1249,14 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t cur_span)
      * (> r_th, symmetric with big_up); sub-threshold baseline refinements apply
      * uniformly so split weak pulses never keep a stale higher baseline. */
     bool step_down = r_bg < old_r_bg - r_th;
+    /* A large step-up followed by a step-down inside an unconfirmed single-blip
+     * candidate byte (zb == 0x001) is a multi-ms non-IrDA carrier/PWM pulse
+     * (e.g. 38 kHz remote mark or 500 Hz PWM), not an empty 0x55 IrDA frame. */
+    if (step_down && decoder->receiving_byte && decoder->framer.zero_bits == 1u &&
+        old_r_bg > decoder->framer.byte_start_r_bg + r_th * 4 &&
+        old_r_bg > r_bg + r_th * 4) {
+        ir_framer_reset(decoder);
+    }
     if (r_bg < old_r_bg - r_th * 6 || r_bg > old_r_bg + r_th * 6) {
         reset_quiet_window(decoder);
         if (big_up) {

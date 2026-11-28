@@ -82,10 +82,10 @@ ir_charge_threshold_at(const InfraredDecoder *decoder, int32_t d_hi,
             q_nom -= q_off;
         }
     } else {
-        /* Current 2-cycle .S poll loops: separate poll-box quantization (2.5 / 2.25 cyc)
-         * from fixed comparator margin (~1.0% / 0.8% of swing) so fast 30 kOhm pads
-         * are not penalized 3x by a legacy 8-cycle duration allowance. */
-        int32_t poll_q8 = start_bit ? 640 : 576;
+        /* Current 2-cycle .S poll loops: separate poll-box quantization (3.25 / 2.75 cyc,
+         * covering clean gap <= min_g + 2) from fixed comparator margin (~1.0% / 0.8% of
+         * swing) so fast 30 kOhm pads are not penalized 3x by the legacy 8-cycle model. */
+        int32_t poll_q8 = start_bit ? 832 : 704;
         int32_t q_box = __builtin_expect((uint32_t)r_cross < (1u << 21), 1)
             ? (int32_t)(((uint32_t)poll_q8 * (uint32_t)r_cross) >> 16)
             : (int32_t)(((int64_t)poll_q8 * r_cross) >> 16);
