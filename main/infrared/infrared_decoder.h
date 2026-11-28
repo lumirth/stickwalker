@@ -76,6 +76,10 @@ typedef struct {
     uint32_t start_latest;
     uint32_t last_bit_first_crossing;
     uint16_t zero_bits;
+    uint16_t e_lo_off;
+    uint16_t e_mid_off;
+    uint16_t l_mid_off;
+    uint16_t l_hi_off;
     uint8_t last_bit;
     bool last_bit_closed;
 } InfraredByteHypothesis;
