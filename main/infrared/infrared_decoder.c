@@ -562,9 +562,11 @@ static void INFRARED_FAST_CODE commit_live_noise(InfraredDecoder *decoder)
         decoder->r_i_guard = 0;
         ir_set_noise_d_ref(decoder, (uint16_t)d_avg);
         w->fast_noise_pending = false;
-        w->live_windows = 0;
-        w->live_cycles = 0;
-        w->live_d_sum = 0;
+        if (nw >= LIVE_NOISE_WINDOWS) {
+            w->live_windows = 0;
+            w->live_cycles = 0;
+            w->live_d_sum = 0;
+        }
         return;
     }
 
