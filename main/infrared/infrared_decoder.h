@@ -137,6 +137,7 @@ typedef struct {
     int32_t qw_min_ri;
     int32_t qw_prev_r;
     int32_t qw_prev_r_dark;
+    int32_t qw_base_r;
     uint32_t qw_d_sum;
     uint16_t quiet_d_est;
     uint8_t delayed_head;

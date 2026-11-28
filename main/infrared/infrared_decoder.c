@@ -614,15 +614,19 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
         int32_t rx = item->r_lo - bg;
         int32_t rx_dark = item->r_dark - bg;
         if (qx > w->qw_max_q) w->qw_max_q = qx;
-        /* Stall-free symmetric noise span (r_hi > r_dark holds iff gap <= min_gap + 2). */
+        /* Stall-free noise span anchored to one fixed reference rate per
+         * 32-sample window so mid-window r_bg steps cannot double-count a
+         * single poll-step difference into +2*delta phantom voltage noise. */
         if (item->r_hi > item->r_dark) {
-            int32_t qd = ir_mul_shr8(rx_dark, d);
             if (!w->qw_qd_has) {
+                w->qw_base_r = bg;
+                int32_t qd = ir_mul_shr8(item->r_dark - w->qw_base_r, d);
                 w->qw_max_qd = qd;
                 w->qw_min_qd = qd;
                 w->qw_min2_qd = INT32_MAX;
                 w->qw_qd_has = true;
             } else {
+                int32_t qd = ir_mul_shr8(item->r_dark - w->qw_base_r, d);
                 if (qd > w->qw_max_qd) w->qw_max_qd = qd;
                 if (qd < w->qw_min_qd) { w->qw_min2_qd = w->qw_min_qd; w->qw_min_qd = qd; }
                 else if (qd < w->qw_min2_qd) { w->qw_min2_qd = qd; }
@@ -663,12 +667,16 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
                 q_win = q_span;
             } else {
                 /* Without HF PWM, measure peak excursion above the 2nd-lowest
-                 * quiet sample (trough-referenced, matching measure_noise() so
-                 * positive-skewed PFM spikes are not under-counted 2x). */
+                 * quiet sample (trough-referenced, anchored to fixed qw_base_r).
+                 * Both endpoints use r_dark, so commit_live_noise()'s q_poll
+                 * already covers the 2-cycle poll box; only subtract the extra
+                 * poll width on legacy min_g > 4 captures. */
                 int32_t min_ref = w->qw_min2_qd < INT32_MAX ? w->qw_min2_qd : w->qw_min_qd;
-                int32_t dark_off = (int32_t)(((int64_t)rc * (int64_t)(min_g >> 1)) >> 8);
-                int32_t q_trough = w->qw_max_qd > min_ref + dark_off
-                    ? (w->qw_max_qd - min_ref - dark_off) : 0;
+                int32_t q_trough = w->qw_max_qd > min_ref ? (w->qw_max_qd - min_ref) : 0;
+                if (min_g > 4u) {
+                    int32_t extra = (int32_t)(((int64_t)rc * (int64_t)((min_g >> 1) - 2u)) >> 8);
+                    q_trough = q_trough > extra ? (q_trough - extra) : 0;
+                }
                 if (q_trough > q_win) q_win = q_trough;
             }
         }
