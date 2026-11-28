@@ -709,6 +709,41 @@ impl SiliconChannel {
         0.0
     }
 
+    /// Per-iteration contention stall inside the `.iram1` `ee.get_gpio_in` loop.
+    /// Real `infrared_measure.S` accumulates every loop stall into
+    /// `sample_gap_cycles = min_gap + sum(stalls)`. StickS3 captures show clean
+    /// `gap=3..8` normally (`gpio5-stick-peer.bin`, `gpio5-ds-close-range.bin`)
+    /// and bursty CPU0 bus-load episodes accumulating `gap=18..23` and `flt`
+    /// spread ~27 cyc while shifting crossing `p` by only +2..+4 cyc per poll
+    /// (`gpio5-timed-bus-load.bin`), never a single 25-cycle poll blackout.
+    #[inline]
+    fn in_bus_burst(&mut self, t: f64) -> bool {
+        if !self.bursty_stalls || (self.cal_phase && self.no_cal_stalls) {
+            return false;
+        }
+        let burst_slot = ((t as u64) / 600_000) ^ u64::from(self.burst_seed & 0xff);
+        burst_slot.is_multiple_of(7) && (self.rng_u32() & 3) == 0
+    }
+
+    #[inline]
+    fn poll_iter_stall(&mut self, burst: bool, burst_mask: u32, acc: u32) -> u32 {
+        if !self.bursty_stalls || (self.cal_phase && self.no_cal_stalls) || acc >= 22 {
+            return 0;
+        }
+        let s = if burst {
+            if (self.rng_u32() & burst_mask) == 0 {
+                1 + (self.rng_u32() % 3)
+            } else {
+                0
+            }
+        } else if (self.rng_u32() & 511) == 0 {
+            1 + (self.rng_u32() % 3)
+        } else {
+            0
+        };
+        s.min(22 - acc)
+    }
+
     /// Faithfully simulate one `infrared_measure.S` sample on unified `pad_physics`.
     pub fn fast_measure_silicon(
         &mut self,
@@ -749,23 +784,19 @@ impl SiliconChannel {
                 gap = (t - recharge_start).round().max(12.0) as u32;
             }
             if !crossed {
+                let burst = self.in_bus_burst(t);
+                let mut flt_stall = 0u32;
                 for _ in 0..n_flt {
-                    let mut dt = 2.0;
-                    let mut stall = 0u32;
-                    if self.bursty_stalls
-                        && !(self.cal_phase && self.no_cal_stalls)
-                        && (self.rng_u32() & 1023) == 0
-                    {
-                        stall = 2 + (self.rng_u32() % 22);
-                        dt += f64::from(stall);
-                    }
+                    let stall = self.poll_iter_stall(burst, 15, flt_stall);
+                    flt_stall += stall;
+                    let dt = 2.0 + f64::from(stall);
                     t += dt;
                     let i_c = self.current_at(t);
                     v = step_pad_voltage(&self.pad, v, dt, i_c, false);
                     if v + self.poll_noise_v(t) <= trip_eff {
                         crossed = true;
                         crossed_floating = true;
-                        gap = min_gap + stall;
+                        gap = min_gap + flt_stall;
                         break;
                     }
                 }
@@ -804,22 +835,18 @@ impl SiliconChannel {
         if !crossed {
             // Exact firmware budget: (INFRARED_MEASUREMENT_BLOCKS - floating_blocks) * 18 - 3.
             let n_pull = (measurement_blocks.saturating_sub(floating_blocks) * 18).saturating_sub(3);
+            let burst = self.in_bus_burst(t);
+            let mut pull_stall = 0u32;
             for _ in 0..n_pull {
-                let mut dt = 2.0;
-                let mut stall = 0u32;
-                if self.bursty_stalls
-                    && !(self.cal_phase && self.no_cal_stalls)
-                    && (self.rng_u32() & 1023) == 0
-                {
-                    stall = 2 + (self.rng_u32() % 22);
-                    dt += f64::from(stall);
-                }
+                let stall = self.poll_iter_stall(burst, 7, pull_stall);
+                pull_stall += stall;
+                let dt = 2.0 + f64::from(stall);
                 t += dt;
                 let i_c = self.current_at(t);
                 v = step_pad_voltage(&self.pad, v, dt, i_c, true);
                 if v + self.poll_noise_v(t) <= trip_eff {
                     crossed = true;
-                    gap = min_gap + stall;
+                    gap = min_gap + pull_stall;
                     break;
                 }
             }
