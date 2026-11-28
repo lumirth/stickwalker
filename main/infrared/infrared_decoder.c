@@ -1203,16 +1203,21 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t cur_span)
      * - Intra-block HF waves (r_half > 0): minimax AC midpoint tracking. */
     bool prior_returned_dark = w->prior_min_dark <= old_r_bg + r_th;
     bool cur_no_dark = w->current_count >= 5u || w->cur_min_lo > old_r_bg;
+    bool sat_cleared_step = decoder->pulse.saturated && !decoder->pulse.hold_rearm &&
+                            !decoder->pulse.hold_non_irda && prior_returned_dark && cur_flat;
     bool step_up = r_half == 0 && w->current_count >= 3u && cur_span >= 1200u &&
                    w->quiet_d_est < 800u && d_rep < 800 && cur_no_dark &&
                    cur_trough > old_r_bg + r_th &&
-                   (!in_hold || (hold_tail_only && (cur_flat || prior_returned_dark))) &&
+                   (!in_hold || (hold_tail_only && (cur_flat || prior_returned_dark)) ||
+                    sat_cleared_step) &&
                    (!w->prior_has_sat || cur_flat || prior_returned_dark);
 
     int32_t hi_target = clean_base - r_half;
     int32_t two_floor = (w->current_count > 0u
         ? (clean_base < cur_clean ? clean_base : cur_clean) : clean_base) - r_half;
-    bool gentle_up = (!in_hold || (pre_tail_rearm && quiet_block)) && !w->prior_has_sat &&
+    bool pre_rearm_quiet = pre_tail_rearm &&
+                           (quiet_block || (two_floor > old_r_bg && two_floor <= old_r_bg + r_th));
+    bool gentle_up = (!in_hold || pre_rearm_quiet) && !w->prior_has_sat &&
                      ((quiet_block && hi_target > old_r_bg) ||
                       (two_floor > old_r_bg &&
                        ((two_floor <= old_r_bg + r_th &&
