@@ -1556,14 +1556,17 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                         ? sq_th : ir_charge_threshold_at(decoder, sd, s_own_bg, s->crossed_floating,
                                                          !decoder->receiving_byte);
                     if (sq_own > sq_own_th) {
+                        int32_t q_lead_th = decoder->q_v_allow +
+                                            ir_poll_box_charge(decoder, cur->crossed_floating) +
+                                            (r_half ? ir_mul_shr8(r_half, cur_d) : 0);
                         if (!decoder->receiving_byte &&
                             !ir_is_saturated_charge(sq_own, sd, s->crossed_floating) &&
                             sq_own < cur->q_excess * 6 &&
-                            cur->q_excess > ir_charge_threshold_at(decoder, cur_d, base_bg,
-                                                                   cur->crossed_floating, false)) {
+                            cur->q_excess > q_lead_th) {
                             /* Next sample is already a confirmed non-saturated START
-                             * pulse, so cur needs only the data-bit threshold to
-                             * preserve the true leading edge of a split START. */
+                             * pulse, so cur needs only to clear noise + poll box
+                             * (without the 1344 lone-blip idle-FAR floor) to preserve
+                             * the true leading edge of a split START pulse. */
                             promoted = true;
                             break;
                         }
