@@ -58,7 +58,7 @@ static uint8_t ir_backoff_salt;
 static uint8_t ir_reply_retries;
 static uint16_t ir_tx_width_ticks;
 static bool ir_ack_pending;
-static bool ir_ack_started_narrow;
+static uint16_t ir_ack_initial_width;
 static uint8_t ir_ack_retries;
 static u32 ir_ack_token;
 static uint64_t ir_ack_deadline;
@@ -178,7 +178,7 @@ void IrHardwareStart(void)
   ir_walker_confirmed = false;
   ir_reply_retries = 0;
   ir_ack_pending = false;
-  ir_ack_started_narrow = false;
+  ir_ack_initial_width = 130u;
   ir_ack_retries = 0;
   ir_ack_token = 0;
   ir_ack_deadline = 0;
@@ -228,7 +228,9 @@ static void ir_begin_turn(void)
   ir_turn_deadline = ir_reference_us +
       ((uint64_t)PW_IR_INACTIVITY_TICKS * 1000000 + 32767) / 32768;
   if (ir_ack_pending) {
-    ir_ack_deadline = ir_reference_us + 18000u;
+    /* Clear H8 EEPROM read + 112-byte PEER_STATUS_REQUEST turnaround (~20 ms)
+     * before retrying IR_ACK inside the peer's 97.7 ms window. */
+    ir_ack_deadline = ir_reference_us + 25000u;
   }
   ir_turn = IR_LISTEN;
   g_state.irTimerReference = ir_ticks_at(ir_reference_us);
@@ -442,14 +444,14 @@ static void ir_send_probe(void)
 {
   /* Hold nominal 130 ticks (1.625 us, matching H8/38606 SIR) for the first ~0.7 s
    * (retries 0..5) so a user bringing the Stick into aim locks nominal timing.
-   * Then cycle spec-legal widths (114, 144, 104) and deep stretch-rescue widths
-   * (84, 64 ticks) across the retail Pokewalker's 20-probe (~2.5 s) window. */
+   * Then cycle strictly IrDA SIR 1.1 legal widths (114, 144, 130 ticks =
+   * 1.425..1.800 us) across the 20-probe (~2.5 s) discovery window. */
   static const uint16_t probe_widths[PW_IR_TIMEOUT_RETRY_LIMIT] = {
       130u, 130u, 130u, 130u,
       130u, 130u, 114u, 144u,
-      130u, 114u, 104u, 144u,
-      84u,  130u, 114u, 104u,
-      64u,  130u, 114u, 84u,
+      130u, 114u, 144u, 130u,
+      114u, 144u, 130u, 114u,
+      144u, 130u, 114u, 130u,
   };
   if (g_work.irc.work.timeoutRetryCount >= PW_IR_TIMEOUT_RETRY_LIMIT) {
     ir_turn_timeout(pw_host_now_us());
@@ -507,16 +509,16 @@ void IrProtocolTick(void)
     /* Keep draining the receiver ring during discovery backoff so observations
      * never overflow and a peer's probe or reply is answered immediately. */
   } else if (ir_ack_pending && ir_turn == IR_LISTEN &&
-             ir_ack_retries < 4u && now >= ir_ack_deadline) {
-    /* Retry IR_ACK bidirectionally inside the peer's 97.7 ms window:
-     * covers both close-range TIA overload (114 -> 84 -> 64) and weak-link /
-     * CR2032 droop loss (widening back up to 144 ticks). */
-    static const uint16_t ack_from_wide[4] = {114u, 84u, 144u, 64u};
-    static const uint16_t ack_from_narrow[4] = {144u, 114u, 84u, 64u};
-    uint16_t next_width = ir_ack_started_narrow
-        ? ack_from_narrow[ir_ack_retries]
-        : ack_from_wide[ir_ack_retries];
-    ir_set_tx_width(next_width);
+             ir_ack_retries < 3u && now >= ir_ack_deadline) {
+    /* Retry IR_ACK inside the peer's 97.7 ms window across all three IrDA-legal
+     * widths (114, 144, 130 ticks) without repeating the width that just failed,
+     * then retry the starting width once on transient interference. */
+    static const uint16_t ack_from_130[3] = {114u, 144u, 130u};
+    static const uint16_t ack_from_114[3] = {144u, 130u, 114u};
+    static const uint16_t ack_from_144[3] = {114u, 130u, 144u};
+    const uint16_t *seq = ir_ack_initial_width <= 114u ? ack_from_114
+                        : (ir_ack_initial_width >= 144u ? ack_from_144 : ack_from_130);
+    ir_set_tx_width(seq[ir_ack_retries]);
     u32 saved_session = g_work.irc.work.sessionToken;
     g_work.irc.work.sessionToken = ir_ack_token;
     SendPacket(0, IR_ACK, IR_WALKER_PARAMETER);
@@ -569,6 +571,7 @@ void IrProtocolTick(void)
       } else {
         ir_turn = IR_BURST;
         g_work.irc.packet[g_state.irReceivedBytes++] = ir_event.value;
+        if (g_state.irReceivedBytes >= 2u) ir_ack_pending = false;
       }
       ir_reference_us = ir_event.time_us;
       g_state.irTimerReference = ir_ticks_at(ir_reference_us);
@@ -603,8 +606,8 @@ void IrProtocolTick(void)
     case IR_PHASE_REPLY_SENT:
       if (g_work.irc.work.handshakePhase == IR_PHASE_PROBING ||
           ir_reply_retries < PW_IR_TIMEOUT_RETRY_LIMIT) {
-        static const uint16_t reply_widths[7] = {130u, 114u, 104u, 144u, 84u, 64u, 130u};
-        ir_set_tx_width(reply_widths[ir_reply_retries % 7u]);
+        static const uint16_t reply_widths[3] = {130u, 114u, 144u};
+        ir_set_tx_width(reply_widths[ir_reply_retries % 3u]);
         if (ir_reply_retries < UINT8_MAX) ir_reply_retries++;
         /* Embed one 0xAA byte (wire 0x00, 9 zero-bits) on Walker handshake
          * replies so close-range retail TIA overload is caught before bulk data. */
@@ -712,13 +715,7 @@ void IrProtocolTick(void)
           return;
         }
         g_work.irc.work.handshakePhase = IR_PHASE_INITIATOR;
-        if (argument == IR_CONSOLE_PARAMETER) {
-          /* Never carry a late sub-spec stretch-rescue width onto a DS/HGSS
-           * console link, which has no IR_ACK retry and expects IrDA-spec pulses. */
-          if (ir_tx_width_ticks < 104u) {
-            ir_set_tx_width(130u);
-          }
-        } else {
+        if (argument == IR_WALKER_PARAMETER) {
           /* Embed one 0xAA byte (wire 0x00) on Walker IR_ACK so close-range
            * retail TIA overload triggers our bidirectional IR_ACK retry loop. */
           g_work.irc.work.localHandshakeToken =
@@ -730,7 +727,7 @@ void IrProtocolTick(void)
             receivedToken ^ g_work.irc.work.localHandshakeToken;
         if (argument == IR_WALKER_PARAMETER) {
           ir_ack_pending = true;
-          ir_ack_started_narrow = ir_tx_width_ticks < 120u;
+          ir_ack_initial_width = ir_tx_width_ticks;
           ir_ack_retries = 0;
           ir_ack_token = g_work.irc.work.localHandshakeToken;
         }

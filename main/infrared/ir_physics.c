@@ -186,7 +186,6 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
             if (denom < 16) denom = 16;
             decoder->r_pd = ir_clamp_i32((int32_t)(((int64_t)(256 - alpha_q8) * (IR_R_SCALE / 256)) / denom),
                                          IR_MIN_R_PD, IR_MAX_R_PD);
-            decoder->floating_compensation_q8 = (uint32_t)alpha_q8;
         } else if (d_cal > d_probe + 8) {
             decoder->r_pd = ir_clamp_i32(IR_R_SCALE / d_probe - IR_R_SCALE / d_cal, IR_MIN_R_PD, IR_MAX_R_PD);
         } else {
@@ -256,7 +255,6 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
     if (denom < 16) denom = 16;
     decoder->r_pd = ir_clamp_i32((int32_t)(((int64_t)(256 - alpha_q8) * (IR_R_SCALE / 256)) / denom),
                                  IR_MIN_R_PD, IR_MAX_R_PD);
-    decoder->floating_compensation_q8 = (uint32_t)alpha_q8;
 }
 
 bool ir_refine_provisional_r_pd(InfraredDecoder *decoder, int32_t p_quiet, int32_t d_quiet)
@@ -274,26 +272,4 @@ bool ir_refine_provisional_r_pd(InfraredDecoder *decoder, int32_t p_quiet, int32
         return true;
     }
     return false;
-}
-
-void ir_sync_telemetry_fields(InfraredDecoder *decoder, int32_t d_hi, bool crossed_floating)
-{
-    int32_t r_cross = ir_crossing_rate(decoder, crossed_floating);
-    int32_t thresh = ir_charge_threshold(decoder, d_hi, crossed_floating, true);
-    uint32_t rc_half = (uint32_t)r_cross >> 1;
-    uint32_t allow_q8 = rc_half > 0u ? (((uint32_t)thresh << 15) / rc_half) : 65535u;
-    if (allow_q8 < IR_NOMINAL_INPUT_VARIATION * 256u) allow_q8 = IR_NOMINAL_INPUT_VARIATION * 256u;
-    if (allow_q8 > 65535u) allow_q8 = 65535u;
-    decoder->jitter_allowance_q8 = allow_q8;
-
-    uint32_t r_amb = decoder->r_bg > 0 ? (uint32_t)decoder->r_bg : 0u;
-    uint32_t denom = r_amb + (uint32_t)decoder->r_pd;
-    uint32_t d4 = denom >> 4;
-    decoder->floating_compensation_q8 = d4 > 0u
-        ? (uint32_t)ir_clamp_i32((int32_t)(((r_amb << 4) + (d4 >> 1)) / d4), 0, 256)
-        : 0u;
-    int32_t bg_cyc = d_hi + IR_TRAIL_CYCLES;
-    if (bg_cyc > 0) {
-        decoder->background_q8 = (uint32_t)bg_cyc << 8;
-    }
 }

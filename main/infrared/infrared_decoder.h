@@ -168,9 +168,6 @@ typedef struct {
     uint16_t cal_d_ref;
     uint16_t noise_d_ref;
     uint32_t noise_d_inv_q16;
-    uint32_t background_q8;
-    uint32_t jitter_allowance_q8;
-    uint32_t floating_compensation_q8;
     uint32_t floating_minimum;
     int32_t byte_peak_depth;
     uint8_t min_gap;

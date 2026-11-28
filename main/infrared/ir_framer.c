@@ -270,8 +270,6 @@ ir_framer_emit(InfraredDecoder *decoder, const InfraredByteHypothesis *best,
         ? (peak_q * 4096) / rc8
         : (int32_t)(((int64_t)peak_q * 4096) / rc8);
 
-    ir_sync_telemetry_fields(decoder, decoder->win.quiet_d_est ? decoder->win.quiet_d_est : 240,
-                             crossed_floating);
     decoder->receiving_byte = false;
     decoder->framer.hyp_count = 0;
     decoder->framer.byte_saturated = false;

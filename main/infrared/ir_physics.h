@@ -198,6 +198,5 @@ void ir_sort_i32(int32_t *a, unsigned n);
 void ir_calibrate_r_pd(InfraredDecoder *decoder,
                        const InfraredObservation *observations, unsigned count);
 bool ir_refine_provisional_r_pd(InfraredDecoder *decoder, int32_t p_quiet, int32_t d_quiet);
-void ir_sync_telemetry_fields(InfraredDecoder *decoder, int32_t d_hi, bool crossed_floating);
 
 #endif

@@ -5,6 +5,7 @@
 #include "diode.h"
 #include "esp_rom_sys.h"
 #include "infrared_decoder.h"
+#include "ir_physics.h"
 #include "infrared_capture.h"
 #include "infrared_calibration.h"
 #include "infrared_trace.h"
@@ -116,6 +117,7 @@ static uint64_t elapsed_us;
 static uint32_t elapsed_rem;
 static uint64_t epoch_us;
 static uint64_t last_event_us;
+static uint64_t adapt_holdoff_until_us;
 static uint32_t last_empty_poll_cycle;
 static bool last_poll_empty;
 static bool listen_failed;
@@ -819,6 +821,7 @@ bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us)
      * even if the receiver is slow to listen again; the next receive turn
      * fails instead. */
     *ended_us = transmit_ended_us ? transmit_ended_us : pw_host_now_us();
+    adapt_holdoff_until_us = *ended_us + 2500u;
     ir_trace_on_tx(*ended_us, bytes, length, tx_pulse_ticks, (total_ticks + 40u) / 80u);
     listen_failed = !wait_for_mode(RECEIVE_LISTEN, MODE_CHANGE_TIMEOUT_US);
     last_poll_empty = false;
@@ -891,7 +894,8 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                 }
             } else {
             bool adapt_allowed = !received || (decoded.errors & INFRARED_ERROR_ACQUISITION_GAP);
-            bool idle = infrared_decoder_is_idle(&decoder);
+            bool idle = infrared_decoder_is_idle(&decoder) &&
+                        (epoch_us + elapsed_us >= adapt_holdoff_until_us);
             bool need_bright = live_calibration.floating_blocks < INFRARED_INITIAL_FLOAT_BLOCKS;
             for (unsigned i = 0; i < consumed; ++i) {
                 uint8_t flg = observations[i].flags;
@@ -1014,9 +1018,22 @@ void infrared_pace_idle(void)
 
 static void record_ir_telemetry(void)
 {
-    uint32_t bg_cycles = decoder.background_q8 >> 8;
-    uint32_t allow_q8 = decoder.jitter_allowance_q8;
-    uint32_t alpha_q8 = decoder.floating_compensation_q8;
+    int32_t d_hi = decoder.win.quiet_d_est ? (int32_t)decoder.win.quiet_d_est
+                 : (decoder.cal_d_ref ? (int32_t)decoder.cal_d_ref : 240);
+    bool is_flt = !decoder.direct_pulled && decoder.floating_minimum == 0u;
+    int32_t r_cross = ir_crossing_rate(&decoder, is_flt);
+    int32_t thresh = ir_charge_threshold(&decoder, d_hi, is_flt, true);
+    uint32_t rc_half = (uint32_t)r_cross >> 1;
+    uint32_t allow_q8 = rc_half > 0u ? (((uint32_t)thresh << 15) / rc_half) : 65535u;
+    if (allow_q8 < IR_NOMINAL_INPUT_VARIATION * 256u) allow_q8 = IR_NOMINAL_INPUT_VARIATION * 256u;
+    if (allow_q8 > 65535u) allow_q8 = 65535u;
+    uint32_t r_amb = decoder.r_bg > 0 ? (uint32_t)decoder.r_bg : 0u;
+    uint32_t d4 = (r_amb + (uint32_t)decoder.r_pd) >> 4;
+    uint32_t alpha_q8 = d4 > 0u
+        ? (uint32_t)ir_clamp_i32((int32_t)(((r_amb << 4) + (d4 >> 1)) / d4), 0, 256)
+        : 0u;
+    int32_t bg_cyc = d_hi + IR_TRAIL_CYCLES;
+    uint32_t bg_cycles = bg_cyc > 0 ? (uint32_t)bg_cyc : 0u;
     IrTelemetry telemetry = {
         .diode_icon = session_diode_icon,
         .floating_blocks = (uint8_t)live_calibration.floating_blocks,

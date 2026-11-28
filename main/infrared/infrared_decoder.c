@@ -128,7 +128,6 @@ static void INFRARED_FAST_CODE reset_for_reacquire(InfraredDecoder *decoder)
 void infrared_decoder_init(InfraredDecoder *decoder)
 {
     memset(decoder, 0, sizeof(*decoder));
-    decoder->jitter_allowance_q8 = IR_NOMINAL_INPUT_VARIATION * 256u;
     reset_quiet_window(decoder);
 }
 
@@ -145,6 +144,7 @@ void infrared_decoder_set_window(InfraredDecoder *decoder, uint32_t floating_blo
     bool next_direct = (floating_blocks == 0u);
     if (next_direct != decoder->direct_pulled) {
         decoder->direct_pulled = next_direct;
+        decoder->floating_minimum = 0;
         reset_for_reacquire(decoder);
     }
 }
@@ -510,7 +510,6 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     decoder->q_v_allow = q_v;
     decoder->r_i_allow = r_i;
     decoder->r_i_guard = 0;
-    ir_sync_telemetry_fields(decoder, d_avg, decoder->cal_floating);
 }
 
 /* =========================================================================
@@ -550,7 +549,6 @@ static void INFRARED_FAST_CODE commit_live_noise(InfraredDecoder *decoder)
         decoder->r_i_guard = 0;
         ir_set_noise_d_ref(decoder, (uint16_t)d_avg);
         w->fast_noise_pending = false;
-        ir_sync_telemetry_fields(decoder, d_avg, is_flt);
         return;
     }
 
@@ -567,7 +565,6 @@ static void INFRARED_FAST_CODE commit_live_noise(InfraredDecoder *decoder)
         w->qw_next_cycle = w->qw_last_cycle + 192000u;
         w->qw_cooldown = true;
     }
-    ir_sync_telemetry_fields(decoder, d_avg, is_flt);
 }
 
 static void __attribute__((noinline)) INFRARED_FAST_CODE
@@ -1226,13 +1223,9 @@ acquire_background(InfraredDecoder *decoder, const InfraredObservation *obs, con
 
     if (decoder->r_pd == 0) {
         if (obs->floating_cycles > 0u) {
-            int32_t f = (int32_t)obs->floating_cycles;
-            int32_t p = m->d_hi > f ? m->d_hi - f : 16;
-            int32_t alpha_q8 = decoder->floating_compensation_q8 < 224u
-                ? (int32_t)decoder->floating_compensation_q8 : 0;
-            int32_t denom = p + ((alpha_q8 * f) >> 8);
-            if (denom < 16) denom = 16;
-            decoder->r_pd = ir_clamp_i32(((256 - alpha_q8) * IR_Q_SCALE) / denom, IR_MIN_R_PD, IR_MAX_R_PD);
+            int32_t p = m->d_hi > (int32_t)obs->floating_cycles
+                ? (m->d_hi - (int32_t)obs->floating_cycles) : 16;
+            decoder->r_pd = ir_clamp_i32(IR_R_SCALE / p, IR_MIN_R_PD, IR_MAX_R_PD);
         } else {
             decoder->direct_pulled = true;
             decoder->r_pd = ir_clamp_i32(IR_R_SCALE / (m->d_hi > 16 ? m->d_hi : 16), IR_MIN_R_PD, IR_MAX_R_PD);
@@ -1241,12 +1234,6 @@ acquire_background(InfraredDecoder *decoder, const InfraredObservation *obs, con
         decoder->r_bg = rm.r_dark;
         w->acquire_min1 = rm.r_dark;
         w->acquire_min2 = INT32_MAX;
-        if (decoder->jitter_allowance_q8 > IR_NOMINAL_INPUT_VARIATION * 256u) {
-            int32_t r_cross = ir_crossing_rate(decoder, rm.crossed_floating);
-            uint32_t ex_q8 = decoder->jitter_allowance_q8 - IR_NOMINAL_INPUT_VARIATION * 256u;
-            /* Recorded legacy allowance already includes margin; de-scale 1.5x. */
-            decoder->q_v_allow = (int32_t)((((int64_t)ex_q8 * r_cross) >> 16) * 2 / 3);
-        }
         w->acquire_start_cycle = release;
         w->sample_count = 1u;
         w->acquire_dips = 0u;
@@ -1668,8 +1655,18 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
                 return reject(decoder, obs->end_cycle, INFRARED_ERROR_OVERRUN, byte);
             }
             if (flags & INFRARED_OBSERVATION_RECONFIGURE) {
+                /* Stop at the reconfigure boundary so the caller calls
+                 * infrared_decoder_set_window() before any post-reconfigure
+                 * observations are classified. */
+                if (index > 1u) {
+                    *consumed = index - 1u;
+                    return false;
+                }
                 decoder->framer.framing_errors = 0;
-                if (obs->floating_cycles > 0u) decoder->direct_pulled = false;
+                reset_for_reacquire(decoder);
+                w->previous_end = obs->end_cycle;
+                *consumed = index;
+                return false;
             }
             if (flags & INFRARED_OBSERVATION_REARM) {
                 infrared_decoder_rearm(decoder);
