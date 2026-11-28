@@ -147,6 +147,7 @@ typedef struct {
     uint8_t acquire_dips;
     uint8_t qw_samples;
     uint8_t live_windows;
+    uint8_t rearm_quiet_windows;
     bool cur_max_d_floating;
     bool prior_max_d_floating;
     bool cur_has_sat;

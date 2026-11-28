@@ -124,6 +124,7 @@ static void INFRARED_FAST_CODE reset_for_reacquire(InfraredDecoder *decoder)
     decoder->win.live_windows = 0;
     decoder->win.live_cycles = 0;
     decoder->win.live_d_sum = 0;
+    decoder->win.rearm_quiet_windows = 0;
 }
 
 void infrared_decoder_init(InfraredDecoder *decoder)
@@ -154,9 +155,7 @@ void infrared_decoder_rearm(InfraredDecoder *decoder)
 {
     reset_queues(decoder);
     decoder->framer.framing_errors = 0;
-    decoder->win.live_windows = 0;
-    decoder->win.live_cycles = 0;
-    decoder->win.live_d_sum = 0;
+    decoder->win.rearm_quiet_windows = 0;
     decoder->win.fast_noise_pending = true;
     decoder->pulse.state = IR_RX_HOLD;
     decoder->pulse.hold_rearm = true;
@@ -695,14 +694,16 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
             if (q_win > w->live_q[slot]) w->live_q[slot] = q_win;
             if (win_ri > w->live_ri[slot]) w->live_ri[slot] = win_ri;
         }
-        if (w->fast_noise_pending && w->live_windows == 1u) {
+        if (w->rearm_quiet_windows < 255u) w->rearm_quiet_windows++;
+        if (w->fast_noise_pending && w->rearm_quiet_windows == 1u) {
             /* Guard the 2nd quiet window against immediate post-rearm voltage noise
              * jumps without double-counting HF AC/CFL modulation (r_i_allow / win_ri). */
             if (decoder->r_i_allow == 0 && ir_mul_shr8(win_ri, d_avg) <= q_ri_floor) {
                 int32_t q_prov = q_win > q_poll ? (((q_win - q_poll) * 3) >> 2) : 0;
                 if (q_prov > decoder->q_v_allow) decoder->q_v_allow = q_prov;
             }
-        } else if (w->fast_noise_pending && w->live_windows >= FAST_NOISE_WINDOWS) {
+        } else if (w->fast_noise_pending && w->rearm_quiet_windows >= FAST_NOISE_WINDOWS &&
+                   w->live_windows >= FAST_NOISE_WINDOWS) {
             commit_live_noise(decoder);
         } else if (w->live_windows >= LIVE_NOISE_WINDOWS && w->live_cycles >= LIVE_NOISE_MIN_CYCLES) {
             commit_live_noise(decoder);
@@ -1498,9 +1499,19 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                     int32_t sq_own_th = (s_own_bg == base_bg)
                         ? sq_th : ir_charge_threshold_at(decoder, sd, s_own_bg, s->crossed_floating,
                                                          !decoder->receiving_byte);
-                    if (sq_own > sq_own_th &&
-                        !(q_net0 * 2 >= q_rem0 && sq_own <= sq_own_th + (sq_own_th >> 2))) {
-                        break;
+                    if (sq_own > sq_own_th) {
+                        if (!decoder->receiving_byte &&
+                            cur->q_excess > ir_charge_threshold_at(decoder, cur_d, base_bg,
+                                                                   cur->crossed_floating, false)) {
+                            /* Next sample is already a confirmed START pulse, so cur
+                             * needs only the data-bit threshold (no lone-blip idle FAR
+                             * risk) to preserve the true leading edge of a split START. */
+                            promoted = true;
+                            break;
+                        }
+                        if (!(q_net0 * 2 >= q_rem0 && sq_own <= sq_own_th + (sq_own_th >> 2))) {
+                            break;
+                        }
                     }
                 } else if (sq > sq_th) {
                     break;
