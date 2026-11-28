@@ -711,10 +711,11 @@ impl SiliconChannel {
 
     /// Per-iteration contention stall inside the `.iram1` `ee.get_gpio_in` loop.
     /// Real `infrared_measure.S` accumulates every loop stall into
-    /// `sample_gap_cycles = min_gap + sum(stalls)`. StickS3 captures show clean
-    /// `gap=3..8` normally (`gpio5-stick-peer.bin`, `gpio5-ds-close-range.bin`)
-    /// and bursty CPU0 bus-load episodes accumulating `gap=18..23` and `flt`
-    /// spread ~27 cyc while shifting crossing `p` by only +2..+4 cyc per poll
+    /// `sample_gap_cycles = min_gap + sum(stalls)`. StickS3 captures show
+    /// 83–99.6% clean `gap=3` and ~14% mild `gap=4..8` normally
+    /// (`gpio5-stick-peer.bin`, `gpio5-ds-close-range.bin`), plus bursty CPU0
+    /// bus-load episodes accumulating `gap=18..23` and `flt` spread ~27 cyc
+    /// while shifting crossing `p` by only +2..+4 cyc per poll
     /// (`gpio5-timed-bus-load.bin`), never a single 25-cycle poll blackout.
     #[inline]
     fn in_bus_burst(&mut self, t: f64) -> bool {
@@ -736,7 +737,7 @@ impl SiliconChannel {
             } else {
                 0
             }
-        } else if (self.rng_u32() & 511) == 0 {
+        } else if (self.rng_u32() & 2047) == 0 {
             1 + (self.rng_u32() % 3)
         } else {
             0
@@ -787,7 +788,7 @@ impl SiliconChannel {
                 let burst = self.in_bus_burst(t);
                 let mut flt_stall = 0u32;
                 for _ in 0..n_flt {
-                    let stall = self.poll_iter_stall(burst, 15, flt_stall);
+                    let stall = self.poll_iter_stall(burst, 31, flt_stall);
                     flt_stall += stall;
                     let dt = 2.0 + f64::from(stall);
                     t += dt;
