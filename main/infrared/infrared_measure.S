@@ -68,7 +68,7 @@ infrared_capture_batch:
     bbci a10, 0, .Lfloating_crossing
     ee.get_gpio_in a10
 .Lfloating_end:
-    bbci a10, 0, .Lfloating_crossing
+    bbci a10, 0, .Lfloating_crossing_last
     j .Lfinal_float_read
 
 .Lfirst_floating_crossing:
@@ -78,8 +78,15 @@ infrared_capture_batch:
     addi a10, a10, -4
     j .Lminimum_gap
 
+.Lfloating_crossing_last:
+    rsr.ccount a9
+    /* Post-loop trailing bbci sees LCOUNT==0 (same as final in-loop iter) but
+     * runs 2 cycles later; advance a7 by 2 so a9 - a7 matches the 2-cyc step. */
+    addi a7, a7, 2
+    j .Lfloating_crossing_have_ccount
 .Lfloating_crossing:
     rsr.ccount a9
+.Lfloating_crossing_have_ccount:
     rsr.lcount a10
     sub a10, a14, a10
     sub a4, a9, a7
@@ -115,7 +122,7 @@ infrared_capture_batch:
     bbci a10, 0, .Lpulled_crossing
     ee.get_gpio_in a10
 .Lpulled_end:
-    bbci a10, 0, .Lpulled_crossing
+    bbci a10, 0, .Lpulled_crossing_last
     nop.n
     nop.n
     rsr.ccount a9
@@ -125,20 +132,30 @@ infrared_capture_batch:
 
 .Lfirst_pulled_crossing:
     rsr.ccount a9
-    sub a10, a9, a7
     l32i a3, a11, CAPTURE_FLOATING_READS_OFFSET
     beqz a3, .Lfirst_direct_crossing
+    sub a10, a9, a7
     addi a10, a10, -2
     j .Lminimum_gap
 .Lfirst_direct_crossing:
+    /* Direct-pulled release timestamp is a8 (post-memw); bound gap to
+     * duration - 4 = a9 - a8 - 4 so gap never exceeds duration. */
+    sub a10, a9, a8
     addi a10, a10, -4
     j .Lminimum_gap
 
 /* A two-instruction polling loop is a lower bound, not a fixed elapsed time.
  * Count completed iterations and retain any extra elapsed cycles in the
  * crossing interval instead of interpreting instruction stalls as darkness. */
+.Lpulled_crossing_last:
+    rsr.ccount a9
+    /* Post-loop trailing bbci sees LCOUNT==0 (same as final in-loop iter) but
+     * runs 2 cycles later; advance a4 by 2 so a9 - a4 matches the 2-cyc step. */
+    addi a4, a4, 2
+    j .Lpulled_crossing_have_ccount
 .Lpulled_crossing:
     rsr.ccount a9
+.Lpulled_crossing_have_ccount:
     rsr.lcount a10
     sub a10, a15, a10
     sub a4, a9, a4

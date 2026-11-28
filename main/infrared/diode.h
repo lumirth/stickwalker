@@ -1,6 +1,13 @@
 #pragma once
 #include <stdbool.h>
 
+/* Weak-drive pull-up check parameters (shared with host Monte Carlo verification):
+ * GPIO_DRIVE_CAP_1 (~140 ohm, <=23 mA into a dead GND short) with ADC >= 700 mV
+ * separates 3.5 mA outdoor sunlight + 450 ohm loose contact (>830 mV) from
+ * <=20 ohm GND shorts (<580 mV) across full VDD and ADC_ATTEN_DB_6 tolerances. */
+#define DIODE_WEAK_DRIVE_CAP 1u
+#define DIODE_WEAK_DRIVE_MV 700u
+
 typedef enum { DIODE_HIDDEN, DIODE_MISSING, DIODE_REVERSED, DIODE_READY, DIODE_ACTIVE } DiodeIcon;
 typedef struct { DiodeIcon icon; bool receive_safe; } DiodeProbe;
 typedef struct { int up, both, down; } DiodeBiasWindow;

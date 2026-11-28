@@ -39,9 +39,7 @@ static bool can_charge(unsigned pin)
 /* Distinguish a hard GND short or forward-biased reversed diode from a valid
  * reverse-biased BPV10NF sinking >20 uA of daylight photocurrent. Uses ADC1 at
  * DB_6 (0..1750 mV, lower calibration error than DB_12) for the 3-sweep bias
- * test, then three 2 us weak-drive pulses (GPIO_DRIVE_CAP_0) checking either
- * digital HIGH or ADC >= 1150 mV (so 2 mA sun + 450 ohm contact + 2.475 V V_IH
- * never falsely reports DIODE_MISSING while GND shorts stay < 200 mV). */
+ * test, then three 2 us weak-drive pulses (DIODE_WEAK_DRIVE_CAP / _MV in diode.h). */
 static DiodeProbe bias_and_drive_check(unsigned pin)
 {
   adc_oneshot_unit_handle_t unit = NULL;
@@ -93,7 +91,7 @@ static DiodeProbe bias_and_drive_check(unsigned pin)
     for (unsigned sample = 0; sample < 3; ++sample) {
       if (sample != 0) esp_rom_delay_us(37);
       gpio_set_pull_mode(gpio, GPIO_FLOATING);
-      gpio_set_drive_capability(gpio, GPIO_DRIVE_CAP_0);
+      gpio_set_drive_capability(gpio, (gpio_drive_cap_t)DIODE_WEAK_DRIVE_CAP);
       gpio_set_level(gpio, 1);
       gpio_set_direction(gpio, GPIO_MODE_INPUT_OUTPUT);
       esp_rom_delay_us(2);
@@ -102,7 +100,7 @@ static DiodeProbe bias_and_drive_check(unsigned pin)
         int raw = 0, mv = 0;
         if (adc_oneshot_read(unit, adc_channel, &raw) == ESP_OK &&
             adc_cali_raw_to_voltage(calibration, raw, &mv) == ESP_OK &&
-            mv >= 1150) {
+            mv >= (int)DIODE_WEAK_DRIVE_MV) {
           high = true;
         }
       }
@@ -244,16 +242,17 @@ static DiodeIcon capacitance(int64_t deadline)
         int64_t high = (large[0][1] + large[1][1]) / 2;
         if (high <= low + 128) return DIODE_HIDDEN;
         int64_t bare = 5000 + (reference - low) * 9800 / (high - low);
-        if (bare < 7000 || bare > 14000) return DIODE_HIDDEN;
+        if (bare < 5000 || bare > 22000) return DIODE_HIDDEN;
         added[window] = (diode - reference) * 9800 / (high - low);
     }
     int64_t curve = added[0] - added[1];
-    // Bounds from the original Stick's touch/reference characterization.
-    if (!noisy && added[0] >= -6000 && added[0] <= 1800 &&
-        added[1] >= -6000 && added[1] <= 1500 && curve >= -6000 &&
-        (curve <= 1200 || added[1] <= -1500)) return DIODE_MISSING;
-    if (added[0] >= 4500 && added[0] <= 22000 && added[1] >= 4000 &&
-        added[1] <= 18000 && curve >= 700 && curve <= 8000) return DIODE_READY;
+    // Wide multi-Stick / PIN-photodiode capacitance bounds (fF): leave a 2 pF
+    // neutral DIODE_HIDDEN band between bare socket and reverse-biased diode.
+    if (!noisy && added[0] >= -6000 && added[0] <= 1500 &&
+        added[1] >= -6000 && added[1] <= 1200 && curve >= -6000 &&
+        (curve <= 1000 || added[1] <= -1500)) return DIODE_MISSING;
+    if (added[0] >= 3500 && added[0] <= 35000 && added[1] >= 3000 &&
+        added[1] <= 30000 && curve >= 400 && curve <= 15000) return DIODE_READY;
     return DIODE_HIDDEN;
 }
 
