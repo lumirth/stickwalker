@@ -1556,19 +1556,19 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                         ? sq_th : ir_charge_threshold_at(decoder, sd, s_own_bg, s->crossed_floating,
                                                          !decoder->receiving_byte);
                     if (sq_own > sq_own_th) {
-                        int32_t q_lead_th = decoder->q_v_allow +
-                                            ir_poll_box_charge(decoder, cur->crossed_floating) +
-                                            (r_half ? ir_mul_shr8(r_half, cur_d) : 0);
-                        if (!decoder->receiving_byte &&
+                        if (!decoder->receiving_byte && r_half == 0 && cur_d >= 700 &&
                             !ir_is_saturated_charge(sq_own, sd, s->crossed_floating) &&
-                            sq_own < cur->q_excess * 6 &&
-                            cur->q_excess > q_lead_th) {
-                            /* Next sample is already a confirmed non-saturated START
-                             * pulse, so cur needs only to clear noise + poll box
-                             * (without the 1344 lone-blip idle-FAR floor) to preserve
-                             * the true leading edge of a split START pulse. */
-                            promoted = true;
-                            break;
+                            sq_own < cur->q_excess * 6) {
+                            int32_t rc = ir_crossing_rate_at(decoder, base_bg, cur->crossed_floating);
+                            int32_t q_box = (int32_t)(((int64_t)704 * (int64_t)rc) >> 16);
+                            if (cur->q_excess > decoder->q_v_allow + q_box) {
+                                /* On slow pads (cur_d >= 700, >= 1/3 bit per sample),
+                                 * dropping a split START leading edge shifts onset by
+                                 * ~1/2 bit; once the next sample confirms a real START
+                                 * pulse, clearing noise + 2.75-cycle poll box suffices. */
+                                promoted = true;
+                                break;
+                            }
                         }
                         if (!(q_net0 * 2 >= q_rem0 && sq_own <= sq_own_th + (sq_own_th >> 2))) {
                             break;
