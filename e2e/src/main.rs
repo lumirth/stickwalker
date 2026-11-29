@@ -1717,12 +1717,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(
         output.join("optical.txt"),
         format!(
-            "turns={} remaining={} frames={} power_cut={} ir_ms={} cpu0_apb_ops={} cpu0_iram_fetches={} cpu0_rtc_ops={} cpu0_sram_reads={} cpu0_sram_writes={} unfenced_recharges={} coalesced_recharges={} cache_fills={} min_turnaround_us={:?} failure={:?}\n",
+            "turns={} remaining={} frames={} power_cut={} ir_ms={} sim_ms={} gpio_wait_cycles={} cpu0_apb_ops={} cpu0_iram_fetches={} cpu0_rtc_ops={} cpu0_sram_reads={} cpu0_sram_writes={} unfenced_recharges={} coalesced_recharges={} cache_fills={} min_turnaround_us={:?} failure={:?}\n",
             optics.exchanges,
             optics.remaining(),
             optics.sent.len(),
             optics.power_cut,
             rig.machine.bus.ir_sampling_cycles / CYCLES_PER_MS,
+            rig.machine.bus.cycles() / CYCLES_PER_MS,
+            rig.machine.gpio_wait_cycles,
             rig.machine.bus.cpu0_apb_ops,
             rig.machine.bus.cpu0_iram_fetches,
             rig.machine.bus.cpu0_rtc_ops,

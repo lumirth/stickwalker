@@ -368,6 +368,9 @@ pub fn run(
     let mut sram_reads = Vec::new();
     let mut sram_writes = Vec::new();
     let mut unfenced = Vec::new();
+    let mut sim_ms = Vec::new();
+    let mut ir_ms = Vec::new();
+    let mut gpio_wait_cycles = Vec::new();
     for index in 0..2 {
         let rig = &mut pair.0[index];
         let receiver_addr = address(rig, "receiver")?;
@@ -444,6 +447,9 @@ pub fn run(
         sram_reads.push(rig.machine.bus.cpu0_shared_sram_reads);
         sram_writes.push(rig.machine.bus.cpu0_shared_sram_writes);
         unfenced.push(rig.machine.bus.unfenced_gpio5_recharges);
+        sim_ms.push(rig.machine.bus.cycles() / CYCLES_PER_MS);
+        ir_ms.push(rig.machine.bus.ir_sampling_cycles / CYCLES_PER_MS);
+        gpio_wait_cycles.push(rig.machine.gpio_wait_cycles);
         if bytes(rig, eeprom[index] + 0xde24 + 8, 40)? != identities[1 - index]
             || bytes(rig, eeprom[index] + 0xcecc, 2)? == [0, 0]
         {
@@ -477,6 +483,6 @@ pub fn run(
             &rig.machine.console.all,
         )?;
     }
-    fs::write(output.join("peers.txt"), format!("first_exchange_frames={first_frames:?}\nmin_turnaround_us={turnarounds:?}\ncpu0_apb_ops={apb_ops:?}\ncpu0_iram_fetches={iram_fetches:?}\ncpu0_rtc_ops={rtc_ops:?}\ncpu0_sram_reads={sram_reads:?}\ncpu0_sram_writes={sram_writes:?}\nunfenced_recharges={unfenced:?}\nmutual_history=true\ngift_wrap=true\nsame_day_suppressed=true\nmidnight_reset=true\n"))?;
+    fs::write(output.join("peers.txt"), format!("first_exchange_frames={first_frames:?}\nmin_turnaround_us={turnarounds:?}\ncpu0_apb_ops={apb_ops:?}\ncpu0_iram_fetches={iram_fetches:?}\ncpu0_rtc_ops={rtc_ops:?}\ncpu0_sram_reads={sram_reads:?}\ncpu0_sram_writes={sram_writes:?}\nunfenced_recharges={unfenced:?}\nsim_ms={sim_ms:?}\nir_ms={ir_ms:?}\ngpio_wait_cycles={gpio_wait_cycles:?}\nmutual_history=true\ngift_wrap=true\nsame_day_suppressed=true\nmidnight_reset=true\n"))?;
     Ok(())
 }

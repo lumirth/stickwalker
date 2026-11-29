@@ -6,8 +6,10 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from fnmatch import fnmatch
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 from fixtures import expedition
 
@@ -17,6 +19,29 @@ from storage_reader import decode
 STATUS = 0xED
 COURSE = slice(0x8F00, 0x8F00 + 10430)
 PAIRING = slice(STATUS + 12, STATUS + 56)
+
+
+def default_jobs() -> int:
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(["sysctl", "-n", "hw.perflevel0.physicalcpu"],
+                                  check=True, capture_output=True, text=True)
+            return int(proc.stdout.strip())
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            pass
+    return os.cpu_count() or 1
+
+
+def invoke(command, label: str, **kwargs) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(command, check=True, capture_output=True, text=True, **kwargs)
+    except subprocess.CalledProcessError as error:
+        lines = []
+        for stream, text in (("stderr", error.stderr), ("stdout", error.stdout)):
+            if text and text.strip():
+                lines.extend(f"{stream}: {line}" for line in text.strip().splitlines()[-8:])
+        detail = " | ".join(lines) or "no output"
+        raise RuntimeError(f"{label} exited with status {error.returncode}: {detail}") from error
 
 
 def flags(eeprom: bytes) -> int:
@@ -29,10 +54,10 @@ def steps(eeprom: bytes) -> int:
 
 def run(args, output: Path) -> None:
     if not args.skip_prechecks:
-        subprocess.run([sys.executable, ROOT / "pokewalker/port/check_upstream.py"], check=True)
+        invoke([sys.executable, ROOT / "pokewalker/port/check_upstream.py"], "check_upstream.py")
     # Verify esp32sim revision/patch and build stickwalker-e2e once up front to avoid
     # per-journey git/cargo lock contention across parallel worker threads.
-    subprocess.run([ROOT / "e2e/run", "--build-only"], cwd=ROOT, check=True)
+    invoke([ROOT / "e2e/run", "--build-only"], "e2e build", cwd=ROOT)
     e2e_bin = ROOT / "e2e/target/release/stickwalker-e2e"
 
     ready = args.empty.read_bytes()
@@ -49,8 +74,8 @@ def run(args, output: Path) -> None:
         environment = {key: value for key, value in os.environ.items() if not key.startswith("STICK_")}
         if carry:
             options["STICK_KEEP_FLASH"] = "1"
-        subprocess.run(command, cwd=ROOT, env=environment | {"STICK_TIMING": args.timing} | options, check=True)
-        print(name, flush=True)
+        invoke(command, f"{name} simulator", cwd=ROOT,
+               env=environment | {"STICK_TIMING": args.timing} | options)
         if carry:
             partition = (directory / "flash.bin").read_bytes()[0x610000:]
         else:
@@ -108,9 +133,8 @@ def run(args, output: Path) -> None:
     def run_clock():
         directory = output / "clock"
         directory.mkdir(exist_ok=True)
-        subprocess.run([e2e_bin, args.rom, args.firmware, args.empty, "clock", directory],
-                       cwd=ROOT, check=True)
-        print("clock", flush=True)
+        invoke([e2e_bin, args.rom, args.firmware, args.empty, "clock", directory],
+               "clock simulator", cwd=ROOT)
 
     def run_send_root():
         sent, clock = send("send", carry=True, STICK_IR_PATH="weak-low-trip", STICK_POWER="expansion",
@@ -118,10 +142,10 @@ def run(args, output: Path) -> None:
         sent_course(sent)
         trace_file = output / "send/ir.swtrace"
         assert trace_file.is_file(), "Missing ir.swtrace from send journey"
-        subprocess.run([sys.executable, ROOT / "e2e/trace.py", "inspect", trace_file],
-                       cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
-        rep = subprocess.run([sys.executable, ROOT / "e2e/trace.py", "replay", trace_file],
-                             cwd=ROOT, check=True, capture_output=True, text=True)
+        invoke([sys.executable, ROOT / "e2e/trace.py", "inspect", trace_file],
+               "send trace inspection", cwd=ROOT)
+        rep = invoke([sys.executable, ROOT / "e2e/trace.py", "replay", trace_file],
+                     "send trace replay", cwd=ROOT)
         assert "exact checkpoint state" in rep.stdout, f"Trace did not replay from exact checkpoint: {rep.stdout}"
         assert "0 errors" in rep.stdout, f"Unexpected trace replay output: {rep.stdout}"
         return sent, clock
@@ -133,8 +157,8 @@ def run(args, output: Path) -> None:
             if name == "corrupted-send":
                 err_trace = output / name / "error.swtrace"
                 assert err_trace.is_file(), "Missing error.swtrace from corrupted-send"
-                rep = subprocess.run([sys.executable, ROOT / "e2e/trace.py", "replay", err_trace],
-                                     cwd=ROOT, check=True, capture_output=True, text=True)
+                rep = invoke([sys.executable, ROOT / "e2e/trace.py", "replay", err_trace],
+                             f"{name} error trace replay", cwd=ROOT)
                 assert "exact checkpoint state" in rep.stdout, f"Error trace did not use exact checkpoint: {rep.stdout}"
                 # Closed-loop check: offline replay from the pre-error checkpoint must
                 # match the live RX_PKT event logged by firmware (same byte count &
@@ -260,9 +284,9 @@ def run(args, output: Path) -> None:
                        random_state=0x12345678 if same_seed else 0x71654321,
                        identity=peer_identity, midnight=True)
             environment = {key: value for key, value in os.environ.items() if not key.startswith("STICK_")}
-            subprocess.run([e2e_bin, args.rom, args.firmware, first, "walkers", output / name, second],
-                           cwd=ROOT, env=environment | {"STICK_TIMING": args.timing} | extra, check=True)
-            print(name, flush=True)
+            invoke([e2e_bin, args.rom, args.firmware, first, "walkers", output / name, second],
+                   f"{name} simulator", cwd=ROOT,
+                   env=environment | {"STICK_TIMING": args.timing} | extra)
         return journey
 
     def retail_peer(name="retail-peer", *, path="weak", **extra):
@@ -309,8 +333,8 @@ def run(args, output: Path) -> None:
         tasks[name] = (priority, tuple(deps), fn)
 
     if not args.skip_prechecks:
-        add("precheck-storage", lambda: (subprocess.run([sys.executable, ROOT / "e2e/storage.py"], check=True), print("precheck-storage", flush=True)), priority=95)
-        add("precheck-infrared", lambda: (subprocess.run([sys.executable, ROOT / "e2e/infrared.py"], check=True), print("precheck-infrared", flush=True)), priority=90)
+        add("precheck-storage", lambda: invoke([sys.executable, ROOT / "e2e/storage.py"], "precheck-storage"), priority=95)
+        add("precheck-infrared", lambda: invoke([sys.executable, ROOT / "e2e/infrared.py"], "precheck-infrared"), priority=90)
 
     # Critical-path roots that unlock downstream journeys.
     add("send", run_send_root, priority=100)
@@ -448,12 +472,52 @@ def run(args, output: Path) -> None:
                     queue.append(dep)
         tasks = {name: tasks[name] for name in selected}
 
+    def metric_values(path, key):
+        if not path.is_file():
+            return None
+        match = re.search(rf"(?:^|\s){re.escape(key)}=(\[[^\]]*\]|\S+)", path.read_text())
+        if not match:
+            return None
+        raw = match.group(1)
+        if raw.startswith("["):
+            return [int(value.strip()) / 1000 for value in raw.strip("[]").split(",") if value.strip()]
+        return int(raw) / 1000
+
+    def telemetry(name):
+        peer_file = output / name / "peers.txt"
+        optical_file = output / name / "optical.txt"
+        parts = []
+        if peer_file.is_file():
+            sim = metric_values(peer_file, "sim_ms")
+            ir = metric_values(peer_file, "ir_ms")
+            if sim:
+                parts.append(f"sim={max(sim):.2f}s")
+            if ir:
+                parts.append("ir=" + "+".join(f"{value:.2f}" for value in ir) + "s")
+        elif optical_file.is_file():
+            sim = metric_values(optical_file, "sim_ms")
+            ir = metric_values(optical_file, "ir_ms")
+            if sim is not None:
+                parts.append(f"sim={sim:.2f}s")
+            if ir is not None:
+                parts.append(f"ir={ir:.2f}s")
+        return " " + " ".join(parts) if parts else ""
+
     # Execute DAG with longest-job-first priority scheduling.
+    started = time.monotonic()
     pending = set(tasks)
     done = set()
+    failed = {}
+    skipped = []
     running = {}
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         while pending or running:
+            for name in sorted(pending):
+                blockers = [dep for dep in tasks[name][1] if dep in failed or dep in skipped]
+                if blockers:
+                    pending.remove(name)
+                    skipped.append(name)
+                    print(f"SKIP {name} (failed dep: {', '.join(blockers)})", flush=True)
             ready_tasks = sorted(
                 (name for name in pending if all(d in done for d in tasks[name][1])),
                 key=lambda n: (-tasks[n][0], n),
@@ -462,15 +526,38 @@ def run(args, output: Path) -> None:
                 name = ready_tasks.pop(0)
                 pending.remove(name)
                 fut = pool.submit(tasks[name][2])
-                running[fut] = name
+                running[fut] = (name, time.monotonic())
+            if not running:
+                if pending:
+                    raise RuntimeError(f"DAG deadlocked with pending journeys: {', '.join(sorted(pending))}")
+                break
             finished, _ = wait(running, return_when=FIRST_COMPLETED)
             for fut in finished:
-                name = running.pop(fut)
-                results[name] = fut.result()
-                done.add(name)
+                name, task_started = running.pop(fut)
+                wall = time.monotonic() - task_started
+                try:
+                    results[name] = fut.result()
+                except Exception as error:
+                    summary = str(error) or type(error).__name__
+                    failed[name] = summary
+                    print(f"FAIL {name} ({wall:.1f}s): {summary}", flush=True)
+                else:
+                    done.add(name)
+                    print(f"PASS {name} ({wall:.1f}s){telemetry(name)}", flush=True)
 
-    if "first-boot" in results and "second-identity" in results:
-        assert results["second-identity"] != results["first-boot"]
+    if "first-boot" in done and "second-identity" in done:
+        if results["second-identity"] == results["first-boot"]:
+            message = "first-boot and second-identity produced the same walker identity"
+            failed["identity-check"] = message
+            print(f"FAIL identity-check: {message}", flush=True)
+
+    total_wall = time.monotonic() - started
+    print(f"Summary ({total_wall:.1f}s): {len(done)} passed, {len(failed)} failed, {len(skipped)} skipped", flush=True)
+    if failed:
+        print("Failed journeys:", flush=True)
+        for name, error in failed.items():
+            print(f"  {name}: {error}", flush=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
@@ -483,8 +570,8 @@ if __name__ == "__main__":
     parser.add_argument("--timing", choices=("typical", "maximum"), default="typical",
                         help="GD25Q64E program and erase timing profile")
     parser.add_argument("--output", type=Path, help="keep screenshots and output here")
-    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
-                        help="journeys to simulate at once (default: one per CPU core)")
+    parser.add_argument("--jobs", type=int, default=default_jobs(),
+                        help="journeys to simulate at once (default: performance cores on macOS, otherwise CPU count)")
     parser.add_argument("--filter", action="append", default=[],
                         help="only run journeys matching this glob (plus dependencies)")
     parser.add_argument("--skip-prechecks", action="store_true",
