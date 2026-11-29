@@ -381,7 +381,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         if spec_fails != 0 {
             split_fails += 1;
             let (ph, rx, err, sw, pf) = first_fail.unwrap();
-            println!("  SWEEP FAIL [split-START {0}]: {spec_fails}/{1} phases failed (first ph={ph}: rx={rx}/16 err={err} silent={sw} pre_false={pf} q_v={2})", sp.name, sp.phases, dec.q_v_allow());
+            println!("  SWEEP FAIL [split-START {0}]: {spec_fails}/{1} phases failed (first ph={ph}: rx={rx}/16 err={err} silent={sw} pre_false={pf} eff_q_v={2})", sp.name, sp.phases, dec.effective_q_v());
         }
     }
     fails += split_fails;
@@ -496,9 +496,12 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         }
         if rx != bytes.len() { rx_err += 1; }
         let qv_end = dec.q_v_allow();
-        let ok = rx_err == 0 && (150..=1800).contains(&qv_end);
+        // Physics prediction: 25 mV peak (50 mV pp) ripple on V_dd = 3.3 V with
+        // V_trip = 1.55 V shifts discharge charge by 0.050 / (3.3 - 1.55) * 65536
+        // = 1872 charge units (+/- quantization and poll-box margin -> [1400..2100]).
+        let ok = rx_err == 0 && (1400..=2100).contains(&qv_end);
         println!(
-            "  Known-noise settle [weak-25mV-ripple]: {} (q_v: start={qv_start} end={qv_end}, rx_err={rx_err})",
+            "  Known-noise settle [weak-25mV-ripple]: {} (q_v: start={qv_start} end={qv_end} expected~1872 [1400..2100], rx_err={rx_err})",
             if ok { "PASS" } else { "FAIL" }
         );
         if !ok { settle_fails += 1; }
@@ -506,9 +509,10 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
     fails += settle_fails;
 
     // 3. Multi-turn post-TX PFM recovery (no-ratchet check).
-    // Inject a 25 mV post-TX PFM burst on turn 2 only, then verify q_v_allow
-    // decays back <= 64 within 15 clean short turns (~45 ms cumulative quiet)
-    // and weak 3.8 uA packets decode cleanly across turns 5..25.
+    // Inject a 25 mV post-TX PFM burst on turn 2 only, then verify effective q_v
+    // actually rises on turn 2 (>= 100, proving the transient is observed),
+    // drops back <= 64 by turn 17 (~45 ms cumulative quiet), and weak 3.8 uA
+    // packets decode cleanly across turns 5..25.
     let mut rec_fails = 0usize;
     {
         let mut c = base.clone();
@@ -523,7 +527,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         let (mut pending_reconfig, mut pending_blocks) = (false, cal.floating_blocks);
         let mut cur_blocks = cal.floating_blocks;
         let mut batch = vec![InfraredObservation::default(); fw.capture_batch];
-        let (mut qv_peak, mut qv_turn17, mut pre_false_t2, mut late_err) = (0i32, 0i32, 0usize, 0usize);
+        let (mut eff_peak, mut eff_turn17, mut pre_false_t2, mut late_err) = (0i32, 0i32, 0usize, 0usize);
         for turn in 0..25u32 {
             let mut bflag = stickwalker_e2e::pad_physics::INFRARED_OBSERVATION_REARM;
             if pending_reconfig {
@@ -550,7 +554,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
                 }
                 batch[0].flags |= bflag; bflag = 0;
                 drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |d, b| {
-                    qv_peak = qv_peak.max(d.q_v_allow());
+                    eff_peak = eff_peak.max(d.effective_q_v());
                     if (b.completed_cycle.wrapping_sub(ts_u32) as i32) < 0 {
                         if turn == 2 && b.errors == 0 { pre_false_t2 += 1; }
                     } else {
@@ -560,22 +564,76 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
                         rx += 1;
                     }
                 });
-                qv_peak = qv_peak.max(dec.q_v_allow());
+                eff_peak = eff_peak.max(dec.effective_q_v());
             }
             if turn >= 5 && rx != bytes.len() { late_err += 1; }
-            if turn == 17 { qv_turn17 = dec.q_v_allow(); }
+            if turn == 17 { eff_turn17 = dec.effective_q_v(); }
         }
-        let ok = pre_false_t2 == 0 && qv_turn17 <= 64 && late_err == 0;
+        let ok = pre_false_t2 == 0 && eff_peak >= 100 && eff_turn17 <= 64 && dec.q_v_allow() <= 64 && late_err == 0;
         println!(
-            "  Post-TX PFM recovery [weak 3.8uA, 25 turns]: {} (qv_peak={qv_peak} qv_t17={qv_turn17} qv_end={} pre_false_t2={pre_false_t2} late_err={late_err})",
-            if ok { "PASS" } else { "FAIL" }, dec.q_v_allow()
+            "  Post-TX PFM recovery [weak 3.8uA, 25 turns]: {} (eff_peak={eff_peak} eff_t17={eff_turn17} eff_end={} persist_end={} pre_false_t2={pre_false_t2} late_err={late_err})",
+            if ok { "PASS" } else { "FAIL" }, dec.effective_q_v(), dec.q_v_allow()
+        );
+        if !ok { rec_fails += 1; }
+    }
+    // 4. Short-turn persistent noise check: verify persistent 20 mV PFM across
+    // 15 short turns (< 8 ms quiet per turn) produces 0 pre-traffic false bytes
+    // and 0 decode errors even while q_v_rearm resets on every rearm().
+    {
+        let mut c = base.clone();
+        c.ambient = 1.5; c.signal = 12.0; c.pfm_spike_v = 0.020; c.poll_noise_rms = 0.002;
+        c.now = 10_000.0; c.last_v = c.pad.vdd_v;
+        c.seed = 0x2c40_0001; c.burst_seed = c.seed ^ 0x51a3_9c7d;
+        c.cal_phase = true; c.recharge_unfenced = fw.recharge_unfenced;
+        let (cal, startup) = calibrate_channel(&mut c, fw);
+        let mut dec = init_decoder_from_startup(&cal, &startup);
+        c.cal_phase = false;
+        let mut live_cal = cal;
+        let (mut pending_reconfig, mut pending_blocks) = (false, cal.floating_blocks);
+        let mut cur_blocks = cal.floating_blocks;
+        let mut batch = vec![InfraredObservation::default(); fw.capture_batch];
+        let (mut pre_false, mut rx_err) = (0usize, 0usize);
+        for turn in 0..15u32 {
+            let mut bflag = stickwalker_e2e::pad_physics::INFRARED_OBSERVATION_REARM;
+            if pending_reconfig {
+                cur_blocks = pending_blocks;
+                bflag |= INFRARED_OBSERVATION_RECONFIGURE;
+                pending_reconfig = false;
+            }
+            let bytes = fill_payload(16, PayloadMode::Prng, 0x6000 + turn);
+            let ts = c.now + 2_000.0 * 240.0;
+            c.pulses.clear(); c.cursor = 0; c.traffic_start = ts;
+            emit_bytes(&mut c, &bytes, ts, 0.0);
+            let ts_u32 = (ts.round() as i64) as u32;
+            let end = ts + 16.0 * 10.0 * c.bit + 2_000.0 * 240.0;
+            let mut rx = 0usize;
+            while c.now < end {
+                for slot in &mut batch {
+                    *slot = c.fast_measure_silicon(cur_blocks, fw.min_sample_cycles, fw.measurement_blocks);
+                }
+                batch[0].flags |= bflag; bflag = 0;
+                drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |_, b| {
+                    if (b.completed_cycle.wrapping_sub(ts_u32) as i32) < 0 {
+                        if b.errors == 0 { pre_false += 1; }
+                    } else {
+                        if b.errors != 0 || rx >= bytes.len() || b.value != (bytes[rx] ^ 0xaa) { rx_err += 1; }
+                        rx += 1;
+                    }
+                });
+            }
+            if rx != bytes.len() { rx_err += 1; }
+        }
+        let ok = pre_false == 0 && rx_err == 0;
+        println!(
+            "  Short-turn persistent noise [weak 20mV PFM, 15x4ms turns]: {} (pre_false={pre_false} rx_err={rx_err} eff_end={} persist_end={})",
+            if ok { "PASS" } else { "FAIL" }, dec.effective_q_v(), dec.q_v_allow()
         );
         if !ok { rec_fails += 1; }
     }
     fails += rec_fails;
 
     println!(
-        "=== 2c. Physics Mechanism Sweeps: split_start={split_fails}/{} ({split_cases} phase runs) | settle={settle_fails}/4 | pfm_recovery={rec_fails}/1 ===",
+        "=== 2c. Physics Mechanism Sweeps: split_start={split_fails}/{} ({split_cases} phase runs) | settle={settle_fails}/4 | recovery={rec_fails}/2 ===",
         specs.len()
     );
     fails
@@ -1481,6 +1539,7 @@ fn daylight_headroom_one(
     rig.machine.bus.set_approximate_cache_fast_internal(true);
     let rx_addr = rig.symbol("receiver").expect("receiver");
     let opened_addr = rig.symbol("opened").expect("opened");
+    let ovf_cnt_addr = rig.symbol("session_overflows").expect("session_overflows");
     rig.optics.borrow_mut().timed = true;
     // Price Xtensa LX7 control-transfer latency on BOTH CPU0 and CPU1 so daylight
     // throughput headroom reflects realistic branch/loop latency on the decoder core.
@@ -1508,6 +1567,9 @@ fn daylight_headroom_one(
     rig.optics.borrow_mut().illuminate(&frame, inject_at);
 
     let fills_before = rig.machine.bus.approximate_cache_stats().map_or(0, |s| s.line_fills);
+    let wc0 = rig.machine.bus.read32(rx_addr + 12).unwrap_or(0);
+    let rc0 = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
+    let pre_backlog = wc0.wrapping_sub(rc0);
     let mut peak_backlog = 0u32;
     for _ in 0..35 {
         rig.run(1).expect("rx step");
@@ -1516,11 +1578,13 @@ fn daylight_headroom_one(
         peak_backlog = peak_backlog.max(wc.wrapping_sub(rc));
     }
     let fills_rx = rig.machine.bus.approximate_cache_stats().map_or(0, |s| s.line_fills) - fills_before;
-    let ovf_turn = rig.machine.bus.read32(rx_addr + 32).unwrap_or(0);
+    let session_ovf = rig.machine.bus.read16(ovf_cnt_addr).unwrap_or(0);
     let pct = (f64::from(peak_backlog) / 8192.0) * 100.0;
-    let ok = ovf_turn == 0 && peak_backlog < 4096;
+    let growth = peak_backlog.saturating_sub(pre_backlog);
+    let implied_c = 243.0 * (1.0 + f64::from(growth) / 11_660.0);
+    let ok = session_ovf == 0 && peak_backlog < 4096;
     println!(
-        "  CPU0-priced headroom [{name}]: {} | peak_backlog={peak_backlog}/8192 ({pct:.1}%) fills={fills_rx} ovf_turn={ovf_turn}",
+        "  CPU0-priced headroom [{name}]: {} | peak={peak_backlog}/8192 ({pct:.1}%) pre={pre_backlog} c~{implied_c:.0}cyc/obs fills={fills_rx} session_ovf={session_ovf}",
         if ok { "PASS" } else { "FAIL" }
     );
     usize::from(!ok)
