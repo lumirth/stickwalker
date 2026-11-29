@@ -1009,7 +1009,7 @@ bool infrared_can_yield(void)
 {
     uint32_t pending = acquire_word(&receiver.write_count) - receiver.read_count;
     return !opened || (!decoder.receiving_byte && !decoder.pulse.active &&
-                       last_poll_empty && pending <= OBSERVATION_CAPACITY / 16u);
+                       pending <= OBSERVATION_CAPACITY / 16u);
 }
 
 void infrared_pace_idle(void)
