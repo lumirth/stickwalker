@@ -1765,11 +1765,16 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                 run_n++;
             }
             if (run_n >= 2u) {
-                /* Textbook sqrt(N) RSS headroom above single-sample noise allowance;
-                 * require 1.5x on idle noisy/PWM START bits to reject correlated bumps. */
+                /* Require 1.5x on noisy/PWM START bits, 5/4 on clean idle START
+                 * bits or noisy data bits, and 1.0x on clean in-byte split data
+                 * bits (which already pay 2x the r_dark - r_lo offset across
+                 * both halves of the split pulse). */
                 int32_t req_sum = (run_n == 2u)
                     ? ((q_ri0 * 4 >= q_rem0 || (ir_effective_q_v(decoder) * 4 >= q_rem0 && !decoder->receiving_byte))
-                           ? ((q_rem0 * 3) / 2) : ((q_rem0 * PAIR_PROMOTE_NUM) / PAIR_PROMOTE_DEN))
+                           ? ((q_rem0 * 3) / 2)
+                           : ((decoder->receiving_byte && ir_effective_q_v(decoder) * 4 < q_rem0)
+                                  ? q_rem0
+                                  : ((q_rem0 * PAIR_PROMOTE_NUM) / PAIR_PROMOTE_DEN)))
                     : ((q_rem0 * 13) / 8);
                 if (sum_net >= req_sum) {
                     bool localized = (run_n == total_avail);
@@ -1899,13 +1904,14 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                     if (!flt_const || ready <= 1u) break;
                     const InfraredDelayedObservation *nx = &w->delayed[(head + 1u) & LOOKAHEAD_MASK];
                     if (nx->preceding_r_bg != r_bg || !nx->crossed_floating) break;
+                    int32_t pair_req = (receiving && ir_effective_q_v(decoder) * 4 < q_th)
+                        ? q_th : ((q_th * PAIR_PROMOTE_NUM + PAIR_PROMOTE_DEN - 1) / PAIR_PROMOTE_DEN);
                     if (cur_d > 160) {
                         /* Exact algebraic equivalent of drain_one_slow for floating d > 160
                          * with r_i == 0: run_n <= 2 and q_th == q_th_flt is constant. */
-                        if ((cur->q_excess + nx->q_excess) * PAIR_PROMOTE_DEN >= q_th * PAIR_PROMOTE_NUM) break;
+                        if (cur->q_excess + nx->q_excess >= pair_req) break;
                     } else if (nx->q_excess * 4 >= q_th) {
-                        if (ready <= 2u ||
-                            (cur->q_excess + nx->q_excess) * PAIR_PROMOTE_DEN >= q_th * PAIR_PROMOTE_NUM) {
+                        if (ready <= 2u || cur->q_excess + nx->q_excess >= pair_req) {
                             break;
                         }
                         const InfraredDelayedObservation *nx2 = &w->delayed[(head + 2u) & LOOKAHEAD_MASK];
