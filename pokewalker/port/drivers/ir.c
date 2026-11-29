@@ -628,6 +628,9 @@ void IrProtocolTick(void)
   }
 
   if (receivedBytes < IR_HEADER_BYTES) {
+    if (receivedBytes > 1u && link_damaged < UINT16_MAX) {
+      link_damaged++;
+    }
     return;
   }
   header = (IrcHeader *)g_work.irc.packet;
