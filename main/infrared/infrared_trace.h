@@ -12,7 +12,7 @@
 
 #define IR_TRACE_MAX_EVENTS 512u
 #define IR_TRACE_HEAD_EVENTS 64u
-#define IR_TRACE_MAX_OBS 4096u
+#define IR_TRACE_MAX_OBS 2048u
 
 typedef enum {
     IR_TRACE_SNAP_NONE = 0,

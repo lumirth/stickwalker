@@ -153,37 +153,34 @@ def run(args, output: Path) -> None:
                 has_err = "ERR=0x" in rep.stdout
                 if not has_err:
                     live_len = live_pkt["b"]
+                    live_file = output / name / "live_damaged_pkt.bin"
+                    assert live_file.is_file(), "Missing live_damaged_pkt.bin from corrupted-send"
+                    live_bytes = list(live_file.read_bytes())
+                    assert len(live_bytes) == live_len
                     assert 0 < len(replayed_bytes) <= live_len, (
                         f"Offline replay byte count {len(replayed_bytes)} out of range for live RX_PKT len {live_len}: {rep.stdout}"
                     )
-                    if len(replayed_bytes) == live_len:
-                        live_first5 = [
-                            live_pkt["a"],
-                            live_pkt["v0"] & 0xFF,
-                            (live_pkt["v0"] >> 8) & 0xFF,
-                            (live_pkt["v0"] >> 16) & 0xFF,
-                            (live_pkt["v0"] >> 24) & 0xFF,
-                        ][: min(live_len, 5)]
-                        assert replayed_bytes[: len(live_first5)] == live_first5, (
-                            f"Offline replay bytes {replayed_bytes[:5]} != live RX_PKT {live_first5}"
+                    # Exact byte-for-byte verification: every byte decoded offline from
+                    # the pre-error InfraredDecoder checkpoint must match the exact
+                    # corresponding suffix of the live firmware packet buffer.
+                    expected_suffix = live_bytes[live_len - len(replayed_bytes) :]
+                    assert replayed_bytes == expected_suffix, (
+                        f"Offline replay mismatch ({len(replayed_bytes)}/{live_len}B): "
+                        f"got {replayed_bytes[:8]}..{replayed_bytes[-4:]} vs live {expected_suffix[:8]}..{expected_suffix[-4:]}"
+                    )
+                    if len(replayed_bytes) >= 8 and len(replayed_bytes) == live_len:
+                        total = sum(
+                            replayed_bytes[i] << (8 if (i & 1) == 0 else 0)
+                            for i in range(len(replayed_bytes))
+                            if i not in (2, 3)
                         )
-                        if len(replayed_bytes) >= 8:
-                            total = sum(
-                                replayed_bytes[i] << (8 if (i & 1) == 0 else 0)
-                                for i in range(len(replayed_bytes))
-                                if i not in (2, 3)
-                            )
-                            while total >> 16:
-                                total = (total & 0xFFFF) + (total >> 16)
-                            expected_csum = ((total & 0xFF) << 8) | ((total >> 8) & 0xFF)
-                            actual_csum = (replayed_bytes[2] << 8) | replayed_bytes[3]
-                            assert actual_csum != expected_csum, (
-                                f"Replayed corrupted packet unexpectedly passed checksum: {replayed_bytes}"
-                            )
-                        else:
-                            assert 2 <= len(replayed_bytes) <= 7, (
-                                f"Expected truncated 2..7 byte frame or >=8 byte bad checksum: {replayed_bytes}"
-                            )
+                        while total >> 16:
+                            total = (total & 0xFFFF) + (total >> 16)
+                        expected_csum = ((total & 0xFF) << 8) | ((total >> 8) & 0xFF)
+                        actual_csum = (replayed_bytes[2] << 8) | replayed_bytes[3]
+                        assert actual_csum != expected_csum, (
+                            f"Replayed corrupted packet unexpectedly passed checksum: {replayed_bytes}"
+                        )
         return journey
 
     def checked_send(name, **options):

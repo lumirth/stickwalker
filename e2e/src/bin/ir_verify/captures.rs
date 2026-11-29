@@ -22,15 +22,20 @@ pub fn load_obs_file(path: &Path, header_bytes: usize, legacy_8b: bool) -> (Vec<
         .chunks_exact(stride)
         .map(|c| {
             let dur = u16::from_le_bytes([c[4], c[5]]);
-            let flt = if legacy_8b {
-                0
+            let (sig, flt) = if legacy_8b {
+                (dur, 0)
             } else {
-                u16::from_le_bytes([c[10], c[11]])
+                (u16::from_le_bytes([c[8], c[9]]), u16::from_le_bytes([c[10], c[11]]))
             };
             // Historical StickS3 hardware fixture files on disk stored legacy
-            // signal_duration at bytes 8..10; all 12-byte fixtures were captured
-            // at floating_blocks = 12.
-            let fb = if flt != 0 { 12 } else { 0 };
+            // signal_duration = dur - flt + (floating_blocks * 18 - 1) * 2 at
+            // bytes 8..10; derive floating_blocks per record rather than assuming 12.
+            let fb = if flt != 0 {
+                let nom_flt = i32::from(sig) + i32::from(flt) - i32::from(dur);
+                (((nom_flt / 2) + 1 + 9) / 18).clamp(1, 20) as u16
+            } else {
+                0
+            };
             InfraredObservation {
                 end_cycle: u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
                 duration: dur,

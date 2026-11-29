@@ -20,7 +20,6 @@ typedef struct {
 typedef struct {
     IrTraceHeader header;
     IrTraceEvent events[IR_TRACE_MAX_EVENTS];
-    InfraredDecoder snap_decoder;
     TraceCheckpoint ckpt[2];
     uint32_t crc32;
     bool ready;
@@ -66,6 +65,7 @@ static uint8_t trace_prev_blocks;
 static uint16_t trace_tail_write;
 static bool trace_tail_wrapped;
 static uint8_t trace_ckpt_head;
+static int8_t trace_ckpt_frozen;
 
 static inline uint32_t trace_rel_us(uint64_t abs_us)
 {
@@ -199,8 +199,8 @@ static void compute_crc(void)
                                take * sizeof(InfraredObservation));
         rem_obs -= take;
     }
-    if (trace_buf->header.decoder_state_size) {
-        crc = esp_rom_crc32_le(crc, (const uint8_t *)&trace_buf->snap_decoder,
+    if (trace_buf->header.decoder_state_size && trace_ckpt_frozen >= 0) {
+        crc = esp_rom_crc32_le(crc, (const uint8_t *)&trace_buf->ckpt[trace_ckpt_frozen].state,
                                (uint32_t)trace_buf->header.decoder_state_size);
     }
     trace_buf->crc32 = crc;
@@ -226,10 +226,11 @@ void ir_trace_begin(uint64_t now_us)
                                      MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
     if (trace_buf && trace_obs_num_chunks == 0u) {
-        /* Allocate in 12 KiB chunks (1024 obs each) while always keeping at
-         * least 24 KiB of internal DRAM free for RMT, USB, display, and FS. */
+        /* Allocate up to 2048 observations (2 x 12 KiB chunks) in internal DRAM
+         * heap (above _bss_end, physically separated from DRAM_ATTR receiver by
+         * >150 KiB / 2+ 64 KiB SRAM banks) while keeping >= 16 KiB free for RMT. */
         const size_t chunk_bytes = IR_TRACE_OBS_CHUNK * sizeof(InfraredObservation);
-        const size_t reserve_bytes = 24576u;
+        const size_t reserve_bytes = 16384u;
         for (unsigned c = 0u; c < IR_TRACE_MAX_CHUNKS; ++c) {
             if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
                 chunk_bytes + reserve_bytes) {
@@ -261,6 +262,7 @@ void ir_trace_begin(uint64_t now_us)
     trace_buf->ckpt[0].valid = false;
     trace_buf->ckpt[1].valid = false;
     trace_ckpt_head = 0u;
+    trace_ckpt_frozen = -1;
     memset(&trace_buf->header, 0, sizeof(trace_buf->header));
     trace_buf->header.magic[0] = IR_TRACE_MAGIC0;
     trace_buf->header.magic[1] = IR_TRACE_MAGIC1;
@@ -284,14 +286,18 @@ void ir_trace_begin_turn(uint32_t start_idx, uint32_t now_cycle,
     trace_turn_err_idx = 0u;
     trace_turn_err_cycle = 0u;
     capture_dec_snap(&trace_turn_dec, decoder, floating_blocks);
-    if (trace_buf) {
-        trace_ckpt_head = 0u;
-        trace_buf->ckpt[0].obs_idx = start_idx;
-        trace_buf->ckpt[0].cycle = now_cycle;
-        trace_buf->ckpt[0].floating_blocks = floating_blocks;
-        trace_buf->ckpt[0].valid = true;
-        trace_buf->ckpt[0].state = *decoder;
-        trace_buf->ckpt[1].valid = false;
+    if (trace_buf && (IrTraceSnapReason)trace_buf->header.snapshot_reason < IR_TRACE_SNAP_ERROR) {
+        uint8_t slot = trace_ckpt_frozen == 0 ? 1u : 0u;
+        trace_ckpt_head = slot;
+        trace_buf->ckpt[slot].obs_idx = start_idx;
+        trace_buf->ckpt[slot].cycle = now_cycle;
+        trace_buf->ckpt[slot].floating_blocks = floating_blocks;
+        trace_buf->ckpt[slot].valid = true;
+        trace_buf->ckpt[slot].state = *decoder;
+        uint8_t other = slot ^ 1u;
+        if (trace_ckpt_frozen != (int8_t)other) {
+            trace_buf->ckpt[other].valid = false;
+        }
     }
 }
 
@@ -299,14 +305,20 @@ void ir_trace_maybe_checkpoint(uint32_t read_idx, uint32_t now_cycle,
                                const InfraredDecoder *decoder, uint8_t floating_blocks)
 {
     if (!trace_buf || !trace_obs_cap) return;
+    if ((IrTraceSnapReason)trace_buf->header.snapshot_reason >= IR_TRACE_SNAP_ERROR) return;
     const TraceCheckpoint *cur = &trace_buf->ckpt[trace_ckpt_head];
-    /* Checkpoint every trace_obs_cap / 2 observations (2048 obs = ~2 ms in
-     * daylight, ~5.5 ms nominal, ~8.4 ms slow-pad) so alternating slots always
-     * retain [cap/2 .. cap] pre-error observations from an exact decoder state. */
+    /* Checkpoint every trace_obs_cap / 2 observations (1024 obs at 2048 cap)
+     * into heap-allocated IrTraceMeta (different 64 KiB SRAM bank from
+     * receiver.observations) so alternating slots retain [cap/2 .. cap] pre-error
+     * observations from an exact decoder state. */
     uint32_t step = (uint32_t)trace_obs_cap >> 1;
     if (!cur->valid || (uint32_t)(read_idx - cur->obs_idx) >= step) {
-        trace_ckpt_head ^= 1u;
-        TraceCheckpoint *dst = &trace_buf->ckpt[trace_ckpt_head];
+        uint8_t next = trace_ckpt_head ^ 1u;
+        if (trace_ckpt_frozen == (int8_t)next) {
+            next = trace_ckpt_head;
+        }
+        trace_ckpt_head = next;
+        TraceCheckpoint *dst = &trace_buf->ckpt[next];
         dst->obs_idx = read_idx;
         dst->cycle = now_cycle;
         dst->floating_blocks = floating_blocks;
@@ -401,20 +413,22 @@ void ir_trace_on_damaged(uint64_t abs_us, uint32_t read_idx, uint32_t cycle,
                (uint32_t)decoder->r_bg, (uint32_t)ir_effective_q_v(decoder));
 }
 
-static const TraceCheckpoint *select_checkpoint(uint32_t floor_idx, uint32_t end_idx, uint32_t cap)
+static int8_t select_checkpoint(uint32_t floor_idx, uint32_t end_idx, uint32_t cap)
 {
-    if (!trace_buf) return NULL;
-    const TraceCheckpoint *older = &trace_buf->ckpt[trace_ckpt_head ^ 1u];
-    const TraceCheckpoint *newer = &trace_buf->ckpt[trace_ckpt_head];
+    if (!trace_buf) return -1;
+    uint8_t older_idx = trace_ckpt_head ^ 1u;
+    uint8_t newer_idx = trace_ckpt_head;
+    const TraceCheckpoint *older = &trace_buf->ckpt[older_idx];
+    const TraceCheckpoint *newer = &trace_buf->ckpt[newer_idx];
     if (older->valid && older->obs_idx >= floor_idx && older->obs_idx < end_idx &&
         (end_idx - older->obs_idx) <= cap) {
-        return older;
+        return (int8_t)older_idx;
     }
     if (newer->valid && newer->obs_idx >= floor_idx && newer->obs_idx < end_idx &&
         (end_idx - newer->obs_idx) <= cap) {
-        return newer;
+        return (int8_t)newer_idx;
     }
-    return NULL;
+    return -1;
 }
 
 /* Freeze the GPIO5 waveform snapshot immediately on the first receive error
@@ -435,10 +449,10 @@ void ir_trace_snapshot_on_error(const InfraredObservation *ring, uint32_t ring_c
     if (floor_idx >= end_idx) return;
 
     uint32_t cap = trace_obs_cap;
-    const TraceCheckpoint *ckpt = select_checkpoint(floor_idx, end_idx, cap);
+    int8_t ckpt_idx = select_checkpoint(floor_idx, end_idx, cap);
     uint32_t start_idx;
-    if (ckpt) {
-        start_idx = ckpt->obs_idx;
+    if (ckpt_idx >= 0) {
+        start_idx = trace_buf->ckpt[ckpt_idx].obs_idx;
     } else {
         start_idx = end_idx > cap ? end_idx - cap : 0u;
         if (start_idx < floor_idx) start_idx = floor_idx;
@@ -448,17 +462,19 @@ void ir_trace_snapshot_on_error(const InfraredObservation *ring, uint32_t ring_c
     if (count > cap) {
         start_idx = end_idx - cap;
         count = cap;
-        ckpt = NULL;
+        ckpt_idx = -1;
     }
 
     copy_ring_to_trace_obs(ring, ring_capacity, start_idx, count);
 
     TraceDecoderSnap snap;
-    if (ckpt) {
-        trace_buf->snap_decoder = ckpt->state;
+    if (ckpt_idx >= 0) {
+        trace_ckpt_frozen = ckpt_idx;
         trace_buf->header.decoder_state_size = (uint16_t)sizeof(InfraredDecoder);
-        capture_dec_snap(&snap, &ckpt->state, ckpt->floating_blocks);
+        capture_dec_snap(&snap, &trace_buf->ckpt[ckpt_idx].state,
+                         trace_buf->ckpt[ckpt_idx].floating_blocks);
     } else {
+        trace_ckpt_frozen = -1;
         trace_buf->header.decoder_state_size = 0u;
         if (start_idx == trace_turn_start_idx) {
             snap = trace_turn_dec;
@@ -507,10 +523,10 @@ void ir_trace_snapshot_paused(const InfraredObservation *ring, uint32_t ring_cap
         trigger_cycle = trace_turn_err_cycle;
     }
 
-    const TraceCheckpoint *ckpt = select_checkpoint(floor_idx, end_idx, cap);
+    int8_t ckpt_idx = select_checkpoint(floor_idx, end_idx, cap);
     uint32_t start_idx;
-    if (ckpt) {
-        start_idx = ckpt->obs_idx;
+    if (ckpt_idx >= 0) {
+        start_idx = trace_buf->ckpt[ckpt_idx].obs_idx;
     } else {
         start_idx = end_idx > cap ? end_idx - cap : 0u;
         if (start_idx < floor_idx) start_idx = floor_idx;
@@ -521,17 +537,19 @@ void ir_trace_snapshot_paused(const InfraredObservation *ring, uint32_t ring_cap
     if (count > cap) {
         start_idx = end_idx - cap;
         count = cap;
-        ckpt = NULL;
+        ckpt_idx = -1;
     }
 
     copy_ring_to_trace_obs(ring, ring_capacity, start_idx, count);
 
     TraceDecoderSnap snap;
-    if (ckpt) {
-        trace_buf->snap_decoder = ckpt->state;
+    if (ckpt_idx >= 0) {
+        trace_ckpt_frozen = ckpt_idx;
         trace_buf->header.decoder_state_size = (uint16_t)sizeof(InfraredDecoder);
-        capture_dec_snap(&snap, &ckpt->state, ckpt->floating_blocks);
+        capture_dec_snap(&snap, &trace_buf->ckpt[ckpt_idx].state,
+                         trace_buf->ckpt[ckpt_idx].floating_blocks);
     } else {
+        trace_ckpt_frozen = -1;
         trace_buf->header.decoder_state_size = 0u;
         if (start_idx == trace_turn_start_idx) {
             snap = trace_turn_dec;
@@ -609,8 +627,10 @@ bool infrared_trace_read(uint32_t offset, uint8_t *out, uint16_t length)
         sizes[nparts++] = take * (uint32_t)sizeof(InfraredObservation);
         rem_obs -= take;
     }
-    parts[nparts] = (const uint8_t *)&trace_buf->snap_decoder;
-    sizes[nparts++] = (uint32_t)trace_buf->header.decoder_state_size;
+    if (trace_buf->header.decoder_state_size && trace_ckpt_frozen >= 0) {
+        parts[nparts] = (const uint8_t *)&trace_buf->ckpt[trace_ckpt_frozen].state;
+        sizes[nparts++] = (uint32_t)trace_buf->header.decoder_state_size;
+    }
     parts[nparts] = (const uint8_t *)&trace_buf->crc32;
     sizes[nparts++] = (uint32_t)sizeof(uint32_t);
 

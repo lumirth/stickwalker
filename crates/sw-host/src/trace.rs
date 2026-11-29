@@ -7,7 +7,7 @@ pub const HEADER_SIZE: usize = 128;
 pub const EVENT_SIZE: usize = 16;
 pub const OBS_SIZE: usize = 12;
 pub const MAX_EVENTS: usize = 512;
-pub const MAX_OBS: usize = 4096;
+pub const MAX_OBS: usize = 2048;
 pub const MAX_DECODER_STATE: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

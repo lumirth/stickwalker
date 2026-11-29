@@ -1309,6 +1309,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
                 fs::write(output.join("error.swtrace"), &raw)?;
+                if let (Some((&gw, _)), Some(rx_pkt)) = (
+                    rig.machine.symbols.iter().find(|(_, n)| n.as_str() == "g_work"),
+                    parsed
+                        .events
+                        .iter()
+                        .rev()
+                        .find(|e| e.kind == host::trace::EventKind::RxPacket),
+                ) {
+                    let pkt_len = usize::from(rx_pkt.b);
+                    let mut live_pkt = vec![0u8; pkt_len];
+                    for (i, b) in live_pkt.iter_mut().enumerate() {
+                        *b = rig.machine.bus.read8(gw + 232 + i as u32).unwrap_or(0);
+                    }
+                    fs::write(output.join("live_damaged_pkt.bin"), &live_pkt)?;
+                }
                 return Ok(());
             }
             if lose_reply {

@@ -317,6 +317,22 @@ def replay_trace(trace_path: Path, export_raw: Path | None) -> int:
         print("Trace contains 0 raw GPIO5 observations; nothing to replay.")
         return 0
 
+    local_fw_build = ""
+    fw_bin = ROOT / "build/firmware/stickwalker.bin"
+    if fw_bin.is_file():
+        fw_bytes = fw_bin.read_bytes()
+        if len(fw_bytes) >= 0xC0 and struct.unpack_from("<I", fw_bytes, 0x20)[0] == 0xABCD5432:
+            local_fw_build = fw_bytes[0xB0:0xC0].hex()
+    trace_fw_build = trace["header"]["fw_build"]
+    allow_exact_state = 1
+    if trace["header"]["decoder_state_size"] > 0 and local_fw_build and trace_fw_build != local_fw_build:
+        print(
+            f"Warning: trace fw_build={trace_fw_build[:12]}… != local build={local_fw_build[:12]}…; "
+            f"skipping raw decoder_state to avoid struct-layout mismatch",
+            file=sys.stderr,
+        )
+        allow_exact_state = 0
+
     with tempfile.TemporaryDirectory(prefix="swtrace-replay-") as td:
         td_path = Path(td)
         harness = td_path / "replay_swtrace.c"
@@ -341,10 +357,11 @@ int main(int argc, char **argv) {
 
     InfraredDecoder dec;
     bool loaded_exact = false;
-    if (h.decoder_state_size == sizeof(dec)) {
+    bool allow_exact = (argc >= 3 && strcmp(argv[2], "1") == 0);
+    if (allow_exact && h.decoder_state_size == sizeof(dec)) {
         if (fread(&dec, 1u, sizeof(dec), f) != sizeof(dec)) return 2;
         loaded_exact = true;
-    } else if (h.decoder_state_size > 0u) {
+    } else if (h.decoder_state_size > 0u && h.decoder_state_size != sizeof(dec)) {
         fprintf(stderr, "Warning: trace decoder_state_size=%u != sizeof(InfraredDecoder)=%zu; using header fallback\n",
                 (unsigned)h.decoder_state_size, sizeof(dec));
     }
@@ -442,7 +459,7 @@ int main(int argc, char **argv) {
             ],
             check=True,
         )
-        p = subprocess.run([str(exe), str(trace_path)], check=False)
+        p = subprocess.run([str(exe), str(trace_path), str(allow_exact_state)], check=False)
         return p.returncode
 
 
