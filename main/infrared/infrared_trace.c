@@ -1,6 +1,7 @@
 #include "infrared_trace.h"
 #include "infrared.h"
 #include "infrared_calibration.h"
+#include "ir_physics.h"
 #include "../board.h"
 
 #include <string.h>
@@ -82,7 +83,7 @@ static void capture_dec_snap(TraceDecoderSnap *out, const InfraredDecoder *decod
         .noise_d_ref = decoder->noise_d_ref,
         .r_pd = decoder->r_pd,
         .r_bg = decoder->r_bg,
-        .q_v_allow = decoder->q_v_allow,
+        .q_v_allow = ir_effective_q_v(decoder),
         .r_i_allow = decoder->r_i_allow,
         .r_i_guard = decoder->r_i_guard,
         .floating_minimum = decoder->floating_minimum,
@@ -264,7 +265,7 @@ void ir_trace_on_reconfig(uint64_t abs_us, uint8_t floating_blocks,
 {
     push_event(trace_rel_us(abs_us), IR_TRACE_EVT_RECONFIG,
                floating_blocks, trace_prev_blocks, 0u,
-               (uint32_t)decoder->r_bg, (uint32_t)decoder->q_v_allow);
+               (uint32_t)decoder->r_bg, (uint32_t)ir_effective_q_v(decoder));
     trace_prev_blocks = floating_blocks;
 }
 
@@ -273,7 +274,7 @@ void ir_trace_on_overrun(uint64_t abs_us, uint8_t floating_blocks,
 {
     push_event(trace_rel_us(abs_us), IR_TRACE_EVT_RX_ERROR,
                INFRARED_ERROR_OVERRUN, trace_rx_count, floating_blocks,
-               (uint32_t)decoder->r_bg, (uint32_t)decoder->q_v_allow);
+               (uint32_t)decoder->r_bg, (uint32_t)ir_effective_q_v(decoder));
     if (trace_rx_errors < UINT8_MAX) trace_rx_errors++;
     ir_trace_flush_rx();
 }
@@ -291,7 +292,7 @@ void ir_trace_on_rx_byte(uint64_t abs_us, uint32_t read_idx, uint32_t completed_
         }
         push_event(trace_rel_us(abs_us), IR_TRACE_EVT_RX_ERROR,
                    errors, trace_rx_count, floating_blocks,
-                   (uint32_t)decoder->r_bg, (uint32_t)decoder->q_v_allow);
+                   (uint32_t)decoder->r_bg, (uint32_t)ir_effective_q_v(decoder));
         return;
     }
     trace_turn_has_rx = true;
@@ -318,7 +319,55 @@ void ir_trace_on_damaged(uint64_t abs_us, uint32_t read_idx, uint32_t cycle,
     }
     push_event(trace_rel_us(abs_us), IR_TRACE_EVT_RX_ERROR,
                0x08u, trace_rx_count, floating_blocks,
-               (uint32_t)decoder->r_bg, (uint32_t)decoder->q_v_allow);
+               (uint32_t)decoder->r_bg, (uint32_t)ir_effective_q_v(decoder));
+}
+
+/* Freeze the 2048-sample GPIO5 waveform snapshot immediately on the first
+ * receive error (FRAMING / CHECKSUM / OVERRUN) so the failing byte is preserved
+ * instead of being overwritten by 98 ms of quiet tail before CLOSE. Reads only
+ * slots strictly behind read_idx with a 256-slot margin ahead of write_idx. */
+void ir_trace_snapshot_on_error(const InfraredObservation *ring, uint32_t ring_capacity,
+                                uint32_t read_idx, uint32_t write_idx,
+                                const InfraredDecoder *decoder, uint8_t floating_blocks)
+{
+    if (!trace_buf || !trace_obs || !trace_obs_cap || !read_idx) return;
+    if ((IrTraceSnapReason)trace_buf->header.snapshot_reason >= IR_TRACE_SNAP_ERROR) return;
+
+    uint32_t safe_oldest = write_idx + 256u > ring_capacity
+        ? (write_idx + 256u - ring_capacity) : 0u;
+    uint32_t floor_idx = trace_turn_start_idx > safe_oldest ? trace_turn_start_idx : safe_oldest;
+    uint32_t end_idx = read_idx;
+    if (floor_idx >= end_idx) return;
+
+    uint32_t cap = trace_obs_cap;
+    uint32_t start_idx = end_idx > cap ? end_idx - cap : 0u;
+    if (start_idx < floor_idx) start_idx = floor_idx;
+    uint32_t count = end_idx - start_idx;
+    if (!count) return;
+    if (count > cap) {
+        start_idx = end_idx - cap;
+        count = cap;
+    }
+
+    uint32_t ring_off = start_idx & (ring_capacity - 1u);
+    uint32_t first = ring_capacity - ring_off;
+    if (first > count) first = count;
+    memcpy(trace_obs, &ring[ring_off], first * sizeof(InfraredObservation));
+    if (count > first) {
+        memcpy(trace_obs + first, &ring[0], (count - first) * sizeof(InfraredObservation));
+    }
+
+    TraceDecoderSnap snap;
+    if (start_idx == trace_turn_start_idx) {
+        snap = trace_turn_dec;
+    } else {
+        capture_dec_snap(&snap, decoder, floating_blocks);
+    }
+    apply_dec_snap(&trace_buf->header, &snap);
+    trace_buf->header.snapshot_reason = (uint8_t)IR_TRACE_SNAP_ERROR;
+    trace_buf->header.obs_count = (uint16_t)count;
+    trace_buf->header.obs_first_index = start_idx;
+    trace_buf->header.snap_trigger_cycle = trace_turn_err_cycle;
 }
 
 /* Copy up to trace_obs_cap raw observations ONLY while CPU1 is paused

@@ -112,6 +112,9 @@ void ir_trace_flush_rx(void);
 void ir_trace_snapshot_paused(const InfraredObservation *ring, uint32_t ring_capacity,
                               uint32_t available, const InfraredDecoder *decoder,
                               uint8_t floating_blocks, bool at_close);
+void ir_trace_snapshot_on_error(const InfraredObservation *ring, uint32_t ring_capacity,
+                                uint32_t read_idx, uint32_t write_idx,
+                                const InfraredDecoder *decoder, uint8_t floating_blocks);
 void ir_trace_finalize(uint64_t now_us, uint8_t diode_icon, uint32_t tx_pulse_ticks,
                        uint16_t reconfigures, uint16_t overflows, uint16_t framing_errors,
                        const InfraredDecoder *decoder, uint8_t floating_blocks);

@@ -971,6 +971,11 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             ir_trace_on_rx_byte(event->time_us, read_count, decoded.completed_cycle,
                                 decoded.value, decoded.errors,
                                 (uint8_t)live_calibration.floating_blocks, &decoder);
+            if (decoded.errors != 0u) {
+                ir_trace_snapshot_on_error(receiver.observations, OBSERVATION_CAPACITY,
+                                           read_count, acquire_word(&receiver.write_count),
+                                           &decoder, (uint8_t)live_calibration.floating_blocks);
+            }
             return true;
         }
     }
@@ -1175,6 +1180,9 @@ void pw_host_infrared_damaged(void)
 {
     ir_trace_on_damaged(epoch_us + elapsed_us, receiver.read_count, consumed_cycle,
                         (uint8_t)live_calibration.floating_blocks, &decoder);
+    ir_trace_snapshot_on_error(receiver.observations, OBSERVATION_CAPACITY,
+                               receiver.read_count, acquire_word(&receiver.write_count),
+                               &decoder, (uint8_t)live_calibration.floating_blocks);
 }
 
 void infrared_yield(void)
