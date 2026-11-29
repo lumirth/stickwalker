@@ -111,6 +111,7 @@ typedef struct {
     int32_t acquire_min2;
     uint32_t last_sat_crossing;
     uint32_t rearm_noise_until;
+    uint32_t rearm_cycle;
     uint32_t qw_last_cycle;
     uint32_t qw_next_cycle;
     uint32_t live_cycles;
@@ -169,6 +170,7 @@ typedef struct {
     int32_t r_pd;
     int32_t r_bg;
     int32_t q_v_allow;
+    int32_t q_v_rearm;
     int32_t r_i_allow;
     int32_t r_i_guard;
     uint16_t probe_dur;

@@ -53,7 +53,7 @@ ir_charge_threshold_at(const InfraredDecoder *decoder, int32_t d_hi,
         decoder->noise_d_ref == decoder->cal_d_ref) {
         r_eff_i += (decoder->r_i_allow >> 3);
     }
-    int32_t q_v_base = decoder->q_v_allow;
+    int32_t q_v_base = ir_effective_q_v(decoder);
     if (!crossed_floating && !decoder->cal_floating && q_v_base > 0 &&
         decoder->win.quiet_d_est > 0u && decoder->win.quiet_d_est < decoder->noise_d_ref) {
         uint32_t ratio_q12 = ((uint32_t)decoder->win.quiet_d_est * decoder->noise_d_inv_q16) >> 4;

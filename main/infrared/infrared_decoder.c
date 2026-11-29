@@ -125,6 +125,7 @@ static void INFRARED_FAST_CODE reset_for_reacquire(InfraredDecoder *decoder)
     decoder->win.live_cycles = 0;
     decoder->win.live_d_sum = 0;
     decoder->win.rearm_quiet_windows = 0;
+    decoder->q_v_rearm = 0;
 }
 
 void infrared_decoder_init(InfraredDecoder *decoder)
@@ -155,6 +156,7 @@ void infrared_decoder_rearm(InfraredDecoder *decoder)
 {
     reset_queues(decoder);
     decoder->framer.framing_errors = 0;
+    decoder->q_v_rearm = 0;
     decoder->win.rearm_quiet_windows = 0;
     decoder->win.fast_noise_pending = true;
     decoder->pulse.state = IR_RX_HOLD;
@@ -515,6 +517,7 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     }
 
     decoder->q_v_allow = q_v;
+    decoder->q_v_rearm = 0;
     decoder->r_i_allow = r_i;
     decoder->r_i_guard = 0;
     if (nc < 4u) {
@@ -554,22 +557,40 @@ static void INFRARED_FAST_CODE commit_live_noise(InfraredDecoder *decoder)
     int32_t r_i = (ir_mul_shr8(ri[idx], d_avg) > q_ri_floor) ? ri[idx] : 0;
     int32_t q_i_half = ir_mul_shr8(r_i >> 1, d_avg);
     int32_t q_v = qv[idx] > q_i_half + q_poll ? (qv[idx] - q_i_half - q_poll) : 0;
+    unsigned hi_idx = nw - 1u;
+    int32_t q_v_hi = qv[hi_idx] > q_i_half + q_poll ? (qv[hi_idx] - q_i_half - q_poll) : 0;
 
     if (w->fast_noise_pending) {
-        if (q_v > decoder->q_v_allow) decoder->q_v_allow = q_v;
+        /* Post-rearm fast adaptation tracks transient post-TX rail noise in
+         * q_v_rearm rather than polluting persistent q_v_allow; steady-state
+         * 6 ms commits promote sustained noise into q_v_allow and clear q_v_rearm. */
+        if (q_v > decoder->q_v_rearm) decoder->q_v_rearm = q_v;
         if (r_i > decoder->r_i_allow) decoder->r_i_allow = r_i;
         decoder->r_i_guard = 0;
         ir_set_noise_d_ref(decoder, (uint16_t)d_avg);
         w->fast_noise_pending = false;
-        if (nw >= LIVE_NOISE_WINDOWS) {
-            w->live_windows = 0;
-            w->live_cycles = 0;
-            w->live_d_sum = 0;
-        }
         return;
     }
 
-    decoder->q_v_allow = q_v >= decoder->q_v_allow ? q_v : (decoder->q_v_allow * 3 + q_v) / 4;
+    /* Require >= 2 windows (q_v at nw-2) to raise persistent q_v_allow so a lone
+     * blip never inflates it, and decay gently (7/8) toward the 6 ms max (q_v_hi)
+     * so real persistent bursts (e.g. timed-bus-load) retain cover.
+     * Within 8 ms of rearm(), upward jumps belong to transient post-TX PFM
+     * (q_v_rearm) rather than polluting persistent q_v_allow. */
+    bool post_tx_transient = w->rearm_quiet_windows > 0u &&
+                             (uint32_t)(w->qw_last_cycle - w->rearm_cycle) < 1920000u;
+    if (q_v >= decoder->q_v_allow) {
+        if (post_tx_transient) {
+            if (q_v > decoder->q_v_rearm) decoder->q_v_rearm = q_v;
+        } else {
+            decoder->q_v_allow = q_v;
+        }
+    } else if (q_v_hi < decoder->q_v_allow) {
+        decoder->q_v_allow = (decoder->q_v_allow * 7 + q_v_hi) / 8;
+    }
+    if (!post_tx_transient) {
+        decoder->q_v_rearm = 0;
+    }
     int32_t next_ri = r_i >= decoder->r_i_allow ? r_i : (decoder->r_i_allow * 3 + r_i) / 4;
     if (r_i == 0 && ir_mul_shr8(next_ri, d_avg) <= (q_ri_floor >> 2)) next_ri = 0;
     decoder->r_i_allow = next_ri;
@@ -681,7 +702,8 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
         }
         int32_t q_poll = 0;
         int32_t q_ri_floor = noise_ri_floor(decoder, is_flt, &q_poll);
-        int32_t expected_q = q_poll + decoder->q_v_allow + (decoder->q_v_allow >> 1) +
+        int32_t q_eff = ir_effective_q_v(decoder);
+        int32_t expected_q = q_poll + q_eff + (q_eff >> 1) +
                              ir_mul_shr8(decoder->r_i_allow >> 1, d_avg) + 512;
         if (decoder->noise_d_ref && d_avg * 2 > (int32_t)decoder->noise_d_ref * 3) {
             w->fast_noise_pending = true;
@@ -701,13 +723,16 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
             if (q_win > w->live_q[slot]) w->live_q[slot] = q_win;
             if (win_ri > w->live_ri[slot]) w->live_ri[slot] = win_ri;
         }
+        if (w->rearm_quiet_windows == 0u) w->rearm_cycle = release;
         if (w->rearm_quiet_windows < 255u) w->rearm_quiet_windows++;
         if (w->fast_noise_pending && w->rearm_quiet_windows == 1u) {
             /* Guard the 2nd quiet window against immediate post-rearm voltage noise
              * jumps without double-counting HF AC/CFL modulation (r_i_allow / win_ri). */
             if (decoder->r_i_allow == 0 && ir_mul_shr8(win_ri, d_avg) <= q_ri_floor) {
                 int32_t q_prov = q_win > q_poll ? (((q_win - q_poll) * 3) >> 2) : 0;
-                if (q_prov > decoder->q_v_allow) decoder->q_v_allow = q_prov;
+                if (q_prov > decoder->q_v_rearm) {
+                    decoder->q_v_rearm = q_prov;
+                }
             }
         } else if (w->fast_noise_pending && w->rearm_quiet_windows >= FAST_NOISE_WINDOWS &&
                    w->live_windows >= FAST_NOISE_WINDOWS) {
@@ -1123,7 +1148,7 @@ static inline int32_t INFRARED_FAST_CODE
 ir_charge_threshold_fast_flt(const InfraredDecoder *decoder, int32_t r_bg_eff, bool start_bit)
 {
     int32_t r_cross = r_bg_eff > (IR_R_SCALE / 2000) ? r_bg_eff : (IR_R_SCALE / 2000);
-    int32_t q_v_base = decoder->q_v_allow;
+    int32_t q_v_base = ir_effective_q_v(decoder);
     int32_t q_v_eff = start_bit
         ? (q_v_base + (q_v_base >> 1) + (q_v_base >> 4))
         : (q_v_base + (q_v_base >> 2));
@@ -1566,7 +1591,7 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                             cur->q_excess >= (IR_MIN_CHARGE_THRESHOLD * 2) / 3) {
                             int32_t rc = ir_crossing_rate_at(decoder, base_bg, cur->crossed_floating);
                             int32_t q_box = (int32_t)(((int64_t)704 * (int64_t)rc) >> 16);
-                            if (cur->q_excess > decoder->q_v_allow + q_box) {
+                            if (cur->q_excess > ir_effective_q_v(decoder) + q_box) {
                                 /* On slow pads (cur_d >= 700, >= 1/3 bit per sample),
                                  * dropping a split START leading edge shifts onset by
                                  * ~1/2 bit; once the next sample confirms a real START
@@ -1590,7 +1615,7 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                 /* Textbook sqrt(N) RSS headroom above single-sample noise allowance;
                  * require 1.5x on idle noisy/PWM START bits to reject correlated bumps. */
                 int32_t req_sum = (run_n == 2u)
-                    ? ((q_ri0 * 4 >= q_rem0 || (decoder->q_v_allow * 4 >= q_rem0 && !decoder->receiving_byte))
+                    ? ((q_ri0 * 4 >= q_rem0 || (ir_effective_q_v(decoder) * 4 >= q_rem0 && !decoder->receiving_byte))
                            ? ((q_rem0 * 3) / 2) : ((q_rem0 * PAIR_PROMOTE_NUM) / PAIR_PROMOTE_DEN))
                     : ((q_rem0 * 13) / 8);
                 if (sum_net >= req_sum) {

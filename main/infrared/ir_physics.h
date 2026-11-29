@@ -81,6 +81,12 @@ ir_delayed_d_hi(const InfraredDelayedObservation *s)
 }
 
 static inline __attribute__((always_inline)) int32_t
+ir_effective_q_v(const InfraredDecoder *decoder)
+{
+    return decoder->q_v_rearm > decoder->q_v_allow ? decoder->q_v_rearm : decoder->q_v_allow;
+}
+
+static inline __attribute__((always_inline)) int32_t
 ir_crossing_rate_at(const InfraredDecoder *decoder, int32_t r_bg_eff, bool crossed_floating)
 {
     int32_t r_amb = r_bg_eff > 0 ? r_bg_eff : 0;
