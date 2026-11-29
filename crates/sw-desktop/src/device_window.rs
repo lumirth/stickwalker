@@ -554,7 +554,7 @@ impl StickView {
                                 .info()
                                 .and_then(|info| host::save::parse_mac(&info.mac));
                             let needs_rekey_choice = mac.is_some_and(|mac| {
-                                image.device_id() != host::save::device_id_from_mac(mac)
+                                !host::save::is_own_device_id(image.device_id(), mac)
                             });
                             if needs_rekey_choice {
                                 view.confirm_import(&name, image, mac.unwrap(), window, cx);
@@ -988,13 +988,17 @@ impl StickView {
             PromptLevel::Warning,
             "Replace current save?",
             Some(&detail),
-            &["Cancel", "Import as-is", "Use this Stick's ID"],
+            &[
+                gpui::PromptButton::new("Import as-is"),
+                gpui::PromptButton::new("Use this Stick's ID"),
+                gpui::PromptButton::cancel("Cancel"),
+            ],
             cx,
         );
         cx.spawn_in(w, async move |view, cx| {
             let choice = answer.await;
-            if matches!(choice, Ok(1) | Ok(2)) {
-                if choice == Ok(2) {
+            if matches!(choice, Ok(0) | Ok(1)) {
+                if choice == Ok(1) {
                     image.rekey_device_id(mac);
                 }
                 let _ = view.update(cx, |v, _cx| {

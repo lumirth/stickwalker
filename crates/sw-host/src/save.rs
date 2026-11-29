@@ -103,6 +103,21 @@ pub fn device_id_from_mac(mac: [u8; 6]) -> [u8; 40] {
     id
 }
 
+/// Legacy 0.1.x 40-byte text-prefixed walker ID ("StickS3 native Pokewalker port" + MAC).
+pub fn legacy_device_id_from_mac(mac: [u8; 6]) -> [u8; 40] {
+    const PREFIX: &[u8] = b"StickS3 native Pokewalker port";
+    let mut id = [0u8; 40];
+    id[..PREFIX.len()].copy_from_slice(PREFIX);
+    id[34..40].copy_from_slice(&mac);
+    id
+}
+
+/// Returns true if `id` belongs to this Stick (either the current binary
+/// factory-style ID or a legacy 0.1.x text-prefixed ID with this Stick's MAC).
+pub fn is_own_device_id(id: &[u8], mac: [u8; 6]) -> bool {
+    id == device_id_from_mac(mac) || id == legacy_device_id_from_mac(mac)
+}
+
 pub fn parse_mac(text: &str) -> Option<[u8; 6]> {
     let hex: String = text.chars().filter(|c| !matches!(c, ':' | '-')).collect();
     if hex.len() != 12 {
@@ -326,5 +341,62 @@ mod tests {
             .fold(1u8, |a, &b| a.wrapping_add(b));
         assert_eq!(bytes[0x0155], status_sum);
         assert_eq!(bytes[0x0255], status_sum);
+    }
+
+    #[test]
+    fn own_device_id_accepts_binary_and_legacy_text_for_same_mac() {
+        let mac = parse_mac("12:34:56:78:fe:a8").unwrap();
+        let other = parse_mac("12:34:56:78:fe:a9").unwrap();
+        assert!(is_own_device_id(&device_id_from_mac(mac), mac));
+        assert!(is_own_device_id(&legacy_device_id_from_mac(mac), mac));
+        assert!(!is_own_device_id(&device_id_from_mac(other), mac));
+        assert!(!is_own_device_id(&legacy_device_id_from_mac(other), mac));
+        assert!(!is_own_device_id(&[0x42; 40], mac));
+    }
+
+    #[test]
+    fn device_id_from_mac_matches_firmware_c_implementation() {
+        // Golden 40-byte outputs compiled directly from main/main.c pw_host_device_id().
+        let cases: [([u8; 6], [u8; 40]); 4] = [
+            (
+                [0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+                [
+                    0x21, 0x56, 0x8e, 0xf6, 0x20, 0x8a, 0x0c, 0x5a, 0x6b, 0xe0, 0x27, 0x82,
+                    0x80, 0x71, 0xf8, 0x90, 0xfb, 0xa2, 0xa5, 0x56, 0xd3, 0x76, 0xf2, 0xb2,
+                    0xdb, 0x15, 0x02, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                [0x02, 0x05, 0x00, 0x00, 0x00, 0x01],
+                [
+                    0xc9, 0x3c, 0x26, 0x9d, 0x0e, 0x3f, 0xe9, 0xb5, 0x3a, 0x49, 0x17, 0x08,
+                    0x15, 0x72, 0x3d, 0xcc, 0x69, 0x60, 0x95, 0xb9, 0x18, 0xed, 0x01, 0xa8,
+                    0x4f, 0x75, 0x8f, 0x63, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x05,
+                    0x00, 0x00, 0x00, 0x01,
+                ],
+            ),
+            (
+                [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff],
+                [
+                    0xdd, 0x32, 0xb9, 0xbe, 0x6d, 0x14, 0x3f, 0x19, 0xcc, 0xfc, 0x30, 0x78,
+                    0x74, 0xc6, 0x2e, 0x12, 0x5d, 0x68, 0xce, 0xf9, 0xcc, 0x59, 0x00, 0x0a,
+                    0x77, 0xb8, 0xca, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb,
+                    0xcc, 0xdd, 0xee, 0xff,
+                ],
+            ),
+            (
+                [0x12, 0x34, 0x56, 0x78, 0xfe, 0xa8],
+                [
+                    0xbf, 0x59, 0xeb, 0xd3, 0x6c, 0xbd, 0xa8, 0x26, 0x20, 0xe9, 0xea, 0xcd,
+                    0x66, 0x2c, 0x94, 0x19, 0x54, 0xb0, 0xb2, 0xfb, 0xe6, 0xf8, 0xaa, 0x01,
+                    0x95, 0x50, 0x5b, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x34,
+                    0x56, 0x78, 0xfe, 0xa8,
+                ],
+            ),
+        ];
+        for (mac, expected) in cases {
+            assert_eq!(device_id_from_mac(mac), expected);
+        }
     }
 }
