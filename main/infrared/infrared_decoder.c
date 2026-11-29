@@ -1766,21 +1766,14 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
             }
             if (run_n >= 2u) {
                 /* Require 1.5x on noisy/PWM START bits, 5/4 on clean idle START
-                 * bits or noisy data bits, and 1.0x on clean mid-packet 2-sample
-                 * split pulses (which already pay 2x the r_dark - r_lo offset
-                 * across both halves). Idle/FAR links stay at 5/4 or 1.5x. */
-                bool in_packet = decoder->receiving_byte ||
-                                 (decoder->framer.last_emit_cycle != 0u &&
-                                  (uint32_t)(cur->end_cycle - decoder->framer.last_emit_cycle) <
-                                      16u * IR_MAXIMUM_BIT_CYCLES);
+                 * bits or noisy data bits, and 1.0x on clean in-byte split data
+                 * bits (which already pay 2x the r_dark - r_lo offset across
+                 * both halves of the split pulse). */
                 int32_t req_sum = (run_n == 2u)
                     ? ((q_ri0 * 4 >= q_rem0 || (ir_effective_q_v(decoder) * 4 >= q_rem0 && !decoder->receiving_byte))
                            ? ((q_rem0 * 3) / 2)
-                           : ((in_packet && ir_effective_q_v(decoder) * 4 < q_rem0)
-                                  ? (decoder->receiving_byte
-                                         ? q_rem0
-                                         : (ir_charge_threshold_opt(decoder, cur_d, base_bg,
-                                                                    cur->crossed_floating, false) - q_ri0))
+                           : ((decoder->receiving_byte && ir_effective_q_v(decoder) * 4 < q_rem0)
+                                  ? q_rem0
                                   : ((q_rem0 * PAIR_PROMOTE_NUM) / PAIR_PROMOTE_DEN)))
                     : ((q_rem0 * 13) / 8);
                 if (sum_net >= req_sum) {
@@ -1911,13 +1904,8 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                     if (!flt_const || ready <= 1u) break;
                     const InfraredDelayedObservation *nx = &w->delayed[(head + 1u) & LOOKAHEAD_MASK];
                     if (nx->preceding_r_bg != r_bg || !nx->crossed_floating) break;
-                    bool in_packet = receiving ||
-                                     (decoder->framer.last_emit_cycle != 0u &&
-                                      (uint32_t)(cur->end_cycle - decoder->framer.last_emit_cycle) <
-                                          16u * IR_MAXIMUM_BIT_CYCLES);
-                    int32_t pair_req = (in_packet && ir_effective_q_v(decoder) * 4 < q_th)
-                        ? (receiving ? q_th : ir_charge_threshold_fast_flt(decoder, r_bg, false))
-                        : ((q_th * PAIR_PROMOTE_NUM + PAIR_PROMOTE_DEN - 1) / PAIR_PROMOTE_DEN);
+                    int32_t pair_req = (receiving && ir_effective_q_v(decoder) * 4 < q_th)
+                        ? q_th : ((q_th * PAIR_PROMOTE_NUM + PAIR_PROMOTE_DEN - 1) / PAIR_PROMOTE_DEN);
                     if (cur_d > 160) {
                         /* Exact algebraic equivalent of drain_one_slow for floating d > 160
                          * with r_i == 0: run_n <= 2 and q_th == q_th_flt is constant. */
