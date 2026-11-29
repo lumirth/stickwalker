@@ -483,9 +483,10 @@ impl Optics {
             self.fault_drive_start = None;
             return;
         }
-        // Compute worst-case dead-short pin current directly from pad model (Vdd / R_drv)
-        // against ESP32-S3's 40 mA absolute max I_OH and BPV10NF's 50 mA / 215 mW rating.
-        // Also bound continuous drive duration into a fault to <= 50 us.
+        // Compute worst-case dead-short pin current from pad model (Vdd / R_drv)
+        // against ESP32-S3's 40 mA max datasheet I_OH source spec (at strongest
+        // drive setting; BPV10NF V_F test current is 50 mA, 215 mW max dissipation).
+        // 50 us is our own conservative hold-duration bound into a faulted pin.
         let pad = self.effective_pad();
         let r_drv = (pad.driver_ohm() - pad.contact_ohm).max(1.0);
         let i_short_ma = (pad.vdd_v / r_drv) * 1000.0;

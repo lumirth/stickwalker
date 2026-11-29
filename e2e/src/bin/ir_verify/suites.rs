@@ -455,6 +455,54 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         );
         if !ok { settle_fails += 1; }
     }
+    // Also verify the estimator is not stuck at zero by injecting known sustained
+    // 25 mV rail ripple on weak and confirming persistent q_v_allow settles into
+    // the physically expected range (150..1800 charge units) with 0 decode errors.
+    {
+        let mut c = base.clone();
+        c.ambient = 1.5; c.signal = 12.0; c.ripple_v = 0.025; c.poll_noise_rms = 0.002;
+        c.now = 10_000.0; c.last_v = c.pad.vdd_v;
+        c.seed = 0x2c29_0001; c.burst_seed = c.seed ^ 0x51a3_9c7d;
+        c.cal_phase = true; c.recharge_unfenced = fw.recharge_unfenced;
+        let (cal, startup) = calibrate_channel(&mut c, fw);
+        let mut dec = init_decoder_from_startup(&cal, &startup);
+        let qv_start = dec.q_v_allow();
+        c.cal_phase = false;
+        let mut live_cal = cal;
+        let (mut pending_reconfig, mut pending_blocks) = (false, cal.floating_blocks);
+        let cur_blocks = cal.floating_blocks;
+        let mut batch = vec![InfraredObservation::default(); fw.capture_batch];
+        let mut rx_err = 0usize;
+        // Run 30 ms of sustained quiet ripple (> 8 ms post-rearm window) + 32-byte packet.
+        let bytes = fill_payload(32, PayloadMode::Prng, 0x4999);
+        let ts = c.now + 30_000.0 * 240.0;
+        c.pulses.clear(); c.cursor = 0; c.traffic_start = ts;
+        emit_bytes(&mut c, &bytes, ts, 0.0);
+        let ts_u32 = (ts.round() as i64) as u32;
+        let end = ts + 32.0 * 10.0 * c.bit + 2_000.0 * 240.0;
+        let mut rx = 0usize;
+        while c.now < end {
+            for slot in &mut batch {
+                *slot = c.fast_measure_silicon(cur_blocks, fw.min_sample_cycles, fw.measurement_blocks);
+            }
+            drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |_, b| {
+                if (b.completed_cycle.wrapping_sub(ts_u32) as i32) >= 0 {
+                    if b.errors != 0 || rx >= bytes.len() || b.value != (bytes[rx] ^ 0xaa) { rx_err += 1; }
+                    rx += 1;
+                } else if b.errors == 0 {
+                    rx_err += 1;
+                }
+            });
+        }
+        if rx != bytes.len() { rx_err += 1; }
+        let qv_end = dec.q_v_allow();
+        let ok = rx_err == 0 && (150..=1800).contains(&qv_end);
+        println!(
+            "  Known-noise settle [weak-25mV-ripple]: {} (q_v: start={qv_start} end={qv_end}, rx_err={rx_err})",
+            if ok { "PASS" } else { "FAIL" }
+        );
+        if !ok { settle_fails += 1; }
+    }
     fails += settle_fails;
 
     // 3. Multi-turn post-TX PFM recovery (no-ratchet check).
@@ -527,7 +575,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
     fails += rec_fails;
 
     println!(
-        "=== 2c. Physics Mechanism Sweeps: split_start={split_fails}/{} ({split_cases} phase runs) | clean_settle={settle_fails}/3 | pfm_recovery={rec_fails}/1 ===",
+        "=== 2c. Physics Mechanism Sweeps: split_start={split_fails}/{} ({split_cases} phase runs) | settle={settle_fails}/4 | pfm_recovery={rec_fails}/1 ===",
         specs.len()
     );
     fails
@@ -1405,10 +1453,6 @@ fn daylight_headroom_one(
 ) -> usize {
     let mut rig = Rig::new(rom, image, true, false, 3910).expect("rig");
     rig.machine.add_symbols(elf).expect("symbols");
-    rig.machine
-        .bus
-        .enable_approximate_cache(esp32s3::approximate_cache::CacheConfig::default());
-    rig.machine.bus.set_approximate_cache_fast_internal(true);
     {
         let mut opt = rig.optics.borrow_mut();
         opt.path = PathModel::Daylight;
@@ -1422,6 +1466,19 @@ fn daylight_headroom_one(
         if rig.frame().iter().any(|&p| p != 0) { break; }
         rig.run(100).expect("home wait");
     }
+    // Match sdkconfig's actual ESP32-S3 I-cache geometry (16 KB, 8-way, 32 B lines;
+    // conservative unified bound vs split 16 KB I + 32 KB D) and GD25Q64E QIO 80 MHz
+    // 32-byte line-fill latency (~60 cyc cmd/addr/dummy + 192 cyc transfer = 252 cyc).
+    let s3_flash_cache = esp32s3::approximate_cache::CacheConfig {
+        capacity_bytes: 16384,
+        line_bytes: 32,
+        ways: 8,
+        hit_cycles: 0,
+        fill_cycles: 252,
+        writeback_cycles: 96,
+    };
+    rig.machine.bus.enable_approximate_cache(s3_flash_cache);
+    rig.machine.bus.set_approximate_cache_fast_internal(true);
     let rx_addr = rig.symbol("receiver").expect("receiver");
     let opened_addr = rig.symbol("opened").expect("opened");
     rig.optics.borrow_mut().timed = true;
@@ -1432,7 +1489,7 @@ fn daylight_headroom_one(
     rig.center().expect("open connect");
 
     let mut opened_now = false;
-    for _ in 0..60 {
+    for _ in 0..120 {
         rig.run(10).expect("open wait");
         if rig.machine.bus.read8(opened_addr).unwrap_or(0) != 0 {
             opened_now = true;
@@ -1450,6 +1507,7 @@ fn daylight_headroom_one(
     let inject_at = rig.machine.bus.cycles + 240_000;
     rig.optics.borrow_mut().illuminate(&frame, inject_at);
 
+    let fills_before = rig.machine.bus.approximate_cache_stats().map_or(0, |s| s.line_fills);
     let mut peak_backlog = 0u32;
     for _ in 0..35 {
         rig.run(1).expect("rx step");
@@ -1457,11 +1515,12 @@ fn daylight_headroom_one(
         let rc = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
         peak_backlog = peak_backlog.max(wc.wrapping_sub(rc));
     }
+    let fills_rx = rig.machine.bus.approximate_cache_stats().map_or(0, |s| s.line_fills) - fills_before;
     let ovf_turn = rig.machine.bus.read32(rx_addr + 32).unwrap_or(0);
     let pct = (f64::from(peak_backlog) / 8192.0) * 100.0;
     let ok = ovf_turn == 0 && peak_backlog < 4096;
     println!(
-        "  CPU0-priced headroom [{name}]: {} | peak_backlog={peak_backlog}/8192 ({pct:.1}%) ovf_turn={ovf_turn}",
+        "  CPU0-priced headroom [{name}]: {} | peak_backlog={peak_backlog}/8192 ({pct:.1}%) fills={fills_rx} ovf_turn={ovf_turn}",
         if ok { "PASS" } else { "FAIL" }
     );
     usize::from(!ok)
