@@ -1558,14 +1558,16 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                     if (sq_own > sq_own_th) {
                         if (!decoder->receiving_byte && r_half == 0 && cur_d >= 700 &&
                             !ir_is_saturated_charge(sq_own, sd, s->crossed_floating) &&
-                            sq_own < cur->q_excess * 6) {
+                            sq_own < cur->q_excess * 5 &&
+                            cur->q_excess >= (IR_MIN_CHARGE_THRESHOLD * 2) / 3) {
                             int32_t rc = ir_crossing_rate_at(decoder, base_bg, cur->crossed_floating);
                             int32_t q_box = (int32_t)(((int64_t)704 * (int64_t)rc) >> 16);
                             if (cur->q_excess > decoder->q_v_allow + q_box) {
                                 /* On slow pads (cur_d >= 700, >= 1/3 bit per sample),
                                  * dropping a split START leading edge shifts onset by
                                  * ~1/2 bit; once the next sample confirms a real START
-                                 * pulse, clearing noise + 2.75-cycle poll box suffices. */
+                                 * pulse (< 5x larger), clearing noise + 2.75-cycle poll
+                                 * box and 2/3 of the data floor preserves the true edge. */
                                 promoted = true;
                                 break;
                             }
