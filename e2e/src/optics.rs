@@ -876,7 +876,7 @@ impl Optics {
             && self.diode_fault == DiodeFault::None
             && !self.pull_up
             && self.drive.is_none()
-            && !self.sent.is_empty()
+            && (!self.sent.is_empty() || self.incoming.is_empty())
             && cycle < self.safe_high_until
         {
             self.last_sample_cycle = cycle;
@@ -905,7 +905,7 @@ impl Optics {
         // Symmetric analytical noise bounds from pad_physics::bipolar_stress_noise_v:
         // input_noise in [-0.0340, +0.0340] V (includes negative early-crossing PFM spikes!).
         if self.voltage > trip_v + STRESS_NOISE_BOUND_V {
-            if !self.sent.is_empty() {
+            if !self.sent.is_empty() || self.incoming.is_empty() {
                 self.safe_high_until = self.compute_safe_high_until(cycle, trip_v);
             }
             return true;
