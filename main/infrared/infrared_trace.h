@@ -12,7 +12,7 @@
 
 #define IR_TRACE_MAX_EVENTS 512u
 #define IR_TRACE_HEAD_EVENTS 64u
-#define IR_TRACE_MAX_OBS 2048u
+#define IR_TRACE_MAX_OBS 4096u
 
 typedef enum {
     IR_TRACE_SNAP_NONE = 0,
@@ -75,7 +75,8 @@ typedef struct {
     uint16_t obs_count;
     uint32_t obs_first_index;
     uint32_t snap_trigger_cycle;
-    uint8_t reserved[12];
+    uint16_t decoder_state_size;
+    uint8_t reserved[10];
 } IrTraceHeader;
 
 typedef struct {
@@ -93,8 +94,10 @@ _Static_assert(sizeof(IrTraceHeader) == 128u, "IR trace header wire size");
 _Static_assert(sizeof(IrTraceEvent) == 16u, "IR trace event wire size");
 
 void ir_trace_begin(uint64_t now_us);
-void ir_trace_begin_turn(uint32_t start_idx, const InfraredDecoder *decoder,
-                         uint8_t floating_blocks);
+void ir_trace_begin_turn(uint32_t start_idx, uint32_t now_cycle,
+                         const InfraredDecoder *decoder, uint8_t floating_blocks);
+void ir_trace_maybe_checkpoint(uint32_t read_idx, uint32_t now_cycle,
+                               const InfraredDecoder *decoder, uint8_t floating_blocks);
 void ir_trace_on_open(uint64_t abs_us, uint32_t epoch_cycle, uint8_t floating_blocks,
                       const InfraredDecoder *decoder);
 void ir_trace_on_tx(uint64_t abs_us, const uint8_t *bytes, size_t length,

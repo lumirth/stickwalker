@@ -511,7 +511,7 @@ static void rearm_receive_turn(uint32_t consumed)
     live_calibration.deadzone_streak = 0;
     infrared_decoder_set_window(&decoder, actual_blocks);
     infrared_decoder_rearm(&decoder);
-    ir_trace_begin_turn(consumed, &decoder, (uint8_t)actual_blocks);
+    ir_trace_begin_turn(consumed, cycle_count(), &decoder, (uint8_t)actual_blocks);
 }
 
 static void measure_receiver_noise(void)
@@ -872,6 +872,8 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
         unsigned consumed = 0;
         InfraredDecodedByte decoded;
         const InfraredObservation *observations = &receiver.observations[offset];
+        ir_trace_maybe_checkpoint(read_count, cycle_count(), &decoder,
+                                  (uint8_t)live_calibration.floating_blocks);
         bool received = infrared_decoder_consume(&decoder, observations, count, &consumed, &decoded);
         if (consumed > 0u) {
             read_count += consumed;

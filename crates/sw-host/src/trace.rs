@@ -7,7 +7,8 @@ pub const HEADER_SIZE: usize = 128;
 pub const EVENT_SIZE: usize = 16;
 pub const OBS_SIZE: usize = 12;
 pub const MAX_EVENTS: usize = 512;
-pub const MAX_OBS: usize = 2048;
+pub const MAX_OBS: usize = 4096;
+pub const MAX_DECODER_STATE: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotReason {
@@ -102,6 +103,7 @@ pub struct IrTraceHeader {
     pub obs_count: u16,
     pub obs_first_index: u32,
     pub snap_trigger_cycle: u32,
+    pub decoder_state_size: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +132,7 @@ pub struct IrTrace {
     pub header: IrTraceHeader,
     pub events: Vec<IrTraceEvent>,
     pub observations: Vec<IrObservation>,
+    pub decoder_state: Vec<u8>,
 }
 
 fn u16_le(b: &[u8], at: usize) -> u16 {
@@ -157,11 +160,15 @@ impl IrTrace {
         );
         let event_count = usize::from(u16_le(bytes, 104));
         let obs_count = usize::from(u16_le(bytes, 106));
+        let decoder_state_size = usize::from(u16_le(bytes, 116));
         ensure!(
-            event_count <= MAX_EVENTS && obs_count <= MAX_OBS,
-            "IR trace counts out of range (events={event_count}, obs={obs_count})."
+            event_count <= MAX_EVENTS
+                && obs_count <= MAX_OBS
+                && decoder_state_size <= MAX_DECODER_STATE,
+            "IR trace counts out of range (events={event_count}, obs={obs_count}, state={decoder_state_size})."
         );
-        let expected_len = HEADER_SIZE + event_count * EVENT_SIZE + obs_count * OBS_SIZE + 4;
+        let expected_len =
+            HEADER_SIZE + event_count * EVENT_SIZE + obs_count * OBS_SIZE + decoder_state_size + 4;
         ensure!(
             bytes.len() == expected_len,
             "IR trace length mismatch: got {}, expected {expected_len}.",
@@ -220,6 +227,7 @@ impl IrTrace {
             obs_count: obs_count as u16,
             obs_first_index: u32_le(bytes, 108),
             snap_trigger_cycle: u32_le(bytes, 112),
+            decoder_state_size: decoder_state_size as u16,
         };
 
         let mut events = Vec::with_capacity(event_count);
@@ -251,10 +259,14 @@ impl IrTrace {
             });
         }
 
+        let state_base = obs_base + obs_count * OBS_SIZE;
+        let decoder_state = bytes[state_base..state_base + decoder_state_size].to_vec();
+
         Ok(Self {
             header,
             events,
             observations,
+            decoder_state,
         })
     }
 }
@@ -382,7 +394,8 @@ mod tests {
     use crate::usb::DeviceMode;
 
     fn sample_trace_bytes() -> Vec<u8> {
-        let mut buf = vec![0u8; HEADER_SIZE + EVENT_SIZE * 2 + OBS_SIZE * 2 + 4];
+        let state = [0x5au8; 32];
+        let mut buf = vec![0u8; HEADER_SIZE + EVENT_SIZE * 2 + OBS_SIZE * 2 + state.len() + 4];
         buf[0..4].copy_from_slice(MAGIC);
         buf[4] = VERSION;
         buf[5] = 3; // Error
@@ -402,6 +415,7 @@ mod tests {
         buf[88..90].copy_from_slice(&30u16.to_le_bytes());
         buf[104..106].copy_from_slice(&2u16.to_le_bytes());
         buf[106..108].copy_from_slice(&2u16.to_le_bytes());
+        buf[116..118].copy_from_slice(&(state.len() as u16).to_le_bytes());
         // Event 0: TX 0xFC width 130 len 1
         let e0 = HEADER_SIZE;
         buf[e0..e0 + 4].copy_from_slice(&1500u32.to_le_bytes());
@@ -420,6 +434,9 @@ mod tests {
         buf[o0..o0 + 4].copy_from_slice(&100_000u32.to_le_bytes());
         buf[o0 + 4..o0 + 6].copy_from_slice(&520u16.to_le_bytes());
         buf[o0 + 7] = 2;
+        buf[o0 + 8..o0 + 10].copy_from_slice(&12u16.to_le_bytes());
+        let s0 = o0 + OBS_SIZE * 2;
+        buf[s0..s0 + state.len()].copy_from_slice(&state);
         let crc = crc32fast::hash(&buf[..buf.len() - 4]);
         let end = buf.len() - 4;
         buf[end..].copy_from_slice(&crc.to_le_bytes());
@@ -440,6 +457,9 @@ mod tests {
         assert_eq!(parsed.events[0].b, 130);
         assert_eq!(parsed.observations.len(), 2);
         assert_eq!(parsed.observations[0].duration, 520);
+        assert_eq!(parsed.observations[0].floating_blocks, 12);
+        assert_eq!(parsed.header.decoder_state_size, 32);
+        assert_eq!(parsed.decoder_state, vec![0x5a; 32]);
 
         let mut bad_crc = bytes.clone();
         bad_crc[10] ^= 0x01;

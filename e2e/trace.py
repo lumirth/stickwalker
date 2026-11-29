@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 MAGIC = b"SWTR"
 VERSION = 1
-HEADER_FMT = "<4sBBBBHH16s16sBBBBHHHHiiiiiIIBBBBHHHHHHIHHII12s"
+HEADER_FMT = "<4sBBBBHH16s16sBBBBHHHHiiiiiIIBBBBHHHHHHIHHIIH10s"
 HEADER_SIZE = struct.calcsize(HEADER_FMT)
 EVENT_FMT = "<IBBBBII"
 EVENT_SIZE = struct.calcsize(EVENT_FMT)
@@ -97,13 +97,14 @@ def parse_trace(raw: bytes) -> dict:
         obs_n,
         obs_first,
         snap_trig,
+        dec_state_sz,
         _res,
     ) = fields
     if magic != MAGIC:
         raise ValueError(f"Bad trace magic: {magic!r}")
     if ver != VERSION:
         raise ValueError(f"Unsupported trace version: {ver}")
-    expected = HEADER_SIZE + ev_n * EVENT_SIZE + obs_n * OBS_SIZE + 4
+    expected = HEADER_SIZE + ev_n * EVENT_SIZE + obs_n * OBS_SIZE + dec_state_sz + 4
     if len(raw) != expected:
         raise ValueError(f"Length mismatch: got {len(raw)}, expected {expected}")
     crc_stored = struct.unpack_from("<I", raw, len(raw) - 4)[0]
@@ -150,6 +151,7 @@ def parse_trace(raw: bytes) -> dict:
         "obs_count": obs_n,
         "obs_first_index": obs_first,
         "snap_trigger_cycle": snap_trig,
+        "decoder_state_size": dec_state_sz,
     }
 
     events = []
@@ -172,7 +174,13 @@ def parse_trace(raw: bytes) -> dict:
             "floating_cycles": flt_c,
         })
 
-    return {"header": header, "events": events, "observations": observations}
+    decoder_state = raw[pos : pos + dec_state_sz]
+    return {
+        "header": header,
+        "events": events,
+        "observations": observations,
+        "decoder_state": decoder_state,
+    }
 
 
 def unpack_first5(first: int, v0: int, length: int) -> str:
@@ -213,7 +221,8 @@ def inspect_trace(trace: dict) -> None:
     )
     print(
         f"Snapshot:  reason={SNAP_NAMES.get(h['snapshot_reason'], h['snapshot_reason'])}, "
-        f"obs={h['obs_count']} (first_idx={h['obs_first_index']}, trig_cyc={h['snap_trigger_cycle']})"
+        f"obs={h['obs_count']} (first_idx={h['obs_first_index']}, trig_cyc={h['snap_trigger_cycle']}, "
+        f"state={h['decoder_state_size']}B)"
     )
     print(
         f"Decoder:   fb={h['snap_floating_blocks']} direct={int(h['snap_direct_pulled'])} "
@@ -329,51 +338,84 @@ int main(int argc, char **argv) {
     InfraredObservation *obs = calloc(h.obs_count ? h.obs_count : 1u, sizeof(*obs));
     if (!obs) return 2;
     if (h.obs_count && fread(obs, sizeof(*obs), h.obs_count, f) != h.obs_count) return 2;
-    fclose(f);
 
     InfraredDecoder dec;
-    infrared_decoder_init(&dec);
-    dec.direct_pulled = h.snap_direct_pulled != 0;
-    dec.min_gap = h.snap_min_gap ? h.snap_min_gap : 2u;
-    dec.probe_dur = h.snap_probe_dur;
-    dec.probe_flt = h.snap_probe_flt;
-    dec.r_pd = h.snap_r_pd;
-    dec.r_bg = h.snap_r_bg;
-    dec.q_v_allow = h.snap_q_v_allow;
-    dec.r_i_allow = h.snap_r_i_allow;
-    dec.r_i_guard = h.snap_r_i_guard;
-    dec.cal_d_ref = h.snap_cal_d_ref;
-    dec.noise_d_ref = h.snap_noise_d_ref;
-    dec.noise_d_inv_q16 = h.snap_noise_d_ref
-        ? ((1u << 16) + (uint32_t)h.snap_noise_d_ref / 2u) / (uint32_t)h.snap_noise_d_ref
-        : 0u;
-    dec.cal_floating = h.snap_cal_floating != 0;
-    dec.floating_minimum = h.snap_floating_minimum;
-    dec.background_ready = h.snap_r_pd > 0;
-    infrared_decoder_rearm(&dec);
+    bool loaded_exact = false;
+    if (h.decoder_state_size == sizeof(dec)) {
+        if (fread(&dec, 1u, sizeof(dec), f) != sizeof(dec)) return 2;
+        loaded_exact = true;
+    } else if (h.decoder_state_size > 0u) {
+        fprintf(stderr, "Warning: trace decoder_state_size=%u != sizeof(InfraredDecoder)=%zu; using header fallback\n",
+                (unsigned)h.decoder_state_size, sizeof(dec));
+    }
+    fclose(f);
+
+    if (!loaded_exact) {
+        infrared_decoder_init(&dec);
+        dec.direct_pulled = h.snap_direct_pulled != 0;
+        dec.min_gap = h.snap_min_gap ? h.snap_min_gap : 2u;
+        dec.probe_dur = h.snap_probe_dur;
+        dec.probe_flt = h.snap_probe_flt;
+        dec.r_pd = h.snap_r_pd;
+        dec.r_bg = h.snap_r_bg;
+        dec.q_v_allow = h.snap_q_v_allow;
+        dec.r_i_allow = h.snap_r_i_allow;
+        dec.r_i_guard = h.snap_r_i_guard;
+        dec.cal_d_ref = h.snap_cal_d_ref;
+        dec.noise_d_ref = h.snap_noise_d_ref;
+        dec.noise_d_inv_q16 = h.snap_noise_d_ref
+            ? ((1u << 16) + (uint32_t)h.snap_noise_d_ref / 2u) / (uint32_t)h.snap_noise_d_ref
+            : 0u;
+        dec.cal_floating = h.snap_cal_floating != 0;
+        dec.floating_minimum = h.snap_floating_minimum;
+        dec.background_ready = h.snap_r_pd > 0;
+        infrared_decoder_rearm(&dec);
+    }
 
     unsigned at = 0, decoded = 0, errors = 0;
-    printf("--- Offline Decoder Replay (%u observations) ---\n", h.obs_count);
+    uint16_t cur_fb = h.snap_floating_blocks;
+    printf("--- Offline Decoder Replay (%u observations, %s state) ---\n",
+           h.obs_count, loaded_exact ? "exact checkpoint" : "header fallback");
     while (at < h.obs_count) {
+        /* Feed up to the next in-band floating_blocks change or RECONFIGURE flag,
+         * matching infrared_esp32.c's live receive loop. */
+        unsigned run = 1u;
+        while (at + run < h.obs_count &&
+               obs[at + run].floating_blocks == obs[at].floating_blocks &&
+               (obs[at + run].flags & INFRARED_OBSERVATION_RECONFIGURE) == 0u) {
+            run++;
+        }
         InfraredDecodedByte out;
         unsigned consumed = 0;
-        if (infrared_decoder_consume(&dec, obs + at, h.obs_count - at, &consumed, &out)) {
+        bool got = infrared_decoder_consume(&dec, obs + at, run, &consumed, &out);
+        if (consumed > 0u) {
+            for (unsigned i = 0u; i < consumed; ++i) {
+                uint16_t fb = obs[at + i].floating_blocks;
+                if ((obs[at + i].flags & INFRARED_OBSERVATION_RECONFIGURE) != 0u || fb != cur_fb) {
+                    cur_fb = fb;
+                    infrared_decoder_set_window(&dec, cur_fb);
+                }
+            }
+        }
+        if (got) {
             uint32_t dt_us = (out.completed_cycle - obs[0].end_cycle) / 240u;
             if (out.errors) {
                 errors++;
                 printf("  +%6u us  ERR=0x%02x  at_obs=%u  r_bg=%d q_v=%d\n",
-                       dt_us, out.errors, at + consumed, dec.r_bg, dec.q_v_allow);
+                       dt_us, out.errors, at + consumed, dec.r_bg,
+                       dec.q_v_rearm > dec.q_v_allow ? dec.q_v_rearm : dec.q_v_allow);
             } else {
                 decoded++;
                 printf("  +%6u us  BYTE=0x%02x (wire 0x%02x)  peak=%d  at_obs=%u\n",
                        dt_us, out.value, out.value ^ 0xaa, dec.byte_peak_depth, at + consumed);
             }
         }
-        if (consumed == 0) break;
+        if (consumed == 0 && !got) break;
         at += consumed;
     }
     printf("Replay summary: %u bytes decoded, %u errors (final r_bg=%d q_v=%d r_i=%d)\n",
-           decoded, errors, dec.r_bg, dec.q_v_allow, dec.r_i_allow);
+           decoded, errors, dec.r_bg,
+           dec.q_v_rearm > dec.q_v_allow ? dec.q_v_rearm : dec.q_v_allow, dec.r_i_allow);
     free(obs);
     return 0;
 }

@@ -1290,9 +1290,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let raw = management::read_trace(&mut rig)?
                     .ok_or("Missing IR trace after corrupted link")?;
                 let parsed = host::trace::IrTrace::parse(&raw)?;
-                if parsed.observations.is_empty() || parsed.events.len() < 3 {
-                    return Err("Corrupted-link IR trace missing waveform or events".into());
+                if parsed.observations.is_empty()
+                    || parsed.events.len() < 3
+                    || parsed.header.snapshot_reason != host::trace::SnapshotReason::Error
+                    || parsed.header.decoder_state_size == 0
+                    || !parsed
+                        .events
+                        .iter()
+                        .any(|e| e.kind == host::trace::EventKind::RxError)
+                {
+                    return Err(format!(
+                        "Corrupted-link IR trace missing error snapshot/checkpoint: reason={:?} state={} obs={} events={}",
+                        parsed.header.snapshot_reason,
+                        parsed.header.decoder_state_size,
+                        parsed.observations.len(),
+                        parsed.events.len()
+                    )
+                    .into());
                 }
+                fs::write(output.join("error.swtrace"), &raw)?;
                 return Ok(());
             }
             if lose_reply {
@@ -1391,6 +1407,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if parsed.header.link_result != 0
                     || parsed.header.link_packets == 0
                     || parsed.observations.is_empty()
+                    || parsed.header.decoder_state_size == 0
                     || !parsed.events.iter().any(|e| e.kind == host::trace::EventKind::Open)
                     || !parsed.events.iter().any(|e| e.kind == host::trace::EventKind::Tx)
                     || !parsed.events.iter().any(|e| e.kind == host::trace::EventKind::RxPacket)

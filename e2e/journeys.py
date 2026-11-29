@@ -122,6 +122,7 @@ def run(args, output: Path) -> None:
                        cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
         rep = subprocess.run([sys.executable, ROOT / "e2e/trace.py", "replay", trace_file],
                              cwd=ROOT, check=True, capture_output=True, text=True)
+        assert "exact checkpoint state" in rep.stdout, f"Trace did not replay from exact checkpoint: {rep.stdout}"
         assert "0 errors" in rep.stdout, f"Unexpected trace replay output: {rep.stdout}"
         return sent, clock
 
@@ -129,6 +130,60 @@ def run(args, output: Path) -> None:
         def journey():
             recovered, _ = send(name, carry=name == "cut-during-publication", **fault)
             previous_save(recovered)
+            if name == "corrupted-send":
+                err_trace = output / name / "error.swtrace"
+                assert err_trace.is_file(), "Missing error.swtrace from corrupted-send"
+                rep = subprocess.run([sys.executable, ROOT / "e2e/trace.py", "replay", err_trace],
+                                     cwd=ROOT, check=True, capture_output=True, text=True)
+                assert "exact checkpoint state" in rep.stdout, f"Error trace did not use exact checkpoint: {rep.stdout}"
+                # Closed-loop check: offline replay from the pre-error checkpoint must
+                # match the live RX_PKT event logged by firmware (same byte count &
+                # leading bytes) and reproduce the link failure (decoder error,
+                # truncated 2..7 byte frame, or bad 16-bit packet checksum).
+                import trace as swtrace
+                parsed_err = swtrace.parse_trace(err_trace.read_bytes())
+                rx_pkts = [e for e in parsed_err["events"] if e["kind"] == 3]
+                assert rx_pkts, f"Expected live RX_PKT event in error.swtrace: {parsed_err['events']}"
+                live_pkt = rx_pkts[-1]
+                replayed_bytes = [
+                    int(line.split("BYTE=0x", 1)[1][:2], 16)
+                    for line in rep.stdout.splitlines()
+                    if "BYTE=0x" in line
+                ]
+                has_err = "ERR=0x" in rep.stdout
+                if not has_err:
+                    live_len = live_pkt["b"]
+                    assert 0 < len(replayed_bytes) <= live_len, (
+                        f"Offline replay byte count {len(replayed_bytes)} out of range for live RX_PKT len {live_len}: {rep.stdout}"
+                    )
+                    if len(replayed_bytes) == live_len:
+                        live_first5 = [
+                            live_pkt["a"],
+                            live_pkt["v0"] & 0xFF,
+                            (live_pkt["v0"] >> 8) & 0xFF,
+                            (live_pkt["v0"] >> 16) & 0xFF,
+                            (live_pkt["v0"] >> 24) & 0xFF,
+                        ][: min(live_len, 5)]
+                        assert replayed_bytes[: len(live_first5)] == live_first5, (
+                            f"Offline replay bytes {replayed_bytes[:5]} != live RX_PKT {live_first5}"
+                        )
+                        if len(replayed_bytes) >= 8:
+                            total = sum(
+                                replayed_bytes[i] << (8 if (i & 1) == 0 else 0)
+                                for i in range(len(replayed_bytes))
+                                if i not in (2, 3)
+                            )
+                            while total >> 16:
+                                total = (total & 0xFFFF) + (total >> 16)
+                            expected_csum = ((total & 0xFF) << 8) | ((total >> 8) & 0xFF)
+                            actual_csum = (replayed_bytes[2] << 8) | replayed_bytes[3]
+                            assert actual_csum != expected_csum, (
+                                f"Replayed corrupted packet unexpectedly passed checksum: {replayed_bytes}"
+                            )
+                        else:
+                            assert 2 <= len(replayed_bytes) <= 7, (
+                                f"Expected truncated 2..7 byte frame or >=8 byte bad checksum: {replayed_bytes}"
+                            )
         return journey
 
     def checked_send(name, **options):
