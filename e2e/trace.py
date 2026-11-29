@@ -161,14 +161,14 @@ def parse_trace(raw: bytes) -> dict:
 
     observations = []
     for _ in range(obs_n):
-        end_c, dur, flg, gap, sig_d, flt_c = struct.unpack_from(OBS_FMT, raw, pos)
+        end_c, dur, flg, gap, flt_blk, flt_c = struct.unpack_from(OBS_FMT, raw, pos)
         pos += OBS_SIZE
         observations.append({
             "end_cycle": end_c,
             "duration": dur,
             "flags": flg,
             "sample_gap_cycles": gap,
-            "signal_duration": sig_d,
+            "floating_blocks": flt_blk,
             "floating_cycles": flt_c,
         })
 

@@ -235,8 +235,23 @@ pub struct InfraredObservation {
     pub duration: u16,
     pub flags: u8,
     pub sample_gap_cycles: u8,
-    pub signal_duration: u16,
+    pub floating_blocks: u16,
     pub floating_cycles: u16,
+}
+
+impl InfraredObservation {
+    /// Pulled-equivalent duration with floating-phase stall jitter removed
+    /// (matches the legacy `signal_duration` diagnostic formula).
+    #[inline]
+    pub fn normalized_duration(&self) -> u16 {
+        if self.floating_cycles != 0 {
+            let flt_reads_cyc = (u32::from(self.floating_blocks) * 18).saturating_sub(1) * 2;
+            (i32::from(self.duration) - i32::from(self.floating_cycles) + flt_reads_cyc as i32)
+                .clamp(1, 65535) as u16
+        } else {
+            self.duration
+        }
+    }
 }
 
 #[repr(C)]
@@ -860,12 +875,6 @@ impl SiliconChannel {
         let end_t = t + 4.0;
         let dur = ((end_t - release).round() as i64).clamp(1, 65535) as u16;
         let flt_out = if crossed_floating { 0 } else { flt_cycles };
-        let sig_dur = if flt_out != 0 {
-            let flt_reads_cyc = (floating_blocks * 18).saturating_sub(1) * 2;
-            (i32::from(dur) - i32::from(flt_out) + flt_reads_cyc as i32).clamp(1, 65535) as u16
-        } else {
-            dur
-        };
         if gap > 255 {
             flags |= INFRARED_ERROR_ACQUISITION_GAP;
             gap = 0;
@@ -879,7 +888,7 @@ impl SiliconChannel {
             duration: dur,
             flags,
             sample_gap_cycles: gap as u8,
-            signal_duration: sig_dur,
+            floating_blocks: floating_blocks as u16,
             floating_cycles: flt_out,
         }
     }

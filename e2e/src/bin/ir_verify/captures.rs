@@ -22,17 +22,21 @@ pub fn load_obs_file(path: &Path, header_bytes: usize, legacy_8b: bool) -> (Vec<
         .chunks_exact(stride)
         .map(|c| {
             let dur = u16::from_le_bytes([c[4], c[5]]);
-            let (sig, flt) = if legacy_8b {
-                (dur, 0)
+            let flt = if legacy_8b {
+                0
             } else {
-                (u16::from_le_bytes([c[8], c[9]]), u16::from_le_bytes([c[10], c[11]]))
+                u16::from_le_bytes([c[10], c[11]])
             };
+            // Historical StickS3 hardware fixture files on disk stored legacy
+            // signal_duration at bytes 8..10; all 12-byte fixtures were captured
+            // at floating_blocks = 12.
+            let fb = if flt != 0 { 12 } else { 0 };
             InfraredObservation {
                 end_cycle: u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
                 duration: dur,
                 flags: c[6],
                 sample_gap_cycles: c[7],
-                signal_duration: sig,
+                floating_blocks: fb,
                 floating_cycles: flt,
             }
         })
@@ -73,7 +77,7 @@ fn replay_state_capture(name: &str, path: &Path, quiet_prefix: usize, extra_nois
                 duration: dur,
                 flags: 0,
                 sample_gap_cycles: 3,
-                signal_duration: dur.saturating_sub(22),
+                floating_blocks: 12,
                 floating_cycles: 452,
             });
         }
@@ -122,7 +126,6 @@ pub fn run_hardware_captures(fixtures_dir: &Path, fw: FwConsts) -> usize {
                 // Mutate `duration` (which firmware reads), not unread `signal_duration`.
                 for s in &mut cal[1024..1032] {
                     s.duration = s.duration.saturating_sub(100);
-                    s.signal_duration = s.duration;
                 }
                 dec.measure_noise(&cal[..fw.cal_samples]);
             }
@@ -157,7 +160,7 @@ pub fn run_hardware_captures(fixtures_dir: &Path, fw: FwConsts) -> usize {
                 duration: dur,
                 flags: 0,
                 sample_gap_cycles: 2,
-                signal_duration: dur,
+                floating_blocks: 0,
                 floating_cycles: 0,
             }
         })
@@ -226,12 +229,12 @@ pub fn run_causal_bootstrap(fixtures_dir: &Path) -> (usize, usize) {
             s.spawn(move || {
                 let mut scaled = raw_obs.to_vec();
                 if noise_scale > 1.0 {
-                    let mean = raw_obs.iter().map(|o| f64::from(o.signal_duration)).sum::<f64>() / raw_obs.len() as f64;
+                    let mean = raw_obs.iter().map(|o| f64::from(o.normalized_duration())).sum::<f64>() / raw_obs.len() as f64;
                     for (dst, src) in scaled.iter_mut().zip(raw_obs.iter()) {
-                        let adj = ((f64::from(src.signal_duration) - mean) * (noise_scale - 1.0)).round() as i32;
-                        let (ns, nd) = (i32::from(src.signal_duration) + adj, i32::from(src.duration) + adj);
+                        let nd0 = src.normalized_duration();
+                        let adj = ((f64::from(nd0) - mean) * (noise_scale - 1.0)).round() as i32;
+                        let (ns, nd) = (i32::from(nd0) + adj, i32::from(src.duration) + adj);
                         if ns > 80 && nd > 80 && ns < 1400 && nd < 1400 {
-                            dst.signal_duration = ns as u16;
                             dst.duration = nd as u16;
                         }
                     }
@@ -279,16 +282,15 @@ pub fn run_causal_bootstrap(fixtures_dir: &Path) -> (usize, usize) {
                             }
                             let sh = shorten.round() as i32;
                             let new_dur = (i32::from(scaled[k].duration) - sh).clamp(58, 65535);
-                            let mut new_sig = (i32::from(scaled[k].signal_duration) - sh).max(58);
                             let (mut new_flt, mut new_gap) = (scaled[k].floating_cycles, scaled[k].sample_gap_cycles);
                             if new_flt != 0 && new_dur < i32::from(new_flt) {
-                                new_flt = 0; new_sig = new_dur; new_gap = 17;
+                                new_flt = 0; new_gap = 17;
                             }
                             let new_end = r + f64::from(new_dur);
                             mod_obs.push(InfraredObservation {
                                 end_cycle: (new_end.round() as i64) as u32,
                                 duration: new_dur as u16, flags: scaled[k].flags,
-                                sample_gap_cycles: new_gap, signal_duration: new_sig as u16, floating_cycles: new_flt,
+                                sample_gap_cycles: new_gap, floating_blocks: scaled[k].floating_blocks, floating_cycles: new_flt,
                             });
                             cur_rel = (r + 224.0).max(new_end + f64::from(overhead));
                         }
@@ -330,8 +332,8 @@ pub fn check_hardware_enclosure(fixtures_dir: &Path, sim: &EnclosureStats) -> us
     fn max_quiet_span(obs: &[InfraredObservation]) -> u32 {
         let valid: Vec<_> = obs.iter().filter(|o| (o.flags & INFRARED_ERROR_ACQUISITION_GAP) == 0).collect();
         valid.as_chunks::<64>().0.iter().map(|w| {
-            let hi = w.iter().map(|o| o.signal_duration.saturating_sub(u16::from(o.sample_gap_cycles))).max().unwrap_or(0);
-            let lo = w.iter().map(|o| o.signal_duration).min().unwrap_or(0);
+            let hi = w.iter().map(|o| o.normalized_duration().saturating_sub(u16::from(o.sample_gap_cycles))).max().unwrap_or(0);
+            let lo = w.iter().map(|o| o.normalized_duration()).min().unwrap_or(0);
             u32::from(hi.saturating_sub(lo))
         }).max().unwrap_or(0)
     }
@@ -345,17 +347,17 @@ pub fn check_hardware_enclosure(fixtures_dir: &Path, sim: &EnclosureStats) -> us
     let hw_gap = q2.iter().filter(|o| (o.flags & 4) == 0).map(|o| u32::from(o.sample_gap_cycles)).max().unwrap_or(0);
 
     let (_, ds) = load_obs_file(&fixtures_dir.join("gpio5-ds-close-range.bin"), 16, false);
-    let mut ds_sigs: Vec<u16> = ds.iter().map(|o| o.signal_duration).collect();
+    let mut ds_sigs: Vec<u16> = ds.iter().map(|o| o.normalized_duration()).collect();
     ds_sigs.sort_unstable();
     let ds_bg = ds_sigs[ds_sigs.len() / 2];
     let hw_rec = ds.windows(2).filter(|w| w[0].floating_cycles == 0 && w[1].floating_cycles > 0)
-        .map(|w| u32::from(ds_bg.saturating_sub(w[1].signal_duration))).max().unwrap_or(0);
+        .map(|w| u32::from(ds_bg.saturating_sub(w[1].normalized_duration()))).max().unwrap_or(0);
 
     let (_, peer) = load_obs_file(&fixtures_dir.join("gpio5-stick-peer.bin"), 16, false);
-    let mut peer_sigs: Vec<u16> = peer.iter().map(|o| o.signal_duration).collect();
+    let mut peer_sigs: Vec<u16> = peer.iter().map(|o| o.normalized_duration()).collect();
     peer_sigs.sort_unstable();
     let peer_bg = peer_sigs[peer_sigs.len() / 2];
-    let hw_weak = peer.iter().map(|o| u32::from(peer_bg.saturating_sub(o.signal_duration))).max().unwrap_or(0);
+    let hw_weak = peer.iter().map(|o| u32::from(peer_bg.saturating_sub(o.normalized_duration()))).max().unwrap_or(0);
 
     let checks = [
         (sim.quiet_span_max >= hw_quiet, format!("quiet_span sim={} < hw={hw_quiet}", sim.quiet_span_max)),

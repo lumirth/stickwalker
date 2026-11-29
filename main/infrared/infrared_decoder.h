@@ -24,7 +24,7 @@ typedef struct {
     uint16_t duration;
     uint8_t flags;
     uint8_t sample_gap_cycles;
-    uint16_t signal_duration;
+    uint16_t floating_blocks;
     uint16_t floating_cycles;
 } InfraredObservation;
 

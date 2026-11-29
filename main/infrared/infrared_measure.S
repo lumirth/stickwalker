@@ -200,15 +200,8 @@ infrared_capture_batch:
     extui a9, a9, 0, 16
     or a9, a9, a10
     s32i a9, a12, 4
-/* Keep optical onset timestamps raw. For light/background comparison only,
- * remove the measured floating-phase delay and add its nominal loop budget. */
-    mov a4, a9
-    beqz a14, .Lsignal_duration
-    sub a4, a4, a14
-    l32i a5, a11, CAPTURE_FLOATING_READS_OFFSET
-    slli a5, a5, 1
-    add a4, a4, a5
-.Lsignal_duration:
+/* Pack in-band floating_blocks (low 16) and floating_cycles (high 16) at offset 8. */
+    l32i a4, a11, CAPTURE_FLOATING_BLOCKS_OFFSET
     extui a4, a4, 0, 16
     slli a5, a14, 16
     or a4, a4, a5

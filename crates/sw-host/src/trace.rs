@@ -121,7 +121,7 @@ pub struct IrObservation {
     pub duration: u16,
     pub flags: u8,
     pub sample_gap_cycles: u8,
-    pub signal_duration: u16,
+    pub floating_blocks: u16,
     pub floating_cycles: u16,
 }
 
@@ -246,7 +246,7 @@ impl IrTrace {
                 duration: u16_le(bytes, at + 4),
                 flags: bytes[at + 6],
                 sample_gap_cycles: bytes[at + 7],
-                signal_duration: u16_le(bytes, at + 8),
+                floating_blocks: u16_le(bytes, at + 8),
                 floating_cycles: u16_le(bytes, at + 10),
             });
         }

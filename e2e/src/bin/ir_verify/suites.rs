@@ -1428,7 +1428,7 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
                         duration: rig.machine.bus.read16(a + 4).unwrap_or(0),
                         flags: rig.machine.bus.read8(a + 6).unwrap_or(0),
                         sample_gap_cycles: rig.machine.bus.read8(a + 7).unwrap_or(0),
-                        signal_duration: rig.machine.bus.read16(a + 8).unwrap_or(0),
+                        floating_blocks: rig.machine.bus.read16(a + 8).unwrap_or(0),
                         floating_cycles: rig.machine.bus.read16(a + 10).unwrap_or(0),
                     });
                 }

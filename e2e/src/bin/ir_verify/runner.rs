@@ -127,8 +127,9 @@ pub fn channel_beyond_physical_cliff(mut c: SiliconChannel, fw: FwConsts) -> u32
         lit.cursor = 0;
         let o0 = lit.fast_measure_silicon(cal.floating_blocks, fw.min_sample_cycles, fw.measurement_blocks);
         let o1 = lit.fast_measure_silicon(cal.floating_blocks, fw.min_sample_cycles, fw.measurement_blocks);
-        let d0 = i32::from(quiet.signal_duration) - i32::from(o0.signal_duration) - i32::from(quiet.sample_gap_cycles);
-        let d1 = i32::from(quiet.signal_duration) - i32::from(o1.signal_duration) - i32::from(quiet.sample_gap_cycles);
+        let q_nd = i32::from(quiet.normalized_duration());
+        let d0 = q_nd - i32::from(o0.normalized_duration()) - i32::from(quiet.sample_gap_cycles);
+        let d1 = q_nd - i32::from(o1.normalized_duration()) - i32::from(quiet.sample_gap_cycles);
         worst_peak = worst_peak.min(d0.max(d1));
         worst_pair = worst_pair.min(d0.max(0) + d1.max(0));
     }
@@ -143,7 +144,8 @@ pub fn channel_beyond_physical_cliff(mut c: SiliconChannel, fw: FwConsts) -> u32
         let (mut lo, mut hi) = (u16::MAX, 0u16);
         for _ in 0..64 {
             let o = noisy.fast_measure_silicon(cal.floating_blocks, fw.min_sample_cycles, fw.measurement_blocks);
-            lo = lo.min(o.signal_duration); hi = hi.max(o.signal_duration);
+            let nd = o.normalized_duration();
+            lo = lo.min(nd); hi = hi.max(nd);
         }
         *slot = u32::from(hi.saturating_sub(lo));
     }
@@ -301,8 +303,8 @@ pub fn run_silicon_full(
         }
         if fmax > fmin { local_enc.bus_flt_spread = local_enc.bus_flt_spread.max(u32::from(fmax - fmin)); }
         for w in startup.as_chunks::<64>().0 {
-            let hi = w.iter().map(|o| o.signal_duration.saturating_sub(u16::from(o.sample_gap_cycles))).max().unwrap_or(0);
-            let lo = w.iter().map(|o| o.signal_duration).min().unwrap_or(0);
+            let hi = w.iter().map(|o| o.normalized_duration().saturating_sub(u16::from(o.sample_gap_cycles))).max().unwrap_or(0);
+            let lo = w.iter().map(|o| o.normalized_duration()).min().unwrap_or(0);
             local_enc.quiet_span_max = local_enc.quiet_span_max.max(u32::from(hi.saturating_sub(lo)));
         }
     }
@@ -384,7 +386,7 @@ pub fn run_silicon_full(
     let end = c.traffic_start + payload_len as f64 * (10.0 * c.bit + c.inter_byte_gap_us * 240.0) + 300_000.0;
     let (mut rx, mut errors, mut wrong, mut rec_good) = (0usize, 0u32, 0u32, 0u32);
     let (mut had_error, mut prev_sat, mut max_pkt_dip) = (false, false, 0u32);
-    let bg_est = startup.last().unwrap().signal_duration;
+    let bg_est = startup.last().unwrap().normalized_duration();
     let ts_u32 = (c.traffic_start.round() as i64) as u32;
 
     while c.now < end {
@@ -397,12 +399,13 @@ pub fn run_silicon_full(
         for slot in &mut batch {
             *slot = c.fast_measure_silicon(cpu1_blocks, fw.min_sample_cycles, fw.measurement_blocks);
             if enclosure_out.is_some() && c.now >= c.traffic_start {
-                if prev_sat && slot.floating_cycles > 0 && bg_est > slot.signal_duration {
-                    local_enc.recovery_depth_max = local_enc.recovery_depth_max.max(u32::from(bg_est - slot.signal_duration));
+                let nd = slot.normalized_duration();
+                if prev_sat && slot.floating_cycles > 0 && bg_est > nd {
+                    local_enc.recovery_depth_max = local_enc.recovery_depth_max.max(u32::from(bg_est - nd));
                 }
                 prev_sat = slot.floating_cycles == 0 && cpu1_blocks > 0;
-                if bg_est > slot.signal_duration {
-                    max_pkt_dip = max_pkt_dip.max(u32::from(bg_est - slot.signal_duration));
+                if bg_est > nd {
+                    max_pkt_dip = max_pkt_dip.max(u32::from(bg_est - nd));
                 }
             }
         }

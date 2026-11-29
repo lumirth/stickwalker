@@ -88,7 +88,6 @@ typedef struct {
     uint32_t epoch_cycle;
     uint64_t epoch_us;
     bool epoch_valid;
-    volatile uint32_t actual_floating_blocks;
     _Alignas(8) InfraredObservation observations[OBSERVATION_CAPACITY];
 } Receiver;
 
@@ -190,6 +189,7 @@ static inline __attribute__((always_inline)) void set_capture_window(InfraredCap
                                                                     uint32_t floating_blocks)
 {
     const uint32_t reads_per_block = INFRARED_POLL_BLOCK_CYCLES / INFRARED_POLL_PAIR_CYCLES;
+    capture->floating_blocks = floating_blocks;
     capture->floating_reads = floating_blocks ? floating_blocks * reads_per_block - 1u : 0;
     capture->pulled_reads = (INFRARED_MEASUREMENT_BLOCKS - floating_blocks) * reads_per_block - 3u;
 }
@@ -202,7 +202,6 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
         .previous_release = 0
     };
     set_capture_window(&capture, calibration.floating_blocks);
-    publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
     uint32_t write_count = receiver.write_count;
     uint8_t next_flags = INFRARED_OBSERVATION_REARM;
 
@@ -219,7 +218,6 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
         if (requested == RECEIVE_RECONFIGURE) {
             calibration.floating_blocks = acquire_word(&receiver.requested_floating_blocks);
             set_capture_window(&capture, calibration.floating_blocks);
-            publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
             capture.previous_release = 0;
             next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
             uint32_t expected = RECEIVE_RECONFIGURE;
@@ -265,7 +263,6 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
             if (calibration.ready && calibration.floating_blocks != target_blocks) {
                 calibration.floating_blocks = target_blocks;
                 set_capture_window(&capture, calibration.floating_blocks);
-                publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
                 next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
             }
             publish_word(&receiver.actual_mode, RECEIVE_LISTEN);
@@ -314,7 +311,6 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
                     publish_word(&receiver.probe_result, packed);
                     calibration.floating_blocks = calibration.settled_blocks;
                     set_capture_window(&capture, calibration.floating_blocks);
-                    publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
                     next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
                     calibration.probe_batches = 3u;
                     calibration.ready = true;
@@ -336,7 +332,6 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
                 infrared_calibration_observe(&calibration, longest, deadzone);
                 if (calibration.floating_blocks != previous_blocks) {
                     set_capture_window(&capture, calibration.floating_blocks);
-                    publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
                     next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
                 }
                 if (calibration.ready) {
@@ -348,12 +343,10 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
                         calibration.settled_blocks = calibration.floating_blocks;
                         calibration.floating_blocks = 0u;
                         set_capture_window(&capture, 0u);
-                        publish_word(&receiver.actual_floating_blocks, 0u);
                         next_flags |= INFRARED_OBSERVATION_RECONFIGURE;
                         calibration.probe_batches = 1u;
                         calibration.ready = false;
                     } else {
-                        publish_word(&receiver.actual_floating_blocks, calibration.floating_blocks);
                         publish_word(&receiver.requested_floating_blocks, calibration.floating_blocks);
                     }
                 }
@@ -506,7 +499,9 @@ static void rearm_receive_turn(uint32_t consumed)
     publish_word(&receiver.read_count, consumed);
     publish_word(&receiver.receive_turn, receiver.receive_turn + 1u);
     last_poll_empty = false;
-    uint32_t actual_blocks = acquire_word(&receiver.actual_floating_blocks);
+    uint32_t actual_blocks = consumed > 0u
+        ? receiver.observations[(consumed - 1u) & (OBSERVATION_CAPACITY - 1u)].floating_blocks
+        : acquire_word(&receiver.requested_floating_blocks);
     live_calibration.floating_blocks = actual_blocks;
     live_calibration.ready = true;
     live_calibration.dark_streak = 0;
@@ -645,7 +640,6 @@ bool infrared_open(void)
         .floating_blocks = INFRARED_INITIAL_FLOAT_BLOCKS
     };
     receiver.requested_floating_blocks = INFRARED_INITIAL_FLOAT_BLOCKS;
-    receiver.actual_floating_blocks = INFRARED_INITIAL_FLOAT_BLOCKS;
     receiver.probe_result = 0;
     receiver.floating_mux = REG_READ(IO_MUX_GPIO5_REG) & ~(FUN_PD | FUN_PU | FILTER_EN);
     infrared_decoder_init(&decoder);
@@ -903,9 +897,11 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             bool need_bright = live_calibration.floating_blocks < INFRARED_INITIAL_FLOAT_BLOCKS;
             for (unsigned i = 0; i < consumed; ++i) {
                 uint8_t flg = observations[i].flags;
-                if (__builtin_expect((flg & INFRARED_OBSERVATION_RECONFIGURE) != 0, 0)) {
+                uint32_t obs_blocks = observations[i].floating_blocks;
+                if (__builtin_expect((flg & INFRARED_OBSERVATION_RECONFIGURE) != 0 ||
+                                     obs_blocks != live_calibration.floating_blocks, 0)) {
                     if (session_reconfigures < UINT16_MAX) session_reconfigures++;
-                    live_calibration.floating_blocks = acquire_word(&receiver.actual_floating_blocks);
+                    live_calibration.floating_blocks = obs_blocks;
                     infrared_decoder_set_window(&decoder, live_calibration.floating_blocks);
                     ir_trace_on_reconfig(epoch_us + elapsed_us,
                                          (uint8_t)live_calibration.floating_blocks, &decoder);
