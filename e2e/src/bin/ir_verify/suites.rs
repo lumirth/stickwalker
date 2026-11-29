@@ -247,6 +247,293 @@ pub fn run_structural_invariants(base: &SiliconChannel, fw: FwConsts) -> usize {
 }
 
 /* =========================================================================
+ * Suite 2c: Fast Physics Mechanism Sweeps (Tier 1 Hard 0-Fail)
+ *   1. 32-phase split-START onset sweep (+ noise-blip-before-START) at fleet corners
+ *   2. Clean-link q_v_allow settling across 20 turns (dark-offset check)
+ *   3. Multi-turn post-TX PFM recovery across 25 short turns (no-ratchet check)
+ * ========================================================================= */
+
+pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
+    let mut fails = 0usize;
+
+    // 1. 32-phase split-START sweep + adversarial noise-blip-before-START.
+    // Tests both 1st byte after idle and a 16-byte packet of shift-prone bytes
+    // across evenly spaced onset phases spanning a full sample period.
+    const TRICKY: [u8; 16] = [
+        0x36, 0xd4, 0xcc, 0x25, 0xaa, 0x55, 0x00, 0xfe,
+        0x80, 0x01, 0x18, 0xb4, 0x66, 0x14, 0x7e, 0x9c,
+    ];
+    let slow_low = PadParams {
+        capacitance_pf: 50.0, r_pd_kohm: 80.0, r_pu_kohm: 80.0,
+        trip_v: 0.85, ..base.pad
+    };
+    let high_trip = PadParams {
+        capacitance_pf: 19.0, r_pd_kohm: 45.0, r_pu_kohm: 45.0,
+        trip_v: 2.475, hyst_v: 0.10, ..base.pad
+    };
+    struct PhaseSpec<'a> {
+        name: &'a str,
+        pad: PadParams,
+        amb: f64,
+        sig: f64,
+        bit: f64,
+        span_cyc: f64,
+        phases: usize,
+        gap_us: f64,
+        post_tx_pfm_v: f64,
+        pfm_spike_v: f64,
+        pwm_hz: f64,
+        pwm_ua: f64,
+    }
+    let specs = [
+        PhaseSpec { name: "slow-low -1.5% gap30", pad: slow_low, amb: 0.2, sig: 28.5, bit: 2052.0, span_cyc: 1000.0, phases: 32, gap_us: 30.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "slow-low +1.5% gap30", pad: slow_low, amb: 0.2, sig: 28.5, bit: 2115.0, span_cyc: 1000.0, phases: 32, gap_us: 30.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "slow-low -1.5% noise20mV", pad: slow_low, amb: 0.2, sig: 28.5, bit: 2052.0, span_cyc: 1000.0, phases: 32, gap_us: 30.0, post_tx_pfm_v: 0.0, pfm_spike_v: 0.020, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "weak -1.5%", pad: base.pad, amb: 1.5, sig: 4.0, bit: 2052.0, span_cyc: 650.0, phases: 32, gap_us: 0.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "weak +1.5%", pad: base.pad, amb: 1.5, sig: 4.0, bit: 2115.0, span_cyc: 650.0, phases: 32, gap_us: 0.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "weak noise20mV", pad: base.pad, amb: 1.5, sig: 4.5, bit: 2083.3, span_cyc: 650.0, phases: 32, gap_us: 0.0, post_tx_pfm_v: 0.0, pfm_spike_v: 0.020, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "pwm-room 1kHz 4uA", pad: base.pad, amb: 2.0, sig: 28.5, bit: 2083.3, span_cyc: 650.0, phases: 16, gap_us: 30.0, post_tx_pfm_v: 0.0, pfm_spike_v: 0.0, pwm_hz: 1000.0, pwm_ua: 4.0 },
+        PhaseSpec { name: "high-trip 2.475V", pad: high_trip, amb: 1.5, sig: 12.0, bit: 2052.0, span_cyc: 650.0, phases: 16, gap_us: 0.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
+    ];
+    let mut split_fails = 0usize;
+    let mut split_cases = 0usize;
+    for (si, sp) in specs.iter().enumerate() {
+        let mut c0 = base.clone();
+        c0.pad = sp.pad;
+        c0.ambient = sp.amb;
+        c0.signal = sp.sig;
+        c0.bit = sp.bit;
+        c0.inter_byte_gap_us = sp.gap_us;
+        c0.post_tx_pfm_v = sp.post_tx_pfm_v;
+        c0.pfm_spike_v = sp.pfm_spike_v;
+        c0.pwm_hz = sp.pwm_hz;
+        c0.pwm_ua = sp.pwm_ua;
+        c0.pwm_duty = 0.5;
+        c0.poll_noise_rms = 0.001;
+        c0.now = 10_000.0;
+        c0.last_v = sp.pad.vdd_v;
+        c0.seed = 0x2c00_0001 ^ (si as u32 * 0x9e37);
+        c0.burst_seed = c0.seed ^ 0x51a3_9c7d;
+        c0.cal_phase = true;
+        c0.recharge_unfenced = fw.recharge_unfenced;
+        let (cal, startup) = calibrate_channel(&mut c0, fw);
+        let mut dec = init_decoder_from_startup(&cal, &startup);
+        c0.cal_phase = false;
+        let mut live_cal = cal;
+        let (mut pending_reconfig, mut pending_blocks) = (false, cal.floating_blocks);
+        let mut cur_blocks = cal.floating_blocks;
+        let mut batch = vec![InfraredObservation::default(); fw.capture_batch];
+        let mut spec_fails = 0usize;
+        let mut first_fail: Option<(usize, usize, usize, usize, u32)> = None;
+
+        for ph in 0..sp.phases {
+            split_cases += 1;
+            let phase_off = (ph as f64 / sp.phases as f64) * sp.span_cyc;
+            let mut bflag = stickwalker_e2e::pad_physics::INFRARED_OBSERVATION_REARM;
+            if pending_reconfig {
+                cur_blocks = pending_blocks;
+                bflag |= INFRARED_OBSERVATION_RECONFIGURE;
+                pending_reconfig = false;
+            }
+            if sp.post_tx_pfm_v > 0.0 {
+                c0.tx_end_cycle = c0.now;
+            }
+            // Run a realistic 2.5 ms quiet turnaround + exact phase offset before packet.
+            let ts = c0.now + 2_500.0 * 240.0 + phase_off;
+            c0.pulses.clear();
+            c0.cursor = 0;
+            c0.traffic_start = ts;
+            // Rotate TRICKY per phase so every shift-prone byte is tested both at
+            // byte 0 after idle and mid-packet across the full sample period.
+            let expected: Vec<u8> = (0..TRICKY.len()).map(|i| TRICKY[(i + ph) % TRICKY.len()]).collect();
+            let payload: Vec<u8> = expected.iter().map(|&b| b ^ 0xaa).collect();
+            emit_bytes(&mut c0, &payload, ts, 0.0);
+            let ts_u32 = (ts.round() as i64) as u32;
+            let end = ts + payload.len() as f64 * (10.0 * sp.bit + sp.gap_us * 240.0) + 120_000.0;
+            let (mut rx, mut err, mut silent_wrong, mut pre_false) = (0usize, 0usize, 0usize, 0usize);
+            while c0.now < end {
+                for slot in &mut batch {
+                    *slot = c0.fast_measure_silicon(cur_blocks, fw.min_sample_cycles, fw.measurement_blocks);
+                }
+                batch[0].flags |= bflag;
+                bflag = 0;
+                drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |_, b| {
+                    if (b.completed_cycle.wrapping_sub(ts_u32) as i32) < 0 {
+                        if b.errors == 0 { pre_false += 1; }
+                    } else {
+                        if b.errors != 0 {
+                            err += 1;
+                        } else if rx >= expected.len() || b.value != expected[rx] {
+                            silent_wrong += 1;
+                            err += 1;
+                        }
+                        rx += 1;
+                    }
+                });
+            }
+            if pre_false != 0 || err != 0 || rx != expected.len() {
+                spec_fails += 1;
+                if first_fail.is_none() {
+                    first_fail = Some((ph, rx, err, silent_wrong, pre_false as u32));
+                }
+            }
+        }
+        if spec_fails != 0 {
+            split_fails += 1;
+            let (ph, rx, err, sw, pf) = first_fail.unwrap();
+            println!("  SWEEP FAIL [split-START {0}]: {spec_fails}/{1} phases failed (first ph={ph}: rx={rx}/16 err={err} silent={sw} pre_false={pf} q_v={2})", sp.name, sp.phases, dec.q_v_allow());
+        }
+    }
+    fails += split_fails;
+
+    // 2. Clean-link q_v_allow settling (dark-offset check).
+    // On a zero-voltage-noise channel with realistic APB loop stalls, q_v_allow
+    // must settle within <= 64 of startup (and never spike > startup + 128) across
+    // 20 turns (~80 ms cumulative quiet).
+    let settle_corners = [
+        ("weak-clean", base.pad, 1.5, 4.0),
+        ("daylight-clean", base.pad, 160.0, 80.0),
+        ("slow-low-clean", slow_low, 0.2, 28.5),
+    ];
+    let mut settle_fails = 0usize;
+    for (ci, &(name, pad, amb, sig)) in settle_corners.iter().enumerate() {
+        let mut c = base.clone();
+        c.pad = pad; c.ambient = amb; c.signal = sig;
+        c.poll_noise_rms = 0.0; c.pink_noise_rms = 0.0; c.ripple_v = 0.0;
+        c.pfm_spike_v = 0.0; c.post_tx_pfm_v = 0.0; c.poisson_pfm_v = 0.0;
+        c.now = 10_000.0; c.last_v = pad.vdd_v;
+        c.seed = 0x2c20_0001 + ci as u32 * 97;
+        c.burst_seed = c.seed ^ 0x51a3_9c7d;
+        c.cal_phase = true; c.recharge_unfenced = fw.recharge_unfenced;
+        let (cal, startup) = calibrate_channel(&mut c, fw);
+        let mut dec = init_decoder_from_startup(&cal, &startup);
+        let qv_start = dec.q_v_allow();
+        c.cal_phase = false;
+        let mut live_cal = cal;
+        let (mut pending_reconfig, mut pending_blocks) = (false, cal.floating_blocks);
+        let mut cur_blocks = cal.floating_blocks;
+        let mut batch = vec![InfraredObservation::default(); fw.capture_batch];
+        let mut qv_max = qv_start;
+        let mut rx_err = 0usize;
+        for turn in 0..20u32 {
+            let mut bflag = stickwalker_e2e::pad_physics::INFRARED_OBSERVATION_REARM;
+            if pending_reconfig {
+                cur_blocks = pending_blocks;
+                bflag |= INFRARED_OBSERVATION_RECONFIGURE;
+                pending_reconfig = false;
+            }
+            let bytes = fill_payload(32, PayloadMode::Prng, 0x4000 + turn);
+            let ts = c.now + 2_000.0 * 240.0;
+            c.pulses.clear(); c.cursor = 0; c.traffic_start = ts;
+            emit_bytes(&mut c, &bytes, ts, 0.0);
+            let ts_u32 = (ts.round() as i64) as u32;
+            let end = ts + 32.0 * 10.0 * c.bit + 2_000.0 * 240.0;
+            let mut rx = 0usize;
+            while c.now < end {
+                for slot in &mut batch {
+                    *slot = c.fast_measure_silicon(cur_blocks, fw.min_sample_cycles, fw.measurement_blocks);
+                }
+                batch[0].flags |= bflag; bflag = 0;
+                drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |d, b| {
+                    qv_max = qv_max.max(d.q_v_allow());
+                    if (b.completed_cycle.wrapping_sub(ts_u32) as i32) >= 0 {
+                        if b.errors != 0 || rx >= bytes.len() || b.value != (bytes[rx] ^ 0xaa) { rx_err += 1; }
+                        rx += 1;
+                    } else if b.errors == 0 {
+                        rx_err += 1;
+                    }
+                });
+                qv_max = qv_max.max(dec.q_v_allow());
+            }
+            if rx != bytes.len() { rx_err += 1; }
+        }
+        let qv_end = dec.q_v_allow();
+        let ok = rx_err == 0 && qv_end <= qv_start + 64 && qv_max <= qv_start + 128;
+        println!(
+            "  Clean-link settle [{name}]: {} (q_v: start={qv_start} max={qv_max} end={qv_end}, rx_err={rx_err})",
+            if ok { "PASS" } else { "FAIL" }
+        );
+        if !ok { settle_fails += 1; }
+    }
+    fails += settle_fails;
+
+    // 3. Multi-turn post-TX PFM recovery (no-ratchet check).
+    // Inject a 25 mV post-TX PFM burst on turn 2 only, then verify q_v_allow
+    // decays back <= 64 within 15 clean short turns (~45 ms cumulative quiet)
+    // and weak 3.8 uA packets decode cleanly across turns 5..25.
+    let mut rec_fails = 0usize;
+    {
+        let mut c = base.clone();
+        c.ambient = 1.5; c.signal = 3.8; c.poll_noise_rms = 0.0005;
+        c.now = 10_000.0; c.last_v = c.pad.vdd_v;
+        c.seed = 0x2c30_0001; c.burst_seed = c.seed ^ 0x51a3_9c7d;
+        c.cal_phase = true; c.recharge_unfenced = fw.recharge_unfenced;
+        let (cal, startup) = calibrate_channel(&mut c, fw);
+        let mut dec = init_decoder_from_startup(&cal, &startup);
+        c.cal_phase = false;
+        let mut live_cal = cal;
+        let (mut pending_reconfig, mut pending_blocks) = (false, cal.floating_blocks);
+        let mut cur_blocks = cal.floating_blocks;
+        let mut batch = vec![InfraredObservation::default(); fw.capture_batch];
+        let (mut qv_peak, mut qv_turn17, mut pre_false_t2, mut late_err) = (0i32, 0i32, 0usize, 0usize);
+        for turn in 0..25u32 {
+            let mut bflag = stickwalker_e2e::pad_physics::INFRARED_OBSERVATION_REARM;
+            if pending_reconfig {
+                cur_blocks = pending_blocks;
+                bflag |= INFRARED_OBSERVATION_RECONFIGURE;
+                pending_reconfig = false;
+            }
+            if turn == 2 {
+                c.post_tx_pfm_v = 0.025;
+                c.tx_end_cycle = c.now;
+            } else {
+                c.post_tx_pfm_v = 0.0;
+            }
+            let bytes = fill_payload(32, PayloadMode::Prng, 0x5000 + turn);
+            let ts = c.now + 1_500.0 * 240.0;
+            c.pulses.clear(); c.cursor = 0; c.traffic_start = ts;
+            emit_bytes(&mut c, &bytes, ts, 0.0);
+            let ts_u32 = (ts.round() as i64) as u32;
+            let end = ts + 32.0 * 10.0 * c.bit + 1_500.0 * 240.0;
+            let mut rx = 0usize;
+            while c.now < end {
+                for slot in &mut batch {
+                    *slot = c.fast_measure_silicon(cur_blocks, fw.min_sample_cycles, fw.measurement_blocks);
+                }
+                batch[0].flags |= bflag; bflag = 0;
+                drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |d, b| {
+                    qv_peak = qv_peak.max(d.q_v_allow());
+                    if (b.completed_cycle.wrapping_sub(ts_u32) as i32) < 0 {
+                        if turn == 2 && b.errors == 0 { pre_false_t2 += 1; }
+                    } else {
+                        if turn >= 5 && (b.errors != 0 || rx >= bytes.len() || b.value != (bytes[rx] ^ 0xaa)) {
+                            late_err += 1;
+                        }
+                        rx += 1;
+                    }
+                });
+                qv_peak = qv_peak.max(dec.q_v_allow());
+            }
+            if turn >= 5 && rx != bytes.len() { late_err += 1; }
+            if turn == 17 { qv_turn17 = dec.q_v_allow(); }
+        }
+        let ok = pre_false_t2 == 0 && qv_turn17 <= 64 && late_err == 0;
+        println!(
+            "  Post-TX PFM recovery [weak 3.8uA, 25 turns]: {} (qv_peak={qv_peak} qv_t17={qv_turn17} qv_end={} pre_false_t2={pre_false_t2} late_err={late_err})",
+            if ok { "PASS" } else { "FAIL" }, dec.q_v_allow()
+        );
+        if !ok { rec_fails += 1; }
+    }
+    fails += rec_fails;
+
+    println!(
+        "=== 2c. Physics Mechanism Sweeps: split_start={split_fails}/{} ({split_cases} phase runs) | clean_settle={settle_fails}/3 | pfm_recovery={rec_fails}/1 ===",
+        specs.len()
+    );
+    fails
+}
+
+/* =========================================================================
  * Suite 3: Operating Cliff & Margin Table
  * ========================================================================= */
 
@@ -372,9 +659,10 @@ pub fn run_core_fleet_contract(
     let mut t1_jobs = Vec::with_capacity(400);
 
     // 1. Core silicon corners + ambient shifts (ALWAYS runs in CI & full — hard Tier 1 contract!).
-    // Datasheet bounds: C=10..50 pF, R_pd=30..80 kOhm, V_trip=0.825..2.475 V, NMOS + linear.
+    // Pad spread: C=10..50 pF, V_trip=0.825..2.475 V (ESP32-S3 datasheet), R_pd=25..90 kOhm
+    // (conservative inferred engineering spread around ESP32-S3's 45 kOhm typical; no min/max in datasheet).
     for (c, &cap) in [10.0, 19.0, 50.0].iter().enumerate() {
-        for (r, &res) in [30.0, 45.0, 80.0].iter().enumerate() {
+        for (r, &res) in [25.0, 45.0, 90.0].iter().enumerate() {
             for (t, &trip) in [0.825, 1.55, 2.475].iter().enumerate() {
                 for &sig in &[10.0, 28.5, 500.0] {
                     let env = (c + r + t) % 4;
@@ -1104,4 +1392,103 @@ pub fn run_assembly_lockstep(rom_path: &Path, fw_dir: &Path, fw: FwConsts) -> us
     lockstep_one(&rom, &image, &elf, fw, "pulled-nominal", nom, 1.5)
         + lockstep_one(&rom, &image, &elf, fw, "floating-daylight", nom, 160.0)
         + lockstep_one(&rom, &image, &elf, fw, "slow-pad-direct-pulled", slow, 0.5)
+}
+
+fn daylight_headroom_one(
+    rom: &[u8],
+    image: &[u8],
+    elf: &[u8],
+    name: &str,
+    pad: PadParams,
+    amb: f64,
+    sig: f64,
+) -> usize {
+    let mut rig = Rig::new(rom, image, true, false, 3910).expect("rig");
+    rig.machine.add_symbols(elf).expect("symbols");
+    rig.machine
+        .bus
+        .enable_approximate_cache(esp32s3::approximate_cache::CacheConfig::default());
+    rig.machine.bus.set_approximate_cache_fast_internal(true);
+    {
+        let mut opt = rig.optics.borrow_mut();
+        opt.path = PathModel::Daylight;
+        opt.pad_override = Some(pad);
+        opt.ambient_override_ua = Some(amb);
+        opt.signal_override_ua = Some(sig);
+        opt.stress_seed = 1;
+    }
+    rig.run(2200).expect("boot");
+    for _ in 0..80 {
+        if rig.frame().iter().any(|&p| p != 0) { break; }
+        rig.run(100).expect("home wait");
+    }
+    let rx_addr = rig.symbol("receiver").expect("receiver");
+    let opened_addr = rig.symbol("opened").expect("opened");
+    rig.optics.borrow_mut().timed = true;
+    // Price Xtensa LX7 control-transfer latency on BOTH CPU0 and CPU1 so daylight
+    // throughput headroom reflects realistic branch/loop latency on the decoder core.
+    rig.machine.cores[0].price_control = true;
+    rig.machine.cores[1].price_control = true;
+    rig.center().expect("open connect");
+
+    let mut opened_now = false;
+    for _ in 0..60 {
+        rig.run(10).expect("open wait");
+        if rig.machine.bus.read8(opened_addr).unwrap_or(0) != 0 {
+            opened_now = true;
+            break;
+        }
+    }
+    if !opened_now {
+        println!("  HEADROOM FAIL [{name}]: IR receiver never opened");
+        return 1;
+    }
+    // Wait for initial probe TX + noise measurement to settle, then inject a full
+    // 136-byte packet with 50% zero bits and sample ring backlog every 1 ms.
+    rig.run(20).expect("settle");
+    let frame: Vec<u8> = (0..136u8).map(|i| (i.wrapping_mul(53).wrapping_add(0x3a)) ^ 0xaa).collect();
+    let inject_at = rig.machine.bus.cycles + 240_000;
+    rig.optics.borrow_mut().illuminate(&frame, inject_at);
+
+    let mut peak_backlog = 0u32;
+    for _ in 0..35 {
+        rig.run(1).expect("rx step");
+        let wc = rig.machine.bus.read32(rx_addr + 12).unwrap_or(0);
+        let rc = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
+        peak_backlog = peak_backlog.max(wc.wrapping_sub(rc));
+    }
+    let ovf_turn = rig.machine.bus.read32(rx_addr + 32).unwrap_or(0);
+    let pct = (f64::from(peak_backlog) / 8192.0) * 100.0;
+    let ok = ovf_turn == 0 && peak_backlog < 4096;
+    println!(
+        "  CPU0-priced headroom [{name}]: {} | peak_backlog={peak_backlog}/8192 ({pct:.1}%) ovf_turn={ovf_turn}",
+        if ok { "PASS" } else { "FAIL" }
+    );
+    usize::from(!ok)
+}
+
+pub fn run_cpu0_priced_daylight_headroom(rom_path: &Path, fw_dir: &Path) -> usize {
+    let Ok(rom) = fs::read(rom_path) else {
+        println!("=== 8b. CPU0-Priced Daylight Headroom: SKIP (no ROM) ===");
+        return 0;
+    };
+    let mut image = vec![0xffu8; 8 << 20];
+    for (off, rel) in [(0usize, "bootloader/bootloader.bin"), (0x8000, "partition_table/partition-table.bin"), (0x10000, "stickwalker.bin")] {
+        let Ok(data) = fs::read(fw_dir.join(rel)) else {
+            println!("=== 8b. CPU0-Priced Daylight Headroom: SKIP (missing {rel}) ===");
+            return 0;
+        };
+        image[off..off + data.len()].copy_from_slice(&data);
+    }
+    let Ok(elf) = fs::read(fw_dir.join("stickwalker.elf")) else {
+        println!("=== 8b. CPU0-Priced Daylight Headroom: SKIP (missing ELF) ===");
+        return 0;
+    };
+    println!("=== 8b. CPU0-Priced Daylight/Sunlight Ring Headroom (cores[0..2].price_control=true, <50% gate) ===");
+    let day = PadParams::default();
+    let sun_ht = PadParams {
+        trip_v: 2.10, contact_ohm: 400.0, ..day
+    };
+    daylight_headroom_one(&rom, &image, &elf, "daylight-160uA", day, 160.0, 80.0)
+        + daylight_headroom_one(&rom, &image, &elf, "sun-contact-high-trip-180uA", sun_ht, 180.0, 80.0)
 }

@@ -17,6 +17,7 @@ fn main() {
     let baseline = args.iter().any(|a| a == "--baseline");
     let strict = args.iter().any(|a| a == "--strict");
     let lockstep_only = args.iter().any(|a| a == "--lockstep-only");
+    let sweeps_only = args.iter().any(|a| a == "--sweeps-only");
     let skip_far = args.iter().any(|a| a == "--no-far");
     let extra_seeds: usize = args.windows(2).find(|w| w[0] == "--extra-seeds").and_then(|w| w[1].parse().ok()).unwrap_or(0);
     let adc_err_mv: f64 = args.windows(2).find(|w| w[0] == "--adc-err-mv").and_then(|w| w[1].parse().ok()).unwrap_or(50.0);
@@ -37,6 +38,22 @@ fn main() {
         return;
     }
 
+    if sweeps_only {
+        let base = SiliconChannel::default();
+        let m_fails = suites::run_mechanism_sweeps(&base, fw);
+        let h_fails = if rom_path.is_file() && fw_dir.join("stickwalker.elf").is_file() {
+            suites::run_cpu0_priced_daylight_headroom(&rom_path, &fw_dir)
+        } else {
+            0
+        };
+        let elapsed = t0.elapsed().as_secs_f64();
+        println!("\nSWEEPS ({elapsed:.2}s): fails={} [mech={m_fails} headroom={h_fails}]", m_fails + h_fails);
+        if m_fails + h_fails != 0 {
+            std::process::exit(1);
+        }
+        return;
+    }
+
     println!(
         "ir_verify: sizeof(InfraredDecoder)={} B, cal_samples={}, cal_timeout={} us, mode={}",
         Decoder::sizeof(), fw.cal_samples, fw.cal_timeout_us,
@@ -47,6 +64,7 @@ fn main() {
     let hw_fails = captures::run_hardware_captures(&fixtures_dir, fw);
     let (boot_t1_fails, boot_t2_fails) = captures::run_causal_bootstrap(&fixtures_dir);
     let struct_fails = suites::run_structural_invariants(&base, fw);
+    let mech_fails = suites::run_mechanism_sweeps(&base, fw);
     let cliff_fails = suites::run_cliff_table(&base, fw, quick);
     let (fleet_t1_fails, enclosure_fails, edge_t2_fails) =
         suites::run_core_fleet_contract(&base, fw, &fixtures_dir, quick);
@@ -77,6 +95,7 @@ fn main() {
     let diode_fails = suites::run_diode_monte_carlo(adc_err_mv, adc_clip_mv, fw);
     let lockstep_fails = if rom_path.is_file() && fw_dir.join("stickwalker.elf").is_file() {
         suites::run_assembly_lockstep(&rom_path, &fw_dir, fw)
+            + suites::run_cpu0_priced_daylight_headroom(&rom_path, &fw_dir)
     } else {
         println!("=== 8. Assembly Lockstep: SKIP (ROM or build/firmware not present) ===");
         0
@@ -86,12 +105,12 @@ fn main() {
     // Strict 2-tier split with ZERO pooled budgets:
     //   Tier 1 (Physical Contract): hard 0-fail gate across CI (--quick) and full mode.
     //   Tier 2 (Laboratory Telemetry): strictly non-gating diagnostic map & out-of-distribution thermometer.
-    let tier1_fails = hw_fails + boot_t1_fails + struct_fails + cliff_fails + fleet_t1_fails
+    let tier1_fails = hw_fails + boot_t1_fails + struct_fails + mech_fails + cliff_fails + fleet_t1_fails
         + enclosure_fails + diode_fails + lockstep_fails;
     let tier2_telemetry = boot_t2_fails + edge_t2_fails + falsifier_hits + holdout_fails + far_fails;
 
     println!(
-        "\nTIER 1 CONTRACT ({elapsed:.2}s): fails={tier1_fails} [hw={hw_fails} boot1x={boot_t1_fails} struct={struct_fails} cliff={cliff_fails} fleet={fleet_t1_fails} enc={enclosure_fails} diode={diode_fails} lockstep={lockstep_fails}]"
+        "\nTIER 1 CONTRACT ({elapsed:.2}s): fails={tier1_fails} [hw={hw_fails} boot1x={boot_t1_fails} struct={struct_fails} mech={mech_fails} cliff={cliff_fails} fleet={fleet_t1_fails} enc={enclosure_fails} diode={diode_fails} lockstep={lockstep_fails}]"
     );
     println!(
         "TIER 2 TELEMETRY (non-gating): total={tier2_telemetry} [boot_edge={boot_t2_fails} weak_edge={edge_t2_fails} falsifier={falsifier_hits}(cliff_false={falsifier_cliff_false}) holdout={holdout_fails} far={far_fails}]"

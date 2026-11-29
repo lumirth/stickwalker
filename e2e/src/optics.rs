@@ -209,6 +209,7 @@ pub struct Optics {
     pub diode_fault: DiodeFault,
     pub boost_5v_on: bool,
     pub strong_drive_into_fault: bool,
+    fault_drive_start: Option<u64>,
     pub nmos_pulldown: bool,
     pub contact_ohm: f64,
     pub last_tx_width_ticks: Option<u16>,
@@ -291,6 +292,7 @@ impl Optics {
             diode_fault: DiodeFault::None,
             boost_5v_on: false,
             strong_drive_into_fault: false,
+            fault_drive_start: None,
             nmos_pulldown: true,
             contact_ohm: 45.0,
             last_tx_width_ticks: None,
@@ -476,6 +478,24 @@ impl Optics {
         }
     }
 
+    fn check_fault_drive_safety(&mut self, cycle: u64, driving_high: bool) {
+        if self.diode_fault == DiodeFault::None || !driving_high {
+            self.fault_drive_start = None;
+            return;
+        }
+        // Compute worst-case dead-short pin current directly from pad model (Vdd / R_drv)
+        // against ESP32-S3's 40 mA absolute max I_OH and BPV10NF's 50 mA / 215 mW rating.
+        // Also bound continuous drive duration into a fault to <= 50 us.
+        let pad = self.effective_pad();
+        let r_drv = (pad.driver_ohm() - pad.contact_ohm).max(1.0);
+        let i_short_ma = (pad.vdd_v / r_drv) * 1000.0;
+        let started = *self.fault_drive_start.get_or_insert(cycle);
+        let held_us = cycle.saturating_sub(started) / CYCLES_PER_US;
+        if i_short_ma > 40.0 || held_us > 50 {
+            self.strong_drive_into_fault = true;
+        }
+    }
+
     pub fn pad_voltage(&mut self, cycle: u64) -> f64 {
         self.safe_high_until = 0;
         if let Some((at, pull)) = self.pending_pull.filter(|(at, _)| *at <= cycle) {
@@ -483,6 +503,7 @@ impl Optics {
             self.pending_pull = None;
             self.pad_time = self.pad_time.max(at);
         }
+        self.check_fault_drive_safety(cycle, self.drive == Some(true));
         let pad = self.effective_pad();
         let base_ambient = match self.startup_ambient_ua {
             Some(ua) if cycle < self.startup_ambient_until => ua,
@@ -491,20 +512,10 @@ impl Optics {
                 .unwrap_or_else(|| self.path.ambient_ua(cycle)),
         };
         match self.diode_fault {
-            DiodeFault::ShortGnd => {
-                // Weak-drive probe uses GPIO_DRIVE_CAP_1 (~10 mA, within ESP32-S3's 40 mA
-                // absolute rating); flag GPIO_DRIVE_CAP_2/3 (20/40 mA) full drive into a fault.
-                if self.drive == Some(true) && self.drive_cap > 1 {
-                    self.strong_drive_into_fault = true;
-                }
-                0.02
-            }
+            DiodeFault::ShortGnd => 0.02,
             DiodeFault::Reversed => {
                 // Exact Shockley diode + contact resistance + Thevenin pad physics.
                 let (v_th, r_th_k) = if self.drive == Some(true) {
-                    if self.drive_cap > 1 {
-                        self.strong_drive_into_fault = true;
-                    }
                     (pad.vdd_v, pad.driver_ohm() * 1e-3)
                 } else if self.drive == Some(false) {
                     (0.0, pad.driver_ohm() * 1e-3)
@@ -775,9 +786,7 @@ impl Optics {
 
     pub fn drive(&mut self, cycle: u64, value: Option<bool>) {
         self.safe_high_until = 0;
-        if value == Some(true) && self.diode_fault != DiodeFault::None && self.drive_cap > 1 {
-            self.strong_drive_into_fault = true;
-        }
+        self.check_fault_drive_safety(cycle, value == Some(true));
         if value != self.drive {
             self.integrate(cycle);
             if self.drive.is_none() && value == Some(true) {

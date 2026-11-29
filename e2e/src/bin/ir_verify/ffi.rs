@@ -17,6 +17,7 @@ extern "C" {
         consumed: *mut u32, byte: *mut InfraredDecodedByte,
     ) -> bool;
     fn ir_dec_is_idle(d: *const c_void) -> bool;
+    fn ir_dec_q_v_allow(d: *const c_void) -> i32;
     fn ir_dec_sizeof() -> usize;
 
     pub fn ir_cal_observe(cal: *mut InfraredCalibration, longest: u32, first_pulled_deadzone: bool);
@@ -66,6 +67,7 @@ impl Decoder {
         (consumed as usize, got.then_some(byte))
     }
     pub fn is_idle(&self) -> bool { unsafe { ir_dec_is_idle(self.ptr) } }
+    pub fn q_v_allow(&self) -> i32 { unsafe { ir_dec_q_v_allow(self.ptr) } }
 }
 
 impl Drop for Decoder {

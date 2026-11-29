@@ -80,6 +80,11 @@ bool ir_dec_is_idle(const InfraredDecoder *d)
     return d->background_ready && !d->receiving_byte && !d->pulse.active;
 }
 
+int32_t ir_dec_q_v_allow(const InfraredDecoder *d)
+{
+    return d->q_v_allow;
+}
+
 size_t ir_dec_sizeof(void)
 {
     return sizeof(InfraredDecoder);
