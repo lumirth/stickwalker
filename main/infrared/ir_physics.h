@@ -122,11 +122,41 @@ ir_poll_box_charge(const InfraredDecoder *decoder, bool crossed_floating)
 int32_t ir_charge_threshold_at(const InfraredDecoder *decoder, int32_t d_hi,
                                int32_t r_bg_eff, bool crossed_floating, bool start_bit);
 
+static inline int32_t INFRARED_FAST_CODE
+ir_charge_threshold_fast_flt(const InfraredDecoder *decoder, int32_t r_bg_eff, bool start_bit)
+{
+    int32_t r_cross = r_bg_eff > (IR_R_SCALE / 2000) ? r_bg_eff : (IR_R_SCALE / 2000);
+    int32_t q_v_base = ir_effective_q_v(decoder);
+    int32_t q_v_eff = start_bit
+        ? (q_v_base + (q_v_base >> 1) + (q_v_base >> 4))
+        : (q_v_base + (q_v_base >> 2));
+    int32_t poll_q8 = start_bit ? 832 : 704;
+    int32_t q_box = __builtin_expect((uint32_t)r_cross < (1u << 21), 1)
+        ? (int32_t)(((uint32_t)poll_q8 * (uint32_t)r_cross) >> 16)
+        : (int32_t)(((int64_t)poll_q8 * r_cross) >> 16);
+    int32_t thresh = q_v_eff + q_box + (start_bit ? 640 : 512);
+    int32_t min_th = start_bit ? IR_MIN_START_CHARGE_THRESHOLD : IR_MIN_CHARGE_THRESHOLD;
+    if (thresh < min_th) thresh = min_th;
+    if (thresh > IR_Q_SCALE) thresh = IR_Q_SCALE;
+    return thresh;
+}
+
+static inline int32_t INFRARED_FAST_CODE
+ir_charge_threshold_opt(const InfraredDecoder *decoder, int32_t d_hi, int32_t r_bg_eff,
+                        bool crossed_floating, bool start_bit)
+{
+    if (__builtin_expect(crossed_floating && decoder->r_i_allow == 0 &&
+                         decoder->r_i_guard == 0 && decoder->min_gap < 7u, 1)) {
+        return ir_charge_threshold_fast_flt(decoder, r_bg_eff, start_bit);
+    }
+    return ir_charge_threshold_at(decoder, d_hi, r_bg_eff, crossed_floating, start_bit);
+}
+
 static inline int32_t
 ir_charge_threshold(const InfraredDecoder *decoder, int32_t d_hi,
                     bool crossed_floating, bool start_bit)
 {
-    return ir_charge_threshold_at(decoder, d_hi, decoder->r_bg, crossed_floating, start_bit);
+    return ir_charge_threshold_opt(decoder, d_hi, decoder->r_bg, crossed_floating, start_bit);
 }
 
 static inline void ir_set_noise_d_ref(InfraredDecoder *decoder, uint16_t d_ref)

@@ -50,8 +50,8 @@
 #define TRANSMIT_FRAME_TAIL_CYCLES 8400u
 // Pace empty polls on CPU0 using CCOUNT so idle waiting does not contend with
 // CPU1's sampler over shared DRAM or IRAM (window traps / esp_timer calls).
-// 19200 cycles (80 us) is shorter than one UART byte (86.8 us), far below the
-// 140 us reply turnaround, and uses < 2% of the 8192-entry ring in daylight.
+// 19200 cycles (80 us) is shorter than one UART byte (86.8 us) and below the
+// 140 us reply turnaround; only applied when the capture ring is actually empty.
 #define EMPTY_POLL_PACE_CYCLES 19200u
 #define ACTIVE_POLL_PACE_CYCLES 7200u
 #define MODE_CHANGE_TIMEOUT_US 25000u
@@ -986,8 +986,9 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             uint64_t quiet_us = elapsed_us_minus(pending_cycles);
             if (quiet_us > last_event_us) {
                 ir_trace_flush_rx();
+                bool ring_empty = acquire_word(&receiver.write_count) == read_count;
                 last_empty_poll_cycle = cycle_count();
-                last_poll_empty = true;
+                last_poll_empty = ring_empty;
                 *event = (InfraredEvent){.time_us = quiet_us, .kind = INFRARED_EVENT_QUIET};
                 last_event_us = quiet_us;
                 return true;
@@ -995,7 +996,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
         }
     }
     last_empty_poll_cycle = cycle_count();
-    last_poll_empty = true;
+    last_poll_empty = acquire_word(&receiver.write_count) == read_count;
     return false;
 }
 
@@ -1003,7 +1004,7 @@ bool infrared_can_yield(void)
 {
     uint32_t pending = acquire_word(&receiver.write_count) - receiver.read_count;
     return !opened || (!decoder.receiving_byte && !decoder.pulse.active &&
-                       pending <= OBSERVATION_CAPACITY / 4u);
+                       last_poll_empty && pending <= OBSERVATION_CAPACITY / 16u);
 }
 
 void infrared_pace_idle(void)

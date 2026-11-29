@@ -143,6 +143,8 @@ typedef struct {
     int32_t qw_base_r;
     uint32_t qw_d_sum;
     uint16_t quiet_d_est;
+    uint16_t cur_min_d_hi;
+    uint16_t prior_min_d_hi;
     uint8_t delayed_head;
     uint8_t ready_count;
     uint8_t prior_count;
@@ -162,6 +164,8 @@ typedef struct {
     bool qw_cooldown;
     bool rearm_noise_holdoff;
     bool last_batch_fast_floating;
+    bool cur_lazy_lut;
+    bool prior_lazy_lut;
     bool qw_qd_has;
     int32_t live_q[INFRARED_NOISE_HIST_CAP];
     int32_t live_ri[INFRARED_NOISE_HIST_CAP];

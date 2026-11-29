@@ -271,6 +271,8 @@ ir_framer_feed_lit(InfraredDecoder *decoder, uint32_t release, uint32_t crossing
                        h->last_bit_first_crossing, h->zero_bits, h->last_bit);
         }
         for (unsigned bit = (unsigned)h->last_bit + 1u; bit < 9u; ++bit) {
+            if (ir_earlier(l_obs - bit * IR_MINIMUM_BIT_CYCLES, h->start_earliest)) break;
+            if (ir_later(e_new - bit * IR_MAXIMUM_BIT_CYCLES, h->start_latest)) continue;
             extend_hyp(next, &next_count, h, e_new, l_obs,
                        crossing, (uint16_t)(h->zero_bits | (1u << bit)), bit);
         }
@@ -278,7 +280,11 @@ ir_framer_feed_lit(InfraredDecoder *decoder, uint32_t release, uint32_t crossing
     if (!next_count) {
         return false;
     }
-    memcpy(f->hyps, next, next_count * sizeof(next[0]));
+    if (next_count == 1u) {
+        f->hyps[0] = next[0];
+    } else {
+        memcpy(f->hyps, next, next_count * sizeof(next[0]));
+    }
     f->hyp_count = (uint8_t)next_count;
     if (q_excess > f->byte_peak_q) f->byte_peak_q = q_excess;
     f->byte_saturated |= is_sat;
