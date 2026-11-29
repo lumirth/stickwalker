@@ -1509,8 +1509,9 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         int32_t q_rem0 = q_th > q_ri0 ? q_th - q_ri0 : 256;
         unsigned total_avail = (unsigned)w->ready_count + w->prior_count + w->current_count;
 
-        int32_t rc_cur = ir_crossing_rate_at(decoder, cur->preceding_r_bg, cur->crossed_floating);
-        int32_t q_poll_1cyc = (rc_cur >> 8) + 32;
+        int32_t q_poll_1cyc = cur->crossed_floating
+            ? ((ir_crossing_rate_at(decoder, cur->preceding_r_bg, true) >> 8) + 32)
+            : 0;
         if (q_net0 > 0 && q_net0 > q_poll_1cyc && total_avail >= 2u && q_net0 * 4 >= q_rem0) {
             int32_t base_bg = cur->preceding_r_bg;
             uint32_t run_start = cur->end_cycle - cur->duration;
