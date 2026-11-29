@@ -569,7 +569,7 @@ static void INFRARED_FAST_CODE commit_live_noise(InfraredDecoder *decoder)
         return;
     }
 
-    decoder->q_v_allow = q_v >= decoder->q_v_allow ? q_v : (decoder->q_v_allow * 7 + q_v) / 8;
+    decoder->q_v_allow = q_v >= decoder->q_v_allow ? q_v : (decoder->q_v_allow * 3 + q_v) / 4;
     int32_t next_ri = r_i >= decoder->r_i_allow ? r_i : (decoder->r_i_allow * 3 + r_i) / 4;
     if (r_i == 0 && ir_mul_shr8(next_ri, d_avg) <= (q_ri_floor >> 2)) next_ri = 0;
     decoder->r_i_allow = next_ri;
