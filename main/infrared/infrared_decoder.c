@@ -1509,7 +1509,9 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         int32_t q_rem0 = q_th > q_ri0 ? q_th - q_ri0 : 256;
         unsigned total_avail = (unsigned)w->ready_count + w->prior_count + w->current_count;
 
-        if (q_net0 > 0 && total_avail >= 2u && q_net0 * 4 >= q_rem0) {
+        int32_t rc_cur = ir_crossing_rate_at(decoder, cur->preceding_r_bg, cur->crossed_floating);
+        int32_t q_poll_1cyc = (rc_cur >> 8) + 32;
+        if (q_net0 > 0 && q_net0 > q_poll_1cyc && total_avail >= 2u && q_net0 * 4 >= q_rem0) {
             int32_t base_bg = cur->preceding_r_bg;
             uint32_t run_start = cur->end_cycle - cur->duration;
             int32_t sum_net = q_net0;
@@ -1529,7 +1531,8 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                 int32_t sq_ri = r_half ? ir_mul_shr8(r_half, sd) : 0;
                 int32_t sq_net = sq - sq_ri;
                 int32_t sq_rem = sq_th > sq_ri ? sq_th - sq_ri : 256;
-                if (sq_net <= 0 || (k == 1u && sq_net * 4 < sq_rem)) break;
+                if (sq_net <= 0 || (k >= 1u && sq_net <= q_poll_1cyc && sq_net * 4 < sq_rem * 2) ||
+                    (k == 1u && sq_net * 4 < sq_rem)) break;
                 if (k == 1u) {
                     /* Only defer to s if s itself will exceed threshold under its own
                      * baseline; when s is in the unresolved prior block, include the
@@ -1645,6 +1648,10 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                : ir_charge_threshold_at(decoder, 240, r_bg, true, !receiving))
         : 0;
     int32_t q_th_flt_q4 = q_th_flt >> 2;
+    if (no_pwm) {
+        int32_t q_poll_1cyc = (ir_crossing_rate_at(decoder, r_bg, true) >> 8) + 33;
+        if (q_poll_1cyc > q_th_flt_q4) q_th_flt_q4 = q_poll_1cyc;
+    }
     unsigned head = w->delayed_head;
     unsigned ready = w->ready_count;
     unsigned drained = 0u;
@@ -1721,6 +1728,8 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                                 ? ir_charge_threshold_fast_flt(decoder, r_bg, true)
                                 : ir_charge_threshold_at(decoder, 240, r_bg, true, true);
                             q_th_flt_q4 = q_th_flt >> 2;
+                            int32_t q_poll_1cyc = (ir_crossing_rate_at(decoder, r_bg, true) >> 8) + 33;
+                            if (q_poll_1cyc > q_th_flt_q4) q_th_flt_q4 = q_poll_1cyc;
                         }
                     }
                 }
