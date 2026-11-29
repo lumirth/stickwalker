@@ -492,7 +492,9 @@ impl Optics {
         };
         match self.diode_fault {
             DiodeFault::ShortGnd => {
-                if self.drive == Some(true) && self.drive_cap > 0 {
+                // Weak-drive probe uses GPIO_DRIVE_CAP_1 (~10 mA, within ESP32-S3's 40 mA
+                // absolute rating); flag GPIO_DRIVE_CAP_2/3 (20/40 mA) full drive into a fault.
+                if self.drive == Some(true) && self.drive_cap > 1 {
                     self.strong_drive_into_fault = true;
                 }
                 0.02
@@ -500,7 +502,7 @@ impl Optics {
             DiodeFault::Reversed => {
                 // Exact Shockley diode + contact resistance + Thevenin pad physics.
                 let (v_th, r_th_k) = if self.drive == Some(true) {
-                    if self.drive_cap > 0 {
+                    if self.drive_cap > 1 {
                         self.strong_drive_into_fault = true;
                     }
                     (pad.vdd_v, pad.driver_ohm() * 1e-3)
@@ -773,7 +775,7 @@ impl Optics {
 
     pub fn drive(&mut self, cycle: u64, value: Option<bool>) {
         self.safe_high_until = 0;
-        if value == Some(true) && self.diode_fault != DiodeFault::None && self.drive_cap > 0 {
+        if value == Some(true) && self.diode_fault != DiodeFault::None && self.drive_cap > 1 {
             self.strong_drive_into_fault = true;
         }
         if value != self.drive {
