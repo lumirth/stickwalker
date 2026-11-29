@@ -30,24 +30,40 @@ fn bytes(rig: &mut Rig, at: u32, length: u32) -> Result<Vec<u8>> {
 struct Walkers([Rig; 2]);
 
 impl Walkers {
+    fn flush_rmt_ticks(rig: &mut Rig) {
+        if rig.machine.bus.periph.rmt.is_running()
+            || !rig.machine.bus.periph.rmt.started_symbols.is_empty()
+            || !rig.machine.bus.periph.rmt.done.is_empty()
+        {
+            rig.machine.bus.flush_ticks();
+        }
+    }
+
     fn run(&mut self, ms: u64) -> Result<()> {
         let end = self.0.iter().map(|r| r.machine.bus.cycles()).max().unwrap() + ms * CYCLES_PER_MS;
         while self.0.iter().any(|r| r.machine.bus.cycles() < end) {
-            let index =
-                usize::from(self.0[0].machine.bus.cycles() > self.0[1].machine.bus.cycles());
-            let slice = if self.0.iter().any(|r| r.optics.borrow().timed) {
-                128
-            } else {
-                8192
-            };
-            let until = (self.0[1 - index].machine.bus.cycles() + slice).min(end);
-            let rig = &mut self.0[index];
-            rig.machine.max_cycles = until;
-            match rig.machine.run(u64::MAX) {
-                Stop::Halted => {}
-                other => return Err(format!("Walker {index}: {other:?}").into()),
+            let active = self.0.iter().any(|r| {
+                let optics = r.optics.borrow();
+                optics.timed && optics.waveform_active
+            });
+            let slice = if active { 192 } else { 8192 };
+            let min_cycle = self.0[0].machine.bus.cycles().min(self.0[1].machine.bus.cycles());
+            let target = (min_cycle + slice).min(end);
+            for index in 0..2 {
+                let rig = &mut self.0[index];
+                if rig.machine.bus.cycles() >= target {
+                    continue;
+                }
+                rig.machine.max_cycles = target;
+                match rig.machine.run(u64::MAX) {
+                    Stop::Halted => {}
+                    other => return Err(format!("Walker {index}: {other:?}").into()),
+                }
+                Self::flush_rmt_ticks(rig);
             }
-            rig.machine.bus.flush_ticks();
+        }
+        for rig in &mut self.0 {
+            Self::flush_rmt_ticks(rig);
         }
         Ok(())
     }
@@ -148,7 +164,7 @@ impl Walkers {
                 if is_open {
                     saw_open[i] = true;
                 } else if saw_open[i] && self.0[i].optics.borrow().timed {
-                    self.0[i].optics.borrow_mut().timed = false;
+                    self.0[i].optics.borrow_mut().set_timed(false);
                     self.0[i].machine.bus.set_watch_sram_range(0, 0);
                 }
             }
@@ -167,14 +183,14 @@ impl Walkers {
                 .all(|(rig, at)| rig.machine.bus.read8(at).is_ok_and(|active| active == 0))
             {
                 for rig in &mut self.0 {
-                    rig.optics.borrow_mut().timed = false;
+                    rig.optics.borrow_mut().set_timed(false);
                     rig.machine.bus.set_watch_sram_range(0, 0);
                 }
                 return Ok(());
             }
         }
         for rig in &mut self.0 {
-            rig.optics.borrow_mut().timed = false;
+            rig.optics.borrow_mut().set_timed(false);
             rig.machine.bus.set_watch_sram_range(0, 0);
         }
         Err("Two walkers did not finish their exchange".into())

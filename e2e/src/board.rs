@@ -297,14 +297,18 @@ impl Pm {
         self.registers[0x10] & self.registers[0x11] & 8 != 0 && self.registers[0x16] & 0xc0 == 0
     }
 
-    pub fn rail_mv(&self) -> u16 {
+    pub fn rail_mv_at(&self, cycle: u64) -> u16 {
         if self.external_5v {
             return self.usb_mv;
         }
         let target = u64::from(self.boost_mv);
         self.boost_started.map_or(0, |start| {
-            ((self.now - start) * target / (100 * CYCLES_PER_MS)).min(target) as u16
+            (cycle.saturating_sub(start) * target / (100 * CYCLES_PER_MS)).min(target) as u16
         })
+    }
+
+    pub fn rail_mv(&self) -> u16 {
+        self.rail_mv_at(self.now)
     }
 
     pub fn boost_on(&self) -> bool {
@@ -716,7 +720,8 @@ impl BoardModel for Stick {
         true
     }
     fn uses_gpio_waveform(&self) -> bool {
-        self.optics.borrow().timed
+        let optics = self.optics.borrow();
+        optics.timed && optics.waveform_active
     }
 
     fn gpio_output_at(&mut self, cycle: u64, _changes: &[(u8, bool)], enabled: u64, output: u64) {
@@ -757,7 +762,7 @@ impl BoardModel for Stick {
 
     fn pad_input_at(&mut self, cycle: u64, pin: u8, pull: bool) -> Option<bool> {
         if pin == 5 {
-            let boost_on = self.pm.borrow().rail_mv() >= 4450;
+            let boost_on = self.pm.borrow().rail_mv_at(cycle) >= 4450;
             let mut optics = self.optics.borrow_mut();
             optics.boost_5v_on = boost_on;
             Some(optics.high(cycle, pull))
@@ -768,7 +773,7 @@ impl BoardModel for Stick {
 
     fn pad_gpio_in_at(&mut self, cycle: u64, pin: u8, _pull: bool) -> Option<bool> {
         if pin == 5 {
-            let boost_on = self.pm.borrow().rail_mv() >= 4450;
+            let boost_on = self.pm.borrow().rail_mv_at(cycle) >= 4450;
             let mut optics = self.optics.borrow_mut();
             optics.boost_5v_on = boost_on;
             Some(optics.pin_high(cycle))
@@ -779,7 +784,7 @@ impl BoardModel for Stick {
 
     fn pad_voltage_at(&mut self, cycle: u64, pin: u8) -> Option<f32> {
         if pin == 5 {
-            let boost_on = self.pm.borrow().rail_mv() >= 4450;
+            let boost_on = self.pm.borrow().rail_mv_at(cycle) >= 4450;
             let mut optics = self.optics.borrow_mut();
             optics.boost_5v_on = boost_on;
             Some(optics.pad_voltage(cycle) as f32)
@@ -789,7 +794,7 @@ impl BoardModel for Stick {
     }
 
     fn rmt_symbol_started(&mut self, at: u64, pin: u8, word: u32, tick: u32) {
-        let rail = self.pm.borrow().rail_mv();
+        let rail = self.pm.borrow().rail_mv_at(at);
         if pin == 46 && rail >= 4450 {
             let mut optics = self.optics.borrow_mut();
             optics.last_rail_mv = rail;
@@ -798,7 +803,7 @@ impl BoardModel for Stick {
     }
 
     fn rmt_symbols(&mut self, end: u64, pin: u8, words: &[u32], tick: u32) {
-        let rail = self.pm.borrow().rail_mv();
+        let rail = self.pm.borrow().rail_mv_at(end);
         if pin == 46 && rail >= 4450 {
             let mut optics = self.optics.borrow_mut();
             optics.last_rail_mv = rail;

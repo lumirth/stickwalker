@@ -934,7 +934,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     return Err("Failed attempt did not return without reboot".into());
                 }
-                rig.optics.borrow_mut().timed = false;
+                rig.optics.borrow_mut().set_timed(false);
                 rig.machine.bus.set_watch_sram_range(0, 0);
                 if story == "retry" && rig.optics.borrow().missed_probes == 0 {
                     return Err("No-peer attempt never sent a discovery probe".into());
@@ -1153,7 +1153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     && rig.machine.bus.read8(opened_addr).is_ok_and(|v| v == 0)
                 {
                     // IR sampler on CPU1 has stopped; exit quantum=1 before the post-IR flash commit.
-                    rig.optics.borrow_mut().timed = false;
+                    rig.optics.borrow_mut().set_timed(false);
                     rig.machine.bus.set_watch_sram_range(0, 0);
                 }
                 if rig.optics.borrow().power_cut
@@ -1164,7 +1164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 rig.run(25)?;
             }
-            rig.optics.borrow_mut().timed = false;
+            rig.optics.borrow_mut().set_timed(false);
             rig.machine.bus.set_watch_sram_range(0, 0);
             // Publication can cut power during the post-reply wait above.
             let power_cut = rig.optics.borrow().power_cut;

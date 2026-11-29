@@ -184,6 +184,7 @@ pub struct Optics {
     pub exchanges: usize,
     pub missed: Option<String>,
     pub timed: bool,
+    pub waveform_active: bool,
     pub replies: Vec<(u64, Vec<u8>)>,
     rng: u32,
     pub aligned_after: u64,
@@ -267,6 +268,7 @@ impl Optics {
             exchanges: 0,
             missed: None,
             timed: false,
+            waveform_active: false,
             replies: Vec::new(),
             rng: 0xf92b_c421,
             aligned_after: 0,
@@ -462,12 +464,27 @@ impl Optics {
         Ok(())
     }
 
+    pub fn set_timed(&mut self, timed: bool) {
+        self.timed = timed;
+        if !timed {
+            self.waveform_active = false;
+        }
+    }
+
+    fn note_waveform_activity(&mut self) {
+        if self.timed {
+            self.waveform_active = true;
+        }
+    }
+
     pub fn set_pull(&mut self, cycle: u64, pull: bool) {
+        self.note_waveform_activity();
         self.safe_high_until = 0;
         self.pending_pull = Some((cycle, pull));
     }
 
     pub fn set_mux(&mut self, cycle: u64, mux: u32) {
+        self.note_waveform_activity();
         self.safe_high_until = 0;
         self.pull_up = (mux & (1 << 8)) != 0;
         self.drive_cap = ((mux >> 10) & 3) as u8;
@@ -498,6 +515,7 @@ impl Optics {
     }
 
     pub fn pad_voltage(&mut self, cycle: u64) -> f64 {
+        self.note_waveform_activity();
         self.safe_high_until = 0;
         if let Some((at, pull)) = self.pending_pull.filter(|(at, _)| *at <= cycle) {
             self.pull = pull;
@@ -786,6 +804,7 @@ impl Optics {
     }
 
     pub fn drive(&mut self, cycle: u64, value: Option<bool>) {
+        self.note_waveform_activity();
         self.safe_high_until = 0;
         self.check_fault_drive_safety(cycle, value == Some(true));
         if value != self.drive {
@@ -798,6 +817,7 @@ impl Optics {
     }
 
     pub fn pin_high(&mut self, cycle: u64) -> bool {
+        self.note_waveform_activity();
         let pad = self.effective_pad();
         let trip_eff = (pad.trip_v * (pad.vdd_v / 3.3) - 0.5 * pad.hyst_v).max(0.4);
         self.pad_voltage(cycle) > trip_eff
@@ -872,6 +892,7 @@ impl Optics {
     }
 
     pub fn high(&mut self, cycle: u64, _pull: bool) -> bool {
+        self.note_waveform_activity();
         if self.timed
             && self.diode_fault == DiodeFault::None
             && !self.pull_up
