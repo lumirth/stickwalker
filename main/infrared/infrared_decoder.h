@@ -88,12 +88,14 @@ typedef struct {
     uint32_t start_earliest;
     uint32_t start_latest;
     uint32_t quiet_bound;
+    uint32_t last_emit_cycle;
     int32_t byte_peak_q;
     int32_t byte_start_r_bg;
     uint16_t zero_bits;
     uint8_t hyp_count;
     uint8_t framing_errors;
     uint8_t consecutive_lit;
+    int8_t pkt_rate_bias;
     bool byte_saturated;
     bool quiet_ready;
     bool start_stalled;

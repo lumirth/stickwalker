@@ -125,6 +125,7 @@ static void INFRARED_FAST_CODE reset_for_reacquire(InfraredDecoder *decoder)
     decoder->win.live_cycles = 0;
     decoder->win.live_d_sum = 0;
     decoder->win.rearm_quiet_windows = 0;
+    decoder->framer.pkt_rate_bias = 0;
     decoder->q_v_rearm = 0;
 }
 
@@ -156,6 +157,7 @@ void infrared_decoder_rearm(InfraredDecoder *decoder)
 {
     reset_queues(decoder);
     decoder->framer.framing_errors = 0;
+    decoder->framer.pkt_rate_bias = 0;
     decoder->q_v_rearm = 0;
     decoder->win.rearm_quiet_windows = 0;
     decoder->win.fast_noise_pending = true;
@@ -175,9 +177,11 @@ reject(InfraredDecoder *decoder, uint32_t cycle, uint8_t error, InfraredDecodedB
     }
     if (error == INFRARED_ERROR_FRAMING && decoder->framer.consecutive_lit < 4u &&
         ++decoder->framer.framing_errors < 2u) {
+        decoder->framer.pkt_rate_bias = 0;
         ir_framer_reset(decoder);
         reset_pulse_state(decoder);
     } else {
+        decoder->framer.pkt_rate_bias = 0;
         /* Consecutive unsaturated framing rejects with modest peak indicate the
          * channel noise floor jumped above q_v_allow (e.g. quiet cal -> bursty bus):
          * lift q_v_allow to clear the noise floor so live tracking can resume. */
@@ -1584,26 +1588,9 @@ drain_one_slow(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                     int32_t sq_own_th = (s_own_bg == base_bg)
                         ? sq_th : ir_charge_threshold_at(decoder, sd, s_own_bg, s->crossed_floating,
                                                          !decoder->receiving_byte);
-                    if (sq_own > sq_own_th) {
-                        if (!decoder->receiving_byte && r_half == 0 && cur_d >= 700 &&
-                            !ir_is_saturated_charge(sq_own, sd, s->crossed_floating) &&
-                            sq_own < cur->q_excess * 5 &&
-                            cur->q_excess >= (IR_MIN_CHARGE_THRESHOLD * 2) / 3) {
-                            int32_t rc = ir_crossing_rate_at(decoder, base_bg, cur->crossed_floating);
-                            int32_t q_box = (int32_t)(((int64_t)704 * (int64_t)rc) >> 16);
-                            if (cur->q_excess > ir_effective_q_v(decoder) + q_box) {
-                                /* On slow pads (cur_d >= 700, >= 1/3 bit per sample),
-                                 * dropping a split START leading edge shifts onset by
-                                 * ~1/2 bit; once the next sample confirms a real START
-                                 * pulse (< 5x larger), clearing noise + 2.75-cycle poll
-                                 * box and 2/3 of the data floor preserves the true edge. */
-                                promoted = true;
-                                break;
-                            }
-                        }
-                        if (!(q_net0 * 2 >= q_rem0 && sq_own <= sq_own_th + (sq_own_th >> 2))) {
-                            break;
-                        }
+                    if (sq_own > sq_own_th &&
+                        !(q_net0 * 2 >= q_rem0 && sq_own <= sq_own_th + (sq_own_th >> 2))) {
+                        break;
                     }
                 } else if (sq > sq_th) {
                     break;
