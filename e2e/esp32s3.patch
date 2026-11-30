@@ -1,5 +1,5 @@
 diff --git a/emu-core/src/bus.rs b/emu-core/src/bus.rs
-index b5140e3..ea5a99e 100644
+index b5140e3..6d24fd7 100644
 --- a/emu-core/src/bus.rs
 +++ b/emu-core/src/bus.rs
 @@ -99,6 +99,12 @@ impl Default for FastCacheLine {
@@ -8,9 +8,9 @@ index b5140e3..ea5a99e 100644
  pub trait Bus {
 +    fn dedicated_inputs(&mut self, _core: usize) -> Option<u8> { None }
 +    /// After a dedicated read returned `value`, how many further reads spaced `step`
-+    /// cycles apart (at most `max`) are already known to return the same value. The bus
-+    /// applies those reads' side effects; 0 when it cannot prove anything.
-+    fn dedicated_inputs_hold(&mut self, _core: usize, _value: u8, _max: u32, _step: u32) -> u32 { 0 }
++    /// cycles apart (at most `max`) are already known to return the same value, with the
++    /// bits in `held` high. The bus applies those reads' side effects; 0 when it cannot prove it.
++    fn dedicated_inputs_hold(&mut self, _core: usize, _value: u8, _held: u8, _max: u32, _step: u32) -> u32 { 0 }
 +    fn memw(&mut self) {}
      fn read8(&mut self, addr: u32) -> Result<u8, Fault>;
      fn read16(&mut self, addr: u32) -> Result<u16, Fault>;
@@ -310,10 +310,10 @@ index b8b37bf..79606be 100644
      fn debug(&mut self, on: bool) { self.dbg = on; }
  }
 diff --git a/esp-soc/src/board.rs b/esp-soc/src/board.rs
-index f4f471d..b2c8157 100644
+index f4f471d..6369354 100644
 --- a/esp-soc/src/board.rs
 +++ b/esp-soc/src/board.rs
-@@ -33,6 +33,34 @@ pub trait BoardModel {
+@@ -33,6 +33,37 @@ pub trait BoardModel {
      fn gpio_output_at(&mut self, _cycle: VirtualCycle, changes: &[(u8, bool)], _enabled: u64, _output: u64) {
          if !changes.is_empty() { self.gpio_changes(changes); }
      }
@@ -331,6 +331,9 @@ index f4f471d..b2c8157 100644
 +    fn pad_high_until(&mut self, _cycle: VirtualCycle, _pin: u8) -> VirtualCycle { 0 }
 +    /// Dedicated reads of `pin` up to `last` were answered by `pad_high_until`.
 +    fn pad_note_reads(&mut self, _last: VirtualCycle, _pin: u8) {}
++    /// Whether `pad_input_at(pin)` can only change at a bus tick. A board whose pad
++    /// input depends on time between ticks must answer false for that pin.
++    fn pad_input_static(&self, _pin: u8) -> bool { true }
 +    /// Electrical pad digital level during a general GPIO_IN_REG read (does not mark optical sampling).
 +    fn pad_gpio_in_at(&mut self, cycle: VirtualCycle, pin: u8, pulldown: bool) -> Option<bool> {
 +        self.pad_input_at(cycle, pin, pulldown)
@@ -349,7 +352,7 @@ index f4f471d..b2c8157 100644
      /// GPIO matrix has that channel routed to. Drivers that take a fresh channel per refresh
      /// (the Arduino NeoPixel one does) make the channel meaningless; the pin names the strip.
 diff --git a/esp-soc/src/machine.rs b/esp-soc/src/machine.rs
-index eccff1c..a1d246b 100644
+index eccff1c..243b376 100644
 --- a/esp-soc/src/machine.rs
 +++ b/esp-soc/src/machine.rs
 @@ -73,6 +73,8 @@ pub struct Machine<S: Soc> {
@@ -432,13 +435,15 @@ index eccff1c..a1d246b 100644
                  *state = match S::core_state(&self.bus, i) {
                      CoreState::Reset => { self.core_held[i] = true; false }
                      CoreState::Held => false,
-@@ -613,6 +640,126 @@ impl<S: Soc> Machine<S> {
+@@ -613,6 +640,128 @@ impl<S: Soc> Machine<S> {
                  if n & 0xffff < chunk { self.drain_console(); }
                  continue;
              }
 +            // Exact waveform horizon: run CPU0 far enough ahead to observe its shared-memory
 +            // and bus contention, then run CPU1 through the same interval against that log.
 +            if waveform && !APPROXIMATE && blocks && !slow_path && self.probes.0 == 0 && S::CORES == 2 && on[0] && self.bus.can_waveform_horizon() {
++                // CPU1-to-CPU0 effects outside watched memory (cross-core interrupts, task
++                // notifications) reach CPU0 at the next horizon, so this cap bounds their delay.
 +                let mut h_cap = 256u64;
 +                h_cap = h_cap.min(max_insns - n);
 +                if self.max_cycles != u64::MAX {
@@ -559,7 +564,7 @@ index eccff1c..a1d246b 100644
              // EX133/EX144 virtual quanta: one core alone is busy, so nothing outside it can change until the
              // next device deadline. Let it run several quanta in one budget; the rounds it spans are
              // closed afterwards exactly as the per-quantum schedule would have closed them. A device
-@@ -621,7 +768,7 @@ impl<S: Soc> Machine<S> {
+@@ -621,7 +770,7 @@ impl<S: Soc> Machine<S> {
              // The core that owns `resume_at`.
              let mut resume_core = 0usize;
              // Find the sole busy core only when virtual quanta are eligible.
@@ -568,7 +573,7 @@ index eccff1c..a1d246b 100644
                  if self.vq_skip > 0 { self.vq_skip -= 1; usize::MAX }
                  else {
                      let mut b = (0..S::CORES).filter(|&i| !idle[i]);
-@@ -668,7 +815,7 @@ impl<S: Soc> Machine<S> {
+@@ -668,7 +817,7 @@ impl<S: Soc> Machine<S> {
              // EX177: every enabled core is busy, so the schedule of the next rounds is already
              // decided: each core runs one whole quantum in index order. Run K of those rounds in
              // one batch and close them in one fold, with the same per-core budgets and order.
@@ -577,7 +582,7 @@ index eccff1c..a1d246b 100644
                  let (mut enabled, mut all_busy) = (0u32, true);
                  for i in 0..S::CORES { if on[i] { enabled += 1; all_busy &= !idle[i]; } }
                  if all_busy && enabled > 1 {
-@@ -682,7 +829,8 @@ impl<S: Soc> Machine<S> {
+@@ -682,7 +831,8 @@ impl<S: Soc> Machine<S> {
              }
              let quantum = if APPROXIMATE {
                  // An instruction can overrun the deadline by at most CPI-1 cycles.
@@ -587,7 +592,7 @@ index eccff1c..a1d246b 100644
                      .min(self.bus.cpu_cycles_for_bus(self.max_cycles - self.bus.cycles())).div_ceil(u64::from(cpi)).max(1)
              } else {
                  // A sleeping peer's local timer bounds the entire round. Advancing only that
-@@ -690,9 +838,10 @@ impl<S: Soc> Machine<S> {
+@@ -690,9 +840,10 @@ impl<S: Soc> Machine<S> {
                  // Use the round-entry idle snapshot: a busy core that reached WAITI in a
                  // partial virtual round has already advanced by resume_at. Its remaining
                  // timer delta cannot shorten that original round, which must match VQ-off.
@@ -599,7 +604,7 @@ index eccff1c..a1d246b 100644
                  if self.max_cycles != u64::MAX { quantum.min(self.bus.cpu_cycles_for_bus(self.max_cycles - self.bus.cycles())) } else { quantum }
              };
              let elapsed = quantum * u64::from(cpi);
-@@ -700,6 +849,14 @@ impl<S: Soc> Machine<S> {
+@@ -700,6 +851,14 @@ impl<S: Soc> Machine<S> {
              let mut round_elapsed = 0;
              for i in 0..S::CORES {
                  if !on[i] { continue; }
@@ -614,7 +619,7 @@ index eccff1c..a1d246b 100644
                  if idle[i] && !slow_path {
                      self.cores[i].idle_advance(elapsed as u32);
                      if i == 0 { self.run_steps += quantum; }
-@@ -747,6 +904,14 @@ impl<S: Soc> Machine<S> {
+@@ -747,6 +906,14 @@ impl<S: Soc> Machine<S> {
                      }
                      if i == 0 { self.run_steps += quantum; }
                  }
@@ -649,7 +654,7 @@ index 8cafd7a..2a0aafb 100644
      fn enable_ble_full(&mut self, _observe: bool) -> Result<(), String> { Err("full BLE requires C3".into()) }
      fn ble_enabled(&self) -> bool { false }
 diff --git a/esp32s3/src/bus.rs b/esp32s3/src/bus.rs
-index 017614d..9e2f3cb 100644
+index 017614d..290b589 100644
 --- a/esp32s3/src/bus.rs
 +++ b/esp32s3/src/bus.rs
 @@ -49,6 +49,22 @@ pub struct SocBus {
@@ -1027,7 +1032,7 @@ index 017614d..9e2f3cb 100644
          match self.lookup(addr) {
              Some(e) if e.hi - addr >= 4 => { if CPU { self.price_cached_data(e, addr, 4, false); } let o = e.off as usize + (addr - e.lo) as usize; Ok(u32::from_le_bytes(self.buf(e.src as u8)[o..o + 4].try_into().unwrap())) }
              Some(_) => Ok(u32::from_le_bytes([self.read8_access::<CPU>(addr)?, self.read8_access::<CPU>(addr + 1)?, self.read8_access::<CPU>(addr + 2)?, self.read8_access::<CPU>(addr + 3)?])),
-@@ -783,28 +990,200 @@ impl SocBus {
+@@ -783,28 +990,215 @@ impl SocBus {
              _ => { self.last_fault = Some((addr, true)); Err(Fault::Prohibited) }
          }
      }
@@ -1134,22 +1139,37 @@ index 017614d..9e2f3cb 100644
 +        self.note_waveform_entered(waveform);
 +        Some(levels)
 +    }
-+    fn dedicated_inputs_hold(&mut self, core: usize, value: u8, max: u32, step: u32) -> u32 {
-+        if core >= 2 || max == 0 || step == 0 || self.dedic_in_dirty || self.dedic_in_len[core] != 1 {
++    fn dedicated_inputs_hold(&mut self, core: usize, value: u8, held: u8, max: u32, step: u32) -> u32 {
++        if core >= 2 || max == 0 || step == 0 || self.dedic_in_dirty || value & held != held || self.block_break() {
 +            return 0;
 +        }
-+        let entry = self.dedic_in_entries[core][0];
-+        let DedicInSource::Pad { pin, invert: false, .. } = entry.source else { return 0 };
-+        if value & entry.mask == 0 || self.block_break() {
-+            return 0;
-+        }
++        // The held bit must be a pad the board can prove high; every other routed input
++        // must be constant across the span (a static pad, or RMT until its next event).
 +        let now = self.current_cycle();
++        let mut target = None;
++        let mut rmt_routed = false;
++        for entry in &self.dedic_in_entries[core][..self.dedic_in_len[core] as usize] {
++            match entry.source {
++                DedicInSource::Pad { pin, invert, .. } if entry.mask == held => {
++                    if invert { return 0; }
++                    target = Some(pin);
++                }
++                DedicInSource::Pad { pin, .. } => {
++                    if !self.board.pad_input_static(pin) { return 0; }
++                }
++                DedicInSource::Rmt { .. } => {
++                    if entry.mask & held != 0 { return 0; }
++                    rmt_routed = true;
++                }
++            }
++        }
++        let Some(pin) = target else { return 0 };
 +        let until = self.board.pad_high_until(now, pin);
 +        if until <= now + u64::from(step) {
 +            return 0;
 +        }
 +        let mut reads = ((until - 1 - now) / u64::from(step)).min(u64::from(max));
-+        if self.horizon_mode == 0 {
++        if rmt_routed || self.horizon_mode == 0 {
 +            // Outside a horizon the per-read path flushes ticks when the next RMT event
 +            // is due or a symbol is waiting, which can deliver new light to the pad.
 +            if !self.periph.rmt.started_symbols.is_empty() || !self.periph.rmt.done.is_empty() {
@@ -1234,7 +1254,7 @@ index 017614d..9e2f3cb 100644
          let Some(e) = self.lookup(pc) else { self.last_fault = Some((pc, false)); return Err(Fault::Unmapped) };
          let o = e.off as usize + (pc - e.lo) as usize;
          let b = self.buf(e.src as u8);
-@@ -826,12 +1205,19 @@ impl Bus for SocBus {
+@@ -826,12 +1220,19 @@ impl Bus for SocBus {
      fn stable_pages(&self) -> (u32, u32, u64) { (self.ver_base[SRC_IROM as usize] + 1, self.ver_base[SRC_PSRAM as usize].saturating_sub(1), self.flash_epoch) }
      fn note_code_page(&mut self, vidx: u32) { self.watch_code_page(vidx); }
      #[inline(always)]
@@ -1256,7 +1276,7 @@ index 017614d..9e2f3cb 100644
          let Some(e) = self.lookup(addr) else { return false };
          // Packed PIE falls back to its four word reads when external-cache timing
          // is enabled, so fills, hits and queued service are accounted for normally.
-@@ -852,7 +1238,22 @@ impl Bus for SocBus {
+@@ -852,7 +1253,22 @@ impl Bus for SocBus {
          self.cache_resource.cursor = now;
      }
      #[inline(always)]
@@ -1280,7 +1300,7 @@ index 017614d..9e2f3cb 100644
      #[inline(always)]
      fn defer_armed(&self) -> bool { self.defer_mmio }
      #[inline(always)]
-@@ -871,7 +1272,18 @@ impl Bus for SocBus {
+@@ -871,7 +1287,18 @@ impl Bus for SocBus {
      /// Returns 1 when interrupt inputs may have changed. Device time can advance
      /// without requesting a full interrupt-source scan.
      fn tick(&mut self, cycles: u32) -> u32 {
@@ -1299,7 +1319,7 @@ index 017614d..9e2f3cb 100644
          self.tick_pending += cycles;
          let due = self.ena_latency.tick(cycles as u64);
          if due { self.irq_dirty = true; }
-@@ -882,6 +1294,173 @@ impl Bus for SocBus {
+@@ -882,6 +1309,173 @@ impl Bus for SocBus {
  }
  
  impl SocBus {
@@ -1473,7 +1493,7 @@ index 017614d..9e2f3cb 100644
      fn cadence_active(&self) -> bool {
          let p = &self.periph;
          p.i2s0.active() || p.i2s1.active()
-@@ -897,7 +1476,6 @@ impl SocBus {
+@@ -897,7 +1491,6 @@ impl SocBus {
              || p.rmt.ch.iter().any(|c| c.running) || !p.rmt.done.is_empty()
              || !p.gpio.changes.is_empty() || !p.gpio.input_changes.is_empty()
              || p.rtc.ram.read(0x98) & (1 << 31) != 0
@@ -1481,7 +1501,7 @@ index 017614d..9e2f3cb 100644
      }
  
      /// Refresh the cached deadline after host-side device configuration changes.
-@@ -905,10 +1483,17 @@ impl SocBus {
+@@ -905,10 +1498,17 @@ impl SocBus {
      pub fn refresh_tick_budget(&mut self) {
          let cap = if self.cadence_active() { MAX_TICK_DEFER } else { QUIET_TICK_DEFER };
          let mut budget = self.periph.cycles_until_timer().clamp(1, cap);
@@ -1499,7 +1519,7 @@ index 017614d..9e2f3cb 100644
          if let Some(deadline) = self.board.next_deadline() {
              let until_deadline = u64::from(self.tick_pending)
                  .saturating_add(deadline.saturating_sub(self.cycles))
-@@ -959,8 +1544,17 @@ impl SocBus {
+@@ -959,8 +1559,17 @@ impl SocBus {
      fn tick_impl(&mut self, cycles: u32) -> u32 {
          // Board time advances before peripheral callbacks; inputs are delivered after them.
          if self.board_edges { self.board.advance_to(self.cycles); }
@@ -1517,7 +1537,7 @@ index 017614d..9e2f3cb 100644
          self.irq_dirty |= self.periph.tick(cycles as u64);
          if self.periph.uart.iter().any(|u| u.has_queued()) { self.pace_uart_input(cycles); }
          if self.uart_pins {
-@@ -993,16 +1587,70 @@ impl SocBus {
+@@ -993,16 +1602,70 @@ impl SocBus {
          }
          self.deliver_spi2_transfer();
          self.deliver_spi3_transfer();
@@ -2026,7 +2046,7 @@ index a0dcd30..2513641 100644
              let v = ar!(t);
              if immu == sr::WINDOWBASE { cpu.windowbase = v & (NUM_WINDOWS - 1); }   // takes effect immediately
 diff --git a/xtensa-lx7/src/jit/mod.rs b/xtensa-lx7/src/jit/mod.rs
-index 82300e7..1580a2a 100644
+index 82300e7..94d75a5 100644
 --- a/xtensa-lx7/src/jit/mod.rs
 +++ b/xtensa-lx7/src/jit/mod.rs
 @@ -86,20 +86,24 @@ mod native {
@@ -2121,7 +2141,7 @@ index 82300e7..1580a2a 100644
              Ok(()) => {
                  let mut next = pc.wrapping_add(i.insn.len as u32);
                  if next == cpu.lend && cpu.lcount != 0 {
-@@ -150,10 +171,59 @@ mod native {
+@@ -150,10 +171,62 @@ mod native {
                      next = cpu.lbeg;
                  }
                  cpu.pc = next;
@@ -2162,7 +2182,10 @@ index 82300e7..1580a2a 100644
 +                let bit = (meta & 0x1f) as u32;
 +                let pc0 = (meta >> 32) as u32;
 +                let span = ((meta >> 8) & 0xff) as u32;
++                // ESP32SIM_NO_POLL_SKIP=1 evaluates every read, to check the skip's exactness.
++                static NO_SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 +                if r & 0x100 == 0
++                    && !*NO_SKIP.get_or_init(|| std::env::var_os("ESP32SIM_NO_POLL_SKIP").is_some())
 +                    && (u32::from(v) >> bit) & 1 == 1
 +                    && cpu.approximate_cpi == 1
 +                    && cpu.lcount > 0
@@ -2170,7 +2193,7 @@ index 82300e7..1580a2a 100644
 +                    && cpu.lend == pc0.wrapping_add(span)
 +                {
 +                    let max = cpu.lcount.min(left / 2).min(0x7fff);
-+                    let skip = bus.dedicated_inputs_hold(core, v, max, 2);
++                    let skip = bus.dedicated_inputs_hold(core, v, 1 << bit, max, 2);
 +                    cpu.lcount -= skip;
 +                    r |= skip << 16;
 +                }
@@ -2183,7 +2206,7 @@ index 82300e7..1580a2a 100644
      }
      extern "C" fn h_raise_mem(cpu: *mut Cpu, cause: u32, addr: u32, pc: u32) {
          // SAFETY: Compiled blocks pass the exclusive CPU pointer supplied to `run`, and the helper
-@@ -170,6 +240,11 @@ mod native {
+@@ -170,6 +243,11 @@ mod native {
          cpu.pc = pc;
          match cpu.check_overflow(max_ar as u8) { Some(t) => { cpu.jit_trap = Some(t); 1 } None => 0 }
      }
@@ -2195,7 +2218,7 @@ index 82300e7..1580a2a 100644
  
      impl Helpers {
          pub const fn new<B: Bus>() -> Helpers {
-@@ -177,7 +252,7 @@ mod native {
+@@ -177,7 +255,7 @@ mod native {
                  read8: h_read8::<B> as *const (), read16: h_read16::<B> as *const (), read32: h_read32::<B> as *const (),
                  write8: h_write8::<B> as *const (), write16: h_write16::<B> as *const (), write32: h_write32::<B> as *const (),
                  exec: h_exec::<B> as *const (), raise_mem: h_raise_mem as *const (), overflow: h_overflow as *const (),
@@ -2204,7 +2227,7 @@ index 82300e7..1580a2a 100644
              }
          }
  
-@@ -190,7 +265,7 @@ mod native {
+@@ -190,7 +268,7 @@ mod native {
  
      // The generated AArch64 loads use these byte offsets and pointer width directly.
      const _: () = {
@@ -2213,7 +2236,7 @@ index 82300e7..1580a2a 100644
          assert!(std::mem::align_of::<Helpers>() == 8);
          assert!(std::mem::offset_of!(Helpers, read8) == H_READ8 as usize);
          assert!(std::mem::offset_of!(Helpers, read16) == H_READ16 as usize);
-@@ -202,6 +277,9 @@ mod native {
+@@ -202,6 +280,9 @@ mod native {
          assert!(std::mem::offset_of!(Helpers, raise_mem) == H_RAISE_MEM as usize);
          assert!(std::mem::offset_of!(Helpers, overflow) == H_OVERFLOW as usize);
          assert!(std::mem::offset_of!(Helpers, pie) == H_PIE as usize);
@@ -2223,7 +2246,7 @@ index 82300e7..1580a2a 100644
      };
  
      // ------------------------------------------------------------------ the compiler
-@@ -214,6 +292,9 @@ mod native {
+@@ -214,6 +295,9 @@ mod native {
      const OFF_LEND: u32 = std::mem::offset_of!(Cpu, lend) as u32;
      const OFF_LCOUNT: u32 = std::mem::offset_of!(Cpu, lcount) as u32;
      const OFF_BR: u32 = std::mem::offset_of!(Cpu, br) as u32;
@@ -2233,7 +2256,7 @@ index 82300e7..1580a2a 100644
  
      const TLB_INDEX_BITS: u32 = TLB_ENTRIES.ilog2();
      /// Scale an index by the entry size with shifted adds: size == TLB_ENTRY_ODD << TLB_ENTRY_SHIFT.
-@@ -267,10 +348,20 @@ mod native {
+@@ -267,10 +351,20 @@ mod native {
              self.stubs.push(Box::new(move |a: &mut Asm| { a.bind(l); a.mov32(9, pc); a.b(tail); }));
              l
          }
@@ -2256,7 +2279,7 @@ index 82300e7..1580a2a 100644
              l
          }
          fn load_loff(&mut self) { self.a.mov32(9, self.pc0); self.a.sub(LOFF, LEND, 9); }
-@@ -289,12 +380,13 @@ mod native {
+@@ -289,12 +383,13 @@ mod native {
              self.a.sub(10, addr, 10);                                             // offset
              self.a.ldr_x(12, 9, TLB_BASE);
          }
@@ -2271,7 +2294,7 @@ index 82300e7..1580a2a 100644
          if cc.remaining() < MAX_BLOCK_CODE { return None; }
          let mut a = Asm::new();
          let (exit, exit_trap, exit_trap_pre, exit_left) = (a.label(), a.label(), a.label(), a.label());
-@@ -317,14 +409,28 @@ mod native {
+@@ -317,14 +412,28 @@ mod native {
          // windows already verified free within this block (reset when a helper may have rotated them)
          let mut checked_w: u32 = 0;
  
@@ -2302,7 +2325,7 @@ index 82300e7..1580a2a 100644
              g.a.cbz(LEFT, cut);
              // window overflow pre-check (exact decision in the helper); windowstart cannot change
              // between two instructions of a block unless a helper ran, so each frame count is
-@@ -352,8 +458,13 @@ mod native {
+@@ -352,8 +461,13 @@ mod native {
              let mut fell_through = true;          // false for unconditional transfers and fallback (they handle pc themselves)
              use Op::*;
              match i.op {
@@ -2317,7 +2340,7 @@ index 82300e7..1580a2a 100644
                  Movi => { g.a.mov32(11, immu); g.st_ar(t, 11); }
                  MoviN => { g.a.mov32(11, immu); g.st_ar(s, 11); }
                  Mov | MovN => { g.ld_ar(11, s); g.st_ar(t, 11); }
-@@ -413,6 +524,7 @@ mod native {
+@@ -413,6 +527,7 @@ mod native {
                  // fallback below would. sdiv gives i32::MIN / -1 = i32::MIN and msub then 0,
                  // what wrapping_div / wrapping_rem give.
                  Quou | Quos | Remu | Rems => {
@@ -2325,7 +2348,7 @@ index 82300e7..1580a2a 100644
                      let slow = g.a.label();
                      g.ld_ar(9, s); g.ld_ar(10, t);
                      g.a.cbz(10, slow);
-@@ -425,12 +537,23 @@ mod native {
+@@ -425,12 +540,23 @@ mod native {
                          a.mov_x(0, CPU); a.mov_x(1, BUS);
                          a.mov64(2, insn);
                          a.mov32(3, pc);
@@ -2349,7 +2372,7 @@ index 82300e7..1580a2a 100644
  
                  // ---- loads and stores through the bus helpers
                  L8ui | L16ui | L16si | L32i | L32iN | L32ai | L32r => {
-@@ -450,6 +573,7 @@ mod native {
+@@ -450,6 +576,7 @@ mod native {
                      g.stubs.push(Box::new(move |a: &mut Asm| {
                          a.bind(slow);
                          a.mov_x(0, BUS); a.mov32(2, pc);
@@ -2357,7 +2380,7 @@ index 82300e7..1580a2a 100644
                          a.ldr_x(9, HELP, h); a.blr(9);
                          let fault = a.label();
                          a.tbnz(0, 32, fault);
-@@ -490,6 +614,7 @@ mod native {
+@@ -490,6 +617,7 @@ mod native {
                      g.stubs.push(Box::new(move |a: &mut Asm| {
                          a.bind(slow);
                          a.mov_x(0, BUS); a.mov32(3, pc);
@@ -2365,7 +2388,7 @@ index 82300e7..1580a2a 100644
                          a.ldr_x(9, HELP, h); a.blr(9);
                          let fault = a.label();
                          a.tbnz(0, 0, fault);
-@@ -505,10 +630,15 @@ mod native {
+@@ -505,10 +633,15 @@ mod native {
                  }
  
                  // ---- control transfers
@@ -2383,7 +2406,7 @@ index 82300e7..1580a2a 100644
                      match i.op {
                          Beqz | BeqzN => { g.ld_ar(9, s); g.a.cbz(9, tk); }
                          Bnez | BnezN => { g.ld_ar(9, s); g.a.cbnz(9, tk); }
-@@ -530,11 +660,45 @@ mod native {
+@@ -530,11 +663,45 @@ mod native {
                      }
                  }
  
@@ -2429,7 +2452,7 @@ index 82300e7..1580a2a 100644
                      g.call(if i.op == crate::decode::Op::Pie { H_PIE } else { H_EXEC });
                      let tr = g.exit_trap;
                      g.a.tbnz(0, 0, tr);
-@@ -551,9 +715,11 @@ mod native {
+@@ -551,9 +718,11 @@ mod native {
  
              // zero-overhead loop back-edge on fall-through, then the bus's request to stop
              if fell_through {
@@ -2441,7 +2464,7 @@ index 82300e7..1580a2a 100644
                  let ls = g.loop_shared; g.a.b(ls);
                  g.a.bind(cont);
                  if let Some(f) = flag { let nx = g.left_stub(next); g.a.cbnz(f, nx); }
-@@ -567,11 +733,15 @@ mod native {
+@@ -567,11 +736,15 @@ mod native {
          g.a.bind(exit_trap); g.a.movz(0, EXIT_TRAP, 0); g.a.b(exit);
          g.a.bind(exit_trap_pre); g.a.movz(0, EXIT_TRAP_PRE, 0); g.a.b(exit);
          g.a.bind(exit_left); g.a.movz(0, EXIT_LEFT, 0); g.a.b(exit);
@@ -2459,7 +2482,7 @@ index 82300e7..1580a2a 100644
          g.a.bind(exit);
          g.a.ldr(9, SP, BUDGET_SLOT); g.a.sub(9, 9, LEFT); g.a.orr_lsl(0, 9, 0, 16);
          g.a.ldp(27, 28, SP, 80); g.a.ldp(25, 26, SP, 64); g.a.ldp(23, 24, SP, 48); g.a.ldp(21, 22, SP, 32); g.a.ldp(19, 20, SP, 16);
-@@ -582,7 +752,7 @@ mod native {
+@@ -582,7 +755,7 @@ mod native {
          cc.write(&words)
      }
  
@@ -2468,7 +2491,7 @@ index 82300e7..1580a2a 100644
      ///
      /// # Safety
      /// `code` must be an address returned by `CodeCache::entry_point` for live code produced
-@@ -616,7 +786,7 @@ mod native {
+@@ -616,7 +789,7 @@ mod native {
      impl CodeCache { pub fn entry_point(&self, _: u32) -> *const u8 { std::ptr::null() } pub fn new(_: usize) -> Option<CodeCache> { None } pub fn remaining(&self) -> usize { 0 } pub fn used(&self) -> usize { 0 } pub fn reset(&mut self) {} }
      pub struct Helpers;
      impl Helpers { pub fn new<B: Bus>() -> Helpers { Helpers } pub fn shared<B: Bus>() -> &'static Helpers { &Helpers } }

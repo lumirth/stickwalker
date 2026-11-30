@@ -224,6 +224,38 @@ pub fn bipolar_stress_noise_v(cycle: u64, stress_seed: u32, last_tx_end: Option<
     ripple + broad + pfm + post_tx_pfm
 }
 
+/// The noise regime of [`bipolar_stress_noise_v`] at `cycle`: an amplitude bound that
+/// holds for every cycle from `cycle` up to (not including) the returned end cycle. The
+/// PFM and post-TX spikes follow fixed schedules, so outside them only ripple and
+/// broadband noise (≤ 7 mV) apply; with no stress seed the noise is exactly zero.
+pub fn stress_noise_regime(cycle: u64, stress_seed: u32, last_tx_end: Option<u64>) -> (f64, u64) {
+    if stress_seed == 0 {
+        return (0.0, u64::MAX);
+    }
+    let mut bound = 0.0055 + 0.0015 + 1e-4;
+    let phase = cycle.wrapping_add(u64::from(stress_seed) * 19) % 48_000;
+    let mut end = if phase < 80 {
+        bound += 0.012;
+        cycle + (80 - phase)
+    } else {
+        cycle + (48_000 - phase)
+    };
+    if let Some(tx_end) = last_tx_end {
+        let window_end = tx_end + 8_000 * CYCLES_PER_US + 1;
+        if cycle < window_end {
+            let p = cycle % 4_800;
+            if p < 160 {
+                bound += 0.015;
+                end = end.min(cycle + (160 - p));
+            } else {
+                end = end.min(cycle + (4_800 - p));
+            }
+            end = end.min(window_end);
+        }
+    }
+    (bound, end.max(cycle + 1))
+}
+
 /* =========================================================================
  * C ABI structs matching main/infrared/{infrared_decoder,infrared_calibration,diode}.h
  * ========================================================================= */
@@ -1285,6 +1317,20 @@ fn charge_curve(pad: &PadParams) -> std::rc::Rc<ChargeCurve> {
     })
 }
 
+/// A photocurrent waveform the pad solver can integrate: its value (µA) at a cycle no
+/// earlier than the solver's time, and the next cycle after `after` at which it may jump.
+/// Other steps are found by window refinement, so `next_edge` only has to be honest.
+pub trait Light {
+    fn current(&self, t: f64) -> f64;
+    fn next_edge(&self, after: f64) -> f64;
+}
+
+impl Light for SiliconChannel {
+    #[inline]
+    fn current(&self, t: f64) -> f64 { self.current_peek(t) }
+    fn next_edge(&self, after: f64) -> f64 { self.next_light_edge(after) }
+}
+
 /// Photocurrent over `[a, a + h]` as the quadratic through its ends and midpoint.
 #[derive(Clone, Copy)]
 struct LightWindow {
@@ -1309,8 +1355,9 @@ impl LightWindow {
     }
 }
 
-/// Pad node state between a release and the end of a measurement.
-struct PadSolver {
+/// Pad node state: charge on the stored-charge curve, advanced by integrating light and
+/// pull-down current. Results do not depend on how often the pad is sampled.
+pub struct PadSolver {
     curve: std::rc::Rc<ChargeCurve>,
     nmos: bool,
     i_sat: f64,
@@ -1324,7 +1371,7 @@ struct PadSolver {
 }
 
 impl PadSolver {
-    fn new(pad: &PadParams, t: f64, v: f64) -> Self {
+    pub fn new(pad: &PadParams, t: f64, v: f64) -> Self {
         let curve = charge_curve(pad);
         let q = curve.q_at(v);
         Self {
@@ -1356,24 +1403,24 @@ impl PadSolver {
     /// The photocurrent window containing the solver time, built on demand. Windows
     /// end at pulse discontinuities and halve until their midpoint matches linear
     /// interpolation, so unannounced steps (PWM, remotes) shrink them to ~1 cycle.
-    fn window(&mut self, ch: &SiliconChannel) -> LightWindow {
+    fn window<L: Light>(&mut self, ch: &L) -> LightWindow {
         if let Some(w) = self.win {
             if self.t >= w.a && self.t < w.end() {
                 return w;
             }
         }
         let a = self.t;
-        let edge = ch.next_light_edge(a);
+        let edge = ch.next_edge(a);
         let ia = match self.next_ia {
             Some((at, i)) if at == a => i,
-            _ => ch.current_peek(a),
+            _ => ch.current(a),
         };
         let mut h = self.h_next.min(edge - a);
         let mut halved = false;
         loop {
             let at_edge = !halved && a + h >= edge;
-            let ib = ch.current_peek(if at_edge { edge - 1e-6 } else { a + h });
-            let im = ch.current_peek(a + 0.5 * h);
+            let ib = ch.current(if at_edge { edge - 1e-6 } else { a + h });
+            let im = ch.current(a + 0.5 * h);
             if h <= 1.0 || (im - 0.5 * (ia + ib)).abs() <= 1e-3 * (ia.abs() + ib.abs()) + 1e-3 {
                 let w = LightWindow {
                     a,
@@ -1446,17 +1493,23 @@ impl PadSolver {
     }
 
     /// Advance the node to `x`, integrating photocurrent and pull-down charge.
-    fn advance_to(&mut self, ch: &SiliconChannel, x: f64, pull: bool) {
+    pub fn advance_to<L: Light>(&mut self, ch: &L, x: f64, pull: bool) {
         while self.t < x {
+            if self.v <= V_FLOOR {
+                // Charge only leaves the node, so a pad at its clamp stays there.
+                self.t = x;
+                break;
+            }
             let w = self.window(ch);
             let seg_end = x.min(w.end());
-            let closed = !pull || (self.nmos && self.v >= NMOS_SAT_V);
+            // Below 0 V the pull-down carries no current, so light alone discharges the node.
+            let closed = !pull || (self.nmos && self.v >= NMOS_SAT_V) || self.v <= 0.0;
             if closed {
-                let i_pd = if pull { self.i_sat } else { 0.0 };
+                let i_pd = if pull && self.v > 0.0 { self.i_sat } else { 0.0 };
                 let removed = (w.cum(seg_end) - w.cum(self.t) + i_pd * (seg_end - self.t)) * (1.0 / 240.0);
                 let q_end = self.q - removed;
                 let v_end = self.curve.v_at(q_end);
-                if pull && v_end < NMOS_SAT_V {
+                if pull && self.v >= NMOS_SAT_V && v_end < NMOS_SAT_V {
                     // Saturation ends inside this segment: stop where the pad reaches 1.8 V.
                     let target = (self.q - self.curve.q_at(NMOS_SAT_V)) * 240.0;
                     let t_sat = self.removal_time(&w, seg_end, self.i_sat, target);
@@ -1667,4 +1720,27 @@ fn pulled_discharge_against_fine_reference() {
         eprintln!("v0={v0} after {cycles} cyc: fine={v_fine:.5} solver={:.5} (err {:+.2} mV) old-reads={v_old:.5} (err {:+.2} mV)", s.v, (s.v - v_fine) * 1e3, (v_old - v_fine) * 1e3);
         assert!((s.v - v_fine).abs() < 2e-4, "solver drifts {:.3} mV from the converged discharge", (s.v - v_fine) * 1e3);
     }
+}
+
+/// The scheduled noise regime bounds every cycle it claims to cover.
+#[cfg(test)]
+#[test]
+fn stress_noise_regime_bounds_the_noise() {
+    for seed in [1u32, 7, 0x9e37_79b9] {
+        for tx in [None, Some(3_000_000u64)] {
+            let mut c = 0u64;
+            while c < 6_000_000 {
+                let (bound, end) = stress_noise_regime(c, seed, tx);
+                assert!(end > c);
+                let mut x = c;
+                while x < end.min(c + 5_000) {
+                    let n = bipolar_stress_noise_v(x, seed, tx).abs();
+                    assert!(n <= bound, "seed {seed} tx {tx:?} cycle {x}: |noise| {n} > bound {bound}");
+                    x += 1;
+                }
+                c = end;
+            }
+        }
+    }
+    assert_eq!(stress_noise_regime(123, 0, Some(5)).0, 0.0);
 }

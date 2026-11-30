@@ -1,5 +1,5 @@
 use crate::pad_physics::{
-    self, PadParams, CYCLES_PER_BIT, CYCLES_PER_US, STRESS_NOISE_BOUND_V,
+    self, PadParams, CYCLES_PER_BIT, CYCLES_PER_US,
 };
 use crate::peer::Peer;
 use std::cell::RefCell;
@@ -947,14 +947,16 @@ impl Optics {
         }
         // Symmetric analytical noise bounds from pad_physics::bipolar_stress_noise_v:
         // input_noise in [-0.0340, +0.0340] V (includes negative early-crossing PFM spikes!).
-        if self.voltage > trip_v + STRESS_NOISE_BOUND_V {
+        // The stress noise follows a fixed schedule; its bound at this cycle is exact.
+        let (bound, _) = pad_physics::stress_noise_regime(cycle, self.stress_seed, self.last_tx_end);
+        if self.voltage > trip_v + bound {
             if !self.sent.is_empty() || self.incoming.is_empty() {
                 self.safe_high_until = self.compute_safe_high_until(cycle, trip_v);
             }
             return true;
         }
         self.safe_high_until = 0;
-        if self.voltage < trip_v - STRESS_NOISE_BOUND_V {
+        if self.voltage < trip_v - bound {
             return false;
         }
         let input_noise =

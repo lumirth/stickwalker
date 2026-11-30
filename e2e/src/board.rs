@@ -775,6 +775,10 @@ impl BoardModel for Stick {
         if pin == 5 { self.optics.borrow().fast_high_until(cycle) } else { 0 }
     }
 
+    fn pad_input_static(&self, pin: u8) -> bool {
+        pin != 5
+    }
+
     fn pad_note_reads(&mut self, last: u64, pin: u8) {
         if pin == 5 {
             self.optics.borrow_mut().note_fast_reads(last);
