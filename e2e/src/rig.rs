@@ -22,6 +22,15 @@ pub struct Rig {
     pub imu: Rc<RefCell<Motion>>,
     pub optics: Rc<RefCell<Optics>>,
     pub energy: Rc<RefCell<energy::Components>>,
+    obs_log: Option<ObsLog>,
+}
+
+/// STICK_OBS_LOG output: observations, decoder states, and the next observation to copy.
+struct ObsLog {
+    observations: fs::File,
+    states: fs::File,
+    next: u32,
+    last_state: Option<u64>,
 }
 
 impl Rig {
@@ -85,6 +94,10 @@ impl Rig {
         let mut machine = esp32s3::soc::machine(mac);
         machine.bus.set_psram_size(8 << 20)?;
         machine.bus.enforce_cache_disable = true;
+        // The board idles at 10 MHz and raises the clock for infrared, and the LCD's SPI3
+        // transfers take their wire time.
+        machine.bus.model_cpu_clock = true;
+        machine.bus.spi3_timing = true;
         // Price Xtensa LX7 control-transfer latency on CPU1 (IR sampler core) across all
         // E2E journeys so infrared_measure.S runs with realistic branch/loop timing instead
         // of unpriced 1-cycle loops.
@@ -121,6 +134,7 @@ impl Rig {
         machine.bus.attach_board_devices();
         machine.boot_rom();
         Ok(Self {
+            obs_log: None,
             reference_wake: 0,
             energy,
             speaker,
@@ -200,6 +214,7 @@ impl Rig {
                         self.optics
                             .borrow_mut()
                             .advance_peer(self.machine.bus.cycles())?;
+                        self.log_observations();
                     }
                     if self.machine.bus.cycles() >= end {
                         break;
@@ -231,6 +246,54 @@ impl Rig {
             }
         }
         self.check_board_invariants()
+    }
+
+    /// With STICK_OBS_LOG=FILE, append every new sampler observation from the
+    /// receive ring, each 12-byte record prefixed by the bus cycle it was copied
+    /// at, and the decoder's state with its read cursor to FILE.state, so a replay
+    /// can start at any millisecond. A second Stick in the same run writes FILE.1.
+    /// The ring holds about 35 ms, so the 1 ms peer cadence never laps it.
+    pub(crate) fn log_observations(&mut self) {
+        static STICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let Some(path) = env::var_os("STICK_OBS_LOG") else { return };
+        let find = |name: &str| self.machine.symbols.iter().find(|(_, n)| n.as_str() == name).map(|(&a, _)| a);
+        let (Some(receiver), Some(stream), Some(decoder)) = (find("receiver"), find("capture_stream"), find("decoder")) else { return };
+        let bus = &mut self.machine.bus;
+        let (Ok(written), Ok(ring)) = (bus.read32_unpriced(receiver + 12), bus.read32_unpriced(stream + 12)) else { return };
+        let cycle = bus.cycles();
+        let log = self.obs_log.get_or_insert_with(|| {
+            let mut base = path.clone();
+            let index = STICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if index > 0 { base.push(format!(".{index}")); }
+            let mut states = base.clone();
+            states.push(".state");
+            ObsLog {
+                observations: fs::File::create(&base).expect("STICK_OBS_LOG"),
+                states: fs::File::create(states).expect("STICK_OBS_LOG"),
+                next: written,
+                last_state: None,
+            }
+        });
+        if log.last_state.is_none_or(|last| cycle >= last + crate::CYCLES_PER_MS) {
+            log.last_state = Some(cycle);
+            let mut state = cycle.to_le_bytes().to_vec();
+        state.extend_from_slice(&bus.read32_unpriced(receiver + 16).unwrap_or(0).to_le_bytes());
+        state.extend_from_slice(&written.to_le_bytes());
+            for offset in 0..4096 {
+                state.push(bus.read8_unpriced(decoder + offset).unwrap_or(0));
+            }
+            let _ = log.states.write_all(&state);
+        }
+        let mut out = Vec::new();
+        for index in log.next.max(written.saturating_sub(8192))..written {
+            out.extend_from_slice(&cycle.to_le_bytes());
+            let at = ring + (index % 8192) * 12;
+            for offset in 0..12 {
+                out.push(bus.read8_unpriced(at + offset).unwrap_or(0));
+            }
+        }
+        log.next = written;
+        let _ = log.observations.write_all(&out);
     }
 
     pub fn usb_power(&mut self, connected: bool, battery_mv: u16) {

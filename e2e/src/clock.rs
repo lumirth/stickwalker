@@ -29,6 +29,7 @@ fn call(machine: &mut Machine, entry: u32, argument: u32) -> Result<(), String> 
 
 pub fn check(rom: &[u8]) -> Result<(), String> {
     let mut machine = esp32s3::soc::machine([0; 6]);
+    machine.bus.model_cpu_clock = true;
     machine.load_rom(rom)?;
     for (source, selection, mhz) in [(1 << 10, 0, 80), (1 << 10, 1, 160), (1 << 10, 2, 240), (0, 0, 40), (3, 0, 10)] {
         machine

@@ -266,7 +266,7 @@ index cdfa375..70cf1ca 100644
              0xf8 => 0x2006191,
              _ => self.ram.read(off),
 diff --git a/esp-periph/src/usb_serial_jtag.rs b/esp-periph/src/usb_serial_jtag.rs
-index b8b37bf..79606be 100644
+index b8b37bf..29ea83c 100644
 --- a/esp-periph/src/usb_serial_jtag.rs
 +++ b/esp-periph/src/usb_serial_jtag.rs
 @@ -13,6 +13,8 @@ pub struct UsbSerialJtag {
@@ -300,13 +300,17 @@ index b8b37bf..79606be 100644
      /// advance by CPU cycles; raise SOF interrupt every 1 ms of emulated time
      pub fn tick(&mut self, cycles: u64) { if !self.connected { return; } self.sof_acc += cycles; if self.sof_acc >= self.sof_period { self.sof_acc -= self.sof_period; self.int_raw |= 1 << 1; if self.dbg { self.sof_count += 1; } } /* 4x per tick: HWCDC's tick hook clears it each tick */ }
      pub fn read(&mut self, off: u32) -> u32 {
-@@ -72,5 +87,8 @@ impl Device for UsbSerialJtag {
+@@ -72,5 +87,12 @@ impl Device for UsbSerialJtag {
      fn irq_sources(&self) -> u64 { self.irq() as u64 }
      fn clock(&self) -> Option<ClockDomain> { Some(ClockDomain::Cpu) }
      fn tick(&mut self, cycles: u64) { UsbSerialJtag::tick(self, cycles) }
-+    /// The emulated host's next start-of-frame, so idle time need not be stepped finely.
++    /// The emulated host's next start-of-frame while its interrupt is enabled, so idle time
++    /// need not be stepped finely. A masked SOF is only seen by reading INT_RAW, and reads
++    /// deliver the deferred time first.
 +    fn has_deadline(&self) -> bool { true }
-+    fn next_deadline(&self) -> Option<u64> { self.connected.then(|| self.sof_period.saturating_sub(self.sof_acc).max(1)) }
++    fn next_deadline(&self) -> Option<u64> {
++        (self.connected && self.int_ena & (1 << 1) != 0).then(|| self.sof_period.saturating_sub(self.sof_acc).max(1))
++    }
      fn debug(&mut self, on: bool) { self.dbg = on; }
  }
 diff --git a/esp-soc/src/board.rs b/esp-soc/src/board.rs
@@ -654,7 +658,7 @@ index 8cafd7a..2a0aafb 100644
      fn enable_ble_full(&mut self, _observe: bool) -> Result<(), String> { Err("full BLE requires C3".into()) }
      fn ble_enabled(&self) -> bool { false }
 diff --git a/esp32s3/src/bus.rs b/esp32s3/src/bus.rs
-index 017614d..290b589 100644
+index 017614d..76c3fc2 100644
 --- a/esp32s3/src/bus.rs
 +++ b/esp32s3/src/bus.rs
 @@ -49,6 +49,22 @@ pub struct SocBus {
@@ -680,9 +684,15 @@ index 017614d..290b589 100644
      pub psram: Vec<u8>,
      pub mmu: [u32; MMU_ENTRIES],
      pub periph: Peripherals,
-@@ -60,8 +76,9 @@ pub struct SocBus {
+@@ -59,9 +75,15 @@ pub struct SocBus {
+     pub spi2_dma_fault: Option<DmaDescriptorFault>,
      /// Experimental register-derived SPI2 wire timing; disabled for baseline runs.
      pub spi2_timing: bool,
++    /// Register-derived SPI3 wire timing, off by default like SPI2's.
++    pub spi3_timing: bool,
++    /// Count device time in reference cycles from the CPU clock that SYSCLK_CONF selects.
++    /// Off, one CPU cycle is one device cycle at every clock, as upstream.
++    pub model_cpu_clock: bool,
      spi2_scheduled: Option<(u64, Spi2DmaCompletion)>,
 +    spi3_scheduled: Option<(u64, Spi2DmaCompletion)>,
      spi2_pins: Option<esp_soc::board::SpiPins>,
@@ -691,7 +701,7 @@ index 017614d..290b589 100644
      pub spi3_dma_fault: Option<DmaDescriptorFault>,
      spi3_pins: Option<esp_soc::board::SpiPins>,
      /// set by any peripheral write: interrupt lines must be re-evaluated before the next instruction
-@@ -98,12 +115,53 @@ pub struct SocBus {
+@@ -98,12 +120,53 @@ pub struct SocBus {
      pub(crate) defer_mmio: bool, pub(crate) mmio_deferred: bool, pub vq_violations: u64,
      approximate_cache: Option<crate::approximate_cache::CacheTiming>,
      approximate_cache_pending: u32,
@@ -745,7 +755,7 @@ index 017614d..290b589 100644
  }
  
  /// One shared external resource, occupied only by priced fills/writebacks.
-@@ -148,21 +206,28 @@ static BUS_EPOCHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
+@@ -148,21 +211,28 @@ static BUS_EPOCHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
  const UART_FIFOS: [u32; 3] = [0x6000_0000, 0x6001_0000, 0x6002_e000];
  
  impl SocBus {
@@ -761,7 +771,7 @@ index 017614d..290b589 100644
 +            rtc_fast: vec![0; 8192], rtc_slow: vec![0; 8192], flash: vec![0xff; flash_size], sleep_cycles: 0, sleep_entries: 0, vdd_spi_off_cycles: 0, sleep_vdd_spi_off: false, sleep_entered_slow: 0, short_flash_sleep: false, active_residency: [0; 3], gpio_wakes: 0, sleeping: false, flash_first_cycles: 0, flash_next_cycles: 0, flash_sector_cycles: 0, flash_block_cycles: 0, cpu_clock_fraction: 0, flash_busy_until: 0, sleep_entered: 0, psram: vec![0; psram_size],
              mmu: [MMU_INVALID; MMU_ENTRIES], periph: Peripherals::new(mac), board: Box::new(crate::board::Atech14::new()), uart_pins: false, cycles: 0, last_fault: None, spi2_dma_fault: None, irq_dirty: false, ena_latency: Default::default(), gpio_events: None, debug: Default::default(), board_edges: true,
 -            spi2_timing: false, spi2_scheduled: None, spi2_pins: None, spi3_dma_fault: None, spi3_pins: None,
-+            spi2_timing: false, spi2_scheduled: None, spi3_scheduled: None, spi2_pins: None, spi3_dma_fault: None, spi3_pins: None,
++            spi2_timing: false, spi3_timing: false, model_cpu_clock: false, spi2_scheduled: None, spi3_scheduled: None, spi2_pins: None, spi3_dma_fault: None, spi3_pins: None,
              tlb: vec![TlbEntry::EMPTY; TLB_SIZE], page_ver: Vec::new(), ver_base: [0; 7], flash_epoch: BUS_EPOCHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32, code_blk: Vec::new(), tick_pending: 0, tick_budget: 0, defer_mmio: false, mmio_deferred: false, vq_violations: 0,
 -            approximate_cache: None, approximate_cache_pending: 0, approximate_cache_fast_internal: false, approximate_cache_inline: false,
 +            approximate_cache: None, approximate_cache_pending: 0, pad_write_delay: 0, cur_core: 0, cpu0_apb_ops: 0, cpu0_iram_fetches: 0, cpu0_rtc_ops: 0, watch_sram_range: (0, 0), cpu0_shared_sram_reads: 0, cpu0_shared_sram_writes: 0, ir_sampling_cycles: 0, unfenced_gpio5_recharges: 0, gpio5_w1ts_unfenced: false, last_gpio5_cycle: 0, cpu0_contention_until: 0, horizon_mode: 0, core_cycle_offset: 0, insn_offset: 0, horizon_sync: false, cpu0_contention_log: Vec::new(), contention_cursor: 0, enforce_cache_disable: false, cache_off_versions: None, cache_suspends: 0, cache_disabled_faults: 0, approximate_cache_fast_internal: false, approximate_cache_inline: false,
@@ -778,7 +788,7 @@ index 017614d..290b589 100644
          };
          let mut b = bus_uninit;
          b.periph.spi0.set_psram_size(psram_size); b.periph.spi1.set_psram_size(psram_size);   // MR2 says how big `psram` is
-@@ -325,6 +390,17 @@ impl SocBus {
+@@ -325,6 +395,17 @@ impl SocBus {
          self.ena_latency.deadline().map_or(work, |d| work.min(d))
      }
  
@@ -796,7 +806,7 @@ index 017614d..290b589 100644
      /// Size the per-page version table to the buffers. Call after replacing `flash` or `psram`.
      pub fn rebuild_page_table(&mut self) {
          let sizes = [self.sram.len(), self.irom.len(), self.flash.len(), self.psram.len(), self.drom.len(), self.rtc_fast.len(), self.rtc_slow.len()];
-@@ -414,10 +490,19 @@ impl SocBus {
+@@ -414,10 +495,19 @@ impl SocBus {
          // alignment from the same difference, so every mapping starts 16-byte aligned.
          debug_assert_eq!(e.lo % 16, 0);
          let e = e.with_span();
@@ -819,7 +829,7 @@ index 017614d..290b589 100644
              self.tlb[tlb_idx(addr)] = e;
          }
          Some(e)
-@@ -467,14 +552,30 @@ impl SocBus {
+@@ -467,14 +557,30 @@ impl SocBus {
          if (MMU_TABLE..MMU_TABLE + (MMU_ENTRIES as u32) * 4).contains(&addr) {
              return self.mmu[((addr - MMU_TABLE) >> 2) as usize];
          }
@@ -851,7 +861,7 @@ index 017614d..290b589 100644
          let Some(port) = UART_FIFOS.iter().position(|&f| f == a) else { return self.periph.read32(addr) };
          // RXFIFO_FULL follows the FIFO level (`Uart::read`): the mask ROM's shared UART handler reads one FIFO and never
          // clears the interrupt, so a falling level must reach the CPU.
-@@ -490,6 +591,7 @@ impl SocBus {
+@@ -490,6 +596,7 @@ impl SocBus {
          if self.defer_mmio { assert!(option_env!("ESP32SIM_VQ_STRICT").is_none(), "EX133: undeferred device access at {addr:#x}"); self.vq_violations += 1; if self.vq_violations == 1 { eprintln!("[emu] EX133: undeferred device access at {addr:#x}, pc {:#x}", self.periph.misc.cur_pc); } }
      }
      fn periph_write(&mut self, addr: u32, v: u32) {
@@ -859,7 +869,7 @@ index 017614d..290b589 100644
          self.vq_backstop(addr);
          self.periph_write_inner(addr, v);
          // RMT TX3 DMA is staged at MMIO boundaries once DMA_ACCESS_EN is set; one bit
-@@ -519,6 +621,7 @@ impl SocBus {
+@@ -519,6 +626,7 @@ impl SocBus {
          }
          if a == PERIPH_BASE + 0x25_000 && v & (1 << 24) != 0 {
              self.spi3_dma_fault = None;
@@ -867,7 +877,7 @@ index 017614d..290b589 100644
          }
          // GDMA block: OUT_RST (0x60) or an OUT_LINK START/RESTART (0x80) on the
          // scheduled SPI2 source channel discards the transaction: the payload was
-@@ -549,20 +652,80 @@ impl SocBus {
+@@ -549,20 +657,80 @@ impl SocBus {
          if a == PERIPH_BASE + 0x25_000 && v & (1 << 24) != 0 && !self.periph.spi3.has_pending_transfer() {
              self.spi3_pins = self.board.uses_spi_pins().then(|| self.periph.spi3_pins());
          }
@@ -953,7 +963,7 @@ index 017614d..290b589 100644
          }
          self.complete_spi2_dma();
          self.deliver_spi2_transfer();
-@@ -583,8 +746,37 @@ impl SocBus {
+@@ -583,8 +751,37 @@ impl SocBus {
          }
          if self.periph.spi_exec {
              self.periph.spi_exec = false;
@@ -992,7 +1002,7 @@ index 017614d..290b589 100644
          }
      }
  
-@@ -713,10 +905,23 @@ impl SocBus {
+@@ -713,10 +910,23 @@ impl SocBus {
      fn radio_narrow(addr: u32) -> bool {
          matches!(addr & !0xfff, 0x6000_5000 | 0x6000_6000 | 0x6001_d000) || (0x6001_cc00..0x6001_d000).contains(&addr)
      }
@@ -1016,7 +1026,7 @@ index 017614d..290b589 100644
          let Some(e) = self.lookup(addr) else { self.last_fault = Some((addr, false)); return Err(Fault::Unmapped) };
          if CPU { self.price_cached_data(e, addr, 1, false); }
          Ok(self.buf(e.src as u8)[e.off as usize + (addr - e.lo) as usize])
-@@ -724,6 +929,7 @@ impl SocBus {
+@@ -724,6 +934,7 @@ impl SocBus {
      fn read16_access<const CPU: bool>(&mut self, addr: u32) -> Result<u16, Fault> {
          if Self::radio_narrow(addr) && addr & 1 == 0 { return Ok((self.periph_read(addr & !3) >> (8 * (addr & 2))) as u16); }
          if Self::is_periph(addr) { self.last_fault = Some((addr, false)); return Err(Fault::Prohibited); }
@@ -1024,7 +1034,7 @@ index 017614d..290b589 100644
          match self.lookup(addr) {
              Some(e) if e.hi - addr >= 2 => { if CPU { self.price_cached_data(e, addr, 2, false); } let o = e.off as usize + (addr - e.lo) as usize; Ok(u16::from_le_bytes(self.buf(e.src as u8)[o..o + 2].try_into().unwrap())) }
              Some(_) => Ok(u16::from_le_bytes([self.read8_access::<CPU>(addr)?, self.read8_access::<CPU>(addr + 1)?])),       // straddles a page
-@@ -735,6 +941,7 @@ impl SocBus {
+@@ -735,6 +946,7 @@ impl SocBus {
              if addr & 3 != 0 { self.last_fault = Some((addr, false)); return Err(Fault::Misaligned); }
              return Ok(self.periph_read(addr));
          }
@@ -1032,7 +1042,7 @@ index 017614d..290b589 100644
          match self.lookup(addr) {
              Some(e) if e.hi - addr >= 4 => { if CPU { self.price_cached_data(e, addr, 4, false); } let o = e.off as usize + (addr - e.lo) as usize; Ok(u32::from_le_bytes(self.buf(e.src as u8)[o..o + 4].try_into().unwrap())) }
              Some(_) => Ok(u32::from_le_bytes([self.read8_access::<CPU>(addr)?, self.read8_access::<CPU>(addr + 1)?, self.read8_access::<CPU>(addr + 2)?, self.read8_access::<CPU>(addr + 3)?])),
-@@ -783,28 +990,215 @@ impl SocBus {
+@@ -783,28 +995,215 @@ impl SocBus {
              _ => { self.last_fault = Some((addr, true)); Err(Fault::Prohibited) }
          }
      }
@@ -1254,7 +1264,7 @@ index 017614d..290b589 100644
          let Some(e) = self.lookup(pc) else { self.last_fault = Some((pc, false)); return Err(Fault::Unmapped) };
          let o = e.off as usize + (pc - e.lo) as usize;
          let b = self.buf(e.src as u8);
-@@ -826,12 +1220,19 @@ impl Bus for SocBus {
+@@ -826,12 +1225,19 @@ impl Bus for SocBus {
      fn stable_pages(&self) -> (u32, u32, u64) { (self.ver_base[SRC_IROM as usize] + 1, self.ver_base[SRC_PSRAM as usize].saturating_sub(1), self.flash_epoch) }
      fn note_code_page(&mut self, vidx: u32) { self.watch_code_page(vidx); }
      #[inline(always)]
@@ -1276,7 +1286,7 @@ index 017614d..290b589 100644
          let Some(e) = self.lookup(addr) else { return false };
          // Packed PIE falls back to its four word reads when external-cache timing
          // is enabled, so fills, hits and queued service are accounted for normally.
-@@ -852,7 +1253,22 @@ impl Bus for SocBus {
+@@ -852,7 +1258,22 @@ impl Bus for SocBus {
          self.cache_resource.cursor = now;
      }
      #[inline(always)]
@@ -1300,7 +1310,7 @@ index 017614d..290b589 100644
      #[inline(always)]
      fn defer_armed(&self) -> bool { self.defer_mmio }
      #[inline(always)]
-@@ -871,7 +1287,18 @@ impl Bus for SocBus {
+@@ -871,7 +1292,18 @@ impl Bus for SocBus {
      /// Returns 1 when interrupt inputs may have changed. Device time can advance
      /// without requesting a full interrupt-source scan.
      fn tick(&mut self, cycles: u32) -> u32 {
@@ -1319,7 +1329,7 @@ index 017614d..290b589 100644
          self.tick_pending += cycles;
          let due = self.ena_latency.tick(cycles as u64);
          if due { self.irq_dirty = true; }
-@@ -882,6 +1309,173 @@ impl Bus for SocBus {
+@@ -882,6 +1314,174 @@ impl Bus for SocBus {
  }
  
  impl SocBus {
@@ -1473,6 +1483,7 @@ index 017614d..290b589 100644
 +    // Device deadlines remain in 240 MHz reference ticks; CCOUNT advances in
 +    // CPU clocks. SYSTEM selects XTAL/PLL and the PLL's 80/160/240 MHz divider.
 +    pub(crate) fn cpu_clock_ratio(&self) -> (u64, u64) {
++        if !self.model_cpu_clock { return (1, 1); }
 +        let config = self.periph.system.read(0x60);
 +        match (config >> 10) & 3 {
 +            1 => match self.periph.system.read(0x10) & 3 {
@@ -1493,7 +1504,7 @@ index 017614d..290b589 100644
      fn cadence_active(&self) -> bool {
          let p = &self.periph;
          p.i2s0.active() || p.i2s1.active()
-@@ -897,7 +1491,6 @@ impl SocBus {
+@@ -897,7 +1497,6 @@ impl SocBus {
              || p.rmt.ch.iter().any(|c| c.running) || !p.rmt.done.is_empty()
              || !p.gpio.changes.is_empty() || !p.gpio.input_changes.is_empty()
              || p.rtc.ram.read(0x98) & (1 << 31) != 0
@@ -1501,7 +1512,7 @@ index 017614d..290b589 100644
      }
  
      /// Refresh the cached deadline after host-side device configuration changes.
-@@ -905,10 +1498,17 @@ impl SocBus {
+@@ -905,10 +1504,17 @@ impl SocBus {
      pub fn refresh_tick_budget(&mut self) {
          let cap = if self.cadence_active() { MAX_TICK_DEFER } else { QUIET_TICK_DEFER };
          let mut budget = self.periph.cycles_until_timer().clamp(1, cap);
@@ -1519,7 +1530,7 @@ index 017614d..290b589 100644
          if let Some(deadline) = self.board.next_deadline() {
              let until_deadline = u64::from(self.tick_pending)
                  .saturating_add(deadline.saturating_sub(self.cycles))
-@@ -959,8 +1559,17 @@ impl SocBus {
+@@ -959,8 +1565,17 @@ impl SocBus {
      fn tick_impl(&mut self, cycles: u32) -> u32 {
          // Board time advances before peripheral callbacks; inputs are delivered after them.
          if self.board_edges { self.board.advance_to(self.cycles); }
@@ -1537,7 +1548,7 @@ index 017614d..290b589 100644
          self.irq_dirty |= self.periph.tick(cycles as u64);
          if self.periph.uart.iter().any(|u| u.has_queued()) { self.pace_uart_input(cycles); }
          if self.uart_pins {
-@@ -993,16 +1602,70 @@ impl SocBus {
+@@ -993,16 +1608,70 @@ impl SocBus {
          }
          self.deliver_spi2_transfer();
          self.deliver_spi3_transfer();
@@ -1610,7 +1621,7 @@ index 017614d..290b589 100644
      }
  }
 diff --git a/esp32s3/src/bus/dma.rs b/esp32s3/src/bus/dma.rs
-index 70ce586..92d513e 100644
+index 70ce586..181c23d 100644
 --- a/esp32s3/src/bus/dma.rs
 +++ b/esp32s3/src/bus/dma.rs
 @@ -103,10 +103,20 @@ impl SocBus {
@@ -1619,7 +1630,7 @@ index 70ce586..92d513e 100644
      /// SPI3's DMA data phase, through the GDMA OUT channel of trigger 1
 -    /// (SOC_GDMA_TRIG_PERIPH_SPI3). Always committed at once: the experimental wire timing
 -    /// (`spi2_timing`) is SPI2's only.
-+    /// (SOC_GDMA_TRIG_PERIPH_SPI3), including register-derived wire time.
++    /// (SOC_GDMA_TRIG_PERIPH_SPI3), with register-derived wire time when `spi3_timing` is set.
      #[inline(always)]
 -    pub(super) fn complete_spi3_dma(&mut self) { if self.periph.spi3.dma_tx_pending.is_some() { self.complete_gpspi_dma(3); } }
 +    pub(super) fn complete_spi3_dma(&mut self) {
@@ -1641,7 +1652,7 @@ index 70ce586..92d513e 100644
                      // Collection reads descriptor words through the bus, and one may be another
                      // device's register (mmio-s1 compares only SPI2/GDMA sources; review blocker).
                      self.irq_dirty = true;
-+                } else if host == 3 {
++                } else if host == 3 && self.spi3_timing {
 +                    let wire = self.periph.spi3.wire_source_cycles();
 +                    let cycles = wire * (crate::periph::CPU_HZ / 80_000_000);
 +                    self.spi3_scheduled = Some((self.cycles.saturating_add(cycles), completion));
@@ -1649,6 +1660,118 @@ index 70ce586..92d513e 100644
                  } else {
                      self.commit_spi2_dma(completion);
                  }
+diff --git a/esp32s3/src/bus/tests.rs b/esp32s3/src/bus/tests.rs
+index 40a5864..014448a 100644
+--- a/esp32s3/src/bus/tests.rs
++++ b/esp32s3/src/bus/tests.rs
+@@ -1,6 +1,7 @@
+ use super::*;
+ use std::sync::{Arc, Mutex};
+ 
++
+ const SPI2: u32 = 0x6002_4000;
+ const GDMA: u32 = 0x6003_f000;
+ const FIRST_DESC: u32 = 0x3fc9_0100;
+@@ -766,12 +767,10 @@ fn quiet_backstop_keeps_the_original_cadence_for_active_devices() {
+         ("sha", |p| p.sha.dma_pending = true),
+         ("spi-dma", |p| p.spi2.dma_tx_pending = Some(8)),
+         ("spi-transfer", |p| p.spi2.write(0, 1 << 24)),
+-        ("rmt", |p| p.rmt.write(0x20, 1)),
+         ("rmt-done", |p| p.rmt.done.push((0, Vec::new()))),
+         ("gpio", |p| p.gpio.changes.push((0, true))),
+         ("gpio-input", |p| p.gpio.input_changes.push((0, true))),
+         ("watchdog", |p| p.rtc.ram.write(0x98, 1 << 31)),
+-        ("usb-sof", |p| p.usb.int_ena = 1 << 1),
+     ];
+     for &(name, activate) in cases {
+         let mut bus = SocBus::new(1024, 1024, [0; 6]);
+@@ -787,30 +786,58 @@ fn quiet_backstop_keeps_the_original_cadence_for_active_devices() {
+     bus.refresh_tick_budget();
+     assert_eq!(bus.tick_budget, QUIET_TICK_DEFER, "gdma-in alone is passive");
+     // Real MMIO writes must switch the cap immediately in both directions.
++    const I2S0_TX_CONF: u32 = 0x6000_f024;
+     let mut bus = SocBus::new(1024, 1024, [0; 6]);
+-    bus.write32(0x6003_8010, 2).unwrap();
++    bus.write32(I2S0_TX_CONF, 1 << 2).unwrap();
+     assert_eq!(bus.tick_budget, MAX_TICK_DEFER);
+-    bus.write32(0x6003_8010, 0).unwrap();
++    bus.write32(I2S0_TX_CONF, 0).unwrap();
+     assert_eq!(bus.tick_budget, QUIET_TICK_DEFER);
+ }
+ 
++/// The USB host's start-of-frame and a running RMT transmitter are scheduled by their own
++/// next event, not by holding the fine cadence: the budget ends exactly when one is due.
+ #[test]
+-fn periodic_tick_only_requests_irq_refresh_for_events() {
++fn event_devices_bound_the_budget_by_their_next_event() {
++    let mut bus = SocBus::new(1024, 1024, [0; 6]);
++    bus.periph.usb.int_ena = 1 << 1;
++    bus.periph.usb.tick(crate::periph::CPU_HZ / 4000 - 100);
++    bus.refresh_tick_budget();
++    assert!(bus.tick_budget <= 100, "SOF due in 100 cycles bounds the budget");
++    assert_eq!(sof_raised_after(&mut bus), 100, "and is raised exactly when due");
+     let mut bus = SocBus::new(1024, 1024, [0; 6]);
+-    bus.periph.usb.int_ena = 2; // active SOF keeps the original periodic backstop
+-    for _ in 0..4 {
+-        assert_eq!(Bus::tick(&mut bus, MAX_TICK_DEFER), 0);
+-        assert_eq!(bus.tick_pending, 0, "quiet flush still advances time");
++    bus.periph.rmt.write(0x20, 1);
++    let due = bus.periph.rmt.cycles_until_event().expect("RMT channel 0 running");
++    bus.refresh_tick_budget();
++    assert_eq!(bus.tick_budget, due.clamp(1, u64::from(QUIET_TICK_DEFER)) as u32, "RMT event bounds the budget");
++}
++
++/// Step one cycle at a time until the USB SOF interrupt is raised; the cycles it took.
++/// Only the step that raises it requests an interrupt refresh.
++fn sof_raised_after(bus: &mut SocBus) -> u32 {
++    for elapsed in 1..=crate::periph::CPU_HZ as u32 / 4000 + 1 {
++        let refresh = Bus::tick(bus, 1);
++        if bus.periph.usb.irq() {
++            assert_eq!(refresh, 1, "the SOF requests an interrupt refresh");
++            return elapsed;
++        }
++        assert_eq!(refresh, 0, "no refresh before the SOF");
+     }
+-    bus.periph.usb.int_ena = 2;
++    panic!("SOF never raised");
++}
++
++#[test]
++fn periodic_tick_only_requests_irq_refresh_for_events() {
++    let mut bus = SocBus::new(1024, 1024, [0; 6]);
++    bus.periph.usb.int_ena = 2; // SOF interrupts are scheduled at the host's next frame
+     bus.periph.usb.tick(crate::periph::CPU_HZ / 4000 - 4 * u64::from(MAX_TICK_DEFER) - 1);
+-    bus.tick_budget = 1;
+-    assert_eq!(Bus::tick(&mut bus, 1), 1);
+-    assert!(bus.periph.usb.irq());
++    bus.refresh_tick_budget();
++    assert_eq!(sof_raised_after(&mut bus), 4 * MAX_TICK_DEFER + 1, "SOF raised exactly when due");
++    assert_eq!(bus.tick_pending, 0);
+     bus.irq_dirty = false;
+     assert_eq!(Bus::tick(&mut bus, MAX_TICK_DEFER), 0, "unchanged asserted source");
+     bus.irq_dirty = true;
+-    assert_eq!(Bus::tick(&mut bus, MAX_TICK_DEFER), 1, "preserve prior dirty flag");
++    Bus::tick(&mut bus, MAX_TICK_DEFER);
++    assert!(bus.irq_dirty, "preserve prior dirty flag");
+ }
+ 
+ #[test]
+@@ -1833,9 +1860,13 @@ fn mmio_write_delivers_pending_time_and_leaves_the_post_write_budget() {
+         let mut bus = SocBus::new(1024, 1024, [0; 6]);
+         bus.board = Box::new(FixedDeadlineBoard { deadline });
+         bus.refresh_tick_budget();
+-        let expect = |bus: &SocBus, cap: u32| (deadline - bus.cycles).clamp(1, u64::from(cap)) as u32;
++        let expect = |bus: &SocBus, cap: u32| {
++            let sof = (bus.periph.usb.int_ena & 2 != 0).then(|| esp_periph::Device::next_deadline(&bus.periph.usb)).flatten();
++            let until = sof.map_or(deadline - bus.cycles, |s| s.min(deadline - bus.cycles));
++            until.clamp(1, u64::from(cap)) as u32
++        };
+         assert_eq!(bus.tick_budget, expect(&bus, QUIET_TICK_DEFER));
+-        for (on, cap, step) in [(2, MAX_TICK_DEFER, pending), (0, QUIET_TICK_DEFER, 1)] {
++        for (on, cap, step) in [(2, QUIET_TICK_DEFER, pending), (0, QUIET_TICK_DEFER, 1)] {
+             let before = bus.cycles;
+             assert_eq!(Bus::tick(&mut bus, step), 0, "{pending}/{deadline}: stays deferred");
+             assert_eq!((bus.tick_pending, bus.periph.clock_cycles()), (step, before));
 diff --git a/esp32s3/src/periph.rs b/esp32s3/src/periph.rs
 index b4b2c22..f0faefe 100644
 --- a/esp32s3/src/periph.rs
