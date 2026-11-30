@@ -31,7 +31,7 @@ index b5140e3..978c6f3 100644
      /// stores to the reservation set must break it (RISC-V unprivileged ISA, "Zalrsc"). Wrappers
      /// must forward it.
 diff --git a/esp-periph/src/rmt.rs b/esp-periph/src/rmt.rs
-index 26c51c6..6178547 100644
+index 26c51c6..5eb1665 100644
 --- a/esp-periph/src/rmt.rs
 +++ b/esp-periph/src/rmt.rs
 @@ -38,6 +38,7 @@ pub struct RmtTxCh {
@@ -52,7 +52,7 @@ index 26c51c6..6178547 100644
      /// S3 TX3 DMA symbols staged at MMIO boundaries; allocated on first use. It takes the
      /// slot of the former `i64` clock ratio (now a `u8` after `running`), so `Rmt` keeps its layout.
      dma_fifo: Option<Box<DmaQueue>>,
-@@ -54,7 +58,21 @@ pub struct Rmt {
+@@ -54,7 +58,48 @@ pub struct Rmt {
      cpu_per_apb: u8,
  }
  impl Rmt {
@@ -72,10 +72,37 @@ index 26c51c6..6178547 100644
 +        else { symbol & 0x8000_0000 != 0 }
 +    }
 +
++    /// Pad level `extra_cycles` after the current point within the transmitted symbol.
++    /// Valid while the projection does not cross the next symbol edge; the bus deadline machinery
++    /// flushes there before a reader can cross it.
++    pub fn output_level_at(&self, channel: usize, extra_cycles: u64) -> bool {
++        let c = &self.ch[channel];
++        let Some(&symbol) = c.symbols.last().filter(|_| c.running) else {
++            return c.conf0 & (1 << 5) != 0;
++        };
++        let tick = i64::from(self.cpu_per_apb) * ((c.conf0 >> 8) & 0xff).max(1) as i64;
++        let first = (symbol & 0x7fff) as i64;
++        let second = ((symbol >> 16) & 0x7fff) as i64;
++        let elapsed = (first + second) * tick + c.acc_cycles + extra_cycles as i64;
++        if elapsed < first * tick { symbol & 0x8000 != 0 }
++        else { symbol & 0x8000_0000 != 0 }
++    }
++    /// CPU cycles from the last delivered RMT tick to the next symbol-edge decision.
++    pub fn cycles_until_event(&self) -> Option<u64> {
++        if self.running == 0 { return None; }
++        let mut soonest = u64::MAX;
++        for c in &self.ch {
++            if !c.running { continue; }
++            let due = if c.acc_cycles < 0 { (-c.acc_cycles) as u64 } else { 1 };
++            soonest = soonest.min(due);
++        }
++        (soonest != u64::MAX).then_some(soonest)
++    }
++
      pub fn is_running(&self) -> bool { self.running != 0 }
      pub fn irq(&self) -> bool { self.int_raw & self.int_ena != 0 }
      pub fn read(&self, off: u32) -> u32 {
-@@ -79,7 +97,7 @@ impl Rmt {
+@@ -79,7 +124,7 @@ impl Rmt {
                  c.conf0 = v & !(1 << 7);   // TX_STOP is a command, not state: a read-modify-write after a stop must not stop the next start
                  if v & (1 << 2) != 0 { c.wr = 0; }                          // APB_MEM_RST
                  if v & (1 << 1) != 0 { c.rd = 0; c.mem_empty = false; c.end_pending = false; }      // MEM_RD_RST
@@ -84,7 +111,7 @@ index 26c51c6..6178547 100644
                  if v & (1 << 7) != 0 { c.running = false; }                 // TX_STOP
                  self.running = (self.running & !(1 << n)) | ((c.running as u8) << n);
              }
-@@ -140,6 +158,10 @@ impl Rmt {
+@@ -140,6 +185,10 @@ impl Rmt {
                  c.running = false;
                  self.int_raw |= 1 << n;
                  self.tx_count += 1;
@@ -95,7 +122,7 @@ index 26c51c6..6178547 100644
                  let bits = std::mem::take(&mut c.bits);
                  if bits.len() <= MAX_FRAME_BITS { self.done.push((n, bits)); }
                  break;
-@@ -163,7 +185,11 @@ impl Rmt {
+@@ -163,7 +212,11 @@ impl Rmt {
                  c.end_pending = true;
                  continue;
              }
@@ -604,7 +631,7 @@ index 8cafd7a..2a0aafb 100644
      fn enable_ble_full(&mut self, _observe: bool) -> Result<(), String> { Err("full BLE requires C3".into()) }
      fn ble_enabled(&self) -> bool { false }
 diff --git a/esp32s3/src/bus.rs b/esp32s3/src/bus.rs
-index 017614d..e81cefe 100644
+index 017614d..fcc60e4 100644
 --- a/esp32s3/src/bus.rs
 +++ b/esp32s3/src/bus.rs
 @@ -49,6 +49,22 @@ pub struct SocBus {
@@ -959,7 +986,7 @@ index 017614d..e81cefe 100644
          match self.lookup(addr) {
              Some(e) if e.hi - addr >= 4 => { if CPU { self.price_cached_data(e, addr, 4, false); } let o = e.off as usize + (addr - e.lo) as usize; Ok(u32::from_le_bytes(self.buf(e.src as u8)[o..o + 4].try_into().unwrap())) }
              Some(_) => Ok(u32::from_le_bytes([self.read8_access::<CPU>(addr)?, self.read8_access::<CPU>(addr + 1)?, self.read8_access::<CPU>(addr + 2)?, self.read8_access::<CPU>(addr + 3)?])),
-@@ -783,28 +967,165 @@ impl SocBus {
+@@ -783,28 +967,169 @@ impl SocBus {
              _ => { self.last_fault = Some((addr, true)); Err(Fault::Prohibited) }
          }
      }
@@ -1034,10 +1061,13 @@ index 017614d..e81cefe 100644
 +    fn dedicated_inputs(&mut self, core: usize) -> Option<u8> {
 +        if core >= 2 { return None; }
 +        let waveform = self.board.uses_gpio_waveform();
-+        if self.tick_pending >= self.tick_budget
-+            || self.periph.rmt.is_running()
++        let rmt_before = u64::from(self.tick_pending) + self.core_cycle_offset + u64::from(self.insn_offset);
++        let rmt_due = self.periph.rmt.cycles_until_event().is_some_and(|due| rmt_before >= due);
++        if (self.tick_pending >= self.tick_budget
++            || rmt_due
 +            || !self.periph.rmt.started_symbols.is_empty()
-+            || !self.periph.rmt.done.is_empty()
++            || !self.periph.rmt.done.is_empty())
++            && self.horizon_mode == 0
 +        {
 +            self.flush_ticks();
 +        }
@@ -1047,10 +1077,11 @@ index 017614d..e81cefe 100644
 +        let mut levels = self.dedic_in_const[core];
 +        let len = self.dedic_in_len[core] as usize;
 +        let now = self.current_cycle();
++        let rmt_offset = u64::from(self.tick_pending) + self.core_cycle_offset + u64::from(self.insn_offset);
 +        for i in 0..len {
 +            let entry = self.dedic_in_entries[core][i];
 +            let level = match entry.source {
-+                DedicInSource::Rmt { ch, invert } => self.periph.rmt.output_level(ch as usize) ^ invert,
++                DedicInSource::Rmt { ch, invert } => self.periph.rmt.output_level_at(ch as usize, rmt_offset) ^ invert,
 +                DedicInSource::Pad { pin, pull, invert } => {
 +                    let raw = self.board.pad_input_at(now, pin, pull)
 +                        .unwrap_or_else(|| self.periph.gpio.level(pin));
@@ -1131,7 +1162,7 @@ index 017614d..e81cefe 100644
          let Some(e) = self.lookup(pc) else { self.last_fault = Some((pc, false)); return Err(Fault::Unmapped) };
          let o = e.off as usize + (pc - e.lo) as usize;
          let b = self.buf(e.src as u8);
-@@ -826,12 +1147,19 @@ impl Bus for SocBus {
+@@ -826,12 +1151,19 @@ impl Bus for SocBus {
      fn stable_pages(&self) -> (u32, u32, u64) { (self.ver_base[SRC_IROM as usize] + 1, self.ver_base[SRC_PSRAM as usize].saturating_sub(1), self.flash_epoch) }
      fn note_code_page(&mut self, vidx: u32) { self.watch_code_page(vidx); }
      #[inline(always)]
@@ -1153,7 +1184,7 @@ index 017614d..e81cefe 100644
          let Some(e) = self.lookup(addr) else { return false };
          // Packed PIE falls back to its four word reads when external-cache timing
          // is enabled, so fills, hits and queued service are accounted for normally.
-@@ -852,7 +1180,22 @@ impl Bus for SocBus {
+@@ -852,7 +1184,22 @@ impl Bus for SocBus {
          self.cache_resource.cursor = now;
      }
      #[inline(always)]
@@ -1169,7 +1200,7 @@ index 017614d..e81cefe 100644
 +    #[inline(always)]
 +    fn insn_offset(&self) -> u32 { self.insn_offset }
 +    #[inline(always)]
-+    fn waveform_price_break(&self) -> bool { self.horizon_mode != 0 }
++    fn waveform_price_break(&self) -> bool { self.board.uses_gpio_waveform() }
 +    #[inline(always)]
 +    fn note_atomic(&mut self) {
 +        if self.horizon_mode == 1 { self.horizon_sync = true; }
@@ -1177,7 +1208,7 @@ index 017614d..e81cefe 100644
      #[inline(always)]
      fn defer_armed(&self) -> bool { self.defer_mmio }
      #[inline(always)]
-@@ -871,7 +1214,18 @@ impl Bus for SocBus {
+@@ -871,7 +1218,18 @@ impl Bus for SocBus {
      /// Returns 1 when interrupt inputs may have changed. Device time can advance
      /// without requesting a full interrupt-source scan.
      fn tick(&mut self, cycles: u32) -> u32 {
@@ -1196,7 +1227,7 @@ index 017614d..e81cefe 100644
          self.tick_pending += cycles;
          let due = self.ena_latency.tick(cycles as u64);
          if due { self.irq_dirty = true; }
-@@ -882,6 +1236,173 @@ impl Bus for SocBus {
+@@ -882,6 +1240,173 @@ impl Bus for SocBus {
  }
  
  impl SocBus {
@@ -1370,7 +1401,14 @@ index 017614d..e81cefe 100644
      fn cadence_active(&self) -> bool {
          let p = &self.periph;
          p.i2s0.active() || p.i2s1.active()
-@@ -909,6 +1430,10 @@ impl SocBus {
+@@ -905,10 +1430,17 @@ impl SocBus {
+     pub fn refresh_tick_budget(&mut self) {
+         let cap = if self.cadence_active() { MAX_TICK_DEFER } else { QUIET_TICK_DEFER };
+         let mut budget = self.periph.cycles_until_timer().clamp(1, cap);
++        if let Some(due) = self.periph.rmt.cycles_until_event() {
++            budget = budget.min(due.clamp(1, u64::from(cap)) as u32);
++        }
+         if let Some((deadline, _)) = &self.spi2_scheduled {
              let until = u64::from(self.tick_pending).saturating_add(deadline.saturating_sub(self.cycles));
              budget = budget.min(until.clamp(1, u64::from(MAX_TICK_DEFER)) as u32);
          }
@@ -1381,7 +1419,7 @@ index 017614d..e81cefe 100644
          if let Some(deadline) = self.board.next_deadline() {
              let until_deadline = u64::from(self.tick_pending)
                  .saturating_add(deadline.saturating_sub(self.cycles))
-@@ -959,8 +1484,17 @@ impl SocBus {
+@@ -959,8 +1491,17 @@ impl SocBus {
      fn tick_impl(&mut self, cycles: u32) -> u32 {
          // Board time advances before peripheral callbacks; inputs are delivered after them.
          if self.board_edges { self.board.advance_to(self.cycles); }
@@ -1399,7 +1437,7 @@ index 017614d..e81cefe 100644
          self.irq_dirty |= self.periph.tick(cycles as u64);
          if self.periph.uart.iter().any(|u| u.has_queued()) { self.pace_uart_input(cycles); }
          if self.uart_pins {
-@@ -993,16 +1527,70 @@ impl SocBus {
+@@ -993,16 +1534,70 @@ impl SocBus {
          }
          self.deliver_spi2_transfer();
          self.deliver_spi3_transfer();
@@ -1620,7 +1658,7 @@ index b4b2c22..f0faefe 100644
      fn block_name(block: u32) -> &'static str {
          match block {
 diff --git a/esp32s3/src/soc.rs b/esp32s3/src/soc.rs
-index 72a3c3a..c16b187 100644
+index 72a3c3a..cba06f1 100644
 --- a/esp32s3/src/soc.rs
 +++ b/esp32s3/src/soc.rs
 @@ -48,9 +48,12 @@ impl Soc for S3 {
@@ -1636,13 +1674,12 @@ index 72a3c3a..c16b187 100644
          if core == 0 { return CoreState::Running; }
          let (clk, reset, stall) = bus.periph.core1_control();
          if reset { CoreState::Reset } else if clk && !stall { CoreState::Running } else { CoreState::Held }
-@@ -58,6 +61,18 @@ impl Soc for S3 {
+@@ -58,6 +61,17 @@ impl Soc for S3 {
  }
  
  impl esp_soc::SocBus for SocBus {
 +    fn can_waveform_horizon(&self) -> bool {
 +        self.cpu_clock_ratio() == (1, 1)
-+            && !self.periph.rmt.is_running()
 +            && self.periph.rmt.started_symbols.is_empty()
 +            && self.periph.rmt.done.is_empty()
 +    }
@@ -1655,7 +1692,7 @@ index 72a3c3a..c16b187 100644
      fn enable_ble(&mut self, elf: &esp_soc::elf::Elf) -> Result<(), String> { self.ble.enable(&elf.by_name, elf.symbol_sizes.get("esp_bt_controller_init").copied().unwrap_or(0), &<Self as esp_soc::ble::vhci::VhciBus>::abi()) }
      fn ble_enabled(&self) -> bool { !self.ble.hooks.is_empty() }
      fn ble_pending_commands(&self) -> usize { self.ble.session.pending_commands() }
-@@ -85,7 +100,8 @@ impl esp_soc::SocBus for SocBus {
+@@ -85,7 +99,8 @@ impl esp_soc::SocBus for SocBus {
          self.periph.wifi.link.receive_relay_frame(frame)
      }
      fn cycles(&self) -> u64 { self.cycles }
@@ -1665,7 +1702,7 @@ index 72a3c3a..c16b187 100644
      fn irq_dirty(&mut self) -> &mut bool { &mut self.irq_dirty }
      // Only the WASM JIT helpers currently stop before deferred device accesses.
      // `ESP32SIM_VQ_NATIVE` opts a native run in; it is only sound with `--no-jit`.
-@@ -153,6 +169,9 @@ impl esp_soc::SocBus for SocBus {
+@@ -153,6 +168,9 @@ impl esp_soc::SocBus for SocBus {
          self.flush_ticks();
          self.cancel_spi2_timing();
          let cause = self.periph.rtc.reset_cause;
@@ -1675,7 +1712,7 @@ index 72a3c3a..c16b187 100644
          let mut old = std::mem::replace(&mut self.periph, periph::Peripherals::new(mac));
          let p = &mut self.periph;
          // The host AP and network survive a guest reboot; only the MAC and relay queues reset.
-@@ -172,6 +191,16 @@ impl esp_soc::SocBus for SocBus {
+@@ -172,6 +190,16 @@ impl esp_soc::SocBus for SocBus {
          p.spi0.octal_flash = old.spi0.octal_flash; p.spi1.octal_flash = old.spi1.octal_flash; p.spi1.flash_cr2 = old.spi1.flash_cr2;
          p.spi0.psram_mr[2] = old.spi0.psram_mr[2]; p.spi1.psram_mr[2] = old.spi1.psram_mr[2];
          p.rtc.ram = old.rtc.ram; p.rtc.slow_ticks = old.rtc.slow_ticks; p.rtc.reset_cause = cause;
@@ -1693,10 +1730,101 @@ index 72a3c3a..c16b187 100644
          p.rtc.ram.write(0x38, cause | (cause << 6));
          p.rtc.ram.write(0x98, 0);                       // watchdog disarmed by the reset; the ROM re-arms it
 diff --git a/xtensa-lx7/src/block.rs b/xtensa-lx7/src/block.rs
-index 4df6ec8..c65e8cf 100644
+index 4df6ec8..c159dc6 100644
 --- a/xtensa-lx7/src/block.rs
 +++ b/xtensa-lx7/src/block.rs
-@@ -651,6 +651,7 @@ fn retire<B: Bus>(cpu: &mut Cpu, bus: &mut B, r: u32, ei: u32, k: u32, end: u32)
+@@ -33,16 +33,17 @@ pub use emu_core::core::pc_bit;
+ 
+ #[derive(Clone, Copy)]
+ pub struct BlockInsn { pub insn: Insn, pub max_ar: u8, /// EX141: a static transfer target whose first instruction straddles a fetch word
+- pub straddle: bool, /// Backend entry: native byte offset or WASM instruction index
++ pub straddle: bool, /// Static interlock cost when the block was decoded with pricing enabled
++ pub extra: u8, /// Backend entry: native byte offset or WASM instruction index
+  pub off: u32 }
+ 
+ // `chain` and `bridge` are read only by the WASM run wrapper (`chain_target`, `bridge_target`).
+ #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+ #[derive(Clone, Copy)]
+-struct Entry { pc: u32, start: u32, n: u16, /// EX168 s6: the first instruction needs no exact block-boundary state (fits the padding)
++struct Entry { pc: u32, start: u32, n: u16, price_mode: u8, /// EX168 s6: the first instruction needs no exact block-boundary state (fits the padding)
+  chain: bool, /** EX171 bridge class of a block without code (0: never) */ #[cfg(target_arch = "wasm32")] bridge: u8, vidx: [u32; 2], ver: [u32; 2], code: u32 }
+ const _: () = assert!(std::mem::size_of::<Entry>() == 32);
+-impl Entry { const EMPTY: Entry = Entry { pc: 1, start: 0, n: 0, chain: false, #[cfg(target_arch = "wasm32")] bridge: 0, vidx: [0; 2], ver: [0; 2], code: crate::jit::NONE }; }
++impl Entry { const EMPTY: Entry = Entry { pc: 1, start: 0, n: 0, price_mode: 0, chain: false, #[cfg(target_arch = "wasm32")] bridge: 0, vidx: [0; 2], ver: [0; 2], code: crate::jit::NONE }; }
+ 
+ #[cfg(not(target_arch = "wasm32"))] const ENTRIES: usize = 1 << 17;
+ #[cfg(target_arch = "wasm32")] const ENTRIES: usize = 1 << 15;
+@@ -242,8 +243,6 @@ pub(crate) fn ends_block(i: &Insn) -> bool {
+         Ill | IllN | Break | BreakN | Syscall | Simcall | Waiti | Rsil | Isync | Excw
+         | J | Jx | Call0 | Call4 | Call8 | Call12 | Callx0 | Callx4 | Callx8 | Callx12
+         | Ret | RetN | Retw | RetwN | Rotw | Rfe | Rfue | Rfde | Rfwo | Rfwu | Rfi | Rfme
+-        | Beqz | Bnez | Bltz | Bgez | BeqzN | BnezN | Beqi | Bnei | Blti | Bgei | Bltui | Bgeui
+-        | Bnone | Beq | Blt | Bltu | Ball | Bbc | Bbci | Bany | Bne | Bge | Bgeu | Bnall | Bbs | Bbsi | Bf | Bt
+         | Loop | Loopnez | Loopgtz | Wsr | Xsr => true,
+         _ => i.len == 0,
+     }
+@@ -347,7 +346,7 @@ fn decode_block<B: Bus>(cpu: &mut Cpu, bus: &mut B, pc0: u32) -> Option<(u32, u3
+     loop {
+         let i = decode(pc, bytes);
+         if n > 0 && (must_start_block(&i) || cpu.boundary_bloom & pc_bit(pc) != 0) { break; }
+-        cpu.blocks.arena.push(BlockInsn { insn: i, max_ar: max_ar(&i), straddle: cpu.price_control && crate::exec::static_target(&i).is_some_and(|t| crate::exec::straddles(bus, t)), off: 0 });
++        cpu.blocks.arena.push(BlockInsn { insn: i, max_ar: max_ar(&i), straddle: cpu.price_control && crate::exec::static_target(&i).is_some_and(|t| crate::exec::straddles(bus, t)), extra: 0, off: 0 });
+         n += 1; last = pc;
+         pc = pc.wrapping_add(i.len as u32);
+         if ends_block(&i) || n as usize == MAX_LEN { break; }
+@@ -356,7 +355,9 @@ fn decode_block<B: Bus>(cpu: &mut Cpu, bus: &mut B, pc0: u32) -> Option<(u32, u3
+     cpu.blocks.extras.truncate(start as usize);
+     if cpu.price_control {
+         let extras = crate::exec::static_extras(cpu.blocks.arena[start as usize..].iter().map(|b| &b.insn));
++        let base = cpu.blocks.extras.len();
+         cpu.blocks.extras.extend(extras);
++        for k in base..cpu.blocks.extras.len() { cpu.blocks.arena[k].extra = cpu.blocks.extras[k]; }
+     } else {
+         cpu.blocks.extras.resize(cpu.blocks.arena.len(), 0);
+     }
+@@ -371,16 +372,17 @@ fn decode_block<B: Bus>(cpu: &mut Cpu, bus: &mut B, pc0: u32) -> Option<(u32, u3
+     let ei = BlockCache::index(pc0);
+     let mut code = crate::jit::NONE;
+     let fast = bus.fast_mem().is_some();
++    let price_mode = if !cpu.price_control { 0 } else if bus.waveform_price_break() { 2 } else { 1 };
+     if cpu.blocks.jit_active() {
+         let b = &mut cpu.blocks;
+         let (s, e) = (start as usize, start as usize + n as usize);
+-        if let Some(c) = crate::jit::compile(b.code.as_mut().unwrap(), &mut b.arena[s..e], pc0, fast) { code = c; b.compiled += 1; }
++        if let Some(c) = crate::jit::compile(b.code.as_mut().unwrap(), &mut b.arena[s..e], pc0, fast, price_mode) { code = c; b.compiled += 1; }
+     }
+     let chain = !must_start_block(&cpu.blocks.arena[start as usize].insn);
+     // EX171: a block the emitter refused may still be interpretable inside a wrapper chain.
+     #[cfg(target_arch = "wasm32")]
+     let bridge = if code == crate::jit::NONE { bridge_block_class(&cpu.blocks.arena[start as usize..start as usize + n as usize]) } else { 0 };
+-    cpu.blocks.entries[ei] = Entry { pc: pc0, start, n, chain, #[cfg(target_arch = "wasm32")] bridge, vidx: [vidx0, vidx1], ver, code };
++    cpu.blocks.entries[ei] = Entry { pc: pc0, start, n, price_mode, chain, #[cfg(target_arch = "wasm32")] bridge, vidx: [vidx0, vidx1], ver, code };
+     cpu.blocks.builds += 1;
+     Some((ei as u32, start, n))
+ }
+@@ -528,18 +530,19 @@ fn head_lookup<B: Bus>(cpu: &mut Cpu, bus: &mut B, pc: u32) -> Option<(u32, u32,
+ #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+ fn find_block<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(u32, u32, u32), Trap> {
+     let pc = cpu.pc;
++    let price_mode = if !cpu.price_control { 0 } else if bus.waveform_price_break() { 2 } else { 1 };
+     Ok({
+         let (rei, rk, rpc) = cpu.blocks.resume;
+         let resumed = if rpc == pc {
+             refresh_priced_continuation(cpu, bus, rei);
+             let e = &cpu.blocks.entries[rei as usize];
+-            (e.pc != 1 && BlockCache::valid(e, bus.page_versions()) && rk >= e.start && rk < e.start + e.n as u32)
++            (e.pc != 1 && e.price_mode == price_mode && BlockCache::valid(e, bus.page_versions()) && rk >= e.start && rk < e.start + e.n as u32)
+                 .then_some((rei, rk, e.start + e.n as u32))
+         } else { None };
+         if let Some(hit) = resumed { hit } else {
+             let ei = BlockCache::index(pc);
+             let e = &cpu.blocks.entries[ei];
+-            if e.pc == pc && BlockCache::valid(e, bus.page_versions()) { (ei as u32, e.start, e.start + e.n as u32) }
++            if e.pc == pc && e.price_mode == price_mode && BlockCache::valid(e, bus.page_versions()) { (ei as u32, e.start, e.start + e.n as u32) }
+             else if let Some(hit) = (ALIAS && cpu.blocks.alias_pc == pc && !cpu.price_control && !cpu.blocks.observed
+                 && cpu.boundary_bloom & pc_bit(pc) == 0).then(|| alias_lookup(cpu, bus.page_versions(), pc).or_else(|| head_lookup(cpu, bus, pc))).flatten() { hit }
+             else { let (ei, s, n) = build(cpu, bus, pc)?; (ei, s, s + n as u32) }
+@@ -651,6 +654,7 @@ fn retire<B: Bus>(cpu: &mut Cpu, bus: &mut B, r: u32, ei: u32, k: u32, end: u32)
      { cpu.blocks.jit_instructions += (done - cpu.blocks.bridged.min(done)) as u64; }
      #[cfg(not(target_arch = "wasm32"))]
      { cpu.blocks.jit_instructions += done as u64; }
@@ -1704,7 +1832,37 @@ index 4df6ec8..c65e8cf 100644
      cpu.insn_count += done as u64;
      cpu.advance_ccount(done * cpu.approximate_cpi);
      match exit {
-@@ -753,6 +754,7 @@ fn run_decoded_once<B: Bus>(cpu: &mut Cpu, bus: &mut B, budget: u32, ei: u32, mu
+@@ -669,7 +673,10 @@ fn retire<B: Bus>(cpu: &mut Cpu, bus: &mut B, r: u32, ei: u32, k: u32, end: u32)
+                 if index < end { cpu.blocks.resume = (ei, index, cpu.pc); }
+             }
+             #[cfg(not(target_arch = "wasm32"))]
+-            if k + done < end { cpu.blocks.resume = (ei, k + done, cpu.pc); }
++            {
++                let index = cpu.blocks.entries[ei as usize].start + (r >> 19);
++                if index < end { cpu.blocks.resume = (ei, index, cpu.pc); }
++            }
+             (done, None)
+         }
+         _ => (done, None),
+@@ -680,7 +687,7 @@ fn retire<B: Bus>(cpu: &mut Cpu, bus: &mut B, r: u32, ei: u32, k: u32, end: u32)
+ #[inline(always)]
+ fn run_decoded_once<B: Bus>(cpu: &mut Cpu, bus: &mut B, budget: u32, ei: u32, mut k: u32, end: u32) -> DecodedResult {
+     #[cfg(not(target_arch = "wasm32"))]
+-    let limit = timer_limit(cpu, (end - k).min(budget));
++    let limit = timer_limit(cpu, budget.min(0xffff));
+     // WASM code bounds itself by its block: pass the round's remaining credit so a retained
+     // loop or a region may continue past the block, under the same CCOMPARE deadline.
+     #[cfg(target_arch = "wasm32")]
+@@ -692,7 +699,7 @@ fn run_decoded_once<B: Bus>(cpu: &mut Cpu, bus: &mut B, budget: u32, ei: u32, mu
+     // WASM records exact instruction ranges, up to 64 per compiled call.
+     #[cfg(target_arch = "wasm32")]
+     if cpu.price_control && cpu.icache_fill != 0 { limit = limit.min(64); }
+-    let observed_timing = cpu.price_control && cfg!(not(target_arch = "wasm32"));
++    let observed_timing = cpu.price_control && cpu.icache_fill != 0 && cfg!(not(target_arch = "wasm32"));
+     let native_deferred = cfg!(not(target_arch = "wasm32")) && bus.defer_armed();
+     if !observed_timing && !native_deferred && code != crate::jit::NONE && cpu.blocks.jit_enabled && crate::jit::ready(cpu.blocks.code.as_ref().unwrap(), code, cpu.lend) {
+         let entry = cpu.blocks.arena[k as usize].off;
+@@ -753,6 +760,7 @@ fn run_decoded_once<B: Bus>(cpu: &mut Cpu, bus: &mut B, budget: u32, ei: u32, mu
          if let Some(t) = cpu.check_overflow(e.max_ar) { trap = Some(t); pre = true; break; }
          let at = cpu.pc;
          if crate::exec::defer_instruction(cpu, bus, &e.insn) { break; }
@@ -1712,7 +1870,7 @@ index 4df6ec8..c65e8cf 100644
          bus.note_pc(at);
          if cpu.price_control && cpu.icache_fill != 0 {
              cpu.touch_fetch_lines(at, at.wrapping_add(e.insn.len.max(1) as u32 - 1));
-@@ -766,9 +768,11 @@ fn run_decoded_once<B: Bus>(cpu: &mut Cpu, bus: &mut B, budget: u32, ei: u32, mu
+@@ -766,9 +774,11 @@ fn run_decoded_once<B: Bus>(cpu: &mut Cpu, bus: &mut B, budget: u32, ei: u32, mu
              cpu.timing_extra += crate::exec::control_price(e.insn.op, taken) + cpu.blocks.extras[k as usize - 1] as u32
                  + u32::from(taken && crate::exec::transfers(e.insn.op) && crate::exec::straddles(bus, cpu.pc));
          }
@@ -1777,7 +1935,7 @@ index a0dcd30..2513641 100644
              let v = ar!(t);
              if immu == sr::WINDOWBASE { cpu.windowbase = v & (NUM_WINDOWS - 1); }   // takes effect immediately
 diff --git a/xtensa-lx7/src/jit/mod.rs b/xtensa-lx7/src/jit/mod.rs
-index 82300e7..35c7914 100644
+index 82300e7..d4b4170 100644
 --- a/xtensa-lx7/src/jit/mod.rs
 +++ b/xtensa-lx7/src/jit/mod.rs
 @@ -86,20 +86,24 @@ mod native {
@@ -1785,11 +1943,11 @@ index 82300e7..35c7914 100644
      /// Function pointers the generated code calls; field order is the offset table below.
      #[repr(C)]
 -    pub struct Helpers { read8: *const (), read16: *const (), read32: *const (), write8: *const (), write16: *const (), write32: *const (), exec: *const (), raise_mem: *const (), overflow: *const (), pie: *const () }
-+    pub struct Helpers { read8: *const (), read16: *const (), read32: *const (), write8: *const (), write16: *const (), write32: *const (), exec: *const (), raise_mem: *const (), overflow: *const (), pie: *const (), memw: *const () }
++    pub struct Helpers { read8: *const (), read16: *const (), read32: *const (), write8: *const (), write16: *const (), write32: *const (), exec: *const (), raise_mem: *const (), overflow: *const (), pie: *const (), memw: *const (), dedic_in: *const () }
      const H_READ8: u32 = 0; const H_READ16: u32 = 8; const H_READ32: u32 = 16;
      const H_WRITE8: u32 = 24; const H_WRITE16: u32 = 32; const H_WRITE32: u32 = 40;
      const H_EXEC: u32 = 48; const H_RAISE_MEM: u32 = 56; const H_OVERFLOW: u32 = 64; const H_PIE: u32 = 72;
-+    const H_MEMW: u32 = 80;
++    const H_MEMW: u32 = 80; const H_DEDIC_IN: u32 = 88;
  
      /// Loads return the value in the low word, bit 32 = fault, bit 33 = the bus wants the block to end.
      macro_rules! read_helper {
@@ -1826,7 +1984,7 @@ index 82300e7..35c7914 100644
              }
          };
      }
-@@ -122,27 +129,31 @@ mod native {
+@@ -122,27 +129,41 @@ mod native {
      write_helper!(h_write16, write16, u16);
      write_helper!(h_write32, write32, u32);
      /// Run one instruction through the interpreter. Bit 0 = trap (stored in `cpu.jit_trap`), bit 1 = block must end.
@@ -1841,7 +1999,17 @@ index 82300e7..35c7914 100644
 +        bus.set_insn_offset(done);
          bus.note_pc(pc);
 -        match exec_insn(cpu, bus, &i.insn) { Ok(()) => (bus.block_break() as u32) << 1, Err(t) => { cpu.jit_trap = Some(t); 1 } }
-+        let r = match exec_insn(cpu, bus, &i.insn) { Ok(()) => (bus.block_break() as u32) << 1, Err(t) => { cpu.jit_trap = Some(t); 1 } };
++        let r = match exec_insn(cpu, bus, &i.insn) {
++            Ok(()) => {
++                if cpu.price_control {
++                    let taken = crate::exec::control_taken(cpu, &i.insn);
++                    cpu.timing_extra += crate::exec::control_price(i.insn.op, taken) + u32::from(i.extra)
++                        + u32::from(taken && crate::exec::transfers(i.insn.op) && crate::exec::straddles(bus, cpu.pc));
++                }
++                ((bus.block_break() || (cpu.timing_extra != 0 && bus.waveform_price_break())) as u32) << 1
++            }
++            Err(t) => { cpu.jit_trap = Some(t); 1 }
++        };
 +        bus.set_insn_offset(0);
 +        r
      }
@@ -1862,18 +2030,34 @@ index 82300e7..35c7914 100644
              Ok(()) => {
                  let mut next = pc.wrapping_add(i.insn.len as u32);
                  if next == cpu.lend && cpu.lcount != 0 {
-@@ -153,7 +164,9 @@ mod native {
-                 (bus.block_break() as u32) << 1
+@@ -150,10 +171,24 @@ mod native {
+                     next = cpu.lbeg;
+                 }
+                 cpu.pc = next;
+-                (bus.block_break() as u32) << 1
++                if cpu.price_control { cpu.timing_extra += u32::from(i.extra); }
++                ((bus.block_break() || (cpu.timing_extra != 0 && bus.waveform_price_break())) as u32) << 1
              }
              Err(t) => { cpu.jit_trap = Some(t); 1 }
 -        }
 +        };
 +        bus.set_insn_offset(0);
 +        r
++    }
++    extern "C" fn h_dedic_in<B: Bus>(cpu: *mut Cpu, bus: *mut B, done: u32) -> u32 {
++        // SAFETY: as for h_exec: exclusive CPU and bus pointers from generated code.
++        let (cpu, bus) = unsafe { (&mut *cpu, &mut *bus) };
++        bus.set_insn_offset(done);
++        let res = match bus.dedicated_inputs(usize::from(cpu.prid == 0xabab)) {
++            Some(v) => u32::from(v) | ((bus.block_break() as u32) << 8),
++            None => 1 << 9,
++        };
++        bus.set_insn_offset(0);
++        res
      }
      extern "C" fn h_raise_mem(cpu: *mut Cpu, cause: u32, addr: u32, pc: u32) {
          // SAFETY: Compiled blocks pass the exclusive CPU pointer supplied to `run`, and the helper
-@@ -170,6 +183,11 @@ mod native {
+@@ -170,6 +205,11 @@ mod native {
          cpu.pc = pc;
          match cpu.check_overflow(max_ar as u8) { Some(t) => { cpu.jit_trap = Some(t); 1 } None => 0 }
      }
@@ -1885,33 +2069,102 @@ index 82300e7..35c7914 100644
  
      impl Helpers {
          pub const fn new<B: Bus>() -> Helpers {
-@@ -177,7 +195,7 @@ mod native {
+@@ -177,7 +217,7 @@ mod native {
                  read8: h_read8::<B> as *const (), read16: h_read16::<B> as *const (), read32: h_read32::<B> as *const (),
                  write8: h_write8::<B> as *const (), write16: h_write16::<B> as *const (), write32: h_write32::<B> as *const (),
                  exec: h_exec::<B> as *const (), raise_mem: h_raise_mem as *const (), overflow: h_overflow as *const (),
 -                pie: h_pie::<B> as *const (),
-+                pie: h_pie::<B> as *const (), memw: h_memw::<B> as *const (),
++                pie: h_pie::<B> as *const (), memw: h_memw::<B> as *const (), dedic_in: h_dedic_in::<B> as *const (),
              }
          }
  
-@@ -190,7 +208,7 @@ mod native {
+@@ -190,7 +230,7 @@ mod native {
  
      // The generated AArch64 loads use these byte offsets and pointer width directly.
      const _: () = {
 -        assert!(std::mem::size_of::<Helpers>() == 80);
-+        assert!(std::mem::size_of::<Helpers>() == 88);
++        assert!(std::mem::size_of::<Helpers>() == 96);
          assert!(std::mem::align_of::<Helpers>() == 8);
          assert!(std::mem::offset_of!(Helpers, read8) == H_READ8 as usize);
          assert!(std::mem::offset_of!(Helpers, read16) == H_READ16 as usize);
-@@ -202,6 +220,7 @@ mod native {
+@@ -202,6 +242,8 @@ mod native {
          assert!(std::mem::offset_of!(Helpers, raise_mem) == H_RAISE_MEM as usize);
          assert!(std::mem::offset_of!(Helpers, overflow) == H_OVERFLOW as usize);
          assert!(std::mem::offset_of!(Helpers, pie) == H_PIE as usize);
 +        assert!(std::mem::offset_of!(Helpers, memw) == H_MEMW as usize);
++        assert!(std::mem::offset_of!(Helpers, dedic_in) == H_DEDIC_IN as usize);
      };
  
      // ------------------------------------------------------------------ the compiler
-@@ -352,8 +371,13 @@ mod native {
+@@ -214,6 +256,9 @@ mod native {
+     const OFF_LEND: u32 = std::mem::offset_of!(Cpu, lend) as u32;
+     const OFF_LCOUNT: u32 = std::mem::offset_of!(Cpu, lcount) as u32;
+     const OFF_BR: u32 = std::mem::offset_of!(Cpu, br) as u32;
++    const OFF_TIMING_EXTRA: u32 = std::mem::offset_of!(Cpu, timing_extra) as u32;
++    const OFF_CCOUNT: u32 = std::mem::offset_of!(Cpu, ccount) as u32;
++    const OFF_APPROX_CPI: u32 = std::mem::offset_of!(Cpu, approximate_cpi) as u32;
+ 
+     const TLB_INDEX_BITS: u32 = TLB_ENTRIES.ilog2();
+     /// Scale an index by the entry size with shifted adds: size == TLB_ENTRY_ODD << TLB_ENTRY_SHIFT.
+@@ -267,10 +312,20 @@ mod native {
+             self.stubs.push(Box::new(move |a: &mut Asm| { a.bind(l); a.mov32(9, pc); a.b(tail); }));
+             l
+         }
+-        fn cut_stub(&mut self, pc: u32) -> Label {
++        fn priced_left_stub(&mut self, pc: u32, cost: u32) -> Label {
++            let l = self.a.label();
++            let tail = self.left_w9;
++            self.stubs.push(Box::new(move |a: &mut Asm| {
++                a.bind(l);
++                if cost != 0 { a.ldr(10, CPU, OFF_TIMING_EXTRA); a.add_imm(10, 10, cost); a.str(10, CPU, OFF_TIMING_EXTRA); }
++                a.mov32(9, pc); a.b(tail);
++            }));
++            l
++        }
++        fn cut_stub(&mut self, pc: u32, index: u32) -> Label {
+             let l = self.a.label();
+             let tail = self.cut_w9;
+-            self.stubs.push(Box::new(move |a: &mut Asm| { a.bind(l); a.mov32(9, pc); a.b(tail); }));
++            self.stubs.push(Box::new(move |a: &mut Asm| { a.bind(l); a.mov32(9, pc); a.movz(10, index, 0); a.b(tail); }));
+             l
+         }
+         fn load_loff(&mut self) { self.a.mov32(9, self.pc0); self.a.sub(LOFF, LEND, 9); }
+@@ -289,12 +344,13 @@ mod native {
+             self.a.sub(10, addr, 10);                                             // offset
+             self.a.ldr_x(12, 9, TLB_BASE);
+         }
++        fn add_timing_extra(&mut self, delta: u32) { if delta != 0 { self.a.ldr(9, CPU, OFF_TIMING_EXTRA); self.a.add_imm(9, 9, delta); self.a.str(9, CPU, OFF_TIMING_EXTRA); } }
+         fn reload_after_helper(&mut self) { self.a.ldr(WB4, CPU, OFF_WB); self.a.lsl_imm(WB4, WB4, 2); self.a.ldr(LEND, CPU, OFF_LEND); self.load_loff(); }
+     }
+ 
+     /// Compile one block. Fills `insns[i].off` with each instruction's byte offset from the body
+     /// start (the entry-point argument of `run`) and returns the code's offset in the cache.
+-    pub fn compile(cc: &mut CodeCache, insns: &mut [BlockInsn], pc0: u32, fast: bool) -> Option<u32> {
++    pub fn compile(cc: &mut CodeCache, insns: &mut [BlockInsn], pc0: u32, fast: bool, price_mode: u8) -> Option<u32> {
+         if cc.remaining() < MAX_BLOCK_CODE { return None; }
+         let mut a = Asm::new();
+         let (exit, exit_trap, exit_trap_pre, exit_left) = (a.label(), a.label(), a.label(), a.label());
+@@ -318,13 +374,17 @@ mod native {
+         let mut checked_w: u32 = 0;
+ 
+         let mut pc = pc0;
+-        for block_insn in insns.iter_mut() {
++        for (insn_index, block_insn) in insns.iter_mut().enumerate() {
+             let i = block_insn.insn;
+             let max_ar = block_insn.max_ar;
++            let priced = price_mode != 0;
++            let early_priced = price_mode == 2;
++            let static_extra = if priced { u32::from(block_insn.extra) } else { 0 };
++            let mut extra_cost = static_extra;
+             let next = pc.wrapping_add(i.len as u32);
+             block_insn.off = ((g.a.here() - body_at) * 4) as u32;
+             // budget: cut before this instruction if none left
+-            let cut = g.cut_stub(pc);
++            let cut = g.cut_stub(pc, insn_index as u32);
+             g.a.cbz(LEFT, cut);
+             // window overflow pre-check (exact decision in the helper); windowstart cannot change
+             // between two instructions of a block unless a helper ran, so each frame count is
+@@ -352,8 +412,13 @@ mod native {
              let mut fell_through = true;          // false for unconditional transfers and fallback (they handle pc themselves)
              use Op::*;
              match i.op {
@@ -1926,7 +2179,15 @@ index 82300e7..35c7914 100644
                  Movi => { g.a.mov32(11, immu); g.st_ar(t, 11); }
                  MoviN => { g.a.mov32(11, immu); g.st_ar(s, 11); }
                  Mov | MovN => { g.ld_ar(11, s); g.st_ar(t, 11); }
-@@ -425,6 +449,7 @@ mod native {
+@@ -413,6 +478,7 @@ mod native {
+                 // fallback below would. sdiv gives i32::MIN / -1 = i32::MIN and msub then 0,
+                 // what wrapping_div / wrapping_rem give.
+                 Quou | Quos | Remu | Rems => {
++                    if priced { extra_cost += crate::exec::control_price(i.op, false); }
+                     let slow = g.a.label();
+                     g.ld_ar(9, s); g.ld_ar(10, t);
+                     g.a.cbz(10, slow);
+@@ -425,12 +491,23 @@ mod native {
                          a.mov_x(0, CPU); a.mov_x(1, BUS);
                          a.mov64(2, insn);
                          a.mov32(3, pc);
@@ -1934,7 +2195,23 @@ index 82300e7..35c7914 100644
                          a.ldr_x(9, HELP, H_EXEC); a.blr(9);
                          a.tbnz(0, 0, tr);
                          a.b(el);                                // cpu.pc is the interpreter's
-@@ -450,6 +475,7 @@ mod native {
+                     }));
+                 }
+                 Salt | Saltu => { g.ld_ar(9, s); g.ld_ar(10, t); g.a.cmp(9, 10); g.a.cset(11, if i.op == Salt { Cond::Lt } else { Cond::Lo }); g.st_ar(r, 11); }
++                Rsr if immu == crate::state::sr::CCOUNT => {
++                    g.a.ldr(9, CPU, OFF_CCOUNT);
++                    g.a.ldr(10, SP, BUDGET_SLOT);
++                    g.a.sub(10, 10, LEFT);
++                    g.a.sub_imm(10, 10, 1);
++                    g.a.ldr(11, CPU, OFF_APPROX_CPI);
++                    g.a.mul(10, 10, 11);
++                    g.a.add(9, 9, 10);
++                    g.st_ar(t, 9);
++                }
+ 
+                 // ---- loads and stores through the bus helpers
+                 L8ui | L16ui | L16si | L32i | L32iN | L32ai | L32r => {
+@@ -450,6 +527,7 @@ mod native {
                      g.stubs.push(Box::new(move |a: &mut Asm| {
                          a.bind(slow);
                          a.mov_x(0, BUS); a.mov32(2, pc);
@@ -1942,7 +2219,7 @@ index 82300e7..35c7914 100644
                          a.ldr_x(9, HELP, h); a.blr(9);
                          let fault = a.label();
                          a.tbnz(0, 32, fault);
-@@ -490,6 +516,7 @@ mod native {
+@@ -490,6 +568,7 @@ mod native {
                      g.stubs.push(Box::new(move |a: &mut Asm| {
                          a.bind(slow);
                          a.mov_x(0, BUS); a.mov32(3, pc);
@@ -1950,7 +2227,52 @@ index 82300e7..35c7914 100644
                          a.ldr_x(9, HELP, h); a.blr(9);
                          let fault = a.label();
                          a.tbnz(0, 0, fault);
-@@ -535,6 +562,7 @@ mod native {
+@@ -505,10 +584,15 @@ mod native {
+                 }
+ 
+                 // ---- control transfers
+-                J => { let tk = g.left_stub(immu); g.a.b(tk); fell_through = false; }
++                J => {
++                    let cost = if priced { 2 + u32::from(block_insn.straddle) + static_extra } else { 0 };
++                    let tk = if priced { g.priced_left_stub(immu, cost) } else { g.left_stub(immu) };
++                    g.a.b(tk); fell_through = false;
++                }
+                 Beqz | BeqzN | Bnez | BnezN | Bltz | Bgez | Beqi | Bnei | Blti | Bgei | Bltui | Bgeui
+                 | Bnone | Bany | Ball | Bnall | Beq | Bne | Blt | Bge | Bltu | Bgeu | Bbc | Bbs | Bbci | Bbsi | Bf | Bt => {
+-                    let tk = g.left_stub(immu);
++                    let cost = if priced { 2 + u32::from(block_insn.straddle) + static_extra } else { 0 };
++                    let tk = if immu == pc0 && cost == 0 { body } else if priced { g.priced_left_stub(immu, cost) } else { g.left_stub(immu) };
+                     match i.op {
+                         Beqz | BeqzN => { g.ld_ar(9, s); g.a.cbz(9, tk); }
+                         Bnez | BnezN => { g.ld_ar(9, s); g.a.cbnz(9, tk); }
+@@ -530,11 +614,34 @@ mod native {
+                     }
+                 }
+ 
++                Op::Pie if i.raw & 0xffff0f == 0x650804 => {
++                    let dst = ((i.raw >> 4) & 0xf) as u8;
++                    debug_assert_eq!(crate::pie::extract(i.raw, &crate::pie::OPS[i.imm as usize]).get(crate::pie::Role::Au) as u8, dst);
++                    let slow = g.a.label();
++                    g.a.mov_x(0, CPU); g.a.mov_x(1, BUS);
++                    g.a.ldr(2, SP, BUDGET_SLOT); g.a.sub(2, 2, LEFT); g.a.sub_imm(2, 2, 1);
++                    g.call(H_DEDIC_IN);
++                    g.a.tbnz(0, 9, slow);
++                    g.a.and_mask(11, 0, 8, 0); g.st_ar(dst, 11);
++                    g.a.lsr_imm(12, 0, 8);
++                    flag = Some(12);
++                    let (tr, el, insn) = (g.exit_trap, g.exit_left, (&raw const *block_insn) as u64);
++                    g.stubs.push(Box::new(move |a: &mut Asm| {
++                        a.bind(slow);
++                        a.mov_x(0, CPU); a.mov_x(1, BUS); a.mov64(2, insn); a.mov32(3, pc);
++                        a.ldr(4, SP, BUDGET_SLOT); a.sub(4, 4, LEFT); a.sub_imm(4, 4, 1);
++                        a.ldr_x(9, HELP, H_PIE); a.blr(9);
++                        a.tbnz(0, 0, tr);
++                        a.b(el);
++                    }));
++                }
++
+                 // ---- everything else: the interpreter
+                 _ => {
                      g.a.mov_x(0, CPU); g.a.mov_x(1, BUS);
                      g.a.mov64(2, (&raw const *block_insn) as u64);
                      g.a.mov32(3, pc);
@@ -1958,11 +2280,250 @@ index 82300e7..35c7914 100644
                      g.call(if i.op == crate::decode::Op::Pie { H_PIE } else { H_EXEC });
                      let tr = g.exit_trap;
                      g.a.tbnz(0, 0, tr);
+@@ -551,9 +658,11 @@ mod native {
+ 
+             // zero-overhead loop back-edge on fall-through, then the bus's request to stop
+             if fell_through {
++                if priced && extra_cost != 0 { g.add_timing_extra(extra_cost); if early_priced { g.a.movz(12, 1, 0); flag = Some(12); } }
+                 let cont = g.a.label();
+                 g.a.cmp_imm(LOFF, next.wrapping_sub(pc0)); g.a.b_cond(Cond::Ne, cont);
+                 g.a.ldr(9, CPU, OFF_LCOUNT); g.a.cbz(9, cont);
++                if flag.is_none() { g.a.movz(12, 0, 0); }
+                 let ls = g.loop_shared; g.a.b(ls);
+                 g.a.bind(cont);
+                 if let Some(f) = flag { let nx = g.left_stub(next); g.a.cbnz(f, nx); }
+@@ -567,11 +676,15 @@ mod native {
+         g.a.bind(exit_trap); g.a.movz(0, EXIT_TRAP, 0); g.a.b(exit);
+         g.a.bind(exit_trap_pre); g.a.movz(0, EXIT_TRAP_PRE, 0); g.a.b(exit);
+         g.a.bind(exit_left); g.a.movz(0, EXIT_LEFT, 0); g.a.b(exit);
+-        g.a.bind(loop_shared);                                             // lcount != 0 and next == lend
++        g.a.bind(loop_shared);                                             // lcount != 0 and next == lend; w12 = block-break flag
+         g.a.ldr(9, CPU, OFF_LCOUNT); g.a.sub_imm(9, 9, 1); g.a.str(9, CPU, OFF_LCOUNT);
+         g.a.ldr(9, CPU, OFF_LBEG);
++        g.a.cbnz(12, left_w9);
++        g.a.mov32(10, pc0);
++        g.a.cmp(9, 10);
++        g.a.b_cond(Cond::Eq, body);
+         g.a.bind(left_w9); g.a.str(9, CPU, OFF_PC); g.a.movz(0, EXIT_LEFT, 0); g.a.b(exit);
+-        g.a.bind(cut_w9); g.a.str(9, CPU, OFF_PC); g.a.movz(0, EXIT_CUT, 0); g.a.b(exit);
++        g.a.bind(cut_w9); g.a.str(9, CPU, OFF_PC); g.a.lsl_imm(10, 10, 3); g.a.movz(0, EXIT_CUT, 0); g.a.orr(0, 0, 10); g.a.b(exit);
+         g.a.bind(exit);
+         g.a.ldr(9, SP, BUDGET_SLOT); g.a.sub(9, 9, LEFT); g.a.orr_lsl(0, 9, 0, 16);
+         g.a.ldp(27, 28, SP, 80); g.a.ldp(25, 26, SP, 64); g.a.ldp(23, 24, SP, 48); g.a.ldp(21, 22, SP, 32); g.a.ldp(19, 20, SP, 16);
+@@ -582,7 +695,7 @@ mod native {
+         cc.write(&words)
+     }
+ 
+-    /// Run compiled code. Returns `done | code << 16`; see the EXIT_* codes.
++    /// Run compiled code. Returns `done | code << 16`, plus the cut instruction index in bits 19+ for EXIT_CUT.
+     ///
+     /// # Safety
+     /// `code` must be an address returned by `CodeCache::entry_point` for live code produced
+@@ -616,7 +729,7 @@ mod native {
+     impl CodeCache { pub fn entry_point(&self, _: u32) -> *const u8 { std::ptr::null() } pub fn new(_: usize) -> Option<CodeCache> { None } pub fn remaining(&self) -> usize { 0 } pub fn used(&self) -> usize { 0 } pub fn reset(&mut self) {} }
+     pub struct Helpers;
+     impl Helpers { pub fn new<B: Bus>() -> Helpers { Helpers } pub fn shared<B: Bus>() -> &'static Helpers { &Helpers } }
+-    pub fn compile(_: &mut CodeCache, _: &mut [BlockInsn], _: u32, _: bool) -> Option<u32> { None }
++    pub fn compile(_: &mut CodeCache, _: &mut [BlockInsn], _: u32, _: bool, _: u8) -> Option<u32> { None }
+     /// The non-native implementation does not execute code.
+     ///
+     /// # Safety
+diff --git a/xtensa-lx7/src/jit/wasm_tests/memory.rs b/xtensa-lx7/src/jit/wasm_tests/memory.rs
+index 9a55b43..add6011 100644
+--- a/xtensa-lx7/src/jit/wasm_tests/memory.rs
++++ b/xtensa-lx7/src/jit/wasm_tests/memory.rs
+@@ -84,7 +84,7 @@ pub(super) fn extension_deferral() -> u32 {
+     // execution paths must defer before that partial architectural mutation.
+     let bytes = 0xf002_000eu32.to_le_bytes();
+     let i = crate::decode::decode(BASE, bytes);
+-    let bi = BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, off: 0 };
++    let bi = BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, extra: 0, off: 0 };
+     ram.deferred = false;
+     assert_eq!(h_exec::<Ram>(&mut c, &mut ram, &bi, BASE), 1);
+     assert!(ram.deferred);
+diff --git a/xtensa-lx7/src/jit/wasm_tests/pie_accx.rs b/xtensa-lx7/src/jit/wasm_tests/pie_accx.rs
+index 4226ef3..736de34 100644
+--- a/xtensa-lx7/src/jit/wasm_tests/pie_accx.rs
++++ b/xtensa-lx7/src/jit/wasm_tests/pie_accx.rs
+@@ -46,7 +46,7 @@ pub(super) fn run_tests() -> u32 {
+         let decoded = crate::decode::decode(BASE, bytes);
+         assert_eq!(decoded.op, Op::Pie);
+         let mut block = [BlockInsn {
+-            insn: decoded, max_ar: crate::exec::max_ar(&decoded), straddle: false, off: 0,
++            insn: decoded, max_ar: crate::exec::max_ar(&decoded), straddle: false, extra: 0, off: 0,
+         }, insn(Op::Nop)];
+         let mut cc = CodeCache::new(0).unwrap();
+         let code = compile(&mut cc, &mut block, BASE, true).expect("S8 dot must compile");
+@@ -103,7 +103,7 @@ fn decoded(name: &str, operands: &[(crate::pie::Role, i32)]) -> BlockInsn {
+     let mut bytes = [0; 4];
+     bytes[..encoded.len()].copy_from_slice(&encoded);
+     let i = crate::decode::decode(BASE, bytes);
+-    BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, off: 0 }
++    BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, extra: 0, off: 0 }
+ }
+ 
+ /// Keep the backing allocation valid while limiting only the published fast mapping.
+diff --git a/xtensa-lx7/src/jit/wasm_tests/reboot.rs b/xtensa-lx7/src/jit/wasm_tests/reboot.rs
+index 90fb405..d4df55e 100644
+--- a/xtensa-lx7/src/jit/wasm_tests/reboot.rs
++++ b/xtensa-lx7/src/jit/wasm_tests/reboot.rs
+@@ -21,7 +21,7 @@ pub(super) extern "C" fn esp32sim_test_region_ownership() -> u32 {
+         let mut instructions: Vec<BlockInsn> = (0..2).map(|_| {
+             let insn = crate::decode::decode(pc, ram.fetch(pc).unwrap());
+             pc += insn.len as u32;
+-            BlockInsn { insn, max_ar: crate::exec::max_ar(&insn), straddle: false, off: 0 }
++            BlockInsn { insn, max_ar: crate::exec::max_ar(&insn), straddle: false, extra: 0, off: 0 }
+         }).collect();
+         queue(&mut cc, &mut instructions, BASE + off, true);
+     }
+diff --git a/xtensa-lx7/src/jit/wasm_tests/regions.rs b/xtensa-lx7/src/jit/wasm_tests/regions.rs
+index 3c65422..c65f251 100644
+--- a/xtensa-lx7/src/jit/wasm_tests/regions.rs
++++ b/xtensa-lx7/src/jit/wasm_tests/regions.rs
+@@ -120,7 +120,7 @@ pub(super) fn regions() -> u32 {
+         let head: Vec<BlockInsn> = (0..8).scan(BASE, |pc, _| {
+             let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap());
+             *pc += i.len as u32;
+-            Some(BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, off: 0 })
++            Some(BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, extra: 0, off: 0 })
+         }).collect();
+         let formed = emitter::region::form(&c, &mut ram, BASE, &head, true).expect("large region");
+         assert_eq!(formed.chunks.len(), 40);
+@@ -222,7 +222,7 @@ pub(super) fn regions() -> u32 {
+         ram.ram.mem[..loop_large.len()].copy_from_slice(&loop_large);
+         let head: Vec<BlockInsn> = (0..2).scan(BASE, |pc, _| {
+             let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32;
+-            Some(BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, off: 0 })
++            Some(BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, extra: 0, off: 0 })
+         }).collect();
+         let formed = emitter::region::form(&cpu(0), &mut ram, BASE, &head, true).expect("large loop region");
+         assert!(formed.chunks.len() > 40);
+@@ -254,7 +254,7 @@ pub(super) fn regions() -> u32 {
+         let mut ram = Ram::new(true, false);
+         ram.ram.mem[..p.len()].copy_from_slice(&p);
+         let c = cpu(0);
+-        let head: Vec<BlockInsn> = (0..6).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, off: 0 }) }).collect();
++        let head: Vec<BlockInsn> = (0..6).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, extra: 0, off: 0 }) }).collect();
+         let formed = emitter::region::form(&c, &mut ram, BASE, &head, true).expect("memmove region");
+         assert_eq!(formed.chunks.iter().map(|c| (c.pc - BASE, c.instructions.len())).collect::<Vec<_>>(), vec![(0, 6), (17, 1)]);
+         let (bytes, sites) = emitter::region::generate(&formed.chunks, &formed.pages, &formed.loops, &formed.leaves, true, Some(&[]));
+@@ -344,7 +344,7 @@ pub(super) fn regions() -> u32 {
+         let mut ram = Ram::new(true, false);
+         ram.ram.mem[..p.len()].copy_from_slice(&p);
+         let c = cpu(0);
+-        let head: Vec<BlockInsn> = (0..3).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, off: 0 }) }).collect();
++        let head: Vec<BlockInsn> = (0..3).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, extra: 0, off: 0 }) }).collect();
+         let formed = emitter::region::form(&c, &mut ram, BASE, &head, true).expect("hwloop region");
+         assert_eq!(formed.loops, vec![(BASE + 17, BASE + 7)]);
+         assert_eq!(formed.chunks.iter().map(|c| (c.pc - BASE, c.instructions.len())).collect::<Vec<_>>(),
+@@ -379,7 +379,7 @@ pub(super) fn regions() -> u32 {
+         let mut ram = Ram::new(true, false);
+         ram.ram.mem[..p.len()].copy_from_slice(&p);
+         let c = cpu(0);
+-        let head: Vec<BlockInsn> = (0..4).scan(BASE + 12, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, off: 0 }) }).collect();
++        let head: Vec<BlockInsn> = (0..4).scan(BASE + 12, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, extra: 0, off: 0 }) }).collect();
+         let formed = emitter::region::form(&c, &mut ram, BASE + 12, &head, true).expect("entry region");
+         assert_eq!(formed.chunks.iter().map(|c| (c.pc - BASE, c.instructions.len())).collect::<Vec<_>>(),
+             vec![(12, 4), (22, 1), (24, 2)]);
+@@ -416,7 +416,7 @@ pub(super) fn regions() -> u32 {
+         let mut ram = Ram::new(true, false);
+         ram.ram.mem[..p.len()].copy_from_slice(&p);
+         let c0 = cpu(0);
+-        let head: Vec<BlockInsn> = (0..4).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, off: 0 }) }).collect();
++        let head: Vec<BlockInsn> = (0..4).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, extra: 0, off: 0 }) }).collect();
+         let formed = emitter::region::form(&c0, &mut ram, BASE, &head, true).expect("entry-interior region");
+         let interior = formed.chunks.iter().position(|c| c.pc == BASE + 3).expect("interior chunk") as u32;
+         let (bytes, _) = emitter::region::generate(&formed.chunks, &formed.pages, &formed.loops, &formed.leaves, true, Some(&[]));
+@@ -582,7 +582,7 @@ pub(super) fn regions() -> u32 {
+         let head: Vec<BlockInsn> = (0..2).scan(BASE, |pc, _| {
+             let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap());
+             *pc += i.len as u32;
+-            Some(BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, off: 0 })
++            Some(BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, extra: 0, off: 0 })
+         }).collect();
+         let formed = emitter::region::form(&cpu(0), &mut ram, BASE, &head, true).expect("held ACCX region");
+         let entry = formed.chunks.iter().position(|c| c.pc == BASE + 5).expect("held ACCX body") as u32;
+@@ -727,7 +727,7 @@ pub(super) fn regions() -> u32 {
+     let mut ram = Ram::new(true, false);
+     ram.ram.mem[..tp.len()].copy_from_slice(&tp);
+     let c = cpu(0);
+-    let head: Vec<BlockInsn> = (0..2).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, off: 0 }) }).collect();
++    let head: Vec<BlockInsn> = (0..2).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, extra: 0, off: 0 }) }).collect();
+     let formed = emitter::region::form(&c, &mut ram, BASE, &head, true).expect("tile region");
+     assert_eq!(formed.chunks.iter().map(|c| (c.pc - BASE, c.instructions.len())).collect::<Vec<_>>(),
+         vec![(0, 2), (6, 3), (35, 1), (13, 6), (41, 2), (43, 1)]);
+@@ -1138,7 +1138,7 @@ fn self_loops() -> u32 {
+     {
+         let mut ram = Ram::new(true, false);
+         ram.ram.mem[..p.len()].copy_from_slice(&p);
+-        let head: Vec<BlockInsn> = (0..4).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, off: 0 }) }).collect();
++        let head: Vec<BlockInsn> = (0..4).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, extra: 0, off: 0 }) }).collect();
+         let formed = emitter::region::form(&cpu(0), &mut ram, BASE, &head, true).expect("bnez self-loop region");
+         assert_eq!(formed.chunks.iter().map(|c| (c.pc - BASE, c.instructions.len())).collect::<Vec<_>>(), vec![(0, 4), (9, 2), (2, 3)]);
+     }
+@@ -1158,7 +1158,7 @@ fn self_loops() -> u32 {
+     {
+         let mut ram = Ram::new(true, false);
+         ram.ram.mem[..p.len()].copy_from_slice(&p);
+-        let head: Vec<BlockInsn> = (0..1).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, off: 0 }) }).collect();
++        let head: Vec<BlockInsn> = (0..1).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, extra: 0, off: 0 }) }).collect();
+         let formed = emitter::region::form(&cpu(0), &mut ram, BASE, &head, true).expect("hardware self-loop region");
+         assert_eq!(formed.loops, vec![(BASE + 9, BASE + 3)]);
+         assert_eq!(formed.chunks.iter().map(|c| (c.pc - BASE, c.instructions.len())).collect::<Vec<_>>(), vec![(0, 1), (3, 3), (9, 2)]);
+@@ -1189,7 +1189,7 @@ fn outside_loops() -> u32 {
+     {
+         let mut ram = Ram::new(true, false);
+         ram.ram.mem[..p.len()].copy_from_slice(&p);
+-        let head: Vec<BlockInsn> = (0..3).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, off: 0 }) }).collect();
++        let head: Vec<BlockInsn> = (0..3).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, extra: 0, off: 0 }) }).collect();
+         let mut c = cpu(0);
+         assert!(emitter::region::form(&c, &mut ram, BASE, &head, true).is_none(), "one chunk without an active loop");
+         active(&mut c, 0);
+@@ -1232,7 +1232,7 @@ fn jx_literal() -> u32 {
+     {
+         let mut ram = Ram::new(true, false);
+         ram.ram.mem[..p.len()].copy_from_slice(&p);
+-        let head: Vec<BlockInsn> = (0..2).scan(BASE + 256, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, off: 0 }) }).collect();
++        let head: Vec<BlockInsn> = (0..2).scan(BASE + 256, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, extra: 0, off: 0 }) }).collect();
+         let formed = emitter::region::form(&cpu(0), &mut ram, BASE + 256, &head, true).expect("jx literal region");
+         assert_eq!(formed.chunks.iter().map(|c| (c.pc - BASE, c.jx)).collect::<Vec<_>>(), vec![(256, Some(a)), (262, None)]);
+         // x6 integrate: a tails guarded copy of the trampoline chunk keeps its own prediction
+@@ -1288,7 +1288,7 @@ fn forward_edges() -> u32 {
+     {
+         let mut ram = Ram::new(true, false);
+         ram.ram.mem[..p.len()].copy_from_slice(&p);
+-        let head: Vec<BlockInsn> = (0..3).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, off: 0 }) }).collect();
++        let head: Vec<BlockInsn> = (0..3).scan(BASE, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, extra: 0, off: 0 }) }).collect();
+         let formed = emitter::region::form(&cpu(0), &mut ram, BASE, &head, true).expect("forward-edge region");
+         // Breadth first from the head: fallthrough, then taken target (EX181 s3).
+         assert_eq!(formed.chunks.iter().map(|c| c.pc - BASE).collect::<Vec<_>>(), vec![0, 8, 23, 14, 32, 39, 46, 52]);
+@@ -1425,7 +1425,7 @@ fn leaf_calls() -> u32 {
+     {
+         let mut ram = Ram::new(true, false);
+         ram.ram.mem[..p.len()].copy_from_slice(&p);
+-        let head: Vec<BlockInsn> = (0..2).scan(BASE + 256, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, off: 0 }) }).collect();
++        let head: Vec<BlockInsn> = (0..2).scan(BASE + 256, |pc, _| { let i = crate::decode::decode(*pc, ram.fetch(*pc).unwrap()); *pc += i.len as u32; Some(BlockInsn { insn: i, max_ar: 0, straddle: false, extra: 0, off: 0 }) }).collect();
+         let formed = emitter::region::form(&cpu(0), &mut ram, BASE + 256, &head, true).expect("leaf-call region");
+         assert_eq!(formed.chunks.iter().map(|c| (c.pc - BASE, c.instructions.len(), c.leaf)).collect::<Vec<_>>(),
+             vec![(256, 2, Some(1)), (261, 3, Some(2)), (269, 5, None)]);
+diff --git a/xtensa-lx7/src/jit/wasm_tests/scheduler.rs b/xtensa-lx7/src/jit/wasm_tests/scheduler.rs
+index 3ea2916..c054467 100644
+--- a/xtensa-lx7/src/jit/wasm_tests/scheduler.rs
++++ b/xtensa-lx7/src/jit/wasm_tests/scheduler.rs
+@@ -515,7 +515,7 @@ pub(super) fn wrapper_bridge_guards() {
+         let mut ops = Vec::new();
+         for offset in [64, 66, 68] {
+             let i = crate::decode::decode(BASE + offset, rb.fetch(BASE + offset).unwrap());
+-            ops.push(BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, off: 0 });
++            ops.push(BlockInsn { insn: i, max_ar: crate::exec::max_ar(&i), straddle: false, extra: 0, off: 0 });
+         }
+         b.blocks.install_test_bridge(BASE + 64, &ops);
+         for c in [&mut a, &mut b] {
 diff --git a/xtensa-lx7/src/pie.rs b/xtensa-lx7/src/pie.rs
-index 66e7beb..c15d2a5 100644
+index 66e7beb..082544b 100644
 --- a/xtensa-lx7/src/pie.rs
 +++ b/xtensa-lx7/src/pie.rs
-@@ -153,6 +153,14 @@ fn st<B: Bus>(cpu: &mut Cpu, bus: &mut B, a: u32, bytes: u32, v: u128) -> Result
+@@ -153,6 +153,16 @@ fn st<B: Bus>(cpu: &mut Cpu, bus: &mut B, a: u32, bytes: u32, v: u128) -> Result
  }
  
  pub fn exec<B: Bus>(cpu: &mut Cpu, bus: &mut B, i: &Insn) -> Result<(), Trap> {
@@ -1971,9 +2532,44 @@ index 66e7beb..c15d2a5 100644
 +    if i.raw & 0xffff0f == 0x650804 {
 +        let inputs = bus.dedicated_inputs(usize::from(cpu.prid == 0xabab))
 +            .ok_or(Trap::Unimplemented(cpu.pc, i.raw))?;
-+        cpu.set_ar(extract(i.raw, op).get(Role::Au) as u8, u32::from(inputs));
++        let dst = ((i.raw >> 4) & 0xf) as u8;
++        debug_assert_eq!(extract(i.raw, op).get(Role::Au) as u8, dst);
++        cpu.set_ar(dst, u32::from(inputs));
 +        return Ok(());
 +    }
      if cpu.cpenable & (1 << 3) == 0 { return Err(cpu.raise(exc::COPROCESSOR0_DISABLED + 3)); }
      // The optional PIE cost hypotheses are charged in the table executor only.
      if i.r & PACKED != 0 && cpu.approximate_pie_mode == 0 { return exec_packed(cpu, bus, i); }
+diff --git a/xtensa-lx7/tests/semantics.rs b/xtensa-lx7/tests/semantics.rs
+index 79588c1..e28cbae 100644
+--- a/xtensa-lx7/tests/semantics.rs
++++ b/xtensa-lx7/tests/semantics.rs
+@@ -60,6 +60,28 @@ fn zero_overhead_loop_runs_its_count() {
+     assert_eq!(cpu.pc, BASE + 10, "parked on the final j");
+ }
+ 
++/// A hardware-loop backedge can consume the rest of a scheduling budget. The cut PC may
++/// therefore be earlier than the linear `k + done` position; small budgets must resume the
++/// instruction the JIT actually names rather than a later instruction in the decoded block.
++#[test]
++fn zero_overhead_loop_budget_cuts_match_step() {
++    let prog = asm("030c 05a022 018276 331b ffff06");
++    let (mut expected, mut expected_ram) = machine(&prog, "movi.n a3, 0");
++    run(&mut expected, &mut expected_ram, Mode::Step, 40, false);
++    for quantum in 1..8 {
++        let (mut cpu, mut ram) = machine(&prog, "movi.n a3, 0");
++        cpu.blocks.jit_enabled = true;
++        let mut left = 40;
++        while left > 0 {
++            let (used, trap) = run_block(&mut cpu, &mut ram, left.min(quantum));
++            assert_eq!(trap, None, "quantum {quantum}");
++            assert!(used > 0, "quantum {quantum} made no progress at {:#x}", cpu.pc);
++            left -= used;
++        }
++        assert_eq!(state(&cpu), state(&expected), "quantum {quantum}");
++    }
++}
++
+ const MIX: &str = "030c e8a342 0239 0258 333b 1155f0 416350 307560 1279 021282 084282 080292 aa9a e09347 000001 0000c0 0000c6 bb7b f00d ffff06";
+ 
+ /// The interpreter, the block interpreter and the JIT are three implementations of one
