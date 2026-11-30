@@ -23,6 +23,9 @@ fn main() {
     let adc_err_mv: f64 = args.windows(2).find(|w| w[0] == "--adc-err-mv").and_then(|w| w[1].parse().ok()).unwrap_or(50.0);
     // Firmware diode.c uses ADC_ATTEN_DB_6 (~1750 mV full-scale clip), not DB_12 (3100 mV).
     let adc_clip_mv: f64 = args.windows(2).find(|w| w[0] == "--adc-clip-mv").and_then(|w| w[1].parse().ok()).unwrap_or(1750.0);
+    // Independent noise/stall realization for every channel (0 = historical streams).
+    let stream: u32 = args.windows(2).find(|w| w[0] == "--stream").and_then(|w| w[1].parse().ok()).unwrap_or(0);
+    stickwalker_e2e::pad_physics::NOISE_STREAM.store(stream, std::sync::atomic::Ordering::Relaxed);
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let fixtures_dir = root.join("e2e/fixtures");
