@@ -47,6 +47,8 @@ The peer journeys link two firmware instances through their simulated emitters a
 
 A journey that fails during an exchange writes the receiver's trace as `failed.swtrace`. `python3 e2e/trace.py inspect FILE` prints its timeline, and `python3 e2e/trace.py replay FILE` decodes it again with the production decoder.
 
+The firmware trace keeps only the observations since its last checkpoint, which can miss the start of a long packet. For a whole exchange, set `STICK_OBS_LOG=FILE` and run one journey or scenario with `--filter`, `--path` and `--story`. Each new sampler observation goes to `FILE` as a 20-byte record: the bus cycle it was copied at, then the 12-byte `InfraredObservation`. Once a millisecond the decoder's state and read cursor go to `FILE.state`, so a replay can start from any millisecond. With two Sticks, the second one writes `FILE.1`. `STICK_PULSE_LOG=FILE` appends every light pulse the model schedules, one `on off scale self 940nm` line each, which gives the bytes the peer actually sent. Both read memory without simulated cost, so the run is the same with or without them.
+
 The emulator skips sampler polls that the optics model proves will read high. Set `ESP32SIM_NO_POLL_SKIP=1` to evaluate every poll. Both settings produce the same receipts, so comparing them checks the skip.
 
 For changes to cartridge discovery, retries, or IR timing, run the HGSS connection scenarios.

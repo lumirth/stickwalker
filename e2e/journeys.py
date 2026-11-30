@@ -71,7 +71,8 @@ def run(args, output: Path) -> None:
         command = [e2e_bin, args.rom, args.firmware, seed, journey, directory]
         if trace:
             command.append(trace)
-        environment = {key: value for key, value in os.environ.items() if not key.startswith("STICK_")}
+        environment = {key: value for key, value in os.environ.items()
+                       if not key.startswith("STICK_") or key in ("STICK_OBS_LOG", "STICK_PULSE_LOG")}
         if carry:
             options["STICK_KEEP_FLASH"] = "1"
         invoke(command, f"{name} simulator", cwd=ROOT,
@@ -286,7 +287,8 @@ def run(args, output: Path) -> None:
             expedition(sent_flash, second, daily=3500, hourly=3000,
                        random_state=0x12345678 if same_seed else 0x71654321,
                        identity=peer_identity, midnight=True, **clock)
-            environment = {key: value for key, value in os.environ.items() if not key.startswith("STICK_")}
+            environment = {key: value for key, value in os.environ.items()
+                           if not key.startswith("STICK_") or key in ("STICK_OBS_LOG", "STICK_PULSE_LOG")}
             compact_env = {"STICK_PEER_COMPACT": "1"} if compact else {}
             invoke([e2e_bin, args.rom, args.firmware, first, "walkers", output / name, second],
                    f"{name} simulator", cwd=ROOT,

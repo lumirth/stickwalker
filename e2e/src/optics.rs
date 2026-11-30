@@ -970,6 +970,12 @@ impl Optics {
 
     fn push_pulse_full(&mut self, on: u64, off: u64, scale: f64, is_self: bool, is_940nm: bool) {
         self.safe_high_until = 0;
+        if let Some(path) = std::env::var_os("STICK_PULSE_LOG") {
+            use std::io::Write;
+            if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(file, "{on} {off} {scale:.4} {} {}", u8::from(is_self), u8::from(is_940nm));
+            }
+        }
         let pulse = IncomingPulse { on, off, scale, is_self, is_940nm };
         if self
             .incoming

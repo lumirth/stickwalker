@@ -60,6 +60,7 @@ impl Walkers {
                     other => return Err(format!("Walker {index}: {other:?}").into()),
                 }
                 Self::flush_rmt_ticks(rig);
+                rig.log_observations();
             }
         }
         for rig in &mut self.0 {
