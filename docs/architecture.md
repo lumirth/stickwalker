@@ -18,6 +18,8 @@ Core 0 turns observations into bytes. `ir_physics.c` converts each discharge tim
 
 A flash strong enough to discharge the pin within the floating phase saturates the receiver, and the diode keeps conducting briefly afterwards. The decoder treats light that only fades after such a flash, or that can be neither the same flash nor the next bit's, as recovery. That rule uses only the protocol's timing and whether the line itself saturates, so it does not depend on a particular emitter, diode, or Stick.
 
+A pulse that lands on the boundary between two observations splits its light between them. The framer keeps every timing-consistent way of assigning lit observations to bits, and prefers the one with the fewest pulses. On a slow pad, an observation can take half a bit. A run of pulses then straddles boundaries the same way, and pairing the observations one later is just as consistent, with one pulse fewer. When the observation just before the byte carries light well above noise, the framer chooses the assignment whose start pulse explains it instead.
+
 Core 1's sampler times the pin by counting instructions. Core 0 fetching code from IRAM at the same time delays those instructions, so the decoder runs from flash and the game's clock counts CPU cycles while the receiver is open. Calibration waits between polls of the sample ring for the same reason.
 
 The game receives timed byte and quiet events in `pokewalker/port/drivers/ir.c`. The board pauses LCD transfers during communication. The game replies to the cartridge before committing the completed exchange to flash.

@@ -56,6 +56,16 @@ static inline uint32_t best_rate_support(int8_t bias, uint32_t s0, uint32_t s1, 
     return s2 > t ? s2 : t;
 }
 
+/* 1 when light just before the byte stands unexplained by this hypothesis.
+ * Inside a pulse train whose bit period is two observations, every pulse
+ * straddles a boundary and pairing them one observation later is equally
+ * consistent and has one pulse fewer. Only the edge light tells them apart. */
+static inline unsigned lead_miss(const InfraredDecoder *decoder, const InfraredByteHypothesis *h)
+{
+    return decoder->byte_lead &&
+           ir_later(h->start_earliest, decoder->byte_lead_crossing + INFRARED_INPUT_JITTER_CYCLES);
+}
+
 static inline uint32_t hyp_width(const InfraredByteHypothesis *h)
 {
     return best_rate_support(0, hyp_rate_width(h, 0u), hyp_rate_width(h, 1u), hyp_rate_width(h, 2u));
@@ -113,6 +123,21 @@ ir_framer_select_best(const InfraredDecoder *decoder)
             best_width = w;
             best_bits = bits;
         }
+    }
+    if (best && lead_miss(decoder, best)) {
+        const InfraredByteHypothesis *alt = NULL;
+        uint32_t alt_total = 0;
+        for (unsigned i = 0; i < f->hyp_count; ++i) {
+            const InfraredByteHypothesis *h = &f->hyps[i];
+            uint32_t total = zb_width[i];
+            if ((total < 280u && total * 2u < max_w) || total * 5u < max_w * 2u) continue;
+            if (popcount16(h->zero_bits) == best_bits + 1u && !lead_miss(decoder, h) &&
+                (!alt || total > alt_total)) {
+                alt = h;
+                alt_total = total;
+            }
+        }
+        if (alt) best = alt;
     }
     return best ? best : &f->hyps[0];
 }
@@ -385,6 +410,23 @@ ir_framer_try_retire_early(InfraredDecoder *decoder, uint32_t crossing, uint32_t
                 best_ret_total = total;
                 best_ret_w = w;
             }
+        }
+        if (best_ret && lead_miss(decoder, best_ret)) {
+            const InfraredByteHypothesis *alt = NULL;
+            uint32_t alt_total = 0;
+            for (unsigned hi = 0; hi < f->hyp_count; ++hi) {
+                const InfraredByteHypothesis *h = &f->hyps[hi];
+                uint32_t total = zb_width[hi];
+                if (!elig[hi] || (total < 280u && total * 2u < max_ret_w) || total * 5u < max_ret_w * 2u) {
+                    continue;
+                }
+                if (popcount16(h->zero_bits) == popcount16(best_ret->zero_bits) + 1u &&
+                    !lead_miss(decoder, h) && (!alt || total > alt_total)) {
+                    alt = h;
+                    alt_total = total;
+                }
+            }
+            if (alt) best_ret = alt;
         }
     }
     if (!best_ret) return false;

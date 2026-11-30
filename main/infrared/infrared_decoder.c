@@ -963,6 +963,13 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
 
     if (!illuminated) {
         record_quiet_bound(decoder, release, crossing, dur);
+        /* Light below the start threshold but clearly above noise: if a byte
+         * starts next, its start pulse may have straddled into this observation.
+         * 3/8 of the start threshold is about half the data-bit threshold. */
+        int32_t q_v = ir_effective_q_v(decoder);
+        decoder->lead_lit = !decoder->receiving_byte && q_excess > ((q_thresh * 3) >> 3) &&
+                            q_excess > q_v + (q_v >> 1);
+        decoder->lead_crossing = crossing;
         if (p->hold_non_irda && ir_later(release, p->hold_until)) {
             p->hold_non_irda = false;
         }
@@ -1088,6 +1095,12 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
         : ((w->quiet_d_est >= 800u && !is_sat && !f->byte_saturated) ? 700u : IR_MAX_STRETCHED_PULSE_CYCLES);
     uint32_t earliest_same = release - INFRARED_RELEASE_LEAD_CYCLES - same_span;
     uint32_t latest = crossing + INFRARED_INPUT_JITTER_CYCLES;
+    if (!decoder->receiving_byte) {
+        decoder->byte_lead = decoder->lead_lit &&
+                             (uint32_t)(release - decoder->lead_crossing) <= INFRARED_MIN_PULSE_CYCLES;
+        decoder->byte_lead_crossing = decoder->lead_crossing;
+    }
+    decoder->lead_lit = false;
 
     /* Replace an unconfirmed weak START blip if a >=6x stronger flash arrives.
      * Preserve a START whose immediately preceding sample was bus-stalled
@@ -1116,6 +1129,7 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
                             earliest_new, earliest_same, latest, q_excess, is_sat)) {
         if (ir_framer_try_retire_early(decoder, crossing, latest, item->crossed_floating, byte)) {
             completed = true;
+            decoder->byte_lead = false;
             ir_framer_feed_lit(decoder, release, crossing, same_span,
                                earliest_new, earliest_same, latest, q_excess, is_sat);
         } else if (weak_start_cand) {

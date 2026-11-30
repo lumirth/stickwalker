@@ -194,6 +194,10 @@ typedef struct {
     InfraredPulse pulse;
     IrFramer framer;
     IrWindow win;
+    uint32_t lead_crossing;
+    uint32_t byte_lead_crossing;
+    bool lead_lit;
+    bool byte_lead;
 } InfraredDecoder;
 
 void infrared_decoder_init(InfraredDecoder *decoder);
