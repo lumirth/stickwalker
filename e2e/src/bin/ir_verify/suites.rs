@@ -1606,6 +1606,18 @@ fn daylight_headroom_one(
         } else {
             rig.run(1).expect("rx step");
             rig.log_observations();
+            if std::env::var("HEADROOM_IPC").is_ok() {
+                thread_local! { static LAST: std::cell::Cell<(u64, u64, u32)> = const { std::cell::Cell::new((0, 0, 0)) }; }
+                let insns = rig.machine.cores[0].insn_count;
+                let cycles = rig.machine.bus.cycles;
+                let rc = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
+                let (li, lc, lr) = LAST.with(|l| l.get());
+                if li != 0 && rc != lr {
+                    let n = f64::from(rc.wrapping_sub(lr));
+                    println!("    {ms}ms cpu0 {:.0} insns/obs {:.0} cycles/obs over {n} obs", (insns - li) as f64 / n, (cycles - lc) as f64 / n);
+                }
+                LAST.with(|l| l.set((insns, cycles, rc)));
+            }
             if std::env::var("HEADROOM_PC").is_ok() {
                 let pc0 = rig.machine.cores[0].pc;
                 let name = rig.machine.symbols.range(..=pc0).next_back().map(|(_, n)| n.clone()).unwrap_or_default();

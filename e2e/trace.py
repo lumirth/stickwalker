@@ -311,7 +311,7 @@ def inspect_trace(trace: dict) -> None:
             )
             print(
                 f"  sample_gap max={max(gaps)} cyc  "
-                f"floating_obs={sum(1 for o in obs if o['floating_cycles'] == 0)}/{len(obs)}  "
+                f"crossed_while_floating={sum(1 for o in obs if o['floating_cycles'] == 0)}/{len(obs)}  "
                 f"flt_spread={(max(flts) - min(flts)) if flts else 0} cyc"
             )
 
