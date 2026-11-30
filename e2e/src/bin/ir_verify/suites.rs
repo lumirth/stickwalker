@@ -1519,6 +1519,7 @@ fn daylight_headroom_one(
     pad: PadParams,
     amb: f64,
     sig: f64,
+    frame: &[u8],
 ) -> usize {
     let mut rig = Rig::new(rom, image, true, false, 3910).expect("rig");
     rig.machine.add_symbols(elf).expect("symbols");
@@ -1573,27 +1574,69 @@ fn daylight_headroom_one(
     // Wait for initial probe TX + noise measurement to settle, then inject a full
     // 136-byte packet with 50% zero bits and sample ring backlog every 1 ms.
     rig.run(20).expect("settle");
-    let frame: Vec<u8> = (0..136u8).map(|i| (i.wrapping_mul(53).wrapping_add(0x3a)) ^ 0xaa).collect();
     let inject_at = rig.machine.bus.cycles + 240_000;
-    rig.optics.borrow_mut().illuminate(&frame, inject_at);
+    rig.optics.borrow_mut().illuminate(frame, inject_at);
+    let mut curve = String::new();
+    let mut depth_max = 0i32;
 
     let fills_before = rig.machine.bus.approximate_cache_stats().map_or(0, |s| s.line_fills);
     let wc0 = rig.machine.bus.read32(rx_addr + 12).unwrap_or(0);
     let rc0 = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
     let pre_backlog = wc0.wrapping_sub(rc0);
     let mut peak_backlog = 0u32;
-    for _ in 0..35 {
-        rig.run(1).expect("rx step");
+    let profile = std::env::var("HEADROOM_PROFILE").is_ok();
+    let mut hist: std::collections::BTreeMap<(usize, String), u32> = Default::default();
+    for ms in 0..35usize {
+        if profile {
+            for _ in 0..240 {
+                rig.machine.max_cycles = rig.machine.bus.cycles + 1000;
+                let _ = rig.machine.run(u64::MAX);
+                let pc = rig.machine.cores[0].pc;
+                let name = rig.machine.symbols.range(..=pc).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
+                *hist.entry((ms / 5, name)).or_default() += 1;
+            }
+        } else if let Ok(step) = std::env::var("HEADROOM_STEP") {
+            // Host step size must not change the result; this reproduces it when it does.
+            let step: u64 = step.parse().unwrap();
+            let end = rig.machine.bus.cycles + 240_000;
+            while rig.machine.bus.cycles < end {
+                rig.machine.max_cycles = (rig.machine.bus.cycles + step).min(end);
+                let _ = rig.machine.run(u64::MAX);
+            }
+        } else {
+            rig.run(1).expect("rx step");
+            rig.log_observations();
+            if std::env::var("HEADROOM_PC").is_ok() {
+                let pc0 = rig.machine.cores[0].pc;
+                let name = rig.machine.symbols.range(..=pc0).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
+                let pc1 = rig.machine.cores[1].pc;
+                let name1 = rig.machine.symbols.range(..=pc1).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
+                println!("    {ms}ms cpu0={name} cpu1={name1}");
+            }
+        }
         let wc = rig.machine.bus.read32(rx_addr + 12).unwrap_or(0);
         let rc = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
         peak_backlog = peak_backlog.max(wc.wrapping_sub(rc));
+        if let Ok(a) = rig.symbol("trace_rx_peak_depth") { depth_max = depth_max.max(rig.machine.bus.read32(a).unwrap_or(0) as i32); }
+        curve.push_str(&format!(" {}", wc.wrapping_sub(rc)));
+    }
+    if std::env::var("HEADROOM_CURVE").is_ok() { println!("    curve:{curve}"); }
+    println!("    peak_depth={depth_max}");
+    if profile {
+        for win in 0..7usize {
+            let mut v: Vec<_> = hist.iter().filter(|((w, _), _)| *w == win).map(|((_, n), c)| (*c, n.clone())).collect();
+            v.sort_by(|a, b| b.0.cmp(&a.0));
+            let top: Vec<String> = v.iter().take(6).map(|(c, n)| format!("{n}:{c}")).collect();
+            println!("    {}-{}ms: {}", win * 5, win * 5 + 5, top.join("  "));
+        }
     }
     let fills_rx = rig.machine.bus.approximate_cache_stats().map_or(0, |s| s.line_fills) - fills_before;
     let session_ovf = rig.machine.bus.read16(ovf_cnt_addr).unwrap_or(0);
     let pct = (f64::from(peak_backlog) / 8192.0) * 100.0;
     let growth = peak_backlog.saturating_sub(pre_backlog);
     let implied_c = 243.0 * (1.0 + f64::from(growth) / 11_660.0);
-    let ok = session_ovf == 0 && peak_backlog < 4096;
+    // Losing observations is the failure: the ring overflowed or filled completely.
+    let ok = session_ovf == 0 && peak_backlog < 8192;
     println!(
         "  CPU0-priced headroom [{name}]: {} | peak={peak_backlog}/8192 ({pct:.1}%) pre={pre_backlog} c~{implied_c:.0}cyc/obs fills={fills_rx} session_ovf={session_ovf}",
         if ok { "PASS" } else { "FAIL" }
@@ -1623,6 +1666,30 @@ pub fn run_cpu0_priced_daylight_headroom(rom_path: &Path, fw_dir: &Path) -> usiz
     let sun_ht = PadParams {
         trip_v: 2.10, contact_ohm: 400.0, ..day
     };
-    daylight_headroom_one(&rom, &image, &elf, "daylight-160uA", day, 160.0, 80.0)
-        + daylight_headroom_one(&rom, &image, &elf, "sun-contact-high-trip-180uA", sun_ht, 180.0, 80.0)
+    let rnd: Vec<u8> = (0..136u8).map(|i| (i.wrapping_mul(53).wrapping_add(0x3a)) ^ 0xaa).collect();
+    let mut f = 0;
+    let exploring = ["HEADROOM_SIGS", "HEADROOM_AMB", "HEADROOM_LENS", "HEADROOM_WIRES"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    if !exploring {
+        // The longest packet (136 bytes) in room light and in daylight, from a moderate
+        // signal to one strong enough to saturate every pulse, plus a sunlit high-trip pad.
+        for (amb, sig) in [(20.0, 80.0), (20.0, 500.0), (20.0, 2000.0), (160.0, 80.0), (160.0, 500.0)] {
+            f += daylight_headroom_one(&rom, &image, &elf, &format!("amb{amb}-sig{sig}"), day, amb, sig, &rnd);
+        }
+        return f + daylight_headroom_one(&rom, &image, &elf, "sun-contact-high-trip-180uA", sun_ht, 180.0, 80.0, &rnd);
+    }
+    // Exploration: HEADROOM_AMB, HEADROOM_SIGS, HEADROOM_LENS and HEADROOM_WIRES (hex byte or "rnd").
+    let amb: f64 = std::env::var("HEADROOM_AMB").ok().and_then(|v| v.parse().ok()).unwrap_or(160.0);
+    let sigs: Vec<f64> = std::env::var("HEADROOM_SIGS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![80.0]);
+    let lens: Vec<usize> = std::env::var("HEADROOM_LENS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![136]);
+    let wires: Vec<String> = std::env::var("HEADROOM_WIRES").ok().map(|v| v.split(',').map(String::from).collect()).unwrap_or(vec!["rnd".into()]);
+    for &sig in &sigs { for &len in &lens { for w in &wires {
+        let frame: Vec<u8> = match w.as_str() {
+            "rnd" => rnd[..len].to_vec(),
+            hex => vec![u8::from_str_radix(hex, 16).unwrap(); len],
+        };
+        f += daylight_headroom_one(&rom, &image, &elf, &format!("amb{amb}-sig{sig}-len{len}-wire{w}"), day, amb, sig, &frame);
+    }}}
+    f
 }

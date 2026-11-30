@@ -253,7 +253,7 @@ impl Rig {
     /// at, and the decoder's state with its read cursor to FILE.state, so a replay
     /// can start at any millisecond. A second Stick in the same run writes FILE.1.
     /// The ring holds about 35 ms, so the 1 ms peer cadence never laps it.
-    pub(crate) fn log_observations(&mut self) {
+    pub fn log_observations(&mut self) {
         static STICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let Some(path) = env::var_os("STICK_OBS_LOG") else { return };
         let find = |name: &str| self.machine.symbols.iter().find(|(_, n)| n.as_str() == name).map(|(&a, _)| a);
