@@ -8,7 +8,17 @@ Choose **Edit** beside a palette to rename it or change its colors. Drag a shade
 
 Paste four hex colors, or use a Hachistep palette in `Name|BG|INK` or `Name|BG|LIGHT|DARK|INK` format. Use the File menu to import or export a palette set. If you import fewer than six palettes, they replace the first palettes in the list.
 
-**File → Export EEPROM…** saves the 64 KiB image as `eeprom.bin`. **File → Import EEPROM…** replaces the save on your Stick. To install firmware from a file, choose **Device → Open Firmware…** and select `firmware.json`.
+**File → Export EEPROM…** saves the 64 KiB image as `eeprom.bin`. **File → Import EEPROM…** replaces the save on your Stick. Choose **Import as-is** to restore a backup or a retail Pokéwalker dump with its own ID. Choose **Use this Stick's ID** to copy a save from another Stick.
+
+## Firmware
+
+Desktop offers new firmware when it is released. To install a different version, choose **Device → Firmware Versions…**. Each row shows whether installing it updates, reinstalls, or downgrades your Stick. Desktop keeps the last five packages it downloaded, so they install without a connection.
+
+To install firmware from a file, drag a `.swfw` package onto the window, or choose **Device → Open Firmware…** and select a `.swfw` package or a `firmware.json` file.
+
+## Diagnostics
+
+Choose **Device → Diagnostics** to see recent unexpected restarts and how the last infrared connection ended. If a send or a peer link failed, choose **Save Trace…** and attach the file to an [issue](https://github.com/lumirth/stickwalker/issues). The trace records what the receiver saw around the first error.
 
 ## Windows
 

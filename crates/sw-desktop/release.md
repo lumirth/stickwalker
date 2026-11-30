@@ -2,7 +2,7 @@
 
 Firmware and Desktop have independent versions. Set the firmware version in `VERSION` or the Desktop version in `crates/sw-desktop/Cargo.toml`. Update Cargo.lock when the crate version changes. The release workflow creates a draft titled `Stickwalker Firmware v<version>` or `Stickwalker Desktop v<version>`. Write its notes in the draft before publishing, for players and in short paragraphs: what changed and what it means for them, anything they need (such as a data-capable USB-C cable or a supported platform), and how to install. The published 0.1.0 releases are the model. For a patch release, open with a short paragraph on what changed, then a `---` rule and the previous release's notes.
 
-Pushes to main and pull requests run Clippy and workspace tests on macOS, Windows, and Linux. Ubuntu also runs the flash journal tests with sanitizers.
+Pushes to main and pull requests run Clippy and workspace tests on macOS, Windows, and Linux. Ubuntu also runs the flash journal tests with sanitizers and the infrared check against `e2e/ir_baseline.json`.
 
 ## Prepare a release
 
@@ -38,7 +38,7 @@ Review the artifacts and release notes, check out the tag, and run the command f
 python3 tools/release.py publish firmware-v0.1.0
 ```
 
-Firmware publication uploads the versioned images before replacing `firmware-feed/firmware.json`. Desktop retrieves them over HTTPS and verifies their SHA-256 hashes.
+Firmware publication uploads the versioned images and the `.swfw` package, adds the version to `firmware-feed/versions.json`, and then replaces `firmware-feed/firmware.json`, which older Desktop versions read. Desktop retrieves them over HTTPS and verifies their SHA-256 hashes.
 
 ```sh
 export STICKWALKER_UPDATE_KEY="$(op read 'op://Developer/Stickwalker Sparkle update key/public key')"

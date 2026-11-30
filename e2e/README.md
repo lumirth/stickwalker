@@ -8,7 +8,7 @@ python3 e2e/journeys.py \
   e2e/local/registered.eeprom e2e/local/course.eeprom
 ```
 
-Independent journeys run in parallel, one per CPU core by default (`--jobs N`).
+Independent journeys run in parallel, one per performance core on macOS and one per core elsewhere (`--jobs N`). Each result prints as it finishes, with its wall time and simulated time. A failure does not stop the run. Journeys that depend on a failed one are skipped, and the summary lists every failure. `--filter PATTERN` runs the journeys whose names match the shell-style pattern, plus the journeys they depend on.
 
 `src/peer.rs` plays the game's side of a send or return. It follows `pokewalker_ir.c` in the [pokeheartgold decompilation](https://github.com/ctrl-cheeb-del/pokeheartgold): the packet framing, the handshake, the walker identity checks, the 128-byte page transfers, LZ10-compressed course pages, and the 100 ms link timeout.
 
@@ -39,9 +39,15 @@ The board model follows the StickS3 schematic, the PM1 register definitions, and
 
 ## Infrared
 
-Run `python3 e2e/infrared.py` to replay recorded GPIO5 signals through the production decoder. The fixtures cover an idle line, memory-bus noise, and a data pulse split into two bursts. A separate circuit sweep varies capacitance, pull-down resistance, input threshold, photocurrent, ambient light, and timing. Compare the decoded bytes and silence with the original stream. [Capture provenance](fixtures/README.md)
+`python3 e2e/infrared.py` runs `ir_verify`, which compiles the production decoder for the host and feeds it observations from a model of the pad circuit. It replays recorded GPIO5 signals, sweeps capacitance, pull-down resistance, input threshold, photocurrent, ambient light, and timing, and checks a fleet of simulated Sticks, falsifier channels that must stay silent, and the sampler's assembly against the emulator. [Capture provenance](fixtures/README.md)
 
-The peer journey links two firmware instances through their simulated emitters and photodiodes. It checks discovery collisions, gifts, same-day repeat suppression, and the midnight reset. To vary the receiver circuit, set `STICK_IR_PATH=wide-pad` or `STICK_IR_PATH=bright`.
+The pad model solves the pin's stored charge directly, so the result does not depend on how often the sampler reads it. Its noise and bus stalls are random, so one run is one draw. The script runs four fixed noise streams and compares every failing Tier 1 case with `ir_baseline.json`. A new failing case, or a known case that fails on more streams, fails the check. After an intended decoder change, run it with `--record` and review the baseline diff. To inspect one stream, run `e2e/target/release/ir_verify --stream N`.
+
+The peer journeys link two firmware instances through their simulated emitters and photodiodes. They check discovery collisions, gifts, same-day repeat suppression, and the midnight reset. The base `peers` journey idles through the gift screen's timeout and a full minute before midnight. The optical variants start 30 seconds before midnight and wait for the game to return home, so they spend their time on the three links. To vary the receiver circuit, set `STICK_IR_PATH` to `nominal`, `weak`, `weak-low-trip`, `high-trip`, `wide-pad`, `slow-pad`, `slow-pad-low-trip`, `pwm-room`, `bright`, or `daylight`.
+
+A journey that fails during an exchange writes the receiver's trace as `failed.swtrace`. `python3 e2e/trace.py inspect FILE` prints its timeline, and `python3 e2e/trace.py replay FILE` decodes it again with the production decoder.
+
+The emulator skips sampler polls that the optics model proves will read high. Set `ESP32SIM_NO_POLL_SKIP=1` to evaluate every poll. Both settings produce the same receipts, so comparing them checks the skip.
 
 For changes to cartridge discovery, retries, or IR timing, run the HGSS connection scenarios.
 

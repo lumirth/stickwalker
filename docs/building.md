@@ -60,4 +60,4 @@ python3 e2e/storage.py
 python3 e2e/infrared.py
 ```
 
-The storage check needs a C compiler with address and undefined-behavior sanitizers and zlib. The [simulator journeys](../e2e/README.md) run the compiled firmware through game, USB, infrared, and power transitions. See [release instructions](../crates/sw-desktop/release.md) for signing and distribution.
+The infrared check runs the decoder verifier on four fixed noise streams and compares each failing case with `e2e/ir_baseline.json`. After an intended decoder change, re-record the baseline with `python3 e2e/infrared.py --record` and review the diff. The storage check needs a C compiler with address and undefined-behavior sanitizers and zlib. The [simulator journeys](../e2e/README.md) run the compiled firmware through game, USB, infrared, and power transitions. See [release instructions](../crates/sw-desktop/release.md) for signing and distribution.

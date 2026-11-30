@@ -8,15 +8,21 @@ The game runs the Pokéwalker menus, pedometer, clock, and cartridge protocol. T
 
 ## Infrared
 
-The Stick transmits with its built-in emitter. A BPV10NF photodiode on G5 receives the light pulses. Core 1 samples the floating pin and its discharge under pull-down. The driver keeps separate measurements for light level and pulse timing. Before each connection, it measures 4,096 settled samples and chooses a sampling window and noise allowance. The receiver tracks changes in ambient light during the exchange.
+The Stick transmits with its built-in emitter. A BPV10NF photodiode on G5 receives the light pulses.
 
-The game receives timed byte and quiet events in `pokewalker/port/drivers/ir.c`. The board pauses LCD transfers during communication. The game replies to the cartridge before committing the completed exchange to flash. The [optical fixtures](../e2e/fixtures/README.md) include recordings of a quiet receiver, a split data pulse, noise during memory traffic, and saturating flashes from a DS held against the Stick.
+Before each connection, `main/infrared/diode.c` checks the wiring. It drives G5 through the pull-up and pull-down and reads the pin with the ADC. An empty socket, a reversed diode, and a working one each show their own icon. [Troubleshooting](troubleshooting.md)
 
-A flash strong enough to discharge the pin within the floating phase saturates the receiver, and the diode keeps conducting briefly afterwards. The decoder treats light that only fades after such a flash, or that can be neither the same flash nor the next bit's, as recovery. That rule uses only the protocol's timing and whether the line itself saturates, so it does not depend on a particular emitter, diode or Stick.
+Core 1 runs the sampler in `main/infrared/infrared_measure.S`. Each measurement recharges the pin, lets it float for a calibrated number of polls, and then turns on the pull-down. The sampler reports how long the pin took to fall below the input threshold and how far apart its polls were. It writes these 12-byte observations to a ring that core 0 reads. Before each connection, the driver measures 4,096 settled observations to choose the floating window and the starting light level.
 
-CPU1's sampler times the pin by counting instructions. CPU0 fetching code from IRAM at the same time delays those instructions, so the decoder runs from flash and the game's clock counts CPU cycles while the receiver is open. Calibration waits between polls of the sample ring for the same reason.
+Core 0 turns observations into bytes. `ir_physics.c` converts each discharge time into the light that caused it and tracks the ambient level and two noise allowances. One allowance follows persistent noise, such as a dimmed lamp. The other follows the boost converter's spikes for a short time after the Stick transmits. `ir_framer.c` frames the light pulses into bytes at the IrDA SIR timing the cartridge uses and follows each packet's own clock rate. The receiver ignores the pin for 90 µs after its own transmission.
 
-`e2e/optical_channel.c` sweeps the receiver circuit, ambient light, clock error and these recovery tails. It assumes peers send IrDA SIR timing; their brightness spans weak flashes to sixty times a DS measured at contact. A tail that keeps the pin saturated until the next bit can begin carries no information, so those cases only have to produce no false bytes. `STICK_RANGE=1` reports the distances at which the weakest and strongest IrDA transmitters decode.
+A flash strong enough to discharge the pin within the floating phase saturates the receiver, and the diode keeps conducting briefly afterwards. The decoder treats light that only fades after such a flash, or that can be neither the same flash nor the next bit's, as recovery. That rule uses only the protocol's timing and whether the line itself saturates, so it does not depend on a particular emitter, diode, or Stick.
+
+Core 1's sampler times the pin by counting instructions. Core 0 fetching code from IRAM at the same time delays those instructions, so the decoder runs from flash and the game's clock counts CPU cycles while the receiver is open. Calibration waits between polls of the sample ring for the same reason.
+
+The game receives timed byte and quiet events in `pokewalker/port/drivers/ir.c`. The board pauses LCD transfers during communication. The game replies to the cartridge before committing the completed exchange to flash.
+
+`main/infrared/infrared_trace.c` records up to the last 2,048 observations, the session's events, and checkpoints of the decoder's state. The recording stops at the first receive error, so it holds the signal that caused it. Desktop saves it as a `.swtrace` file from **Device → Diagnostics**. `python3 e2e/trace.py inspect FILE` prints its timeline, and `python3 e2e/trace.py replay FILE` decodes it again with the production decoder. [Infrared verification](../e2e/README.md#infrared)
 
 ## Motion and sleep
 
@@ -55,7 +61,7 @@ A routine firmware update flushes the current game and preferences, then flashes
 
 For earlier Stickwalker previews, the host reads the old LittleFS or raw journal and decodes the EEPROM before writing any overlapping sectors. It stages the EEPROM at the start of the new save partition and writes the partition table last. The new firmware imports the EEPROM on boot. The host translates the old control and display settings and sends them over USB for the firmware to save. A recognizable but damaged legacy save stops a normal install.
 
-Desktop checks `firmware-feed/firmware.json` for new releases. It downloads the images from the versioned firmware release, verifies their hashes and flash layout, and keeps that one package in the system cache folder for offline installs. When the feed changes, even back to an older release, Desktop replaces the cached package. Open Firmware installs a local package once and leaves the online release in place. Desktop offers the online release only when it is newer than the installed firmware, so a release replaces dev builds of the same version. Desktop app updates use a separate feed. [Release instructions](../crates/sw-desktop/release.md)
+Desktop reads `firmware-feed/versions.json`, a catalog of every published firmware version, and falls back to `firmware-feed/firmware.json`, which names only the latest. Each version is a `.swfw` package: a ZIP archive of `firmware.json` and the bootloader, partition table, and application images. Desktop verifies the package's hashes and flash layout before it installs, and keeps the last five packages it downloaded for offline installs. It offers an update only when the catalog's latest version is newer than the installed firmware, so a release replaces dev builds of the same version. **Firmware Versions** installs any compatible version, including an older one. **Open Firmware** installs a local package once and leaves the catalog in place. Desktop app updates use a separate feed. [Release instructions](../crates/sw-desktop/release.md)
 
 ## Power controller recovery
 
