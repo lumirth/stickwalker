@@ -1,0 +1,12 @@
+{
+  "streams": 4,
+  "known": {
+    "CFL 100kHz 8uApp": 4,
+    "NEC-38kHz 50uA -> RX": 1,
+    "W1 quiet-cal->bursty amb=15.0 sig=10.0": 1,
+    "corner C=50 R=90 trip=0.825 amb=0.1 sig=10.0": 1,
+    "shift C=19 R=90 trip=2.475 amb=1.5-15% sig=500.0": 2,
+    "shift C=50 R=90 trip=0.825 amb=0.1+15% sig=10.0": 1,
+    "structural: quiet-startup-to-post-tx-pfm": 1
+  }
+}
