@@ -24,7 +24,7 @@ Core 1's sampler times the pin by counting instructions. Core 0 fetching code fr
 
 The game receives timed byte and quiet events in `pokewalker/port/drivers/ir.c`. The board pauses LCD transfers during communication. The game replies to the cartridge before committing the completed exchange to flash.
 
-`main/infrared/infrared_trace.c` records up to the last 2,048 observations, the session's events, and checkpoints of the decoder's state. The recording stops at the first receive error, so it holds the signal that caused it. Desktop saves it as a `.swtrace` file from **Device → Diagnostics**. `python3 e2e/trace.py inspect FILE` prints its timeline, and `python3 e2e/trace.py replay FILE` decodes it again with the production decoder. [Infrared verification](../e2e/README.md#infrared)
+`main/infrared/infrared_trace.c` records up to the last 2,048 observations, the session's events, and checkpoints of the decoder's state. The recording stops at the first receive error, so it holds the signal that caused it. It also records how close the decoder came to falling behind: the most observations ever waiting in the ring and the decoder's CPU cycles per observation. Desktop saves it as a `.swtrace` file from **Device → Diagnostics**. `python3 e2e/trace.py inspect FILE` prints its timeline, and `python3 e2e/trace.py replay FILE` decodes it again with the production decoder. [Infrared verification](../e2e/README.md#infrared)
 
 ## Motion and sleep
 

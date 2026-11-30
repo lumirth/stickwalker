@@ -8,7 +8,7 @@ Choose **Connect** and look for the diode icon. An outline with an **×** means 
 
 ## Sends or peer links keep failing
 
-Point the photodiode and the emitter at the partner's infrared window, a few centimeters away. Bright sunlight and some dimmed or flickering lamps make reception harder, so try again in a dimmer spot.
+Point the photodiode and the emitter at the partner's infrared window, a few centimeters away. Bright sunlight and some dimmed or flickering lamps make reception harder, so try again in a dimmer spot. If the diagnostics say the receiver fell behind, the signal was very strong: move the devices a little farther apart or tilt one slightly.
 
 If the link still fails, connect the Stick to Stickwalker Desktop and choose **Device → Diagnostics**. Choose **Save Trace…** and attach the file to an [issue](https://github.com/lumirth/stickwalker/issues) with what you were doing. The trace records what the receiver saw around the first error.
 

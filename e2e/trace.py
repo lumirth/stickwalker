@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 MAGIC = b"SWTR"
 VERSION = 1
-HEADER_FMT = "<4sBBBBHH16s16sBBBBHHHHiiiiiIIBBBBHHHHHHIHHIIH10s"
+HEADER_FMT = "<4sBBBBHH16s16sBBBBHHHHiiiiiIIBBBBHHHHHHIHHIIHHII"
 HEADER_SIZE = struct.calcsize(HEADER_FMT)
 EVENT_FMT = "<IBBBBII"
 EVENT_SIZE = struct.calcsize(EVENT_FMT)
@@ -98,7 +98,9 @@ def parse_trace(raw: bytes) -> dict:
         obs_first,
         snap_trig,
         dec_state_sz,
-        _res,
+        ring_peak,
+        decode_cycles,
+        decoded_obs,
     ) = fields
     if magic != MAGIC:
         raise ValueError(f"Bad trace magic: {magic!r}")
@@ -152,6 +154,9 @@ def parse_trace(raw: bytes) -> dict:
         "obs_first_index": obs_first,
         "snap_trigger_cycle": snap_trig,
         "decoder_state_size": dec_state_sz,
+        "ring_peak": ring_peak,
+        "decode_cycles": decode_cycles,
+        "decoded_observations": decoded_obs,
     }
 
     events = []
@@ -219,6 +224,12 @@ def inspect_trace(trace: dict) -> None:
         f"reconf={h['session_reconfigures']}, ovf={h['session_overflows']}, "
         f"framing={h['session_framing_errors']}, dropped_ev={h['session_dropped_events']}"
     )
+    if h["decoded_observations"]:
+        print(
+            f"Headroom:  ring peak {h['ring_peak']}/8192 ({h['ring_peak'] / 81.92:.0f}%), "
+            f"decoder {h['decode_cycles'] / h['decoded_observations']:.0f} cycles/observation "
+            f"over {h['decoded_observations']} observations"
+        )
     print(
         f"Snapshot:  reason={SNAP_NAMES.get(h['snapshot_reason'], h['snapshot_reason'])}, "
         f"obs={h['obs_count']} (first_idx={h['obs_first_index']}, trig_cyc={h['snap_trigger_cycle']}, "

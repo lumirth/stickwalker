@@ -564,6 +564,15 @@ void ir_trace_snapshot_paused(const InfraredObservation *ring, uint32_t ring_cap
     trace_buf->header.snap_trigger_cycle = trigger_cycle;
 }
 
+void ir_trace_note_headroom(uint32_t ring_peak, uint32_t decode_cycles,
+                            uint32_t decoded_observations)
+{
+    if (!trace_buf) return;
+    trace_buf->header.ring_peak = (uint16_t)(ring_peak > UINT16_MAX ? UINT16_MAX : ring_peak);
+    trace_buf->header.decode_cycles = decode_cycles;
+    trace_buf->header.decoded_observations = decoded_observations;
+}
+
 void ir_trace_finalize(uint64_t now_us, uint8_t diode_icon, uint32_t tx_pulse_ticks,
                        uint16_t reconfigures, uint16_t overflows, uint16_t framing_errors,
                        const InfraredDecoder *decoder, uint8_t floating_blocks)

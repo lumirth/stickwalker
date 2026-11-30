@@ -315,7 +315,7 @@ fn diagnose_telemetry(ir: &IrTelemetry, link: Option<&Link>) -> String {
         );
     }
     if ir.overflows > 0 {
-        return "IR receive buffer overflowed during the link. Try again without active USB transfers."
+        return "The IR receiver fell behind during the link, which happens with a very strong signal. Try again a little farther apart or at a slight angle."
             .to_string();
     }
     let succeeded = link.is_some_and(|l| l.outcome == "Succeeded");

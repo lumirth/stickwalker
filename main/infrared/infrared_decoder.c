@@ -792,7 +792,13 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
         int32_t q_ri_half = r_half_now ? ir_mul_shr8(r_half_now, d_hi) : 0;
         int32_t q_dark_cap = (q_thresh + q_ri_half) >> 1;
         if (!illuminated) {
-            bool dark_ok = (r_excess_hi <= r_thresh) && (q_excess <= q_dark_cap);
+            /* After a saturating flash, judge darkness by the middle of the rate band. In
+             * bright light a reading lasts ~50 cycles, so one polling step spans more than
+             * the threshold and the band's top never clears it: the hold would never end.
+             * After our own transmission keep the top, so the echo's tail stays held. */
+            int32_t r_excess_dark = p->hold_rearm ? r_excess_hi
+                                                  : item->r_dark - item->preceding_r_bg;
+            bool dark_ok = (r_excess_dark <= r_thresh) && (q_excess <= q_dark_cap);
             if (p->hold_rearm && p->prev_r == INT32_MAX && dark_ok) {
                 /* Zero-latency exit when no post-TX tail exists on sample 0. */
                 reset_pulse_state(decoder);

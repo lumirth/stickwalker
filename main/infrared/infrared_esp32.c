@@ -126,6 +126,9 @@ static uint32_t tx_pulse_ticks = 130u;
 static uint8_t session_diode_icon;
 static uint16_t session_reconfigures;
 static uint16_t session_overflows;
+static uint32_t session_ring_peak;
+static uint32_t session_decode_cycles;
+static uint32_t session_decoded_observations;
 static uint16_t session_framing_errors;
 static bool session_started;
 
@@ -858,6 +861,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
 
     uint32_t read_count = receiver.read_count;
     uint32_t available = acquire_word(&receiver.write_count);
+    if (available - read_count > session_ring_peak) session_ring_peak = available - read_count;
     uint32_t last_cycle = consumed_cycle;
     bool progressed = read_count != available;
     while (read_count != available || decoder.win.ready_count) {
@@ -874,7 +878,10 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
         const InfraredObservation *observations = &receiver.observations[offset];
         ir_trace_maybe_checkpoint(read_count, cycle_count(), &decoder,
                                   (uint8_t)live_calibration.floating_blocks);
+        uint32_t decode_start = cycle_count();
         bool received = infrared_decoder_consume(&decoder, observations, count, &consumed, &decoded);
+        session_decode_cycles += cycle_count() - decode_start;
+        session_decoded_observations += consumed;
         if (consumed > 0u) {
             read_count += consumed;
             last_cycle = observations[consumed - 1u].end_cycle;
@@ -1063,6 +1070,9 @@ bool pw_host_infrared_open(void)
     if (!infrared_close()) return false;
     session_reconfigures = 0;
     session_overflows = 0;
+    session_ring_peak = 0;
+    session_decode_cycles = 0;
+    session_decoded_observations = 0;
     session_framing_errors = 0;
     session_started = true;
     ir_trace_begin(pw_host_now_us());
@@ -1090,6 +1100,8 @@ bool pw_host_infrared_open(void)
     while (display_tick() <= (uint64_t)esp_timer_get_time()) {}
     if (!probe.receive_safe || !board_ir_power(true)) {
         record_ir_telemetry();
+        ir_trace_note_headroom(session_ring_peak, session_decode_cycles,
+                               session_decoded_observations);
         ir_trace_finalize(pw_host_now_us(), session_diode_icon, tx_pulse_ticks,
                           session_reconfigures, session_overflows, session_framing_errors,
                           &decoder, (uint8_t)live_calibration.floating_blocks);
@@ -1102,6 +1114,8 @@ bool pw_host_infrared_open(void)
         display_diode(DIODE_REVERSED);
         while (display_tick() <= (uint64_t)esp_timer_get_time()) {}
         record_ir_telemetry();
+        ir_trace_note_headroom(session_ring_peak, session_decode_cycles,
+                               session_decoded_observations);
         ir_trace_finalize(pw_host_now_us(), session_diode_icon, tx_pulse_ticks,
                           session_reconfigures, session_overflows, session_framing_errors,
                           &decoder, (uint8_t)live_calibration.floating_blocks);
@@ -1134,6 +1148,8 @@ void infrared_stop(void)
                                  acquire_word(&receiver.write_count), &decoder,
                                  (uint8_t)live_calibration.floating_blocks, true);
         record_ir_telemetry();
+        ir_trace_note_headroom(session_ring_peak, session_decode_cycles,
+                               session_decoded_observations);
         ir_trace_finalize(pw_host_now_us(), session_diode_icon, tx_pulse_ticks,
                           session_reconfigures, session_overflows, session_framing_errors,
                           &decoder, (uint8_t)live_calibration.floating_blocks);

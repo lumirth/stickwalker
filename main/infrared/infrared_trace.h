@@ -76,7 +76,11 @@ typedef struct {
     uint32_t obs_first_index;
     uint32_t snap_trigger_cycle;
     uint16_t decoder_state_size;
-    uint8_t reserved[10];
+    /* How close the decoder came to losing data: the most observations waiting in
+     * the 8192-entry ring, and CPU0 cycles spent decoding over observations decoded. */
+    uint16_t ring_peak;
+    uint32_t decode_cycles;
+    uint32_t decoded_observations;
 } IrTraceHeader;
 
 typedef struct {
@@ -118,6 +122,8 @@ void ir_trace_snapshot_paused(const InfraredObservation *ring, uint32_t ring_cap
 void ir_trace_snapshot_on_error(const InfraredObservation *ring, uint32_t ring_capacity,
                                 uint32_t read_idx, uint32_t write_idx,
                                 const InfraredDecoder *decoder, uint8_t floating_blocks);
+void ir_trace_note_headroom(uint32_t ring_peak, uint32_t decode_cycles,
+                            uint32_t decoded_observations);
 void ir_trace_finalize(uint64_t now_us, uint8_t diode_icon, uint32_t tx_pulse_ticks,
                        uint16_t reconfigures, uint16_t overflows, uint16_t framing_errors,
                        const InfraredDecoder *decoder, uint8_t floating_blocks);
