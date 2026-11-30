@@ -273,20 +273,24 @@ def run(args, output: Path) -> None:
                            STICK_PEER_EEPROM=str(trainer))
         assert flags(finished) == 1 and finished[PAIRING] == sent[PAIRING]
 
-    def peers(name="peers", *, same_seed=False, **extra):
+    def peers(name="peers", *, same_seed=False, compact=True, **extra):
+        # Only the base story idles through the result timeout and a full minute
+        # before midnight; the optical variants start 30 s from midnight.
+        clock = {} if not compact else {"clock_seconds": 86400 - 30}
         def journey():
             sent, _ = results["send"]
             first, second = output / f"{name}-a.bin", output / f"{name}-b.bin"
             peer_identity = bytearray(sent[0x83:0xab])
             peer_identity[-1] ^= 1
-            expedition(sent_flash, first, daily=4500, hourly=4000, random_state=0x12345678, midnight=True)
+            expedition(sent_flash, first, daily=4500, hourly=4000, random_state=0x12345678, midnight=True, **clock)
             expedition(sent_flash, second, daily=3500, hourly=3000,
                        random_state=0x12345678 if same_seed else 0x71654321,
-                       identity=peer_identity, midnight=True)
+                       identity=peer_identity, midnight=True, **clock)
             environment = {key: value for key, value in os.environ.items() if not key.startswith("STICK_")}
+            compact_env = {"STICK_PEER_COMPACT": "1"} if compact else {}
             invoke([e2e_bin, args.rom, args.firmware, first, "walkers", output / name, second],
                    f"{name} simulator", cwd=ROOT,
-                   env=environment | {"STICK_TIMING": args.timing} | extra)
+                   env=environment | {"STICK_TIMING": args.timing} | compact_env | extra)
         return journey
 
     def retail_peer(name="retail-peer", *, path="weak", **extra):
@@ -390,7 +394,7 @@ def run(args, output: Path) -> None:
         add("pair", run_pair_trace, priority=70)
 
     # Dual-VM Stick<->Stick peers (heaviest jobs: start immediately once `send` completes).
-    add("peers", peers(), deps=("send",), priority=92)
+    add("peers", peers(compact=False), deps=("send",), priority=92)
     add("peers-hard", peers("peers-hard", STICK_IR_PATH="bright", STICK_IR_PATH_B="weak",
                             STICK_SEED="1", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="27"), deps=("send",), priority=92)
     add("peers-weak-weak", peers("peers-weak-weak", STICK_IR_PATH="weak", STICK_IR_PATH_B="weak",

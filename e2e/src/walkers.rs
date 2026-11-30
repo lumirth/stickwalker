@@ -283,6 +283,10 @@ pub fn run(
     if identities[0] == identities[1] {
         return Err("Peer fixtures have the same device identity".into());
     }
+    // Compact peers: the fixture clock starts closer to midnight, and the gift and the
+    // day boundary are awaited by their effects (game home, save rolled over) instead of
+    // fixed waits. All three links still run.
+    let compact = env::var_os("STICK_PEER_COMPACT").is_some();
     pair.connect(stagger_ms)?;
     let mut gifts = Vec::new();
     for index in 0..2 {
@@ -329,7 +333,21 @@ pub fn run(
         }
         gifts.push(gift);
         rig.snapshot(output, &format!("peer-{index}"))?;
-        rig.run(16000)?;
+        if compact {
+            // The peer gift plays out on its own; continue once the game is home again.
+            let view = address(rig, "g_state")? + 49;
+            let mut waited = 0;
+            while bytes(rig, view, 1)?[0] != 0 {
+                if waited >= 16_000 {
+                    return Err("The peer gift never returned home".into());
+                }
+                rig.run(100)?;
+                waited += 100;
+            }
+            println!("Peer gift returned home after {waited} ms");
+        } else {
+            rig.run(16000)?;
+        }
     }
     let first_frames: Vec<_> = pair
         .0
@@ -339,6 +357,10 @@ pub fn run(
     pair.connect(stagger_ms)?;
     for index in 0..2 {
         let rig = &mut pair.0[index];
+        let history_at = eeprom[index] + 0xde24 + 8;
+        if bytes(rig, history_at, 40)? == [0xff; 40] {
+            return Err("The second encounter ran past midnight; start the fixture clock earlier".into());
+        }
         let state = address(rig, "g_state")?;
         let ir_result = rig
             .machine
@@ -359,9 +381,22 @@ pub fn run(
         }
         let rig = &mut pair.0[index];
         crate::gameplay::dismiss_ir_result(rig)?;
-        // The fixture starts one minute before midnight; both initial
-        // encounters finish first, then this wait crosses the day boundary.
-        rig.run(45000)?;
+        if compact {
+            // Wait until this walker's save shows the new day, then settle as before.
+            let mut waited = 0;
+            while bytes(rig, history_at, 40)? != [0xff; 40] {
+                if waited >= 60_000 {
+                    return Err("Midnight never arrived".into());
+                }
+                rig.run(250)?;
+                waited += 250;
+            }
+            rig.run(1000)?;
+        } else {
+            // The fixture starts one minute before midnight; both initial
+            // encounters finish first, then this wait crosses the day boundary.
+            rig.run(45000)?;
+        }
         if bytes(rig, eeprom[index] + 0xde24 + 8, 40)? != [0xff; 40] {
             return Err("Midnight did not clear the peer identity history".into());
         }
