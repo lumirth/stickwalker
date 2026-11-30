@@ -771,6 +771,16 @@ impl BoardModel for Stick {
         }
     }
 
+    fn pad_high_until(&mut self, cycle: u64, pin: u8) -> u64 {
+        if pin == 5 { self.optics.borrow().fast_high_until(cycle) } else { 0 }
+    }
+
+    fn pad_note_reads(&mut self, last: u64, pin: u8) {
+        if pin == 5 {
+            self.optics.borrow_mut().note_fast_reads(last);
+        }
+    }
+
     fn pad_gpio_in_at(&mut self, cycle: u64, pin: u8, _pull: bool) -> Option<bool> {
         if pin == 5 {
             let boost_on = self.pm.borrow().rail_mv_at(cycle) >= 4450;

@@ -891,6 +891,28 @@ impl Optics {
         }
     }
 
+    /// End of the stretch in which [`Self::high`] answers from its proven-high fast path
+    /// (0 when that path does not apply at `cycle`).
+    pub fn fast_high_until(&self, cycle: u64) -> u64 {
+        if self.timed
+            && self.diode_fault == DiodeFault::None
+            && !self.pull_up
+            && self.drive.is_none()
+            && (!self.sent.is_empty() || self.incoming.is_empty())
+            && cycle < self.safe_high_until
+        {
+            self.safe_high_until
+        } else {
+            0
+        }
+    }
+
+    /// Fast-path reads up to `last` happened without being individually evaluated.
+    pub fn note_fast_reads(&mut self, last: u64) {
+        self.note_waveform_activity();
+        self.last_sample_cycle = last;
+    }
+
     pub fn high(&mut self, cycle: u64, _pull: bool) -> bool {
         self.note_waveform_activity();
         if self.timed
