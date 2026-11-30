@@ -27,3 +27,6 @@ CONFIG_I2S_ISR_IRAM_SAFE=y
 
 CONFIG_SPIRAM=n
 CONFIG_ESP_SLEEP_POWER_DOWN_FLASH=y
+
+# Drop build dates, times and absolute paths so the same commit builds the same bytes.
+CONFIG_APP_REPRODUCIBLE_BUILD=y
