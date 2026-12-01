@@ -2130,6 +2130,70 @@ enqueue_floating_batch(InfraredDecoder *decoder, const InfraredObservation *obs,
     return n;
 }
 
+/* Enqueue a run of plain readings into the current block: exactly what the
+ * general path in infrared_decoder_consume() does for each, with its per-reading
+ * branching hoisted. It stops at anything that path treats specially: flags, an
+ * out-of-range duration, a lazy floating block, or a block boundary. */
+static unsigned __attribute__((noinline)) INFRARED_FAST_CODE
+enqueue_plain_batch(InfraredDecoder *decoder, const InfraredObservation *obs, unsigned count)
+{
+    IrWindow *w = &decoder->win;
+    if (!w->current_count || w->cur_lazy_lut || w->ready_count) return 0u;
+    uint8_t clean_gap_max = decoder->min_gap ? (uint8_t)(decoder->min_gap + 2u) : 5u;
+    unsigned n = 0u;
+    for (; n < count; ++n) {
+        const InfraredObservation *o = &obs[n];
+        uint16_t dur = o->duration;
+        if (o->flags || (uint32_t)(dur - 1u) >= INFRARED_MAX_OBSERVATION_CYCLES) break;
+        uint32_t end_c = o->end_cycle;
+        uint32_t release = end_c - dur;
+        unsigned queued = (unsigned)w->prior_count + w->current_count;
+        if ((uint32_t)(release - w->block_start) >= IR_LOOKAHEAD_BLOCK_CYCLES ||
+            queued >= INFRARED_LOOKAHEAD_OBSERVATIONS - 2u) {
+            break;
+        }
+
+        uint16_t flt = o->floating_cycles;
+        if (__builtin_expect(flt > 0u && (!decoder->floating_minimum || flt < decoder->floating_minimum), 0)) {
+            decoder->floating_minimum = flt;
+        }
+        uint8_t gap = o->sample_gap_cycles;
+        if (__builtin_expect(gap >= 2u && (!decoder->min_gap || gap < decoder->min_gap), 0)) {
+            decoder->min_gap = gap;
+            clean_gap_max = (uint8_t)(gap + 2u);
+        }
+        IrObsMetrics m = ir_obs_to_charge_rate(decoder, o);
+        w->previous_end = end_c;
+
+        unsigned tail = ((unsigned)w->delayed_head + w->prior_count + w->current_count) & LOOKAHEAD_MASK;
+        InfraredDelayedObservation *dst = &w->delayed[tail];
+        dst->end_cycle = end_c;
+        dst->duration = dur;
+        dst->flags = 0u;
+        dst->crossed_floating = m.crossed_floating;
+        dst->q_lo = m.q_lo;
+        dst->r_lo = m.r_lo;
+        dst->r_dark = m.r_dark;
+        dst->r_hi = m.r_hi;
+
+        w->current_count++;
+        if (m.r_lo < w->cur_min_lo) w->cur_min_lo = m.r_lo;
+        if (m.r_dark < w->cur_min_dark) { w->cur_min2_dark = w->cur_min_dark; w->cur_min_dark = m.r_dark; }
+        else if (m.r_dark < w->cur_min2_dark) { w->cur_min2_dark = m.r_dark; }
+        if ((gap <= clean_gap_max || m.deadzone) && m.r_dark < w->cur_min_clean) {
+            w->cur_min_clean = m.r_dark;
+        }
+        if (m.r_lo > w->cur_max_lo) w->cur_max_lo = m.r_lo;
+        if (m.d_hi > w->cur_max_d) { w->cur_max_d = m.d_hi; w->cur_max_d_floating = m.crossed_floating; }
+        if (m.p_hi > w->cur_max_p) w->cur_max_p = m.p_hi;
+        if (!w->cur_has_sat) {
+            int32_t qx = m.q_lo - ir_mul_shr8(decoder->r_bg, m.d_hi);
+            if (ir_is_saturated_charge(qx, m.d_hi, m.crossed_floating)) w->cur_has_sat = true;
+        }
+    }
+    return n;
+}
+
 bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
                                                  const InfraredObservation *observations,
                                                  unsigned count, unsigned *consumed,
@@ -2174,6 +2238,13 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
         }
 
         all_fast_floating = false;
+        if (__builtin_expect(decoder->background_ready, 1)) {
+            unsigned n_plain = enqueue_plain_batch(decoder, observations + index, count - index);
+            if (n_plain > 0u) {
+                index += n_plain;
+                continue;
+            }
+        }
         const InfraredObservation *obs = &observations[index++];
         uint8_t flags = obs->flags;
 

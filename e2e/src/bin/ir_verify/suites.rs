@@ -1643,7 +1643,10 @@ fn daylight_headroom_one(
             shared: census_out.clone(),
         }));
     }
-    let census_rc0 = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
+    // Readings the decoder actually consumed: an overflow advances the read count past
+    // discarded readings, so it would overstate the work done.
+    let decoded_addr = rig.symbol("session_decoded_observations").expect("session_decoded_observations");
+    let census_rc0 = rig.machine.bus.read32(decoded_addr).unwrap_or(0);
     census_armed.set(census);
     let mut depth_max = 0i32;
 
@@ -1703,7 +1706,7 @@ fn daylight_headroom_one(
     if std::env::var("HEADROOM_CURVE").is_ok() { println!("    curve:{curve}"); }
     if census {
         census_armed.set(false);
-        let consumed = f64::from(rig.machine.bus.read32(rx_addr + 16).unwrap_or(0).wrapping_sub(census_rc0)).max(1.0);
+        let consumed = f64::from(rig.machine.bus.read32(decoded_addr).unwrap_or(0).wrapping_sub(census_rc0)).max(1.0);
         let _ = rig.machine.reports();
         let (insns, traps) = census_out.borrow().clone();
         let total: u64 = insns.iter().map(|x| x.0).sum();
