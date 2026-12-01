@@ -40,15 +40,18 @@ impl Walkers {
     }
 
     fn run(&mut self, ms: u64) -> Result<()> {
-        let end = self.0.iter().map(|r| r.machine.bus.cycles()).max().unwrap() + ms * CYCLES_PER_MS;
+        let grid = esp_soc::machine::HORIZON_GRID;
+        let end = (self.0.iter().map(|r| r.machine.bus.cycles()).max().unwrap() + ms * CYCLES_PER_MS)
+            .next_multiple_of(grid);
         while self.0.iter().any(|r| r.machine.bus.cycles() < end) {
-            let active = self.0.iter().any(|r| {
-                let optics = r.optics.borrow();
-                optics.timed && optics.waveform_active
-            });
-            let slice = if active { 192 } else { 8192 };
+            // A Stick transmits with its own sampler paused, so any armed link needs short
+            // slices, not only one whose waveform is running: otherwise a pulse can arrive
+            // in the other Stick's past.
+            let active = self.0.iter().any(|r| r.optics.borrow().timed);
+            // Slices stay well within the optical channel latency and on the horizon grid.
+            let slice = if active { 240 } else { 8160 };
             let min_cycle = self.0[0].machine.bus.cycles().min(self.0[1].machine.bus.cycles());
-            let target = (min_cycle + slice).min(end);
+            let target = (min_cycle + slice).next_multiple_of(grid).min(end);
             for index in 0..2 {
                 let rig = &mut self.0[index];
                 if rig.machine.bus.cycles() >= target {
@@ -171,10 +174,12 @@ impl Walkers {
             }
             if turn % 40 == 0 {
                 println!(
-                    "Peer link {:.2}s: {} / {} transmitted frames",
+                    "Peer link {:.2}s: {} / {} transmitted frames, receivers {} / {}",
                     self.0[0].machine.seconds(),
                     self.0[0].optics.borrow().sent.len(),
-                    self.0[1].optics.borrow().sent.len()
+                    self.0[1].optics.borrow().sent.len(),
+                    if saw_open[0] { "opened" } else { "closed" },
+                    if saw_open[1] { "opened" } else { "closed" }
                 );
             }
             if self
@@ -305,6 +310,7 @@ pub fn run(
                 output.join(format!("failed-peer-{index}-console.txt")),
                 &rig.machine.console.all,
             )?;
+            uncouple(&pair.0);
             for (i, w) in pair.0.iter_mut().enumerate() {
                 if let Ok(Some(raw)) = crate::management::read_trace(w) {
                     let _ = fs::write(output.join(format!("failed-peer-{i}.swtrace")), raw);
@@ -370,14 +376,17 @@ pub fn run(
             .map_err(|e| format!("{e:?}"))?;
         let same_gift = bytes(rig, eeprom[index] + 0xcec8, 40)? == gifts[index];
         if ir_result != 5 || !same_gift {
+            uncouple(&pair.0);
             for (i, w) in pair.0.iter_mut().enumerate() {
                 if let Ok(Some(raw)) = crate::management::read_trace(w) {
                     let _ = fs::write(output.join(format!("failed-peer-{i}.swtrace")), raw);
                 }
             }
-            return Err(format!(
-                "The same peer awarded a second gift on the same day (walker {index} result={ir_result} same_gift={same_gift})"
-            )
+            return Err(if same_gift {
+                format!("The second same-day encounter was not recognised as already recorded (walker {index} result={ir_result})")
+            } else {
+                format!("The same peer awarded a second gift on the same day (walker {index} result={ir_result})")
+            }
             .into());
         }
         let rig = &mut pair.0[index];
@@ -433,7 +442,7 @@ pub fn run(
             .read32(receiver_addr + 32)
             .map_err(|e| format!("{e:?}"))?;
         if overflow_turn != 0 {
-            if let Ok(Some(raw)) = crate::management::read_trace(rig) {
+            if let Ok(Some(raw)) = { rig.optics.borrow_mut().remote = None; crate::management::read_trace(rig) } {
                 let _ = fs::write(output.join(format!("failed-overflow-{index}.swtrace")), raw);
             }
             return Err(format!("Walker {index} suffered an IR ring overflow (turn {overflow_turn})").into());
@@ -507,6 +516,7 @@ pub fn run(
         {
             let state = address(rig, "g_state")?;
             let res = rig.machine.bus.read8(state + 45).unwrap_or(255);
+            uncouple(&pair.0);
             for (i, w) in pair.0.iter_mut().enumerate() {
                 if let Ok(Some(raw)) = crate::management::read_trace(w) {
                     let _ = fs::write(output.join(format!("failed-midnight-{i}.swtrace")), raw);
@@ -537,4 +547,12 @@ pub fn run(
     }
     fs::write(output.join("peers.txt"), format!("first_exchange_frames={first_frames:?}\nmin_turnaround_us={turnarounds:?}\ncpu0_apb_ops={apb_ops:?}\ncpu0_iram_fetches={iram_fetches:?}\ncpu0_rtc_ops={rtc_ops:?}\ncpu0_sram_reads={sram_reads:?}\ncpu0_sram_writes={sram_writes:?}\nunfenced_recharges={unfenced:?}\nsim_ms={sim_ms:?}\nir_ms={ir_ms:?}\ngpio_wait_cycles={gpio_wait_cycles:?}\nmutual_history=true\ngift_wrap=true\nsame_day_suppressed=true\nmidnight_reset=true\n"))?;
     Ok(())
+}
+
+/// Reading a trace over USB advances one Stick alone; unlink the optics first so the
+/// other Stick never receives light from its past.
+fn uncouple(rigs: &[Rig]) {
+    for rig in rigs {
+        rig.optics.borrow_mut().remote = None;
+    }
 }

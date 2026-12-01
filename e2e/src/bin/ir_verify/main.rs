@@ -64,6 +64,11 @@ fn main() {
     );
 
     let base = SiliconChannel::default();
+    if env::var_os("IR_ONLY").is_some() {
+        // Debugging one Tier 1 case: run only the fleet, where IR_ONLY selects it.
+        let (fails, _, _) = suites::run_core_fleet_contract(&base, fw, &fixtures_dir, quick);
+        std::process::exit(i32::from(fails != 0));
+    }
     let hw_fails = captures::run_hardware_captures(&fixtures_dir, fw);
     let (boot_t1_fails, boot_t2_fails) = captures::run_causal_bootstrap(&fixtures_dir);
     let struct_fails = suites::run_structural_invariants(&base, fw);

@@ -751,7 +751,9 @@ track_quiet_noise(InfraredDecoder *decoder, const InfraredDelayedObservation *it
                    w->live_windows >= INFRARED_NOISE_HIST_CAP && w->qw_last_cycle) {
             /* Once 16 daylight windows are buffered, stride subsequent windows by
              * 400 us until LIVE_NOISE_MIN_CYCLES (6 ms) elapses instead of running
-             * track_quiet_noise() on every 1 us daylight observation. */
+             * track_quiet_noise() on every 1 us daylight observation. A dark-room
+             * window is 32 slow readings; striding those misses ripple peaks and
+             * underestimates noise, so dark windows stay continuous. */
             w->qw_next_cycle = w->qw_last_cycle + 96000u;
             w->qw_cooldown = true;
             w->live_cycles += 96000u;
@@ -1082,12 +1084,28 @@ decode_observation(InfraredDecoder *decoder, const InfraredDelayedObservation *i
         return false;
     }
 
-    /* Reject tiny trailing carrier-tail ripples inside an already-strong byte. */
+    /* Reject tiny trailing carrier-tail ripples inside an already-strong byte. A
+     * ripple follows a pulse. A pulse that straddles the sampler's recharge gap
+     * instead starts from darkness and lights the very next reading too, closer
+     * than one pulse width: judge that pair by its combined charge. */
     if (decoder->receiving_byte && !is_sat &&
         ((f->byte_saturated && q_excess * 4 < f->byte_peak_q && q_excess <= q_thresh * 3) ||
          (f->byte_peak_q >= IR_Q_SCALE / 2 &&
           q_excess * 5 < f->byte_peak_q && q_excess * 2 <= q_thresh * 3))) {
-        return false;
+        int32_t q_pair = q_excess;
+        unsigned queued = (unsigned)w->ready_count + w->prior_count + w->current_count;
+        if (p->state == IR_RX_IDLE && queued > 0u) {
+            const InfraredDelayedObservation *nx = &w->delayed[w->delayed_head];
+            uint32_t gap = (nx->end_cycle - nx->duration) - crossing;
+            int32_t nq = (w->ready_count > 0u && nx->preceding_r_bg == item->preceding_r_bg)
+                ? nx->q_excess
+                : nx->q_lo - ir_mul_shr8(item->preceding_r_bg, ir_delayed_d_hi(nx));
+            if (gap < INFRARED_MAX_PULSE_CYCLES && nq > 0) q_pair += nq;
+        }
+        bool ripple = (f->byte_saturated && q_pair * 4 < f->byte_peak_q && q_pair <= q_thresh * 3) ||
+                      (f->byte_peak_q >= IR_Q_SCALE / 2 &&
+                       q_pair * 5 < f->byte_peak_q && q_pair * 2 <= q_thresh * 3);
+        if (ripple || q_pair == q_excess) return false;
     }
 
     /* Compute physical onset bounds for the 8N1 interval framer. */
@@ -1410,8 +1428,10 @@ resolve_prior_block(InfraredDecoder *decoder, uint32_t cur_span)
      * every sample in prior is guaranteed below q_th_flt_q4 (checked via
      * prior_min_d_hi) and either mid-byte before stop_end or idle inside
      * qw_cooldown, retire the entire block without LUT materialization or
-     * per-sample q_excess / drain_quiet_batch loops. */
+     * per-sample q_excess / drain_quiet_batch loops. Only an idle receiver may
+     * skip readings: in a pulse or a hold, the quiet readings are what end it. */
     if (__builtin_expect(w->prior_lazy_lut && w->ready_count == 0u &&
+                         decoder->pulse.state == IR_RX_IDLE && !decoder->pulse.hold_non_irda &&
                          !big_up && !step_down &&
                          r_half == 0 && r_bg > -(1 << 20) && r_bg < (1 << 20) &&
                          w->prior_max_d < (int32_t)(INFRARED_MIN_PULSE_CYCLES - IR_TRAIL_CYCLES) &&
@@ -1516,7 +1536,9 @@ try_fast_retire_quiet_prior(InfraredDecoder *decoder)
     unsigned count = w->prior_count;
     if (!count || !w->prior_lazy_lut || !w->cur_lazy_lut || w->ready_count != 0u) return false;
     if (decoder->r_i_allow != 0 || decoder->r_i_guard != 0 || decoder->min_gap >= 7u) return false;
-    if (decoder->pulse.state == IR_RX_HOLD || decoder->pulse.saturated ||
+    /* Only an idle receiver may skip readings: in a pulse or a hold, the quiet
+     * readings are what end it (drain_quiet_batch has the same rule). */
+    if (decoder->pulse.state != IR_RX_IDLE || decoder->pulse.saturated ||
         decoder->pulse.hold_non_irda || w->prior_has_sat || w->cur_has_sat) return false;
     int32_t old_r_bg = decoder->r_bg;
     if (old_r_bg <= -(1 << 20) || old_r_bg >= (1 << 20)) return false;
@@ -1859,6 +1881,7 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
     unsigned head = w->delayed_head;
     unsigned ready = w->ready_count;
     unsigned drained = 0u;
+    int32_t q_th_pulled = -1;
 
     /* Tight zero-call fast path for quiet floating daylight runs (receiving or
      * idle-in-cooldown): avoids per-sample branch/call overhead while keeping
@@ -1916,9 +1939,19 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                 if (!flt_const || cur->q_excess >= IR_MIN_CHARGE_THRESHOLD / 4) break;
             } else if (cur->q_excess > 0) {
                 int32_t cur_d = ir_delayed_d_hi(cur);
-                int32_t q_th = flt_const
-                    ? q_th_flt
-                    : ir_charge_threshold_at(decoder, cur_d, r_bg, cur->crossed_floating, !receiving);
+                int32_t q_th;
+                if (flt_const) {
+                    q_th = q_th_flt;
+                } else if (no_pwm && !cur->crossed_floating) {
+                    /* Without PWM light a pulled reading's threshold depends on no
+                     * per-reading value, so compute it once per pass. */
+                    if (q_th_pulled < 0) {
+                        q_th_pulled = ir_charge_threshold_at(decoder, cur_d, r_bg, false, !receiving);
+                    }
+                    q_th = q_th_pulled;
+                } else {
+                    q_th = ir_charge_threshold_at(decoder, cur_d, r_bg, cur->crossed_floating, !receiving);
+                }
                 if (cur->q_excess > q_th) break;
                 if (cur->q_excess * 4 >= q_th) {
                     if (!flt_const || ready <= 1u) break;

@@ -98,6 +98,8 @@ impl Rig {
         // transfers take their wire time.
         machine.bus.model_cpu_clock = true;
         machine.bus.spi3_timing = true;
+        // Register accesses cross the 80 MHz APB as on silicon.
+        machine.bus.apb_timing = true;
         // Price Xtensa LX7 control-transfer latency on CPU1 (IR sampler core) across all
         // E2E journeys so infrared_measure.S runs with realistic branch/loop timing instead
         // of unpriced 1-cycle loops.
@@ -197,13 +199,19 @@ impl Rig {
             rtc.ram
                 .write(0x08, (rtc.slow_ticks >> 32) as u32 | (1 << 16));
         }
-        let end = self.machine.bus.cycles() + ms * CYCLES_PER_MS;
+        // Stop only on the emulator's 1 us horizon grid, so results don't depend on
+        // where a run began.
+        let grid = esp_soc::machine::HORIZON_GRID;
+        let end = (self.machine.bus.cycles() + ms * CYCLES_PER_MS).next_multiple_of(grid);
         let clocked = env::var_os("STICK_CONNECTION").is_some() || {
             let o = self.optics.borrow();
             o.timed && o.peer.as_ref().is_some_and(|p| p.is_retail_walker())
         };
-        self.machine.max_cycles = if clocked {
-            end.min(self.machine.bus.cycles() + CYCLES_PER_MS)
+        // Logging stops every millisecond too; stops on the grid don't change the run.
+        let logged = env::var_os("STICK_OBS_LOG").is_some() || env::var_os("SIM_STOP_US").is_some();
+        let stride = env::var("SIM_STOP_US").ok().and_then(|v| v.parse::<u64>().ok()).map_or(CYCLES_PER_MS, |us| us * 240);
+        self.machine.max_cycles = if clocked || logged {
+            end.min((self.machine.bus.cycles() + stride).next_multiple_of(grid))
         } else {
             end
         };
@@ -214,12 +222,22 @@ impl Rig {
                         self.optics
                             .borrow_mut()
                             .advance_peer(self.machine.bus.cycles())?;
-                        self.log_observations();
+                    }
+                    self.log_observations();
+                    if let Some(path) = env::var_os("SIM_STOP_DUMP") {
+                        use emu_core::Core as _;
+                        use std::io::Write as _;
+                        let c = self.machine.bus.cycles();
+                        if c.is_multiple_of(240) {
+                            let mut f = fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+                            let _ = writeln!(f, "{c} {:08x} {} {:08x} {}", self.machine.cores[0].pc(), self.machine.cores[0].insn_count(),
+                                self.machine.cores[1].pc(), self.machine.cores[1].insn_count());
+                        }
                     }
                     if self.machine.bus.cycles() >= end {
                         break;
                     }
-                    self.machine.max_cycles = end.min(self.machine.bus.cycles() + CYCLES_PER_MS);
+                    self.machine.max_cycles = end.min((self.machine.bus.cycles() + if clocked { CYCLES_PER_MS } else { stride }).next_multiple_of(grid));
                 }
                 Stop::SwReset => {
                     if self.pm.borrow().power_cut {

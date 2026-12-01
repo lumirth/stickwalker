@@ -19,28 +19,23 @@ infrared_capture_batch:
     mov a11, a3
     movi a13, INFRARED_CAPTURE_BATCH
     l32i a2, a11, CAPTURE_FLOATING_MUX_OFFSET
-    l32i a14, a11, CAPTURE_FLOATING_READS_OFFSET
     l32i a15, a11, CAPTURE_PULLED_READS_OFFSET
     l32i a8, a11, CAPTURE_PREVIOUS_RELEASE_OFFSET
-
-.Lnext_measurement:
+    /* GPIO5 is driven high between calls. Set the pull for the first measurement
+     * (pull-down only in direct pulled mode) and read it back so it has landed. */
     l32i a14, a11, CAPTURE_FLOATING_READS_OFFSET
+    movi a6, GPIO5_MUX_REGISTER
+    addi a3, a2, GPIO_PULL_DOWN
+    movnez a3, a2, a14
+    s32i a3, a6, 0
+    l32i a7, a6, 0
+    memw
+
+    /* a14 holds this measurement's floating-read count; a6 holds the mux address. */
+.Lnext_measurement:
     addi a3, a2, GPIO_PULL_DOWN - 1
     addi a4, a14, -1
     addi a5, a15, -1
-    /* Configure and APB-readback-fence IO_MUX while GPIO5 is still actively
-     * driven HIGH (overlapping the .Lminimum_period wait in bright daylight),
-     * so posted APB writes never race with release or inflate daylight period. */
-    movi a6, GPIO5_MUX_REGISTER
-    bnez a14, .Lmux_float
-    addi a3, a3, 1
-    s32i a3, a6, 0
-    j .Lmux_fence
-.Lmux_float:
-    s32i a2, a6, 0
-.Lmux_fence:
-    l32i a7, a6, 0
-    memw
     beqz a8, .Lprepare_node
 .Lminimum_period:
     rsr.ccount a6
@@ -106,12 +101,22 @@ infrared_capture_batch:
     ee.get_gpio_in a10
     bbci a10, 0, .Ltransition_crossing
     rsr.ccount a7
-.Lpull_down:
+    /* Read the pin as soon as the pull-down is on. A pulse often moves the
+     * crossing to just around this switch, so every cycle without a read here
+     * widens the crossing's uncertainty. a14 is stamped after a memw like the
+     * release, so the floating time is exact whatever the write latency. */
     s32i a3, a6, 0
     memw
-    rsr.ccount a14
-    sub a14, a14, a8
-    j .Lpulled_poll_aligned
+    ee.get_gpio_in a10
+    rsr.ccount a9
+    sub a14, a9, a8
+    /* A first pulled-loop crossing measures its gap from this read. */
+    mov a7, a9
+    bbsi a10, 0, .Lpulled_poll_aligned
+    /* Crossed between the last floating read (a7 - 2) and this one (a9 - 1). */
+    sub a10, a9, a7
+    addi a10, a10, 1
+    j .Lminimum_gap
     .p2align 4
 .Lpulled_poll_aligned:
     ee.get_gpio_in a10
@@ -132,8 +137,9 @@ infrared_capture_batch:
 
 .Lfirst_pulled_crossing:
     rsr.ccount a9
-    l32i a3, a11, CAPTURE_FLOATING_READS_OFFSET
-    beqz a3, .Lfirst_direct_crossing
+    /* a14 is the floating-read count in direct pulled mode (zero) and the
+     * floating cycles after a floating phase (never zero). */
+    beqz a14, .Lfirst_direct_crossing
     sub a10, a9, a7
     addi a10, a10, -2
     j .Lminimum_gap
@@ -189,23 +195,40 @@ infrared_capture_batch:
 
 .Lrecharge:
     slli a10, a10, 24
+    /* From the crossing to the next release the pad is blind: light that arrives
+     * now is lost. So recharge at once, and set the next measurement's pull in the
+     * same breath, then store the observation while the pad charges. The two
+     * writes are posted in order. Once the pin reads high the recharge write has
+     * taken effect, so the pull is set too and the release write below meets an
+     * empty queue. Reading the pin costs a cycle where an APB read-back costs 24,
+     * and it checks the charge itself. A stuck pin ends the wait after 64 cycles. */
 .Lrecharge_packed:
+    l32i a7, a11, CAPTURE_FLOATING_READS_OFFSET
+    movi a6, GPIO5_MUX_REGISTER
+    addi a3, a2, GPIO_PULL_DOWN
+    movnez a3, a2, a7
+    s32i a3, a6, 0
     movi a4, GPIO_ENABLE_REG
     movi a5, 32
     s32i a5, a4, (GPIO_OUTPUT_ENABLE_SET - GPIO_ENABLE_REG)
-    l32i a5, a4, 0
-    memw
     s32i a9, a12, 0
     sub a9, a9, a8
     extui a9, a9, 0, 16
     or a9, a9, a10
     s32i a9, a12, 4
 /* Pack in-band floating_blocks (low 16) and floating_cycles (high 16) at offset 8. */
-    l32i a4, a11, CAPTURE_FLOATING_BLOCKS_OFFSET
-    extui a4, a4, 0, 16
+    l32i a9, a11, CAPTURE_FLOATING_BLOCKS_OFFSET
+    extui a9, a9, 0, 16
     slli a5, a14, 16
-    or a4, a4, a5
-    s32i a4, a12, 8
+    or a9, a9, a5
+    s32i a9, a12, 8
+    mov a14, a7
+    movi a5, 32
+    loop a5, .Lcharge_wait_end
+    ee.get_gpio_in a10
+    bbsi a10, 0, .Lcharged
+.Lcharge_wait_end:
+.Lcharged:
     addi a12, a12, 12
     addi a13, a13, -1
     bnez a13, .Lnext_measurement

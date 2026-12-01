@@ -284,6 +284,8 @@ pub fn run_silicon_full(
     c.poisson_next_cycle = 0.0; c.poisson_spike_until = 0.0;
     c.tx_end_cycle = 0.0; c.tv_burst_start = 0.0; c.cal_phase = true; c.lull_phase = false;
     c.pulses.clear(); c.cursor = 0; c.traffic_start = 1e18; c.recharge_unfenced = fw.recharge_unfenced;
+    // An ambient shift starts where the case sets it below, never during calibration.
+    c.shift_start = f64::INFINITY;
 
     if c.startup_probe {
         let start_t = c.now + 400_000.0;
@@ -389,6 +391,17 @@ pub fn run_silicon_full(
     let bg_est = startup.last().unwrap().normalized_duration();
     let ts_u32 = (c.traffic_start.round() as i64) as u32;
 
+    // IR_DUMP=file writes the traffic phase's pulses, observations and bytes (debugging).
+    let mut dump = std::env::var_os("IR_DUMP").map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
+    if let Some(log) = dump.as_mut() {
+        use std::io::Write as _;
+        for p in &c.pulses { let _ = writeln!(log, "P {} {} {}", p.on, p.off, p.peak_ua); }
+        let _ = writeln!(log, "C blocks={} probe_dur={} probe_flt={}", cal.floating_blocks, cal.probe_median_dur, cal.probe_median_flt);
+        for o in &startup { let _ = writeln!(log, "S {} {} {} {} {}", o.end_cycle, o.duration, o.floating_cycles, o.sample_gap_cycles, o.flags); }
+        let _ = writeln!(log, "T {} {} {}", c.traffic_start, c.bit, payload_len);
+        for b in &bytes { let _ = write!(log, "{b:02x}"); }
+        let _ = writeln!(log);
+    }
     while c.now < end {
         let mut bflag = 0u8;
         if pending_reconfig {
@@ -410,7 +423,17 @@ pub fn run_silicon_full(
             }
         }
         batch[0].flags |= bflag;
+        if let Some(log) = dump.as_mut() {
+            use std::io::Write as _;
+            for o in &batch {
+                let _ = writeln!(log, "O {} {} {} {} {}", o.end_cycle, o.duration, o.floating_cycles, o.sample_gap_cycles, o.flags);
+            }
+        }
         drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |_d, b| {
+            if let Some(log) = dump.as_mut() {
+                use std::io::Write as _;
+                let _ = writeln!(log, "B {} {:02x} {}", b.completed_cycle, b.value, b.errors);
+            }
             if (b.completed_cycle.wrapping_sub(ts_u32) as i32) < 0 {
                 if b.errors == 0 { wrong += 1; errors += 1; }
                 return;
@@ -476,6 +499,11 @@ pub fn run_pool(jobs: &mut [SweepJob], fw: FwConsts, enclosure: Option<&Mutex<En
                 let idx = next_ref.fetch_add(1, Ordering::Relaxed);
                 if idx >= jobs_ref.len() { break; }
                 let j = &jobs_ref[idx];
+                // IR_ONLY=text runs only the cases whose label contains it (debugging).
+                if std::env::var("IR_ONLY").is_ok_and(|only| !only.split('|').any(|o| j.label.contains(o))) {
+                    *res_ref[idx].lock().unwrap() = Some((0, 0, 0, 0));
+                    continue;
+                }
                 let mut ch = j.ch.clone();
                 let mut cliff_kind = 0u32;
                 if j.check_cliff {

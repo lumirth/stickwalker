@@ -1397,6 +1397,21 @@ pub fn run_diode_monte_carlo(adc_err_mv: f64, adc_clip_mv: f64, fw: FwConsts) ->
  * Suite 8: 3-Corner Assembly Lockstep (esp32sim infrared_measure.S vs fast_measure_silicon)
  * ========================================================================= */
 
+/// Press the front button until the IR receiver opens. A press during boot can land
+/// before the home screen takes input, and when that happens depends on the build.
+fn open_receiver(rig: &mut Rig, opened_addr: u32) -> bool {
+    for _ in 0..8 {
+        rig.center().expect("open connect");
+        for _ in 0..50 {
+            rig.run(10).expect("open wait");
+            if rig.machine.bus.read8(opened_addr).unwrap_or(0) != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, pad: PadParams, amb: f64) -> usize {
     let mut rig = Rig::new(rom, image, true, false, 3910).expect("Rig::new");
     rig.machine.add_symbols(elf).expect("add_symbols");
@@ -1421,7 +1436,10 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
     // Price Xtensa LX7 control-transfer latency on CPU1 so .S lockstep checks
     // real branch/loop latency (flt=456, gap>=3) against fast_measure_silicon.
     rig.machine.cores[1].price_control = true;
-    rig.center().expect("open connect");
+    if !open_receiver(&mut rig, opened_addr) {
+        println!("  LOCKSTEP FAIL [{name}]: IR receiver never opened");
+        return 1;
+    }
 
     let mut obs = Vec::new();
     let mut settled_blocks = fw.initial_float_blocks;
@@ -1477,8 +1495,12 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
     let d_flt = asm_flt.abs_diff(f_flt);
     let d_gap = asm_gap.abs_diff(f_gap);
     let d_per = asm_per.abs_diff(f_per);
-    let gap_realistic = (2..=4).contains(&asm_gap);
-    let ok = gap_realistic && d_dur <= 6 && d_flt <= 4 && d_gap <= 1 && d_per <= 8;
+    // A crossing at the pull-down switch or the final floating read is bounded by the
+    // reads around the switch, so its gap is wider and the sampler reports it a few
+    // cycles more conservatively than the model.
+    let transition = asm_gap > 4;
+    let gap_realistic = asm_gap >= 2 && asm_gap <= if transition { 16 } else { 4 };
+    let ok = gap_realistic && d_dur <= 6 && d_flt <= 4 && d_gap <= if transition { 4 } else { 1 } && d_per <= 8;
     println!(
         "  Lockstep [{name}] (blocks={settled_blocks}): {} | .S(dur={asm_dur},flt={asm_flt},gap={asm_gap},per={asm_per}) vs fast(dur={f_dur},flt={f_flt},gap={f_gap},per={f_per}) | d=({d_dur},{d_flt},{d_gap},{d_per})",
         if ok { "PASS" } else { "DIVERGED" }
@@ -1503,14 +1525,57 @@ pub fn run_assembly_lockstep(rom_path: &Path, fw_dir: &Path, fw: FwConsts) -> us
         println!("=== 8. Assembly Lockstep: SKIP (missing ELF) ===");
         return 0;
     };
-    println!("=== 8. 3-Corner Assembly Lockstep (esp32sim infrared_measure.S vs fast_measure_silicon) ===");
+    println!("=== 8. Assembly Lockstep (esp32sim infrared_measure.S vs fast_measure_silicon) ===");
     let nom = PadParams::default();
     let slow = PadParams { capacitance_pf: 60.0, r_pd_kohm: 80.0, r_pu_kohm: 80.0, trip_v: 1.00, ..nom };
+    let fast_pd = PadParams { capacitance_pf: 19.0, r_pd_kohm: 25.0, trip_v: 1.55, ..nom };
     lockstep_one(&rom, &image, &elf, fw, "pulled-nominal", nom, 1.5)
         + lockstep_one(&rom, &image, &elf, fw, "floating-daylight", nom, 160.0)
         + lockstep_one(&rom, &image, &elf, fw, "slow-pad-direct-pulled", slow, 0.5)
+        // Ambient that brings the crossing to the pull-down switch: just after it, and
+        // at the last floating read before it.
+        + lockstep_one(&rom, &image, &elf, fw, "pull-transition", fast_pd, 15.5)
+        + lockstep_one(&rom, &image, &elf, fw, "final-floating-read", fast_pd, 16.0)
 }
 
+/// Counts sorted largest first: (instructions by name, traps by kind).
+type CensusCounts = (Vec<(u64, String)>, Vec<(u64, String)>);
+
+/// HEADROOM_BLOCKS=1: CPU0 instructions by function and traps by kind while armed.
+struct Cpu0Census {
+    armed: std::rc::Rc<std::cell::Cell<bool>>,
+    insns: std::collections::BTreeMap<String, u64>,
+    traps: std::collections::BTreeMap<String, u64>,
+    shared: std::rc::Rc<std::cell::RefCell<CensusCounts>>,
+}
+
+impl esp_soc::Observer<esp32s3::S3> for Cpu0Census {
+    fn name(&self) -> &'static str { "cpu0-census" }
+    fn wants(&self) -> esp_soc::Wants { esp_soc::Wants::BLOCK | esp_soc::Wants::TRAP | esp_soc::Wants::TRAP_PC }
+    fn on_block(&mut self, cx: &esp_soc::Ctx, core: usize, pc: u32, insns: u32) {
+        if core == 0 && self.armed.get() {
+            *self.insns.entry(cx.sym(pc).split('+').next().unwrap_or("").to_string()).or_default() += u64::from(insns);
+            if std::env::var_os("HEADROOM_BLOCK_PCS").is_some() {
+                *self.insns.entry(format!("@{pc:08x}")).or_default() += u64::from(insns);
+            }
+        }
+    }
+    fn on_trap(&mut self, cx: &esp_soc::Ctx, core: usize, _cpu: &<esp32s3::S3 as esp_soc::Soc>::Core, pc: u32, trap: &emu_core::core::Trap) {
+        if core == 0 && self.armed.get() {
+            *self.traps.entry(format!("{trap:?} in {}", cx.sym(pc).split('+').next().unwrap_or(""))).or_default() += 1;
+        }
+    }
+    fn report(&mut self, _cx: &esp_soc::Ctx) -> String {
+        let mut a: Vec<_> = self.insns.iter().map(|(k, v)| (*v, k.clone())).collect();
+        a.sort_by_key(|x| std::cmp::Reverse(x.0));
+        let mut b: Vec<_> = self.traps.iter().map(|(k, v)| (*v, k.clone())).collect();
+        b.sort_by_key(|x| std::cmp::Reverse(x.0));
+        *self.shared.borrow_mut() = (a, b);
+        String::new()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn daylight_headroom_one(
     rom: &[u8],
     image: &[u8],
@@ -1557,17 +1622,7 @@ fn daylight_headroom_one(
     // throughput headroom reflects realistic branch/loop latency on the decoder core.
     rig.machine.cores[0].price_control = true;
     rig.machine.cores[1].price_control = true;
-    rig.center().expect("open connect");
-
-    let mut opened_now = false;
-    for _ in 0..120 {
-        rig.run(10).expect("open wait");
-        if rig.machine.bus.read8(opened_addr).unwrap_or(0) != 0 {
-            opened_now = true;
-            break;
-        }
-    }
-    if !opened_now {
+    if !open_receiver(&mut rig, opened_addr) {
         println!("  HEADROOM FAIL [{name}]: IR receiver never opened");
         return 1;
     }
@@ -1577,6 +1632,19 @@ fn daylight_headroom_one(
     let inject_at = rig.machine.bus.cycles + 240_000;
     rig.optics.borrow_mut().illuminate(frame, inject_at);
     let mut curve = String::new();
+    let census_armed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let census_out = std::rc::Rc::new(std::cell::RefCell::new((Vec::new(), Vec::new())));
+    let census = std::env::var_os("HEADROOM_BLOCKS").is_some();
+    if census {
+        rig.machine.add_observer(Box::new(Cpu0Census {
+            armed: census_armed.clone(),
+            insns: Default::default(),
+            traps: Default::default(),
+            shared: census_out.clone(),
+        }));
+    }
+    let census_rc0 = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
+    census_armed.set(census);
     let mut depth_max = 0i32;
 
     let fills_before = rig.machine.bus.approximate_cache_stats().map_or(0, |s| s.line_fills);
@@ -1588,8 +1656,8 @@ fn daylight_headroom_one(
     let mut hist: std::collections::BTreeMap<(usize, String), u32> = Default::default();
     for ms in 0..35usize {
         if profile {
-            for _ in 0..240 {
-                rig.machine.max_cycles = rig.machine.bus.cycles + 1000;
+            for _ in 0..1000 {
+                rig.machine.max_cycles = rig.machine.bus.cycles + 240;
                 let _ = rig.machine.run(u64::MAX);
                 let pc = rig.machine.cores[0].pc;
                 let name = rig.machine.symbols.range(..=pc).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
@@ -1600,7 +1668,7 @@ fn daylight_headroom_one(
             let step: u64 = step.parse().unwrap();
             let end = rig.machine.bus.cycles + 240_000;
             while rig.machine.bus.cycles < end {
-                rig.machine.max_cycles = (rig.machine.bus.cycles + step).min(end);
+                rig.machine.max_cycles = (rig.machine.bus.cycles + step).next_multiple_of(esp_soc::machine::HORIZON_GRID).min(end);
                 let _ = rig.machine.run(u64::MAX);
             }
         } else {
@@ -1633,11 +1701,21 @@ fn daylight_headroom_one(
         curve.push_str(&format!(" {}", wc.wrapping_sub(rc)));
     }
     if std::env::var("HEADROOM_CURVE").is_ok() { println!("    curve:{curve}"); }
+    if census {
+        census_armed.set(false);
+        let consumed = f64::from(rig.machine.bus.read32(rx_addr + 16).unwrap_or(0).wrapping_sub(census_rc0)).max(1.0);
+        let _ = rig.machine.reports();
+        let (insns, traps) = census_out.borrow().clone();
+        let total: u64 = insns.iter().map(|x| x.0).sum();
+        println!("    CPU0 {:.0} insns/obs over {consumed} obs", total as f64 / consumed);
+        for (n, name) in insns.iter().take(std::env::var("HEADROOM_BLOCK_PCS").ok().map_or(14, |v| v.parse().unwrap_or(60))) { println!("      {:6.1} insns/obs  {name}", *n as f64 / consumed); }
+        for (n, name) in traps.iter().take(8) { println!("      {:6.2} traps/obs  {name}", *n as f64 / consumed); }
+    }
     println!("    peak_depth={depth_max}");
     if profile {
         for win in 0..7usize {
             let mut v: Vec<_> = hist.iter().filter(|((w, _), _)| *w == win).map(|((_, n), c)| (*c, n.clone())).collect();
-            v.sort_by(|a, b| b.0.cmp(&a.0));
+            v.sort_by_key(|a| std::cmp::Reverse(a.0));
             let top: Vec<String> = v.iter().take(6).map(|(c, n)| format!("{n}:{c}")).collect();
             println!("    {}-{}ms: {}", win * 5, win * 5 + 5, top.join("  "));
         }

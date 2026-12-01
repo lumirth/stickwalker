@@ -8,6 +8,9 @@ use std::fs;
 use std::path::Path;
 use std::rc::Weak;
 
+/// Cycles between a transmitting Stick's RMT edge and the light reaching the other Stick.
+pub const OPTICAL_CHANNEL_LATENCY: u64 = 480;
+
 // The fitted nominal model uses 19 pF and 45 kΩ. The weak cases vary
 // received current, pad trip level, and timing independently of the decoder.
 #[derive(Clone, Copy)]
@@ -399,10 +402,8 @@ impl Optics {
         if !self.timed {
             return 0;
         }
-        // Real ESP32-S3 posted APB write latency quantized onto the 80 MHz
-        // (3-CPU-cycle) APB clock domain, matching silicon's ~66-cycle inter-sample
-        // blind overhead across the three posted pad writes per observation.
-        let apb_base = 4 + ((3 - (cycle % 3)) % 3) as u32;
+        // The bus model charges the APB write itself; this adds only contention.
+        let apb_base = 0u32;
         if self.stress_seed == 0 {
             return apb_base;
         }
@@ -1055,10 +1056,12 @@ impl Optics {
             return;
         };
         let mut remote = remote.borrow_mut();
-        // A 256-cycle channel latency permits causal 128-cycle VM slices.
+        // The channel latency keeps pulses causal: the receiving Stick may run up to one
+        // 240-cycle grid slice ahead, and a transmit event reaches the optics up to a few
+        // dozen cycles after it starts. 2 us is invisible to the protocol and the decoder.
         // Pulse widths and spacing come directly from the transmitting RMT,
         // plus any configured optical turn-off stretch (always 940 nm IR928-6C).
-        start += 256;
+        start += OPTICAL_CHANNEL_LATENCY;
         for half in [word & 0xffff, word >> 16] {
             let end = start + u64::from((half & 0x7fff) * tick);
             if half & 0x8000 != 0 {

@@ -6,6 +6,28 @@ use std::sync::OnceLock;
 
 pub const CYCLES_PER_US: u64 = 240;
 pub const CYCLES_PER_BIT: f64 = 240_000_000.0 / 115_200.0;
+/// The timing skeleton of one `infrared_measure.S` sample, shared by both pad solvers.
+/// Cycles from the start of the recharge to the posted release write, before APB alignment.
+const SAMPLER_RELEASE_LEAD: f64 = 14.0;
+/// The shortest recharge the fenced release sequence allows.
+const SAMPLER_MIN_RECHARGE: f64 = 24.0;
+/// From the last floating read to the pull-down write landing, before APB alignment.
+const SAMPLER_PULL_LEAD: f64 = 16.0;
+/// The first read after a phase change.
+const SAMPLER_FIRST_READ: f64 = 6.0;
+/// The read right after the pull-down write lands, and the polling loop's first
+/// read after it.
+const SAMPLER_PULL_READ: f64 = 1.0;
+/// The floating read after the polling loop ends, just before the pull-down write.
+const SAMPLER_FINAL_FLOAT_READ: f64 = 10.0;
+const SAMPLER_PULL_REENTRY: f64 = 6.0;
+/// From the crossing read to the end of the crossing branch.
+const SAMPLER_CROSSING_TAIL: f64 = 4.0;
+/// From there to the release sequence: the recharge and pull writes, storing the
+/// observation, and waiting for the pin to read high. The sampler fences on the pin
+/// rather than with APB read-backs, which kept the pad blind about 57 cycles longer
+/// (a 693-cycle dark-room period on silicon, against about 640 now).
+const SAMPLER_OVERHEAD: f64 = 50.0;
 
 pub const INFRARED_OBSERVATION_RECONFIGURE: u8 = 0x40;
 pub const INFRARED_OBSERVATION_REARM: u8 = 0x80;
@@ -825,6 +847,19 @@ impl SiliconChannel {
         s.min(22 - acc)
     }
 
+    /// One reference step of `dt` cycles from `t0`, split at light edges and charged at
+    /// each piece's midpoint current, so a pulse edge inside a read is integrated exactly.
+    fn step_split(&mut self, v: f64, t0: f64, dt: f64, pull: bool) -> f64 {
+        let (mut v, mut a, end) = (v, t0, t0 + dt);
+        while a < end {
+            let b = self.next_light_edge(a).min(end);
+            let i = self.current_at(0.5 * (a + b));
+            v = step_pad_voltage(&self.pad, v, b - a, i, pull);
+            a = b;
+        }
+        v
+    }
+
     /// Reference sampler: steps the pad one forward-Euler step and one noise draw per
     /// 2-cycle read. Kept to cross-check [`Self::fast_measure_silicon`] statistically.
     pub fn fast_measure_silicon_reads(
@@ -835,13 +870,13 @@ impl SiliconChannel {
     ) -> InfraredObservation {
         let recharge_start = self.now;
         let prep_stall = self.bus_stall(recharge_start);
-        let release = ((recharge_start + 14.0 + prep_stall) / 3.0).ceil() * 3.0;
+        let release = ((recharge_start + SAMPLER_RELEASE_LEAD + prep_stall) / 3.0).ceil() * 3.0;
         let vdd_now = self.vdd_at(release);
 
         let recharge_cyc = if self.recharge_unfenced && prep_stall >= 8.0 {
             6.0
         } else {
-            (release - recharge_start).max(24.0)
+            (release - recharge_start).max(SAMPLER_MIN_RECHARGE)
         };
         let i_rech = self.current_at(recharge_start);
         let mut v = recharge_pad_voltage(&self.pad, self.last_v, recharge_cyc, i_rech, vdd_now, true);
@@ -857,9 +892,8 @@ impl SiliconChannel {
 
         if floating_blocks > 0 {
             let n_flt = floating_blocks * 18 - 1;
-            t += 6.0;
-            let i_cur = self.current_at(t);
-            v = step_pad_voltage(&self.pad, v, 6.0, i_cur, false);
+            v = self.step_split(v, t, SAMPLER_FIRST_READ, false);
+            t += SAMPLER_FIRST_READ;
             if v + self.poll_noise_v(t) <= trip_eff {
                 crossed = true;
                 crossed_floating = true;
@@ -872,9 +906,8 @@ impl SiliconChannel {
                     let stall = self.poll_iter_stall(burst, 31, flt_stall);
                     flt_stall += stall;
                     let dt = 2.0 + f64::from(stall);
+                    v = self.step_split(v, t, dt, false);
                     t += dt;
-                    let i_c = self.current_at(t);
-                    v = step_pad_voltage(&self.pad, v, dt, i_c, false);
                     if v + self.poll_noise_v(t) <= trip_eff {
                         crossed = true;
                         crossed_floating = true;
@@ -884,29 +917,41 @@ impl SiliconChannel {
                 }
             }
             if !crossed {
+                let loop_end = t;
+                v = self.step_split(v, t, SAMPLER_FINAL_FLOAT_READ, false);
+                t += SAMPLER_FINAL_FLOAT_READ;
+                if v + self.poll_noise_v(t) <= trip_eff {
+                    crossed = true;
+                    crossed_floating = true;
+                    gap = (t - loop_end).round().max(f64::from(min_gap)) as u32;
+                }
+            }
+            if !crossed {
                 let prev_t = t;
-                let pull_on = ((t + 18.0 + self.bus_stall(t)) / 3.0).ceil() * 3.0;
+                let pull_on = ((prev_t - SAMPLER_FINAL_FLOAT_READ + SAMPLER_PULL_LEAD + self.bus_stall(prev_t)) / 3.0).ceil() * 3.0;
                 let mut cur = prev_t;
                 while cur < pull_on {
                     let nxt = (cur + 4.0).min(pull_on);
-                    let i_c = self.current_at(0.5 * (cur + nxt));
-                    v = step_pad_voltage(&self.pad, v, nxt - cur, i_c, false);
+                    v = self.step_split(v, cur, nxt - cur, false);
                     cur = nxt;
                 }
                 t = pull_on;
                 flt_cycles = ((t - release).round() as i64).clamp(0, 65535) as u16;
-                t += 6.0;
-                let i_c = self.current_at(t);
-                v = step_pad_voltage(&self.pad, v, 6.0, i_c, true);
-                if v + self.poll_noise_v(t) <= trip_eff {
-                    crossed = true;
-                    gap = (t - prev_t).round().max(f64::from(min_gap)) as u32;
+                let mut last_read = prev_t;
+                for step in [SAMPLER_PULL_READ, SAMPLER_PULL_REENTRY] {
+                    v = self.step_split(v, t, step, true);
+                    t += step;
+                    if v + self.poll_noise_v(t) <= trip_eff {
+                        crossed = true;
+                        gap = (t - last_read).round().max(f64::from(min_gap)) as u32;
+                        break;
+                    }
+                    last_read = t;
                 }
             }
         } else {
-            t += 6.0;
-            let i_c = self.current_at(t);
-            v = step_pad_voltage(&self.pad, v, 6.0, i_c, true);
+            v = self.step_split(v, t, SAMPLER_FIRST_READ, true);
+            t += SAMPLER_FIRST_READ;
             if v + self.poll_noise_v(t) <= trip_eff {
                 crossed = true;
                 gap = (t - recharge_start).round().max(12.0) as u32;
@@ -923,9 +968,8 @@ impl SiliconChannel {
                 let stall = self.poll_iter_stall(burst, 7, pull_stall);
                 pull_stall += stall;
                 let dt = 2.0 + f64::from(stall);
+                v = self.step_split(v, t, dt, true);
                 t += dt;
-                let i_c = self.current_at(t);
-                v = step_pad_voltage(&self.pad, v, dt, i_c, true);
                 if v + self.poll_noise_v(t) <= trip_eff {
                     crossed = true;
                     gap = min_gap + pull_stall;
@@ -938,7 +982,7 @@ impl SiliconChannel {
             }
         }
 
-        let end_t = t + 4.0;
+        let end_t = t + SAMPLER_CROSSING_TAIL;
         let dur = ((end_t - release).round() as i64).clamp(1, 65535) as u16;
         let flt_out = if crossed_floating { 0 } else { flt_cycles };
         if gap > 255 {
@@ -946,7 +990,7 @@ impl SiliconChannel {
             gap = 0;
         }
         self.last_v = v;
-        let overhead = 64.0 + self.bus_stall(end_t);
+        let overhead = SAMPLER_OVERHEAD + self.bus_stall(end_t);
         self.now = (release + f64::from(min_sample_cycles)).max(end_t + overhead);
 
         InfraredObservation {
@@ -1097,13 +1141,13 @@ impl SiliconChannel {
         }
         let recharge_start = self.now;
         let prep_stall = self.bus_stall(recharge_start);
-        let release = ((recharge_start + 14.0 + prep_stall) / 3.0).ceil() * 3.0;
+        let release = ((recharge_start + SAMPLER_RELEASE_LEAD + prep_stall) / 3.0).ceil() * 3.0;
         let vdd_now = self.vdd_at(release);
 
         let recharge_cyc = if self.recharge_unfenced && prep_stall >= 8.0 {
             6.0
         } else {
-            (release - recharge_start).max(24.0)
+            (release - recharge_start).max(SAMPLER_MIN_RECHARGE)
         };
         let i_rech = self.current_at(recharge_start);
         let v_release = recharge_pad_voltage(&self.pad, self.last_v, recharge_cyc, i_rech, vdd_now, true);
@@ -1122,7 +1166,7 @@ impl SiliconChannel {
 
         if floating_blocks > 0 {
             let n_flt = floating_blocks * 18 - 1;
-            t += 6.0;
+            t += SAMPLER_FIRST_READ;
             pad.advance_to(self, t, false);
             if self.read_crosses(pad.v, t, trip_eff, bound, &mut pending) {
                 crossed = true;
@@ -1139,20 +1183,35 @@ impl SiliconChannel {
                 }
             }
             if !crossed {
+                let loop_end = t;
+                t += SAMPLER_FINAL_FLOAT_READ;
+                pad.advance_to(self, t, false);
+                if self.read_crosses(pad.v, t, trip_eff, bound, &mut pending) {
+                    crossed = true;
+                    crossed_floating = true;
+                    gap = (t - loop_end).round().max(f64::from(min_gap)) as u32;
+                }
+            }
+            if !crossed {
                 let prev_t = t;
-                let pull_on = ((t + 18.0 + self.bus_stall(t)) / 3.0).ceil() * 3.0;
+                let pull_on = ((prev_t - SAMPLER_FINAL_FLOAT_READ + SAMPLER_PULL_LEAD + self.bus_stall(prev_t)) / 3.0).ceil() * 3.0;
                 pad.advance_to(self, pull_on, false);
                 t = pull_on;
                 flt_cycles = ((t - release).round() as i64).clamp(0, 65535) as u16;
-                t += 6.0;
-                pad.advance_to(self, t, true);
-                if self.read_crosses(pad.v, t, trip_eff, bound, &mut pending) {
-                    crossed = true;
-                    gap = (t - prev_t).round().max(f64::from(min_gap)) as u32;
+                let mut last_read = prev_t;
+                for step in [SAMPLER_PULL_READ, SAMPLER_PULL_REENTRY] {
+                    t += step;
+                    pad.advance_to(self, t, true);
+                    if self.read_crosses(pad.v, t, trip_eff, bound, &mut pending) {
+                        crossed = true;
+                        gap = (t - last_read).round().max(f64::from(min_gap)) as u32;
+                        break;
+                    }
+                    last_read = t;
                 }
             }
         } else {
-            t += 6.0;
+            t += SAMPLER_FIRST_READ;
             pad.advance_to(self, t, true);
             if self.read_crosses(pad.v, t, trip_eff, bound, &mut pending) {
                 crossed = true;
@@ -1183,7 +1242,7 @@ impl SiliconChannel {
             self.cursor += 1;
         }
 
-        let end_t = t + 4.0;
+        let end_t = t + SAMPLER_CROSSING_TAIL;
         let dur = ((end_t - release).round() as i64).clamp(1, 65535) as u16;
         let flt_out = if crossed_floating { 0 } else { flt_cycles };
         if gap > 255 {
@@ -1191,7 +1250,7 @@ impl SiliconChannel {
             gap = 0;
         }
         self.last_v = pad.v;
-        let overhead = 64.0 + self.bus_stall(end_t);
+        let overhead = SAMPLER_OVERHEAD + self.bus_stall(end_t);
         self.now = (release + f64::from(min_sample_cycles)).max(end_t + overhead);
 
         InfraredObservation {
@@ -1632,9 +1691,9 @@ mod solver_tests {
                 let x = start.clone().fast_measure_silicon_reads(fb, 224, 48);
                 let y = start.clone().fast_measure_silicon(fb, 224, 48);
                 assert_eq!(x.flags, y.flags, "{name}: flags at {}", start.now);
-                worst = worst.max((i32::from(x.duration) - i32::from(y.duration)).abs());
+                let d = (i32::from(x.duration) - i32::from(y.duration)).abs();
+                worst = worst.max(d);
             }
-            eprintln!("{name}: worst |d duration| = {worst}");
             assert!(worst <= 2, "{name}: duration differs by {worst} cycles");
         }
     }
