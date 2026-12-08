@@ -392,7 +392,11 @@ pub fn run_silicon_full(
     let ts_u32 = (c.traffic_start.round() as i64) as u32;
 
     // IR_DUMP=file writes the traffic phase's pulses, observations and bytes (debugging).
-    let mut dump = std::env::var_os("IR_DUMP").map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
+    // A path ending in '/' is a directory: one file per run, named after the run's seed.
+    let mut dump = std::env::var("IR_DUMP").ok().map(|p| {
+        let path = if p.ends_with('/') { format!("{p}{:08x}.txt", c.seed) } else { p };
+        std::io::BufWriter::new(std::fs::File::create(path).unwrap())
+    });
     if let Some(log) = dump.as_mut() {
         use std::io::Write as _;
         for p in &c.pulses { let _ = writeln!(log, "P {} {} {}", p.on, p.off, p.peak_ua); }
