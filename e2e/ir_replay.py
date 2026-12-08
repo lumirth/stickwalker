@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Replay IR_DUMP files through the production decoder in main/infrared.
+
+ir_verify with IR_DUMP=DIR/ writes one file per Tier 1 case: the case's light
+pulses (P), startup readings (S), payload (T), verdict rule (V), the decoder state at the start
+of traffic (I), every traffic reading (O) in batches, each batch's state
+digest (D) and the bytes ir_verify decoded (B). Its stdout names each file
+("IR_DUMP 000123 label"); keep it to label the replay.
+
+This builds e2e/c_shim/ir_replay.c against the current decoder sources and
+replays each dump. Run on the decoder that wrote the dump, a replay is exact
+(the digest matches after every batch), which makes any case traceable
+reading by reading with --trace. Run on a changed decoder, it shows what the
+change does to the same readings.
+
+    IR_DUMP=/tmp/d/ IR_ONLY=corner e2e/target/release/ir_verify > /tmp/d/index.log
+    python3 e2e/ir_replay.py /tmp/d                  # one line per case
+    python3 e2e/ir_replay.py --failing /tmp/d        # only the cases that fail
+    python3 e2e/ir_replay.py --trace /tmp/d/000123.txt
+"""
+import argparse
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+IR = os.path.join(ROOT, "main", "infrared")
+SRC = os.path.join(ROOT, "e2e", "c_shim", "ir_replay.c")
+OUT = os.path.join(ROOT, "e2e", "target", "ir_replay")
+
+
+def build():
+    sources = [SRC] + [os.path.join(IR, n) for n in ("infrared_decoder.c", "ir_physics.c", "ir_framer.c")]
+    headers = [os.path.join(IR, n) for n in os.listdir(IR) if n.endswith(".h")]
+    binary = os.path.join(OUT, "ir_replay")
+    if os.path.exists(binary):
+        built = os.path.getmtime(binary)
+        if all(os.path.getmtime(p) <= built for p in sources + headers):
+            return binary
+    os.makedirs(OUT, exist_ok=True)
+    cc = os.environ.get("CC", "cc")
+    cmd = [cc, "-O2", "-g", "-w", "-I", IR, "-I", os.path.join(ROOT, "pokewalker", "include"),
+           "-DCALIBRATION_SAMPLES=4096u", "-DIR_DECODER_TRACE=ir_replay_trace",
+           "-o", binary] + sources
+    subprocess.run(cmd, check=True)
+    return binary
+
+
+def labels_for(directory):
+    labels = {}
+    log = os.path.join(directory, "index.log")
+    if os.path.exists(log):
+        for line in open(log, errors="replace"):
+            if line.startswith("IR_DUMP "):
+                _, job, label = line.rstrip("\n").split(" ", 2)
+                labels[job + ".txt"] = label
+    return labels
+
+
+def summary(binary, path):
+    out = subprocess.run([binary, path], capture_output=True, text=True, check=True).stdout
+    last = out.strip().splitlines()[-1]
+    fields = dict(kv.split("=", 1) for kv in last.split()[2:])
+    return last.split()[1], fields
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("paths", nargs="+", help="dump files, or directories of them")
+    ap.add_argument("--trace", action="store_true", help="print every decided reading (one file)")
+    ap.add_argument("--failing", action="store_true", help="list only the cases ir_verify's rule fails")
+    args = ap.parse_args()
+    binary = build()
+
+    if args.trace:
+        if len(args.paths) != 1 or os.path.isdir(args.paths[0]):
+            sys.exit("--trace takes one dump file")
+        os.execv(binary, [binary, "-t", args.paths[0]])
+
+    cases = []
+    for p in args.paths:
+        if os.path.isdir(p):
+            labels = labels_for(p)
+            for name in sorted(os.listdir(p)):
+                if name.endswith(".txt"):
+                    cases.append((os.path.join(p, name), labels.get(name, name)))
+        else:
+            cases.append((p, os.path.basename(p)))
+
+    kinds = {}
+    failing = 0
+    for path, label in cases:
+        kind, f = summary(binary, path)
+        kinds[kind] = kinds.get(kind, 0) + 1
+        failed = int(f["err"]) > 0
+        failing += failed
+        if failed or not args.failing:
+            print(f"{label[:64]:64s} {kind:11s} err={f['err']:>4s} good={f['good']:>9s} {f['rule']}")
+    print(f"{len(cases)} cases, {failing} failing by ir_verify's rule; "
+          + ", ".join(f"{n} {k}" for k, n in sorted(kinds.items())))
+
+
+if __name__ == "__main__":
+    main()

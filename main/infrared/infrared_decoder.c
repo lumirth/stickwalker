@@ -45,6 +45,11 @@ enum {
 };
 
 static inline void set_floor(InfraredDecoder *decoder);
+#ifdef IR_DECODER_TRACE
+/* Host replay only (e2e/ir_replay.py): sees each reading as it is decided. */
+void IR_DECODER_TRACE(const InfraredDecoder *decoder, const IrReading *r, int32_t background,
+                      int32_t excess);
+#endif
 
 static inline IrReading *slot(IrWindow *w, uint32_t index)
 {
@@ -306,6 +311,9 @@ decide(InfraredDecoder *decoder, const IrReading *r, int32_t background, Infrare
         }
         return false;
     }
+#ifdef IR_DECODER_TRACE
+    IR_DECODER_TRACE(decoder, r, background, excess);
+#endif
     return classify(decoder, r, excess, byte);
 }
 

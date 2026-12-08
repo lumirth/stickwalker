@@ -396,7 +396,8 @@ pub fn run_silicon_full(
     let bg_est = startup.last().unwrap().normalized_duration();
     let ts_u32 = (c.traffic_start.round() as i64) as u32;
 
-    // IR_DUMP=file writes the traffic phase's pulses, observations and bytes (debugging).
+    // IR_DUMP=file writes the traffic phase's pulses, observations, decoder state and bytes
+    // (e2e/ir_replay.py replays it).
     // A path ending in '/' is a directory: one file per Tier 1 job, named by its index
     // (seeds can repeat across jobs).
     let mut dump = std::env::var("IR_DUMP").ok().map(|p| {
@@ -411,6 +412,10 @@ pub fn run_silicon_full(
         let _ = writeln!(log, "T {} {} {}", c.traffic_start, c.bit, payload_len);
         for b in &bytes { let _ = write!(log, "{b:02x}"); }
         let _ = writeln!(log);
+        let _ = writeln!(log, "V {} {}", u8::from(c.check_no_false_only), c.min_recovery_rx);
+        // The decoder as the traffic phase finds it, so e2e/ir_replay.py replays exactly.
+        let hex: String = dec.state().iter().map(|b| format!("{b:02x}")).collect();
+        let _ = writeln!(log, "I {hex}");
     }
     while c.now < end {
         let mut bflag = 0u8;
@@ -436,7 +441,7 @@ pub fn run_silicon_full(
         if let Some(log) = dump.as_mut() {
             use std::io::Write as _;
             for o in &batch {
-                let _ = writeln!(log, "O {} {} {} {} {}", o.end_cycle, o.duration, o.floating_cycles, o.sample_gap_cycles, o.flags);
+                let _ = writeln!(log, "O {} {} {} {} {} {}", o.end_cycle, o.duration, o.floating_cycles, o.sample_gap_cycles, o.flags, o.floating_blocks);
             }
         }
         drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |_d, b| {
