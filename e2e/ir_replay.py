@@ -17,6 +17,12 @@ change does to the same readings.
     python3 e2e/ir_replay.py /tmp/d                  # one line per case
     python3 e2e/ir_replay.py --failing /tmp/d        # only the cases that fail
     python3 e2e/ir_replay.py --trace /tmp/d/000123.txt
+    python3 e2e/ir_replay.py --against HEAD /tmp/d   # same decisions as HEAD's decoder?
+
+--against REV builds the decoder as it is at git revision REV too, replays
+both from the startup readings (the dump's state fits only one layout), and
+requires the same bytes and, reading by reading, the same rate, background,
+excess and threshold: a check that a rewrite changes no decision.
 """
 import argparse
 import os
@@ -29,17 +35,35 @@ SRC = os.path.join(ROOT, "e2e", "c_shim", "ir_replay.c")
 OUT = os.path.join(ROOT, "e2e", "target", "ir_replay")
 
 
-def build():
-    sources = [SRC] + [os.path.join(IR, n) for n in ("infrared_decoder.c", "ir_physics.c", "ir_framer.c")]
-    headers = [os.path.join(IR, n) for n in os.listdir(IR) if n.endswith(".h")]
-    binary = os.path.join(OUT, "ir_replay")
+def export_revision(rev):
+    """The decoder sources at git revision rev, in a directory of their own."""
+    sha = subprocess.run(["git", "-C", ROOT, "rev-parse", rev], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    dest = os.path.join(OUT, "rev-" + sha[:12])
+    if not os.path.isdir(dest):
+        os.makedirs(dest)
+        names = subprocess.run(["git", "-C", ROOT, "ls-tree", "--name-only", sha, "main/infrared/"],
+                               capture_output=True, text=True, check=True).stdout.split()
+        for name in names:
+            if name.endswith((".c", ".h")):
+                data = subprocess.run(["git", "-C", ROOT, "show", f"{sha}:{name}"], capture_output=True,
+                                      check=True).stdout
+                with open(os.path.join(dest, os.path.basename(name)), "wb") as fh:
+                    fh.write(data)
+    return dest
+
+
+def build(ir=IR, name="ir_replay"):
+    sources = [SRC] + [os.path.join(ir, n) for n in ("infrared_decoder.c", "ir_physics.c", "ir_framer.c")]
+    headers = [os.path.join(ir, n) for n in os.listdir(ir) if n.endswith(".h")]
+    binary = os.path.join(OUT, name)
     if os.path.exists(binary):
         built = os.path.getmtime(binary)
         if all(os.path.getmtime(p) <= built for p in sources + headers):
             return binary
     os.makedirs(OUT, exist_ok=True)
     cc = os.environ.get("CC", "cc")
-    cmd = [cc, "-O2", "-g", "-w", "-I", IR, "-I", os.path.join(ROOT, "pokewalker", "include"),
+    cmd = [cc, "-O2", "-g", "-w", "-I", ir, "-I", os.path.join(ROOT, "pokewalker", "include"),
            "-DCALIBRATION_SAMPLES=4096u", "-DIR_DECODER_TRACE=ir_replay_trace",
            "-o", binary] + sources
     subprocess.run(cmd, check=True)
@@ -57,8 +81,12 @@ def labels_for(directory):
     return labels
 
 
+def run(binary, path, *flags):
+    return subprocess.run([binary, *flags, path], capture_output=True, text=True, check=True).stdout
+
+
 def summary(binary, path):
-    out = subprocess.run([binary, path], capture_output=True, text=True, check=True).stdout
+    out = run(binary, path)
     last = out.strip().splitlines()[-1]
     fields = dict(kv.split("=", 1) for kv in last.split()[2:])
     return last.split()[1], fields
@@ -69,6 +97,7 @@ def main():
     ap.add_argument("paths", nargs="+", help="dump files, or directories of them")
     ap.add_argument("--trace", action="store_true", help="print every decided reading (one file)")
     ap.add_argument("--failing", action="store_true", help="list only the cases ir_verify's rule fails")
+    ap.add_argument("--against", metavar="REV", help="require the same decisions as the decoder at REV")
     args = ap.parse_args()
     binary = build()
 
@@ -86,6 +115,21 @@ def main():
                     cases.append((os.path.join(p, name), labels.get(name, name)))
         else:
             cases.append((p, os.path.basename(p)))
+
+    if args.against:
+        other = build(export_revision(args.against), "ir_replay-" + args.against.replace("/", "_"))
+        differ = 0
+        for path, label in cases:
+            a = run(other, path, "-a", "-t").splitlines()
+            b = run(binary, path, "-a", "-t").splitlines()
+            if a != b:
+                differ += 1
+                k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+                print(f"{label[:64]:64s} differs at line {k + 1}")
+                print(f"    {args.against}: {a[k] if k < len(a) else '(end)'}")
+                print(f"    now: {b[k] if k < len(b) else '(end)'}")
+        print(f"{len(cases)} cases, {differ} decided differently from {args.against}")
+        sys.exit(1 if differ else 0)
 
     kinds = {}
     failing = 0

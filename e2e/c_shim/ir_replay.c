@@ -7,8 +7,10 @@
  * decoder whose state changed shape), it calibrates from the startup readings
  * and rearms, which is close but not the same run.
  *
- * Usage: ir_replay [-t] FILE
+ * Usage: ir_replay [-t] [-a] FILE
  *   -t   print every decided reading: R crossing release d q gap floating r bg excess threshold in_byte
+ *   -a   ignore the dump's decoder state: start from the startup readings, so two
+ *        decoders of different layout replay from the same start
  * Output: BYTE lines, then one SUMMARY line whose err= is ir_verify's verdict for
  * the case (0 passes), computed by the same rule as run_silicon_full().
  */
@@ -56,9 +58,12 @@ static int hexval(int c)
 
 int main(int argc, char **argv)
 {
-    int argi = 1;
-    if (argi < argc && strcmp(argv[argi], "-t") == 0) { trace_on = 1; argi++; }
-    if (argi >= argc) { fprintf(stderr, "usage: ir_replay [-t] FILE\n"); return 2; }
+    int argi = 1, ignore_state = 0;
+    for (; argi < argc && argv[argi][0] == '-'; argi++) {
+        if (strcmp(argv[argi], "-t") == 0) trace_on = 1;
+        else if (strcmp(argv[argi], "-a") == 0) ignore_state = 1;
+    }
+    if (argi >= argc) { fprintf(stderr, "usage: ir_replay [-t] [-a] FILE\n"); return 2; }
     FILE *f = fopen(argv[argi], "r");
     if (!f) { perror(argv[argi]); return 2; }
 
@@ -126,7 +131,7 @@ int main(int argc, char **argv)
             sscanf(line + 2, "%u %u", &no_false_only, &min_recovery_rx);
             break;
         case 'I':
-            if ((size_t)(len - 2) == 2 * INFRARED_DECODER_STATE_BYTES) {
+            if (!ignore_state && (size_t)(len - 2) == 2 * INFRARED_DECODER_STATE_BYTES) {
                 uint8_t *p = (uint8_t *)&dec;
                 for (size_t i = 0; i < INFRARED_DECODER_STATE_BYTES; ++i) {
                     p[i] = (uint8_t)(hexval(line[2 + 2 * i]) << 4 | hexval(line[3 + 2 * i]));
