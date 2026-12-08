@@ -1037,7 +1037,7 @@ static void record_ir_telemetry(void)
                  : (decoder.cal_d_ref ? (int32_t)decoder.cal_d_ref : 240);
     bool is_flt = !decoder.direct_pulled && decoder.floating_minimum == 0u;
     int32_t r_cross = ir_crossing_rate(&decoder, is_flt);
-    int32_t thresh = ir_charge_threshold(&decoder, d_hi, is_flt, true);
+    int32_t thresh = decoder.q_v_allow;
     uint32_t rc_half = (uint32_t)r_cross >> 1;
     uint32_t allow_q8 = rc_half > 0u ? (((uint32_t)thresh << 15) / rc_half) : 65535u;
     if (allow_q8 < IR_NOMINAL_INPUT_VARIATION * 256u) allow_q8 = IR_NOMINAL_INPUT_VARIATION * 256u;

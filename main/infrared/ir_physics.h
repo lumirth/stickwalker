@@ -16,24 +16,22 @@ enum {
     IR_MAX_FLAT_PULSE_CYCLES = 1250,
     IR_MIN_R_PD = IR_R_SCALE / 1800,
     IR_MAX_R_PD = IR_R_SCALE / 20,
-    /* Minimum physical comparator/rail noise floor:
-     * - Grid-locked data bits: 1344 (~2.0% of VDD-V_trip, preserves weak split
-     *   pulses on low-trip direct-pulled pads).
-     * - Idle START bit: 1856 (~2.8% of VDD-V_trip, rejects post-TX 35 mV boost
-     *   PFM spikes even when startup calibrated on a silent 0 mV rail). */
-    IR_MIN_CHARGE_THRESHOLD = 1344,
-    IR_MIN_START_CHARGE_THRESHOLD = 1856
+    /* Lowest noise floor: ~2% of the trip charge, below which a weak split
+     * pulse's halves on a low-trip direct-pulled pad would be noise. */
+    IR_MIN_CHARGE_THRESHOLD = 1344
 };
 
+/* One reading as charge and time. The crossing happened somewhere inside the
+ * poll gap before the recorded end. "mid" places it at the middle of the gap,
+ * where the error is at most half the gap either way; the reading's rate lies
+ * between q_lo / d_hi (latest crossing) and q_hi / d_lo (earliest). */
 typedef struct {
-    int32_t d_hi;
-    int32_t p_hi;
-    int32_t q_lo;
-    int32_t r_lo;
-    int32_t r_dark;
-    int32_t r_hi;
+    int32_t d;        /* mid-poll duration, cycles */
+    int32_t q;        /* photocharge at the mid-poll crossing */
+    int32_t d_hi, d_lo;
+    int32_t q_lo, q_hi;
+    int32_t gap;
     bool crossed_floating;
-    bool deadzone;
 } IrObsMetrics;
 
 enum {
@@ -74,16 +72,9 @@ static inline int32_t ir_abs_i32(int32_t v)
 }
 
 static inline __attribute__((always_inline)) int32_t
-ir_delayed_d_hi(const InfraredDelayedObservation *s)
-{
-    int32_t d = (int32_t)s->duration - IR_TRAIL_CYCLES;
-    return d > 6 ? d : 6;
-}
-
-static inline __attribute__((always_inline)) int32_t
 ir_effective_q_v(const InfraredDecoder *decoder)
 {
-    return decoder->q_v_rearm > decoder->q_v_allow ? decoder->q_v_rearm : decoder->q_v_allow;
+    return decoder->q_v_allow;
 }
 
 static inline __attribute__((always_inline)) int32_t
@@ -109,63 +100,6 @@ ir_is_saturated_charge(int32_t q_excess, int32_t d_hi, bool crossed_floating)
            (crossed_floating && d_hi <= 100 && q_excess >= IR_Q_SCALE / 2);
 }
 
-static inline __attribute__((always_inline)) int32_t
-ir_poll_box_charge(const InfraredDecoder *decoder, bool crossed_floating)
-{
-    int32_t r_cross = ir_crossing_rate(decoder, crossed_floating);
-    uint32_t min_g = decoder->min_gap >= 2u ? decoder->min_gap : 3u;
-    uint32_t half_box = (min_g + 1u) >> 1;
-    if (half_box > 2u) half_box = 2u;
-    return (int32_t)(((int64_t)r_cross * (int64_t)half_box) >> 8);
-}
-
-int32_t ir_charge_threshold_at(const InfraredDecoder *decoder, int32_t d_hi,
-                               int32_t r_bg_eff, bool crossed_floating, bool start_bit);
-
-static inline int32_t INFRARED_FAST_CODE
-ir_charge_threshold_fast_flt(const InfraredDecoder *decoder, int32_t r_bg_eff, bool start_bit)
-{
-    int32_t r_cross = r_bg_eff > (IR_R_SCALE / 2000) ? r_bg_eff : (IR_R_SCALE / 2000);
-    int32_t q_v_base = ir_effective_q_v(decoder);
-    int32_t q_v_eff = start_bit
-        ? (q_v_base + (q_v_base >> 1) + (q_v_base >> 4))
-        : (q_v_base + (q_v_base >> 2));
-    int32_t poll_q8 = start_bit ? 832 : 704;
-    int32_t q_box = __builtin_expect((uint32_t)r_cross < (1u << 21), 1)
-        ? (int32_t)(((uint32_t)poll_q8 * (uint32_t)r_cross) >> 16)
-        : (int32_t)(((int64_t)poll_q8 * r_cross) >> 16);
-    int32_t thresh = q_v_eff + q_box + (start_bit ? 640 : 512);
-    int32_t min_th = start_bit ? IR_MIN_START_CHARGE_THRESHOLD : IR_MIN_CHARGE_THRESHOLD;
-    if (thresh < min_th) thresh = min_th;
-    if (thresh > IR_Q_SCALE) thresh = IR_Q_SCALE;
-    return thresh;
-}
-
-static inline int32_t INFRARED_FAST_CODE
-ir_charge_threshold_opt(const InfraredDecoder *decoder, int32_t d_hi, int32_t r_bg_eff,
-                        bool crossed_floating, bool start_bit)
-{
-    if (__builtin_expect(crossed_floating && decoder->r_i_allow == 0 &&
-                         decoder->r_i_guard == 0 && decoder->min_gap < 7u, 1)) {
-        return ir_charge_threshold_fast_flt(decoder, r_bg_eff, start_bit);
-    }
-    return ir_charge_threshold_at(decoder, d_hi, r_bg_eff, crossed_floating, start_bit);
-}
-
-static inline int32_t
-ir_charge_threshold(const InfraredDecoder *decoder, int32_t d_hi,
-                    bool crossed_floating, bool start_bit)
-{
-    return ir_charge_threshold_opt(decoder, d_hi, decoder->r_bg, crossed_floating, start_bit);
-}
-
-static inline void ir_set_noise_d_ref(InfraredDecoder *decoder, uint16_t d_ref)
-{
-    decoder->noise_d_ref = d_ref;
-    decoder->noise_d_inv_q16 = d_ref
-        ? ((1u << 16) + (uint32_t)d_ref / 2u) / (uint32_t)d_ref : 0u;
-}
-
 static inline __attribute__((always_inline)) IrObsMetrics
 ir_obs_to_charge_rate(const InfraredDecoder *decoder, const InfraredObservation *obs)
 {
@@ -173,64 +107,41 @@ ir_obs_to_charge_rate(const InfraredDecoder *decoder, const InfraredObservation 
     if (d_hi < 6) d_hi = 6;
     int32_t gap = (int32_t)obs->sample_gap_cycles;
     if (gap < 2) gap = 2;
-    int32_t min_g = decoder->min_gap >= 2u ? (int32_t)decoder->min_gap : 3;
-    int32_t dark_sub = gap <= min_g + 2 ? (gap >> 1) : gap;
+    int32_t half = gap >> 1;
     int32_t d_lo = d_hi - gap;
     if (d_lo < 3) d_lo = 3;
-    int32_t d_dark = d_hi - dark_sub;
-    if (d_dark < 3) d_dark = 3;
+    int32_t d_mid = d_hi - half;
+    if (d_mid < 3) d_mid = 3;
 
-    bool crossed_floating = (!decoder->direct_pulled && obs->floating_cycles == 0u);
-    if (crossed_floating) {
-        int32_t r_lo = ir_r_scale_div(d_hi);
-        int32_t r_dark = (d_dark == d_hi) ? r_lo : ir_r_scale_div(d_dark);
-        int32_t r_hi = (d_lo == d_dark) ? r_dark : ir_r_scale_div(d_lo);
-        return (IrObsMetrics){
-            .d_hi = d_hi, .p_hi = 0, .q_lo = IR_Q_SCALE,
-            .r_lo = r_lo, .r_dark = r_dark, .r_hi = r_hi,
-            .crossed_floating = true, .deadzone = false
-        };
+    if (!decoder->direct_pulled && obs->floating_cycles == 0u) {
+        return (IrObsMetrics){ .d = d_mid, .q = IR_Q_SCALE, .d_hi = d_hi, .d_lo = d_lo,
+                               .q_lo = IR_Q_SCALE, .q_hi = IR_Q_SCALE,
+                               .gap = gap, .crossed_floating = true };
     }
-
-    int32_t p_hi, p_lo, p_dark;
-    if (decoder->direct_pulled) {
-        p_hi = d_hi;
-        p_lo = d_lo;
-        p_dark = d_dark;
-    } else {
+    int32_t p_hi = d_hi;
+    if (!decoder->direct_pulled) {
         int32_t f = (int32_t)obs->floating_cycles;
         p_hi = d_hi > f ? d_hi - f : 0;
-        p_lo = p_hi > gap ? p_hi - gap : 0;
-        p_dark = p_hi > dark_sub ? p_hi - dark_sub : 0;
     }
-    bool deadzone = (!decoder->direct_pulled && p_lo == 0);
-
+    int32_t p_mid = p_hi > half ? p_hi - half : 0;
+    int32_t p_lo = p_hi > gap ? p_hi - gap : 0;
     int32_t r_pd = decoder->r_pd;
-    int32_t q_lo, q_dark, q_hi;
+    int32_t q_lo, q_mid, q_hi;
     if (__builtin_expect((uint32_t)p_hi < 2048u, 1)) {
         uint32_t rpu = (uint32_t)r_pd;
         q_lo = IR_Q_SCALE - (int32_t)((rpu * (uint32_t)p_hi) >> 8);
-        q_dark = IR_Q_SCALE - (int32_t)((rpu * (uint32_t)p_dark) >> 8);
+        q_mid = IR_Q_SCALE - (int32_t)((rpu * (uint32_t)p_mid) >> 8);
         q_hi = IR_Q_SCALE - (int32_t)((rpu * (uint32_t)p_lo) >> 8);
     } else {
         q_lo = IR_Q_SCALE - (int32_t)(((int64_t)r_pd * p_hi) >> 8);
-        q_dark = IR_Q_SCALE - (int32_t)(((int64_t)r_pd * p_dark) >> 8);
+        q_mid = IR_Q_SCALE - (int32_t)(((int64_t)r_pd * p_mid) >> 8);
         q_hi = IR_Q_SCALE - (int32_t)(((int64_t)r_pd * p_lo) >> 8);
     }
     if (q_lo < -(1 << 22)) q_lo = -(1 << 22);
-    if (q_dark < -(1 << 22)) q_dark = -(1 << 22);
+    if (q_mid < -(1 << 22)) q_mid = -(1 << 22);
     if (q_hi < -(1 << 22)) q_hi = -(1 << 22);
-    int32_t r_lo = ir_div_shl8(q_lo, d_hi);
-    int32_t r_dark = (d_dark == d_hi && q_dark == q_lo) ? r_lo : ir_div_shl8(q_dark, d_dark);
-    int32_t r_hi = (d_lo == d_dark && q_hi == q_dark) ? r_dark : ir_div_shl8(q_hi, d_lo);
-    if (r_dark < r_lo) r_dark = r_lo;
-    if (r_hi < r_dark) r_hi = r_dark;
-
-    return (IrObsMetrics){
-        .d_hi = d_hi, .p_hi = p_hi, .q_lo = q_lo,
-        .r_lo = r_lo, .r_dark = r_dark, .r_hi = r_hi,
-        .crossed_floating = false, .deadzone = deadzone
-    };
+    return (IrObsMetrics){ .d = d_mid, .q = q_mid, .d_hi = d_hi, .d_lo = d_lo,
+                           .q_lo = q_lo, .q_hi = q_hi, .gap = gap, .crossed_floating = false };
 }
 
 void ir_sort_i32(int32_t *a, unsigned n);

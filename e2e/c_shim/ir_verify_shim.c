@@ -87,7 +87,7 @@ int32_t ir_dec_q_v_allow(const InfraredDecoder *d)
 
 int32_t ir_dec_effective_q_v(const InfraredDecoder *d)
 {
-    return d->q_v_rearm > d->q_v_allow ? d->q_v_rearm : d->q_v_allow;
+    return d->q_v_allow;
 }
 
 uint64_t ir_dec_digest(const InfraredDecoder *d)

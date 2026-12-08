@@ -43,61 +43,6 @@ const uint32_t IR_R_SCALE_DIV[IR_R_SCALE_DIV_LEN] = {
     26886u, 26843u, 26800u, 26757u, 26715u, 26672u, 26630u, 26588u, 26546u, 26504u, 26462u, 26420u, 26379u, 26337u, 26296u, 26255u,
 };
 
-int32_t INFRARED_FAST_CODE
-ir_charge_threshold_at(const InfraredDecoder *decoder, int32_t d_hi,
-                       int32_t r_bg_eff, bool crossed_floating, bool start_bit)
-{
-    int32_t r_cross = ir_crossing_rate_at(decoder, r_bg_eff, crossed_floating);
-    int32_t r_eff_i = (decoder->r_i_allow >> 1) + (decoder->r_i_allow >> 3) + decoder->r_i_guard;
-    if (crossed_floating && !decoder->cal_floating &&
-        decoder->noise_d_ref == decoder->cal_d_ref) {
-        r_eff_i += (decoder->r_i_allow >> 3);
-    }
-    int32_t q_v_base = ir_effective_q_v(decoder);
-    if (!crossed_floating && !decoder->cal_floating && q_v_base > 0 &&
-        decoder->win.quiet_d_est > 0u && decoder->win.quiet_d_est < decoder->noise_d_ref) {
-        uint32_t ratio_q12 = ((uint32_t)decoder->win.quiet_d_est * decoder->noise_d_inv_q16) >> 4;
-        int32_t scaled = (int32_t)(((uint32_t)q_v_base * ratio_q12) >> 12);
-        int32_t floor_qv = (q_v_base * 3) >> 2;
-        q_v_base = scaled > floor_qv ? scaled : floor_qv;
-    }
-    /* Extreme-value headroom: 1.56x on START (covers >5 sigma tails over 10s FAR
-     * and cross-capture residual bootstrap) and 1.25x on grid-locked data bits. */
-    int32_t q_v_eff = start_bit
-        ? (q_v_base + (q_v_base >> 1) + (q_v_base >> 4))
-        : (q_v_base + (q_v_base >> 2));
-    int32_t q_noise = q_v_eff + (r_eff_i ? ir_mul_shr8(r_eff_i, d_hi) : 0);
-    int32_t q_nom;
-    if (decoder->min_gap >= 7u) {
-        /* Legacy 8-cycle capture fixtures retain their 8-cycle poll box. */
-        int32_t nom_q8 = start_bit
-            ? (IR_NOMINAL_INPUT_VARIATION * 240)
-            : (IR_NOMINAL_INPUT_VARIATION * 208);
-        q_nom = __builtin_expect((uint32_t)r_cross < (1u << 21), 1)
-            ? (int32_t)(((uint32_t)nom_q8 * (uint32_t)r_cross) >> 16)
-            : (int32_t)(((int64_t)nom_q8 * r_cross) >> 16);
-        if (!start_bit && !crossed_floating) {
-            int32_t q_off = (int32_t)(((int64_t)r_cross * (int64_t)((decoder->min_gap >> 1) - 2u)) >> 8);
-            if (q_off > (q_nom >> 1)) q_off = q_nom >> 1;
-            q_nom -= q_off;
-        }
-    } else {
-        /* Current 2-cycle .S poll loops: separate poll-box quantization (3.25 / 2.75 cyc,
-         * covering clean gap <= min_g + 2) from fixed comparator margin (~1.0% / 0.8% of
-         * swing) so fast 30 kOhm pads are not penalized 3x by the legacy 8-cycle model. */
-        int32_t poll_q8 = start_bit ? 832 : 704;
-        int32_t q_box = __builtin_expect((uint32_t)r_cross < (1u << 21), 1)
-            ? (int32_t)(((uint32_t)poll_q8 * (uint32_t)r_cross) >> 16)
-            : (int32_t)(((int64_t)poll_q8 * r_cross) >> 16);
-        q_nom = q_box + (start_bit ? 640 : 512);
-    }
-    int32_t thresh = q_noise + q_nom;
-    int32_t min_th = start_bit ? IR_MIN_START_CHARGE_THRESHOLD : IR_MIN_CHARGE_THRESHOLD;
-    if (thresh < min_th) thresh = min_th;
-    if (thresh > IR_Q_SCALE) thresh = IR_Q_SCALE;
-    return thresh;
-}
-
 void ir_sort_i32(int32_t *a, unsigned n)
 {
     for (unsigned i = 1u; i < n; ++i) {
@@ -144,7 +89,7 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
 {
     int32_t d_samp[64], f_samp[64];
     unsigned ns = 0, flt_pos = 0;
-    decoder->win.r_pd_provisional = false;
+    decoder->r_pd_provisional = false;
 
     if (decoder->probe_dur > 0u) {
         for (unsigned i = 0; i < count && ns < 12u; ++i) {
@@ -170,7 +115,7 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
     }
     if (!ns) {
         decoder->r_pd = IR_R_SCALE / 120;
-        decoder->win.r_pd_provisional = true;
+        decoder->r_pd_provisional = true;
         return;
     }
 
@@ -217,7 +162,7 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
                  * keep a conservative provisional r_pd and refine immediately
                  * on the first quiet pulled observation if ambient drops. */
                 decoder->r_pd = ir_clamp_i32(IR_R_SCALE / 360, IR_MIN_R_PD, IR_MAX_R_PD);
-                decoder->win.r_pd_provisional = true;
+                decoder->r_pd_provisional = true;
             }
         } else if (flt_pos * 2u >= ns && f_cal > 0) {
             int32_t p_cal = d_cal > f_cal ? d_cal - f_cal : 0;
@@ -232,12 +177,12 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
             decoder->r_pd = ir_clamp_i32(IR_R_SCALE / d_probe - IR_R_SCALE / d_cal, IR_MIN_R_PD, IR_MAX_R_PD);
         } else {
             decoder->r_pd = ir_clamp_i32(IR_R_SCALE / 360, IR_MIN_R_PD, IR_MAX_R_PD);
-            decoder->win.r_pd_provisional = true;
+            decoder->r_pd_provisional = true;
         }
         /* Universal physical law I_amb >= 0: if probe and startup straddled a
          * bright->dark optical edge, r_pd is overestimated and predicts negative
          * ambient light on dark chunks. Clamp against the quietest chunk median. */
-        if (!decoder->direct_pulled && !decoder->win.r_pd_provisional && count >= 64u) {
+        if (!decoder->direct_pulled && !decoder->r_pd_provisional && count >= 64u) {
             int32_t p_off_max = 0;
             unsigned nchunks = count / 32u;
             unsigned cstep = nchunks > 32u ? nchunks / 32u : 1u;
@@ -302,10 +247,10 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
 
 bool ir_refine_provisional_r_pd(InfraredDecoder *decoder, int32_t p_quiet, int32_t d_quiet)
 {
-    if (!decoder->win.r_pd_provisional) return false;
+    if (!decoder->r_pd_provisional) return false;
     if (decoder->direct_pulled && d_quiet >= 24) {
         decoder->r_pd = ir_clamp_i32(IR_R_SCALE / d_quiet, IR_MIN_R_PD, IR_MAX_R_PD);
-        decoder->win.r_pd_provisional = false;
+        decoder->r_pd_provisional = false;
         return true;
     }
     /* Physical non-negativity bound: I_amb >= 0 implies r_pd * p_quiet <= Q_SCALE. */

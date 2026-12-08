@@ -13,10 +13,9 @@
 enum {
     INFRARED_OBSERVATION_RECONFIGURE = 0x40u,
     INFRARED_OBSERVATION_REARM = 0x80u,
-    INFRARED_LOOKAHEAD_OBSERVATIONS = 32,
+    INFRARED_OPENING_RING = 32,
     INFRARED_MAX_QUIET_VARIATION = 128,
-    INFRARED_MAX_HYPOTHESES = 20,
-    INFRARED_NOISE_HIST_CAP = 16
+    INFRARED_MAX_HYPOTHESES = 20
 };
 
 typedef struct {
@@ -34,42 +33,20 @@ typedef struct {
     uint8_t errors;
 } InfraredDecodedByte;
 
+/* One reading as the background operator sees it: when the pad was released and
+ * when it crossed, its photocharge at the mid-poll crossing, and the highest
+ * average light rate it allows (Q_SCALE * 256 per cycle). */
 typedef struct {
-    uint32_t end_cycle;
-    uint16_t duration;
-    uint8_t flags;
+    uint32_t release;
+    uint32_t crossing;
+    int32_t d;
+    int32_t q;
+    int32_t r;            /* rate the reading enters the opening at */
+    int32_t erosion;      /* lowest r over the shortest window from here spanning S */
+    uint32_t window_end;  /* index of that window's last reading */
+    uint8_t gap;          /* poll gap: the crossing lies within it */
     bool crossed_floating;
-    int32_t q_lo;
-    int32_t r_lo;
-    int32_t r_dark;
-    int32_t r_hi;
-    int32_t preceding_r_bg;
-    int32_t q_excess;
-} InfraredDelayedObservation;
-
-_Static_assert(sizeof(InfraredDelayedObservation) == 32u, "Power-of-2 lookahead slot");
-
-typedef enum {
-    IR_RX_IDLE = 0,
-    IR_RX_PULSE = 1,
-    IR_RX_HOLD = 2
-} IrRxState;
-
-typedef struct {
-    uint32_t first_crossing;
-    uint32_t last_release;
-    uint32_t hold_start;
-    uint32_t hold_until;
-    int32_t peak_r;
-    int32_t prev_r;
-    uint8_t state;
-    uint8_t hold_quiet;
-    uint8_t hold_elev;
-    bool active;
-    bool saturated;
-    bool hold_rearm;
-    bool hold_non_irda;
-} InfraredPulse;
+} IrReading;
 
 typedef struct {
     uint32_t start_earliest;
@@ -102,88 +79,43 @@ typedef struct {
     InfraredByteHypothesis hyps[INFRARED_MAX_HYPOTHESES];
 } IrFramer;
 
+/* The lit run in progress: consecutive readings whose excess cleared the threshold. */
 typedef struct {
-    uint32_t previous_end;
-    uint32_t processed_cycle;
-    uint32_t block_start;
-    uint32_t prior_span_cyc;
-    uint32_t acquire_start_cycle;
-    uint32_t acquire_dip_start;
-    int32_t acquire_min1;
-    int32_t acquire_min2;
-    uint32_t last_sat_crossing;
-    uint32_t rearm_noise_until;
-    uint32_t rearm_cycle;
-    uint32_t qw_last_cycle;
-    uint32_t qw_next_cycle;
-    uint32_t live_cycles;
-    uint32_t live_d_sum;
-    int32_t cur_min_lo;
-    int32_t cur_min_dark;
-    int32_t cur_min2_dark;
-    int32_t cur_min_clean;
-    int32_t cur_max_lo;
-    int32_t cur_max_d;
-    int32_t cur_max_p;
-    int32_t prior_min_lo;
-    int32_t prior_min_dark;
-    int32_t prior_min2_dark;
-    int32_t prior_min_clean;
-    int32_t prior_max_lo;
-    int32_t prior_max_d;
-    int32_t prior_max_p;
-    int32_t qw_max_q;
-    int32_t qw_max_qd;
-    int32_t qw_min_qd;
-    int32_t qw_min2_qd;
-    int32_t qw_max_ri;
-    int32_t qw_min_ri;
-    int32_t qw_prev_r;
-    int32_t qw_prev_r_dark;
-    int32_t qw_base_r;
-    uint32_t qw_d_sum;
-    uint16_t quiet_d_est;
-    uint16_t cur_min_d_hi;
-    uint16_t prior_min_d_hi;
-    uint8_t delayed_head;
-    uint8_t ready_count;
-    uint8_t prior_count;
-    uint8_t current_count;
-    uint8_t sample_count;
-    uint8_t acquire_dips;
-    uint8_t qw_samples;
-    uint8_t live_windows;
-    uint8_t rearm_quiet_windows;
-    bool cur_max_d_floating;
-    bool prior_max_d_floating;
-    bool cur_has_sat;
-    bool prior_has_sat;
-    bool r_pd_provisional;
-    bool fast_noise_pending;
-    bool qw_valid;
-    bool qw_cooldown;
-    bool rearm_noise_holdoff;
+    uint32_t last_sat_release;
+    bool active;
+    bool saturated;
+} InfraredPulse;
+
+/* Streaming morphological opening over the reading stream. Indices count readings
+ * since the last rearm; slots are index & (INFRARED_OPENING_RING - 1). */
+typedef struct {
+    uint32_t pushed;        /* readings entered */
+    uint32_t eroded;        /* readings whose erosion (and so decision) is done */
+    uint32_t min_head, min_tail;   /* erosion deque: indices with rising r_hi */
+    uint32_t max_head, max_tail;   /* dilation deque: indices with falling erosion */
+    uint32_t processed_cycle;      /* crossing of the last decided reading */
+    uint16_t quiet_d_est;          /* duration of the last unlit reading */
+    uint8_t ready_count;           /* readings decidable without more input */
     bool last_batch_fast_floating;
-    bool cur_lazy_lut;
-    bool prior_lazy_lut;
-    bool qw_qd_has;
-    int32_t live_q[INFRARED_NOISE_HIST_CAP];
-    int32_t live_ri[INFRARED_NOISE_HIST_CAP];
-    InfraredDelayedObservation delayed[INFRARED_LOOKAHEAD_OBSERVATIONS];
+    bool bg_valid;           /* r_bg holds a measured background */
+    bool carry;              /* readings since the reset still lack a full backward window */
+    uint32_t first_release;  /* release of the first reading since the reset */
+    uint32_t min_q[INFRARED_OPENING_RING];
+    uint32_t max_q[INFRARED_OPENING_RING];
+    IrReading ring[INFRARED_OPENING_RING];
 } IrWindow;
 
 typedef struct {
     int32_t r_pd;
-    int32_t r_bg;
-    int32_t q_v_allow;
-    int32_t q_v_rearm;
-    int32_t r_i_allow;
+    int32_t r_bg;            /* background rate behind the last decided reading */
+    int32_t q_v_allow;       /* excess-charge noise floor: twice noise_q999, plus 512 */
+    int32_t noise_q999;      /* 99.9th percentile of quiet excess (1/64 charge), followed while idle */
+    int32_t r_i_allow;       /* unused; kept for the trace format */
     int32_t r_i_guard;
     uint16_t probe_dur;
     uint16_t probe_flt;
     uint16_t cal_d_ref;
     uint16_t noise_d_ref;
-    uint32_t noise_d_inv_q16;
     uint32_t floating_minimum;
     int32_t byte_peak_depth;
     uint8_t min_gap;
@@ -191,17 +123,23 @@ typedef struct {
     bool cal_floating;
     bool background_ready;
     bool receiving_byte;
+    bool r_pd_provisional;
+    bool measuring;          /* inside measure_noise(): learn the noise, frame nothing */
     InfraredPulse pulse;
     IrFramer framer;
-    IrWindow win;
     uint32_t lead_crossing;
     uint32_t byte_lead_crossing;
     bool lead_lit;
     bool byte_lead;
+    uint16_t noise_count;
+    bool noise_pending_valid;   /* noise_pending sat on a quiet line; feed it if the next is unlit */
+    bool lit_seen;
+    int32_t noise_pending;
+    uint32_t last_lit_crossing;
+    IrWindow win;
 } InfraredDecoder;
 
-/* The bytes that determine what the decoder does next; equivalence checks compare
- * them. A cache that never changes a decision would go after them. */
+/* The bytes that determine what the decoder does next. */
 #define INFRARED_DECODER_STATE_BYTES (sizeof(InfraredDecoder))
 
 void infrared_decoder_init(InfraredDecoder *decoder);
