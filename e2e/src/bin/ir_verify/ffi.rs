@@ -19,6 +19,8 @@ extern "C" {
     fn ir_dec_is_idle(d: *const c_void) -> bool;
     fn ir_dec_q_v_allow(d: *const c_void) -> i32;
     fn ir_dec_effective_q_v(d: *const c_void) -> i32;
+    fn ir_dec_digest(d: *const c_void) -> u64;
+    fn ir_dec_state(d: *const c_void, out: *mut u8, cap: usize) -> usize;
     fn ir_dec_sizeof() -> usize;
 
     pub fn ir_cal_observe(cal: *mut InfraredCalibration, longest: u32, first_pulled_deadzone: bool);
@@ -70,6 +72,15 @@ impl Decoder {
     pub fn is_idle(&self) -> bool { unsafe { ir_dec_is_idle(self.ptr) } }
     pub fn q_v_allow(&self) -> i32 { unsafe { ir_dec_q_v_allow(self.ptr) } }
     pub fn effective_q_v(&self) -> i32 { unsafe { ir_dec_effective_q_v(self.ptr) } }
+    /// A hash of all decision-making decoder state, for equivalence checks.
+    pub fn digest(&self) -> u64 { unsafe { ir_dec_digest(self.ptr) } }
+    /// The decision-making decoder state bytes, for locating an equivalence difference.
+    pub fn state(&self) -> Vec<u8> {
+        let mut buf = vec![0u8; 8192];
+        let n = unsafe { ir_dec_state(self.ptr, buf.as_mut_ptr(), buf.len()) };
+        buf.truncate(n);
+        buf
+    }
 }
 
 impl Drop for Decoder {

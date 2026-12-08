@@ -168,13 +168,19 @@ fn main() {
 
     let cc = env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let includes = vec![ir_dir, pw_inc];
-    let defines = vec![
+    // The reference decoder: the same source with every equivalence-checked
+    // optimization off (e2e/ir_equivalence.py).
+    let reference = env::var_os("CARGO_FEATURE_REFERENCE_DECODER").is_some();
+    let mut defines = vec![
         format!("CALIBRATION_SAMPLES={cal_samples}u"),
         format!("CALIBRATION_TIMEOUT_US={cal_timeout_us}u"),
         format!("RECHARGE_UNFENCED={recharge_unfenced}"),
         format!("DIODE_DRIVE_CAP={diode_drive_cap}u"),
         format!("DIODE_DRIVE_MV={diode_drive_mv}u"),
     ];
+    if reference {
+        defines.push("IR_DECODER_REFERENCE=1".to_string());
+    }
 
     let mut objs = Vec::new();
     for (idx, src) in c_sources.iter().enumerate() {

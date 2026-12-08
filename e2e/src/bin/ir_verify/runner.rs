@@ -270,6 +270,11 @@ fn step_idle_until(
     }
 }
 
+thread_local! {
+    /// The Tier 1 job a thread is running, naming its IR_DUMP file.
+    static DUMP_JOB: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn run_silicon_full(
     mut c: SiliconChannel,
     payload_len: usize,
@@ -392,9 +397,10 @@ pub fn run_silicon_full(
     let ts_u32 = (c.traffic_start.round() as i64) as u32;
 
     // IR_DUMP=file writes the traffic phase's pulses, observations and bytes (debugging).
-    // A path ending in '/' is a directory: one file per run, named after the run's seed.
+    // A path ending in '/' is a directory: one file per Tier 1 job, named by its index
+    // (seeds can repeat across jobs).
     let mut dump = std::env::var("IR_DUMP").ok().map(|p| {
-        let path = if p.ends_with('/') { format!("{p}{:08x}.txt", c.seed) } else { p };
+        let path = if p.ends_with('/') { format!("{p}{:06}.txt", DUMP_JOB.with(|job| job.get())) } else { p };
         std::io::BufWriter::new(std::fs::File::create(path).unwrap())
     });
     if let Some(log) = dump.as_mut() {
@@ -452,6 +458,15 @@ pub fn run_silicon_full(
                 rx += 1;
             }
         });
+        if let Some(log) = dump.as_mut() {
+            use std::io::Write as _;
+            if std::env::var_os("IR_DUMP_STATE").is_some() {
+                let hex: String = dec.state().iter().map(|b| format!("{b:02x}")).collect();
+                let _ = writeln!(log, "D {:016x} {hex}", dec.digest());
+            } else {
+                let _ = writeln!(log, "D {:016x}", dec.digest());
+            }
+        }
     }
 
     if let Some(enc_mu) = enclosure_out {
@@ -491,7 +506,11 @@ impl SweepJob {
     }
 }
 
+/// Counts run_pool calls so IR_DUMP files from different pools never share a name.
+static DUMP_POOL: AtomicUsize = AtomicUsize::new(0);
+
 pub fn run_pool(jobs: &mut [SweepJob], fw: FwConsts, enclosure: Option<&Mutex<EnclosureStats>>) {
+    let pool = DUMP_POOL.fetch_add(1, Ordering::Relaxed);
     type JobRes = (u32, u32, u32, u32);
     let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(jobs.len().max(1));
     let next = AtomicUsize::new(0);
@@ -509,6 +528,11 @@ pub fn run_pool(jobs: &mut [SweepJob], fw: FwConsts, enclosure: Option<&Mutex<En
                     continue;
                 }
                 let mut ch = j.ch.clone();
+                if std::env::var_os("IR_DUMP").is_some() {
+                    let job_id = pool * 10_000 + idx;
+                    DUMP_JOB.with(|job| job.set(job_id));
+                    println!("IR_DUMP {job_id:06} {}", j.label);
+                }
                 let mut cliff_kind = 0u32;
                 if j.check_cliff {
                     cliff_kind = channel_beyond_physical_cliff(ch.clone(), fw);

@@ -200,6 +200,10 @@ typedef struct {
     bool byte_lead;
 } InfraredDecoder;
 
+/* The bytes that determine what the decoder does next; equivalence checks compare
+ * them. A cache that never changes a decision would go after them. */
+#define INFRARED_DECODER_STATE_BYTES (sizeof(InfraredDecoder))
+
 void infrared_decoder_init(InfraredDecoder *decoder);
 void infrared_decoder_set_pad_probe(InfraredDecoder *decoder, uint32_t floating_blocks,
                                     uint16_t probe_dur, uint16_t probe_flt);

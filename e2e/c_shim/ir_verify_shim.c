@@ -90,6 +90,23 @@ int32_t ir_dec_effective_q_v(const InfraredDecoder *d)
     return d->q_v_rearm > d->q_v_allow ? d->q_v_rearm : d->q_v_allow;
 }
 
+uint64_t ir_dec_digest(const InfraredDecoder *d)
+{
+    const uint8_t *bytes = (const uint8_t *)d;
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < INFRARED_DECODER_STATE_BYTES; ++i) {
+        h = (h ^ bytes[i]) * 0x100000001b3ull;
+    }
+    return h;
+}
+
+size_t ir_dec_state(const InfraredDecoder *d, uint8_t *out, size_t cap)
+{
+    size_t n = INFRARED_DECODER_STATE_BYTES < cap ? INFRARED_DECODER_STATE_BYTES : cap;
+    memcpy(out, d, n);
+    return n;
+}
+
 size_t ir_dec_sizeof(void)
 {
     return sizeof(InfraredDecoder);

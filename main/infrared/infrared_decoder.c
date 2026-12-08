@@ -2,6 +2,13 @@
 #include "ir_framer.h"
 #include "ir_physics.h"
 #include "infrared.h"
+
+/* IR_DECODER_REFERENCE builds the decoder with every optimization below off.
+ * e2e/ir_equivalence.py checks that both builds decide identically. */
+#ifndef IR_DECODER_REFERENCE
+#define IR_DECODER_REFERENCE 0
+#endif
+
 #include <string.h>
 
 enum {
@@ -1868,16 +1875,41 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
     bool closed_hyps = false;
     bool no_pwm = (decoder->r_i_allow == 0 && decoder->r_i_guard == 0);
     int32_t r_bg = decoder->r_bg;
-    int32_t q_th_flt = no_pwm
-        ? (decoder->min_gap < 7u
-               ? ir_charge_threshold_fast_flt(decoder, r_bg, !receiving)
-               : ir_charge_threshold_at(decoder, 240, r_bg, true, !receiving))
-        : 0;
-    int32_t q_th_flt_q4 = q_th_flt >> 2;
-    if (no_pwm) {
-        int32_t q_poll_1cyc = (ir_crossing_rate_at(decoder, r_bg, true) >> 8) + 33;
-        if (q_poll_1cyc > q_th_flt_q4) q_th_flt_q4 = q_poll_1cyc;
-    }
+    /* The floating-reading thresholds are read only for floating readings. They are
+     * fixed at the start and after each closed noise window (the only point where a
+     * commit changes their inputs), so computing them on first use is exact. */
+    int32_t q_th_flt = 0, q_th_flt_q4 = 0;
+    bool flt_stale = no_pwm;
+    bool flt_start = !receiving;
+#define DRAIN_FLT_THRESHOLDS()                                                              \
+    do {                                                                                    \
+        if (flt_stale) {                                                                    \
+            flt_stale = false;                                                              \
+            q_th_flt = decoder->min_gap < 7u                                                \
+                ? ir_charge_threshold_fast_flt(decoder, r_bg, flt_start)                    \
+                : ir_charge_threshold_at(decoder, 240, r_bg, true, flt_start);              \
+            q_th_flt_q4 = q_th_flt >> 2;                                                    \
+            int32_t q_poll_1cyc = (ir_crossing_rate_at(decoder, r_bg, true) >> 8) + 33;      \
+            if (q_poll_1cyc > q_th_flt_q4) q_th_flt_q4 = q_poll_1cyc;                       \
+        }                                                                                   \
+    } while (0)
+    if (IR_DECODER_REFERENCE) DRAIN_FLT_THRESHOLDS();
+    /* Every long quiet reading records a quiet bound and only the last one stands, so
+     * it is recorded once: before an emit, which resets the framer, and at the end. */
+    uint32_t qb_release = 0u, qb_crossing = 0u;
+    uint16_t qb_dur = 0u;
+#define DRAIN_RECORD_QUIET_BOUND(rel, cross, d)                                             \
+    do {                                                                                    \
+        if (IR_DECODER_REFERENCE) record_quiet_bound(decoder, (rel), (cross), (d));        \
+        else { qb_release = (rel); qb_crossing = (cross); qb_dur = (d); }                   \
+    } while (0)
+#define DRAIN_FLUSH_QUIET_BOUND()                                                           \
+    do {                                                                                    \
+        if (!IR_DECODER_REFERENCE && qb_dur) {                                              \
+            record_quiet_bound(decoder, qb_release, qb_crossing, qb_dur);                   \
+            qb_dur = 0u;                                                                    \
+        }                                                                                   \
+    } while (0)
     unsigned head = w->delayed_head;
     unsigned ready = w->ready_count;
     unsigned drained = 0u;
@@ -1890,8 +1922,9 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         if (receiving) {
             while (ready > 0u) {
                 const InfraredDelayedObservation *cur = &w->delayed[head];
-                if (!cur->crossed_floating || cur->preceding_r_bg != r_bg ||
-                    cur->q_excess >= q_th_flt_q4) {
+                if (!cur->crossed_floating) break;
+                DRAIN_FLT_THRESHOLDS();
+                if (cur->preceding_r_bg != r_bg || cur->q_excess >= q_th_flt_q4) {
                     break;
                 }
                 uint16_t dur = cur->duration;
@@ -1912,8 +1945,9 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
             uint32_t next_cyc = w->qw_next_cycle;
             while (ready > 0u) {
                 const InfraredDelayedObservation *cur = &w->delayed[head];
-                if (!cur->crossed_floating || cur->preceding_r_bg != r_bg ||
-                    cur->q_excess >= q_th_flt_q4) {
+                if (!cur->crossed_floating) break;
+                DRAIN_FLT_THRESHOLDS();
+                if (cur->preceding_r_bg != r_bg || cur->q_excess >= q_th_flt_q4) {
                     break;
                 }
                 uint16_t dur = cur->duration;
@@ -1932,6 +1966,7 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         InfraredDelayedObservation *cur = &w->delayed[head];
         bool same_bg = (cur->preceding_r_bg == r_bg);
         bool flt_const = no_pwm && cur->crossed_floating;
+        if (flt_const) DRAIN_FLT_THRESHOLDS();
         if (!__builtin_expect(flt_const && same_bg && cur->q_excess < q_th_flt_q4, 1)) {
             if (!same_bg) {
                 /* Only skip dark/tiny-excess floating samples across baseline step-downs
@@ -1988,7 +2023,7 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                 closed_hyps = true;
             }
             if (__builtin_expect(dur >= INFRARED_MIN_PULSE_CYCLES, 0)) {
-                record_quiet_bound(decoder, release, crossing, dur);
+                DRAIN_RECORD_QUIET_BOUND(release, crossing, dur);
             }
             if (__builtin_expect(ir_later(release, stop_end), 0)) {
                 w->delayed_head = (uint8_t)head;
@@ -1996,6 +2031,7 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                 w->processed_cycle = crossing;
                 w->quiet_d_est = (uint16_t)ir_delayed_d_hi(cur);
                 decoder->framer.consecutive_lit = 0;
+                DRAIN_FLUSH_QUIET_BOUND();
                 return ir_framer_emit(decoder, ir_framer_select_best(decoder),
                                       crossing, cur->crossed_floating, byte);
             }
@@ -2007,12 +2043,9 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                     if (w->qw_samples == 0u) {
                         no_pwm = (decoder->r_i_allow == 0 && decoder->r_i_guard == 0);
                         if (no_pwm) {
-                            q_th_flt = decoder->min_gap < 7u
-                                ? ir_charge_threshold_fast_flt(decoder, r_bg, true)
-                                : ir_charge_threshold_at(decoder, 240, r_bg, true, true);
-                            q_th_flt_q4 = q_th_flt >> 2;
-                            int32_t q_poll_1cyc = (ir_crossing_rate_at(decoder, r_bg, true) >> 8) + 33;
-                            if (q_poll_1cyc > q_th_flt_q4) q_th_flt_q4 = q_poll_1cyc;
+                            flt_stale = true;
+                            flt_start = true;
+                            if (IR_DECODER_REFERENCE) DRAIN_FLT_THRESHOLDS();
                         }
                     }
                 }
@@ -2020,10 +2053,14 @@ drain_quiet_batch(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                 reset_quiet_window(decoder);
             }
             if (__builtin_expect(dur >= INFRARED_MIN_PULSE_CYCLES, 0)) {
-                record_quiet_bound(decoder, release, crossing, dur);
+                DRAIN_RECORD_QUIET_BOUND(release, crossing, dur);
             }
         }
     }
+    DRAIN_FLUSH_QUIET_BOUND();
+#undef DRAIN_FLT_THRESHOLDS
+#undef DRAIN_RECORD_QUIET_BOUND
+#undef DRAIN_FLUSH_QUIET_BOUND
     if (drained > 0u) {
         const InfraredDelayedObservation *last = &w->delayed[(head - 1u) & LOOKAHEAD_MASK];
         w->delayed_head = (uint8_t)head;
