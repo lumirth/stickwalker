@@ -92,6 +92,7 @@ typedef struct {
 
     /* The light, as the scan follows it between bytes. */
     int32_t r_bg;              /* background rate, IR_R_SCALE per cycle */
+    int32_t r_trend;           /* its change per quiet reading, 1/16 of r_bg's unit */
     int32_t quiet_rate;        /* light rate of the last scanned reading, followed once the next shows no start */
     int32_t q_v_allow;         /* noise floor of one reading's excess: twice noise_q999, plus 512 */
     int32_t scan_thresh;       /* a start's threshold: one and a half q_v_allow */

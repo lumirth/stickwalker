@@ -331,9 +331,31 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
  * readings stays under the start threshold, and followed at once it would lift
  * the background by an eighth of its light, which the other half then loses
  * twice over. The noise floors wait for the next reading the same way. */
+/* The background follows the quiet readings' rate and its trend. A lamp on
+ * the mains swings the light through its whole range each half cycle: under
+ * a fully modulated 20 uA lamp the light moves ~0.3% a reading, and a plain
+ * follower lagging ~16 readings then misreads every quiet reading by ~2000,
+ * enough to hide a 5 uA pulse. Following the trend as well (an alpha-beta
+ * tracker, alpha 1/8 and beta 1/256: overdamped, so the trend adds little
+ * noise of its own) leaves no lag on a ramp. */
+static inline __attribute__((always_inline)) void follow_background(InfraredDecoder *decoder, int32_t bg,
+                                                                    int32_t rate)
+{
+    const int32_t predicted = bg + (decoder->r_trend >> 4);
+    const int32_t e = rate - predicted;
+    decoder->r_bg = predicted + (e >> 3);
+    decoder->r_trend += e >> 4;
+}
+
+static inline void set_background(InfraredDecoder *decoder, int32_t rate)
+{
+    decoder->r_bg = rate;
+    decoder->r_trend = 0;
+}
+
 static inline void follow_quiet(InfraredDecoder *decoder)
 {
-    decoder->r_bg += (decoder->quiet_rate - decoder->r_bg) >> 3;
+    follow_background(decoder, decoder->r_bg, decoder->quiet_rate);
 }
 
 /* x is the least light the poll gap allows, the crossing at the gap's end: a
@@ -381,7 +403,7 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
         } else {
             decoder->bright_valid = false;
         }
-        decoder->r_bg = rate;
+        set_background(decoder, rate);
         decoder->run_sign = 0;
         x = r->q - r->u - background_charge(rate, d, r->gap);
         lit = false;
@@ -442,7 +464,7 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
         int32_t s = (xp > 0 && x > 0) ? x + xp : x;
         const int32_t ps = decoder->prev_s;
         bool start = s > thresh && ps <= thresh;
-        if (!start && ps != NO_PREVIOUS && xp <= thresh) decoder->r_bg = bg + ((decoder->quiet_rate - bg) >> 3);
+        if (!start && ps != NO_PREVIOUS && xp <= thresh) follow_background(decoder, bg, decoder->quiet_rate);
         decoder->quiet_rate = reading_rate(q, d);
         decoder->prev_s = s;
         return start;
@@ -1638,7 +1660,7 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
      * after the byte look lit and teach the noise floors light that is not
      * there. */
     if (bj.flank_rate >= 0 && (bj.a < 2 * IR_Q_SCALE || bj.flank_rate > decoder->r_bg)) {
-        decoder->r_bg = bj.flank_rate;
+        set_background(decoder, bj.flank_rate);
     }
     decoder->prev_s = NO_PREVIOUS;
     decoder->x1 = decoder->x2 = 0;
@@ -1710,7 +1732,7 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     reset_ring(decoder);
     if (n) {
         ir_sort_i32(rates, n);
-        decoder->r_bg = rates[n / 2u];
+        set_background(decoder, rates[n / 2u]);
     }
     for (unsigned i = 0; i < count; ++i) {
         const InfraredObservation *o = &observations[i];
@@ -1770,7 +1792,7 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
             seed = false;
             const IrReading *r = slot(decoder, decoder->pushed - 1u);
             if (decoder->background_ready && (int32_t)(r->release - decoder->settled_cycle) > 10 * BIT_MAX) {
-                decoder->r_bg = reading_rate(r->q, (int32_t)(r->crossing - r->release));
+                set_background(decoder, reading_rate(r->q, (int32_t)(r->crossing - r->release)));
             }
         }
 #ifdef IR_INGEST_ONLY

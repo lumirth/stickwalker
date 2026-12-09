@@ -569,12 +569,17 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         }
         if rx != bytes.len() { rx_err += 1; }
         let qv_end = dec.q_v_allow();
-        // Physics prediction: 25 mV peak (50 mV pp) ripple on V_dd = 3.3 V with
-        // V_trip = 1.55 V shifts discharge charge by 0.050 / (3.3 - 1.55) * 65536
-        // = 1872 charge units (+/- quantization and poll-box margin -> [1400..2100]).
-        let ok = rx_err == 0 && (1400..=2100).contains(&qv_end);
+        // Physics prediction: 25 mV peak ripple on V_dd = 3.3 V with V_trip =
+        // 1.55 V moves a reading's charge by up to 0.025 / (3.3 - 1.55) * 65536
+        // = 936 either way. At 27.3 kHz (~14 readings a period) the background
+        // cannot follow it, so the quiet line's 99.9th percentile is the whole
+        // amplitude, and the floor clears it twice over plus 512 (floor_of() in
+        // infrared_decoder.c): 2 * 936 + 512 = 2384. The 2 mV of poll noise adds
+        // ~230 at its own tail; a background following part of the swing takes
+        // some away: [1900..2700].
+        let ok = rx_err == 0 && (1900..=2700).contains(&qv_end);
         println!(
-            "  Known-noise settle [weak-25mV-ripple]: {} (q_v: start={qv_start} end={qv_end} expected~1872 [1400..2100], rx_err={rx_err})",
+            "  Known-noise settle [weak-25mV-ripple]: {} (q_v: start={qv_start} end={qv_end} expected~2384 [1900..2700], rx_err={rx_err})",
             if ok { "PASS" } else { "FAIL" }
         );
         if !ok { settle_fails += 1; }
