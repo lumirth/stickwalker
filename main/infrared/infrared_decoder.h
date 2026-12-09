@@ -58,6 +58,7 @@ typedef struct {
 
     /* The light, as the scan follows it between bytes. */
     int32_t r_bg;              /* background rate, IR_R_SCALE per cycle */
+    int32_t quiet_rate;        /* light rate of the last scanned reading, followed once the next shows no start */
     int32_t q_v_allow;         /* noise floor of one reading's excess: twice noise_q999, plus 512 */
     int32_t scan_thresh;       /* a start's threshold: one and a half q_v_allow */
     int32_t noise_q999;        /* 99.9th percentile of quiet excess (1/64 charge) */
@@ -68,7 +69,7 @@ typedef struct {
     int32_t prev_s;            /* start evidence of the last scanned reading */
     int32_t x1, x2;            /* excess of the last two scanned readings */
     uint32_t last_lit_crossing;
-    uint32_t run_release;      /* release of the first reading of the off-background run in progress */
+    uint32_t run_crossing;     /* crossing of the first reading of the off-background run in progress */
     uint32_t bright_since;     /* release of the run that set a brighter background */
     uint32_t foreign_until;    /* a burst of light outlasting any pulse ended: another emitter */
     bool bright_valid;
