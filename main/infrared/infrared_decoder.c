@@ -66,6 +66,8 @@ enum {
     /* A crossing this far past the release is inside a polling loop. */
     IN_LOOP_MIN = 16,
     LAST_POLL_MAX = 5,
+    /* The sampler's poll: a crossing placed mid-poll is off by up to half. */
+    POLL_CYCLES = 2,
     /* Startup readings to learn the noise from before framing, without a
      * measure_noise() call. */
     UNCALIBRATED_SAMPLES = 512
@@ -527,6 +529,8 @@ typedef struct {
     int32_t light[SLOTS];  /* lit slots: the light's centroid past the window opening, cycles */
     int32_t a;             /* one pulse's charge */
     int32_t line;          /* lit above it */
+    int32_t xline;         /* by_reading: lit if the best reading's excess is above it */
+    bool by_reading;       /* sparse and unsaturated: slots judged by their best reading */
     int32_t flank_rate;    /* the byte's background, from its dark flanks; < 0 if unmeasured */
     uint32_t lit;          /* bit k + 1 for slot k */
     int verdict;           /* 1 byte; 2 no start; 3 slot -1 lit; 4 stop lit;
@@ -755,38 +759,48 @@ static inline bool decays_into(const Sweep *s, int k)
     return (int64_t)TAIL_EXCESS * s->xq[k] < s->xq[k - 1];
 }
 
-static void classify(Judgement *j, bool sparse, const Sweep *s)
+/* Under sparse sampling a slot's charge sums three or four readings, each
+ * off by up to a poll of background per trip, and the steps hold for many
+ * readings together (the poll grid moves against the trips only as the light
+ * or core 0's load moves): a window's error is a poll a trip, ~1.4k a trip at
+ * 160 uA, against ~10k a trip a 30 uA pulse adds. Every pulse holds a reading
+ * wholly inside it (classify()), and that reading shows its light against
+ * one reading's error alone. So there a slot is lit by its best reading's
+ * excess (Sweep.xq) and the line is drawn as for charges: a quarter of the
+ * start's to begin with (the best reading of a pulse holds one to three of
+ * its trips), then from the dimmest lit slot. The noise of one reading's
+ * excess is what the scan's own floor learns, and never less than the poll
+ * allows: a crossing placed mid-poll is off by half a poll of background, and
+ * a floor clears that extreme by a factor of two (floor_of()). Light that
+ * holds steady between packets can leave every quiet reading on the same
+ * side of its poll, so the scan sees none of it, while a packet's pulses and
+ * core 0's work move the trips against the polls. */
+static void classify_by_reading(Judgement *j, const Sweep *s, int32_t xfloor)
 {
-    int32_t a = j->e[1];
-    /* Under sparse sampling a slot's charge counts the readings that landed
-     * in its pulse, one to three: the start is no measure of the others. */
-    int32_t line = sparse && a < 2 * IR_Q_SCALE ? a / 4 : share_of(a);
-    j->lit = 0;
-    /* Whether a slot is the tail of the one before depends on neither the
-     * line nor the pass: each pair is weighed once, when first asked. */
+    int32_t xa = s->xq[1];
+    int32_t xline = xa / 4;
+    if (xline < xfloor) xline = xfloor;
     uint32_t weighed = 0, tails = 0;
-    for (int pass = 0; pass < 3 && a > 0; ++pass) {
-        int32_t sum = 0, least = INT32_MAX;
+    j->lit = 0;
+    for (int pass = 0; pass < 3 && xa > 0; ++pass) {
+        int32_t xsum = 0, xleast = INT32_MAX, sum = 0, least = INT32_MAX;
         int n = 0;
         uint32_t lit = 0;
-        const bool saturated = a >= 2 * IR_Q_SCALE;
         bool after_lit = false;
         for (int k = 1; k < SLOTS - 1; ++k) {
-            bool lit_here = j->e[k] > line;
+            bool lit_here = s->xq[k] > xline;
             if (lit_here && after_lit) {
-                if (saturated) {
-                    lit_here = !fainter(s->bq[k], s->bd[k], s->bq[k - 1], s->bd[k - 1], true, false, 0);
-                } else if (sparse) {
-                    if (!((weighed >> k) & 1u)) {
-                        weighed |= 1u << k;
-                        if (decays_into(s, k)) tails |= 1u << k;
-                    }
-                    lit_here = !((tails >> k) & 1u);
+                if (!((weighed >> k) & 1u)) {
+                    weighed |= 1u << k;
+                    if (decays_into(s, k)) tails |= 1u << k;
                 }
+                lit_here = !((tails >> k) & 1u);
             }
             after_lit = lit_here;
-            if (after_lit) {
+            if (lit_here) {
                 lit |= 1u << k;
+                xsum += s->xq[k];
+                if (s->xq[k] < xleast) xleast = s->xq[k];
                 sum += j->e[k];
                 if (j->e[k] < least) least = j->e[k];
                 n++;
@@ -794,13 +808,52 @@ static void classify(Judgement *j, bool sparse, const Sweep *s)
         }
         j->lit = lit;
         if (!n) break;
-        a = sum / n;
-        if (!sparse || a >= 2 * IR_Q_SCALE) {
-            line = share_of(a);
-        } else {
-            line = share_of(least);
-            if (line < a / 4) line = a / 4;
+        xa = xsum / n;
+        xline = share_of(xleast);
+        if (xline < xa / 4) xline = xa / 4;
+        if (xline < xfloor) xline = xfloor;
+        j->a = sum / n;
+        j->line = share_of(least);
+        if (j->line < j->a / 4) j->line = j->a / 4;
+    }
+    j->xline = xline;
+}
+
+static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t xfloor)
+{
+    int32_t a = j->e[1];
+    j->by_reading = sparse && a < 2 * IR_Q_SCALE;
+    j->xline = 0;
+    if (j->by_reading) {
+        j->a = a;
+        j->line = a / 4;
+        classify_by_reading(j, s, xfloor);
+        return;
+    }
+    int32_t line = share_of(a);
+    j->lit = 0;
+    for (int pass = 0; pass < 3 && a > 0; ++pass) {
+        int32_t sum = 0;
+        int n = 0;
+        uint32_t lit = 0;
+        const bool saturated = a >= 2 * IR_Q_SCALE;
+        bool after_lit = false;
+        for (int k = 1; k < SLOTS - 1; ++k) {
+            bool lit_here = j->e[k] > line;
+            if (lit_here && after_lit && saturated) {
+                lit_here = !fainter(s->bq[k], s->bd[k], s->bq[k - 1], s->bd[k - 1], true, false, 0);
+            }
+            after_lit = lit_here;
+            if (after_lit) {
+                lit |= 1u << k;
+                sum += j->e[k];
+                n++;
+            }
         }
+        j->lit = lit;
+        if (!n) break;
+        a = sum / n;
+        line = share_of(a);
     }
     j->a = a;
     j->line = line;
@@ -835,7 +888,9 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
     int32_t flank_excess[SLOTS + 1];
     const bool sparse = decoder->quiet_d != 0u && 2u * decoder->quiet_d < INFRARED_MIN_SAMPLE_CYCLES;
     excess_of(&s, bg, j, flank_excess);
-    classify(j, sparse, &s);
+    int32_t xfloor = ir_mul_shr8(decoder->r_bg, POLL_CYCLES);
+    if (xfloor < decoder->q_v_allow) xfloor = decoder->q_v_allow;
+    classify(j, sparse, &s, xfloor);
     j->flank_rate = -1;
     if (j->lit) {
         int32_t r = dark_flank_rate(&s, j->lit, j->a >= 2 * IR_Q_SCALE);
@@ -843,7 +898,7 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
             bg = r;
             j->flank_rate = r;
             excess_of(&s, bg, j, flank_excess);
-            classify(j, sparse, &s);
+            classify(j, sparse, &s, xfloor);
         }
     }
     /* Where each lit slot's light sits past its window's opening. */
@@ -871,20 +926,29 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
      * after a lit last bit, or slot -1 after the last byte's, which is far
      * fainter than the start. */
     const bool saturated = a >= 2 * IR_Q_SCALE;
-    if (j->e[0] > half && !fainter(s.bq[0], s.bd[0], s.bq[1], s.bd[1], saturated, sparse, bg)) {
+    if (j->by_reading ? s.xq[0] > j->xline
+                      : j->e[0] > half && !fainter(s.bq[0], s.bd[0], s.bq[1], s.bd[1], saturated, sparse, bg)) {
         j->verdict = 3;
         return;
     }
-    if (j->e[SLOTS - 1] > half &&
-        !((j->lit & (1u << (SLOTS - 2))) &&
-          fainter(s.bq[SLOTS - 1], s.bd[SLOTS - 1], s.bq[SLOTS - 2], s.bd[SLOTS - 2], saturated, sparse, bg))) {
+    if (j->by_reading ? s.xq[SLOTS - 1] > j->xline && !((j->lit & (1u << (SLOTS - 2))) && decays_into(&s, SLOTS - 1))
+                      : j->e[SLOTS - 1] > half &&
+                            !((j->lit & (1u << (SLOTS - 2))) &&
+                              fainter(s.bq[SLOTS - 1], s.bd[SLOTS - 1], s.bq[SLOTS - 2], s.bd[SLOTS - 2], saturated, sparse, bg))) {
         j->verdict = 4;
         return;
     }
     bool ambiguous = false;
+    /* By reading, one reading's noise is the scan's floor. */
+    const int32_t xmargin = decoder->q_v_allow / 2;
     for (int k = 0; k < SLOTS; ++k) {
         int32_t off = j->e[k] - half;
-        if (off < margin && off > -margin) ambiguous = true;
+        if (j->by_reading) {
+            off = s.xq[k] - j->xline;
+            if (off < xmargin && off > -xmargin) ambiguous = true;
+        } else if (off < margin && off > -margin) {
+            ambiguous = true;
+        }
         /* Light is never negative: a slot far darker than the background says
          * the background is wrong. Half a pulse of room: a strongly pulled
          * pad quantizes its readings in steps of a sixth of a pulse, and a
