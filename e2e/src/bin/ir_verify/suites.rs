@@ -253,6 +253,32 @@ pub fn run_structural_invariants(base: &SiliconChannel, fw: FwConsts) -> usize {
  *   3. Multi-turn post-TX PFM recovery across 25 short turns (no-ratchet check)
  * ========================================================================= */
 
+/// docs/infrared-requirements.md: the clock limits, 115.2 kbit/s +-0.87% [IrDA Table 2].
+pub const BIT_LO: f64 = 2065.2;
+pub const BIT_HI: f64 = 2101.5;
+
+/// Whether a channel lies inside what docs/infrared-requirements.md asks the
+/// receiver to handle. Cases outside it are telemetry: run, printed, never gating.
+pub fn in_requirements(c: &SiliconChannel) -> bool {
+    let receiving = c.signal > 0.0 && !c.check_no_false_only;
+    let p = &c.pad;
+    // A BPV10NF plugged straight in: 9-30 pF; trip within the S3's V_IL..V_IH.
+    let pad = (9.0..=30.0).contains(&p.capacitance_pf) && (0.82..=2.48).contains(&p.trip_v)
+        && c.pulse_edge_cycles == 0.0;
+    // A peer built to IrDA SIR, up to 500 mW/cm^2, with the measured tail.
+    let wire = !receiving
+        || ((BIT_LO..=BIT_HI).contains(&c.bit) && (337.9..=535.1).contains(&c.width)
+            && c.signal <= 30_000.0 && (c.tail1 == 0.0 || (c.tail1 <= 0.1701 && c.tau1 <= 300.1)));
+    // Rooms: no LED or screen PWM, fluorescent at IrDA's level (x10), no instant steps.
+    let room = c.pwm_ua == 0.0 && c.cfl_pp_ua <= 0.2 && !c.mid_packet_step
+        && !(c.use_startup_ambient && c.startup_ambient != c.ambient)
+        && !matches!(c.holdout, HoldoutInterferer::TriacDimmer { .. });
+    // Remotes and face sensors must not make false bytes; receiving through them is not asked.
+    let interferer = c.tv_remote_ua > 0.0 || c.faceid_ua > 0.0
+        || !matches!(c.holdout, HoldoutInterferer::None | HoldoutInterferer::TriacDimmer { .. });
+    pad && wire && room && !(interferer && receiving)
+}
+
 pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
     let mut fails = 0usize;
 
@@ -286,14 +312,14 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         pwm_ua: f64,
     }
     let specs = [
-        PhaseSpec { name: "slow-low -1.5% gap30", pad: slow_low, amb: 0.2, sig: 28.5, bit: 2052.0, span_cyc: 1000.0, phases: 32, gap_us: 30.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
-        PhaseSpec { name: "slow-low +1.5% gap30", pad: slow_low, amb: 0.2, sig: 28.5, bit: 2115.0, span_cyc: 1000.0, phases: 32, gap_us: 30.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
-        PhaseSpec { name: "slow-low -1.5% noise20mV", pad: slow_low, amb: 0.2, sig: 28.5, bit: 2052.0, span_cyc: 1000.0, phases: 32, gap_us: 30.0, post_tx_pfm_v: 0.0, pfm_spike_v: 0.020, pwm_hz: 0.0, pwm_ua: 0.0 },
-        PhaseSpec { name: "weak -1.5%", pad: base.pad, amb: 1.5, sig: 4.0, bit: 2052.0, span_cyc: 650.0, phases: 32, gap_us: 0.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
-        PhaseSpec { name: "weak +1.5%", pad: base.pad, amb: 1.5, sig: 4.0, bit: 2115.0, span_cyc: 650.0, phases: 32, gap_us: 0.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "slow-low -1.5% gap30", pad: slow_low, amb: 0.2, sig: 28.5, bit: BIT_LO, span_cyc: 1000.0, phases: 32, gap_us: 30.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "slow-low +1.5% gap30", pad: slow_low, amb: 0.2, sig: 28.5, bit: BIT_HI, span_cyc: 1000.0, phases: 32, gap_us: 30.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "slow-low -1.5% noise20mV", pad: slow_low, amb: 0.2, sig: 28.5, bit: BIT_LO, span_cyc: 1000.0, phases: 32, gap_us: 30.0, post_tx_pfm_v: 0.0, pfm_spike_v: 0.020, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "weak -1.5%", pad: base.pad, amb: 1.5, sig: 4.0, bit: BIT_LO, span_cyc: 650.0, phases: 32, gap_us: 0.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "weak +1.5%", pad: base.pad, amb: 1.5, sig: 4.0, bit: BIT_HI, span_cyc: 650.0, phases: 32, gap_us: 0.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
         PhaseSpec { name: "weak noise20mV", pad: base.pad, amb: 1.5, sig: 4.5, bit: 2083.3, span_cyc: 650.0, phases: 32, gap_us: 0.0, post_tx_pfm_v: 0.0, pfm_spike_v: 0.020, pwm_hz: 0.0, pwm_ua: 0.0 },
         PhaseSpec { name: "pwm-room 1kHz 4uA", pad: base.pad, amb: 2.0, sig: 28.5, bit: 2083.3, span_cyc: 650.0, phases: 16, gap_us: 30.0, post_tx_pfm_v: 0.0, pfm_spike_v: 0.0, pwm_hz: 1000.0, pwm_ua: 4.0 },
-        PhaseSpec { name: "high-trip 2.475V", pad: high_trip, amb: 1.5, sig: 12.0, bit: 2052.0, span_cyc: 650.0, phases: 16, gap_us: 0.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
+        PhaseSpec { name: "high-trip 2.475V", pad: high_trip, amb: 1.5, sig: 12.0, bit: BIT_LO, span_cyc: 650.0, phases: 16, gap_us: 0.0, post_tx_pfm_v: 0.015, pfm_spike_v: 0.0, pwm_hz: 0.0, pwm_ua: 0.0 },
     ];
     let mut split_fails = 0usize;
     let mut split_cases = 0usize;
@@ -379,9 +405,10 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
             }
         }
         if spec_fails != 0 {
-            split_fails += 1;
+            let gated = in_requirements(&c0);
+            if gated { split_fails += 1; }
             let (ph, rx, err, sw, pf) = first_fail.unwrap();
-            println!("  SWEEP FAIL [split-START {0}]: {spec_fails}/{1} phases failed (first ph={ph}: rx={rx}/16 err={err} silent={sw} pre_false={pf} eff_q_v={2})", sp.name, sp.phases, dec.q_v_allow());
+            println!("  SWEEP {3} [split-START {0}]: {spec_fails}/{1} phases failed (first ph={ph}: rx={rx}/16 err={err} silent={sw} pre_false={pf} eff_q_v={2})", sp.name, sp.phases, dec.q_v_allow(), if gated { "FAIL" } else { "TELEMETRY" });
         }
     }
     fails += split_fails;
@@ -693,7 +720,7 @@ pub fn run_cliff_table(base: &SiliconChannel, fw: FwConsts, quick: bool) -> usiz
         ("I_sig_min slowPad", 1.0, 60.0, 10, true, None, Box::new(|c| { c.pad.capacitance_pf = 50.0; c.pad.r_pd_kohm = 80.0; c.pad.trip_v = 1.10; }), Box::new(|c, v| c.signal = v)),
         ("I_sig_min highC", 1.0, 100.0, 10, true, None, Box::new(|c| { c.pad.capacitance_pf = 80.0; c.pad.r_pd_kohm = 60.0; c.pad.trip_v = 1.20; }), Box::new(|c, v| c.signal = v)),
         ("I_sig_min 20+20pp120Hz", 2.0, 120.0, 10, true, None, Box::new(|c| { c.ambient = 20.0; c.flicker_pp_ua = 20.0; }), Box::new(|c, v| c.signal = v)),
-        ("I_sig_min day120", 5.0, 200.0, 10, true, Some((30.0, true)), Box::new(|c| c.ambient = 120.0), Box::new(|c, v| c.signal = v)),
+        ("I_sig_min day160", 5.0, 200.0, 10, true, Some((30.0, true)), Box::new(|c| c.ambient = 160.0), Box::new(|c, v| c.signal = v)),
         ("I_amb_max @60uA", 1.0, 400.0, 10, false, None, Box::new(|c| c.signal = 60.0), Box::new(|c, v| c.ambient = v)),
         ("I_amb_max @200uA", 1.0, 600.0, 10, false, None, Box::new(|c| c.signal = 200.0), Box::new(|c, v| c.ambient = v)),
         ("V_noise_mV @10uA", 0.0, 30.0, 10, false, None, Box::new(|c| c.signal = 10.0), Box::new(|c, v| c.poll_noise_rms = v * 1e-3)),
@@ -703,14 +730,14 @@ pub fn run_cliff_table(base: &SiliconChannel, fw: FwConsts, quick: bool) -> usiz
         ("PWM_max 10kHz(25%)", 0.0, 30.0, 10, false, None, Box::new(|c| { c.pwm_hz = 10_000.0; c.pwm_duty = 0.25; }), Box::new(|c, v| c.pwm_ua = v)),
         ("C_max linRC(@80k,1V)", 15.0, 120.0, 10, false, None, Box::new(|c| { c.pad.r_pd_kohm = 80.0; c.pad.trip_v = 1.0; c.pad.nmos_pulldown = false; }), Box::new(|c, v| c.pad.capacitance_pf = v)),
         ("C_max NMOS(@80k,1V)", 15.0, 140.0, 10, false, None, Box::new(|c| { c.pad.r_pd_kohm = 80.0; c.pad.trip_v = 1.0; c.pad.nmos_pulldown = true; }), Box::new(|c, v| c.pad.capacitance_pf = v)),
-        ("Edge_jitter_max", 0.0, 140.0, 10, false, Some((72.0, false)), Box::new(|c| c.bit = 2117.0), Box::new(|c, v| c.edge_jitter_cycles = v)),
-        ("Width_min unsat", 100.0, 390.0, 9, true, Some((220.0, true)), Box::new(|_| {}), Box::new(|c, v| c.width = v)),
-        ("Width_max unsat", 390.0, 1400.0, 9, false, Some((1000.0, false)), Box::new(|_| {}), Box::new(|c, v| c.width = v)),
-        ("Width_max sat500", 390.0, 1400.0, 9, false, Some((1000.0, false)), Box::new(|c| { c.signal = 500.0; c.tail1 = 0.17; c.tau1 = 300.0; }), Box::new(|c, v| c.width = v)),
-        ("Baud_0x55 -%", 0.0, 5.0, 9, false, Some((2.5, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0x55), Box::new(|c, p| c.bit = 2083.333 * (1.0 - p / 100.0))),
-        ("Baud_0x55 +%", 0.0, 5.0, 9, false, Some((2.5, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0x55), Box::new(|c, p| c.bit = 2083.333 * (1.0 + p / 100.0))),
-        ("Baud_0xAA -%", 0.0, 5.0, 9, false, Some((2.5, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0xAA), Box::new(|c, p| c.bit = 2083.333 * (1.0 - p / 100.0))),
-        ("Baud_0xAA +%", 0.0, 5.0, 9, false, Some((2.5, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0xAA), Box::new(|c, p| c.bit = 2083.333 * (1.0 + p / 100.0))),
+        ("Edge_jitter_max", 0.0, 200.0, 10, false, Some((135.0, false)), Box::new(|c| c.bit = BIT_HI), Box::new(|c, v| c.edge_jitter_cycles = v)),
+        ("Width_min unsat", 100.0, 390.0, 9, true, Some((338.0, true)), Box::new(|_| {}), Box::new(|c, v| c.width = v)),
+        ("Width_max unsat", 390.0, 1400.0, 9, false, Some((535.0, false)), Box::new(|_| {}), Box::new(|c, v| c.width = v)),
+        ("Width_max sat500", 390.0, 1400.0, 9, false, Some((535.0, false)), Box::new(|c| { c.signal = 500.0; c.tail1 = 0.17; c.tau1 = 300.0; }), Box::new(|c, v| c.width = v)),
+        ("Baud_0x55 -%", 0.0, 5.0, 9, false, Some((0.87, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0x55), Box::new(|c, p| c.bit = 2083.333 * (1.0 - p / 100.0))),
+        ("Baud_0x55 +%", 0.0, 5.0, 9, false, Some((0.87, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0x55), Box::new(|c, p| c.bit = 2083.333 * (1.0 + p / 100.0))),
+        ("Baud_0xAA -%", 0.0, 5.0, 9, false, Some((0.87, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0xAA), Box::new(|c, p| c.bit = 2083.333 * (1.0 - p / 100.0))),
+        ("Baud_0xAA +%", 0.0, 5.0, 9, false, Some((0.87, false)), Box::new(|c| c.payload_mode = PayloadMode::Byte0xAA), Box::new(|c, p| c.bit = 2083.333 * (1.0 + p / 100.0))),
     ];
     let vals: Vec<Option<f64>> = std::thread::scope(|s| {
         let handles: Vec<_> = specs.iter().map(|spec| {
@@ -727,14 +754,14 @@ pub fn run_cliff_table(base: &SiliconChannel, fw: FwConsts, quick: bool) -> usiz
     });
     if quick {
         println!(
-            "  I_sig_min floors: dark={:.2} room={:.2} low={:.2} high2.475V={:.2} day120={:.2} | Jit={:.1}cyc | Width=[{:.0}..{:.0}] sat500={:.0} | Baud 0x55=[-{:.2}%,+{:.2}%] 0xAA=[-{:.2}%,+{:.2}%]",
+            "  I_sig_min floors: dark={:.2} room={:.2} low={:.2} high2.475V={:.2} day160={:.2} | Jit={:.1}cyc | Width=[{:.0}..{:.0}] sat500={:.0} | Baud 0x55=[-{:.2}%,+{:.2}%] 0xAA=[-{:.2}%,+{:.2}%]",
             vals[0].unwrap(), vals[1].unwrap(), vals[2].unwrap(), vals[3].unwrap(), vals[7].unwrap(),
             vals[17].unwrap(), vals[18].unwrap(), vals[19].unwrap(), vals[20].unwrap(),
             vals[21].unwrap(), vals[22].unwrap(), vals[23].unwrap(), vals[24].unwrap(),
         );
     } else {
         println!(
-            "  I_sig_min: dark={:.2} room={:.2} low={:.2} high2.475V={:.2} slow={:.2} highC={:.2} flk={:.2} day120={:.2}",
+            "  I_sig_min: dark={:.2} room={:.2} low={:.2} high2.475V={:.2} slow={:.2} highC={:.2} flk={:.2} day160={:.2}",
             vals[0].unwrap(), vals[1].unwrap(), vals[2].unwrap(), vals[3].unwrap(),
             vals[4].unwrap(), vals[5].unwrap(), vals[6].unwrap(), vals[7].unwrap()
         );
@@ -751,6 +778,14 @@ pub fn run_cliff_table(base: &SiliconChannel, fw: FwConsts, quick: bool) -> usiz
     }
     let mut fails = 0;
     for (spec, v_opt) in specs.iter().zip(&vals) {
+        if let Some(&v) = v_opt.as_ref() {
+            let key: String = spec.0.replace("-%", "minus").replace("+%", "plus")
+                .chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect();
+            match spec.5 {
+                Some((gate, up)) => println!("REPORT floor.{key}={v:.3} gate{}{gate}", if up { "<=" } else { ">=" }),
+                None => println!("REPORT floor.{key}={v:.3}"),
+            }
+        }
         if let (Some((gate, is_upper)), Some(&v)) = (spec.5, v_opt.as_ref()) {
             let ok = if is_upper { v <= gate } else { v >= gate };
             if !ok {
@@ -786,7 +821,7 @@ pub fn run_core_fleet_contract(
                     let mut ch = base.clone();
                     ch.pad.capacitance_pf = cap; ch.pad.r_pd_kohm = res; ch.pad.trip_v = trip;
                     ch.signal = sig; ch.ambient = [0.1, 1.5, 15.0, 20.0][env];
-                    ch.bit = if ((c ^ r ^ env) & 1) != 0 { 2110.0 } else { 2056.0 };
+                    ch.bit = if ((c ^ r ^ env) & 1) != 0 { BIT_HI } else { BIT_LO };
                     ch.width = if ((t ^ env) & 1) != 0 { 390.0 } else { 340.0 };
                     ch.pad.nmos_pulldown = ((c + r + t) & 1) == 0;
                     ch.hand_ramp = true; ch.startup_probe = true;
@@ -821,7 +856,7 @@ pub fn run_core_fleet_contract(
                 let mut st = base.clone();
                 st.ambient = [0.1, 1.5, 20.0][(si + ti + li) % 3];
                 st.signal = sig; st.tail1 = t1; st.tau1 = tau;
-                st.bit = if ((si + li) & 1) != 0 { 2110.0 } else { 2056.0 };
+                st.bit = if ((si + li) & 1) != 0 { BIT_HI } else { BIT_LO };
                 st.width = if ((ti + li) & 1) != 0 { 390.0 } else { 350.0 };
                 st.seed = 0x7f4a_7c15u32.wrapping_add(t1_jobs.len() as u32 * 19);
                 let mut j = SweepJob::new(format!("strong sig={sig:.0} t1={t1:.2} tau={tau:.0}"), st, PAYLOAD);
@@ -851,6 +886,30 @@ pub fn run_core_fleet_contract(
         let mut j = SweepJob::new(format!("pwm-rail-95mV t={t}"), pr, PAYLOAD);
         j.record_enclosure = true;
         t1_jobs.push(j);
+    }
+
+    // The strongest signal IrDA allows (500 mW/cm^2: 30 mA), with the measured tail.
+    for (i, &amb) in [0.1, 20.0].iter().enumerate() {
+        let mut st = base.clone();
+        st.ambient = amb; st.signal = 30_000.0; st.tail1 = 0.17; st.tau1 = 300.0;
+        st.bit = if i == 0 { BIT_LO } else { BIT_HI };
+        st.seed = 0x7f5a_0000 + i as u32 * 71;
+        let mut j = SweepJob::new(format!("strong sig=30000 amb={amb:.1}"), st, PAYLOAD);
+        j.check_cliff = true;
+        t1_jobs.push(j);
+    }
+    // Fluorescent at IrDA A.1's level, x10; incandescent at 1000 lux with mains
+    // modulation, and a deeply dimmed lamp (docs/infrared-requirements.md).
+    for &hz in &[20_000.0, 100_000.0, 200_000.0] {
+        let mut s = base.clone();
+        s.cfl_hz = hz; s.cfl_pp_ua = 0.2; s.signal = 10.0; s.poll_noise_rms = 0.002; s.seed = 0x9c00 + (hz * 1e-3) as u32;
+        t1_jobs.push(SweepJob::new(format!("fluorescent-IrDA {:.0}kHz 0.2uApp", hz * 1e-3), s, PAYLOAD));
+    }
+    for &(amb, pp, hz) in &[(60.0, 9.0, 120.0), (60.0, 9.0, 100.0), (20.0, 20.0, 120.0)] {
+        let mut s = base.clone();
+        s.ambient = amb; s.flicker_pp_ua = pp; s.flicker_hz = hz; s.signal = 28.5; s.poll_noise_rms = 0.002;
+        s.seed = 0x9d00 + amb as u32 + hz as u32;
+        t1_jobs.push(SweepJob::new(format!("incandescent {amb:.0}uA {pp:.0}pp {hz:.0}Hz"), s, PAYLOAD));
     }
 
     // 4. In-envelope structural contract scenarios (rearm, lull, teleport, mid-step, W1, W3, W4,
@@ -981,6 +1040,10 @@ pub fn run_core_fleet_contract(
         t2_jobs.push(SweepJob::new("FaceID-RX 300uA", fr, 48));
     }
 
+    // Cases outside docs/infrared-requirements.md run as telemetry.
+    let (gated, outside): (Vec<SweepJob>, Vec<SweepJob>) = t1_jobs.into_iter().partition(|j| in_requirements(&j.ch));
+    let mut t1_jobs = gated;
+    t2_jobs.extend(outside);
     let enclosure = Mutex::new(EnclosureStats::new());
     run_pool(&mut t1_jobs, fw, Some(&enclosure));
     run_pool(&mut t2_jobs, fw, Some(&enclosure));
@@ -995,6 +1058,8 @@ pub fn run_core_fleet_contract(
             t1_fail += 1;
         }
     }
+    println!("REPORT fleet.gated_cases={}", t1_jobs.len());
+    println!("REPORT fleet.gated_fails={t1_fail}");
     let mut t2_fail = 0usize;
     for j in &t2_jobs {
         if j.err != 0 {
@@ -1004,6 +1069,8 @@ pub fn run_core_fleet_contract(
             t2_fail += 1;
         }
     }
+    println!("REPORT fleet.telemetry_cases={}", t2_jobs.len());
+    println!("REPORT fleet.telemetry_fails={t2_fail}");
     println!(
         "=== 4. Core Fleet Contract (Tier 1: {} cases, {undecodable} cliff-checked quiet): {t1_fail} failed | Borderline Telemetry (Tier 2: {} cases): {t2_fail} failed ===",
         t1_jobs.len(), t2_jobs.len()
@@ -1245,7 +1312,7 @@ fn dump_far_record(f: &mut impl std::io::Write, o: &InfraredObservation) {
     f.write_all(&o.floating_cycles.to_le_bytes()).unwrap();
 }
 
-pub fn run_quiet_far(base: &SiliconChannel, fw: FwConsts, total_seconds: f64) -> usize {
+pub fn run_quiet_far(base: &SiliconChannel, fw: FwConsts, total_seconds: f64) -> (usize, usize) {
     let mk = |seed: u32, f: fn(&mut SiliconChannel)| -> SiliconChannel {
         let mut c = base.clone();
         c.seed = seed; c.burst_seed = seed ^ 0x51a3_9c7d;
@@ -1262,10 +1329,10 @@ pub fn run_quiet_far(base: &SiliconChannel, fw: FwConsts, total_seconds: f64) ->
         ("faceID-200uA+daylight150uA", mk(0xf008, |c| { c.ambient = 150.0; c.faceid_ua = 200.0; c.poll_noise_rms = 0.0025; c.pfm_spike_v = 0.025; })),
     ];
     let cycles_each = (total_seconds / envs.len() as f64) * 240_000_000.0;
-    let (total_false, total_obs) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let (total_false, total_obs, outside_false) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
     std::thread::scope(|s| {
         for &(name, ref tmpl) in &envs {
-            let (tf, to) = (&total_false, &total_obs);
+            let (tf, to, of) = (&total_false, &total_obs, &outside_false);
             s.spawn(move || {
                 let mut c = tmpl.clone();
                 c.signal = 0.0; c.check_no_false_only = true; c.now = 10_000.0; c.last_v = c.pad.vdd_v;
@@ -1306,15 +1373,16 @@ pub fn run_quiet_far(base: &SiliconChannel, fw: FwConsts, total_seconds: f64) ->
                         if b.errors == 0 { false_bytes += 1; }
                     });
                 }
-                if false_bytes != 0 { println!("  FAR FAIL [{name}]: {false_bytes} false bytes in {obs_count} obs"); }
-                tf.fetch_add(false_bytes, Ordering::Relaxed);
+                let gated = in_requirements(&c);
+                if false_bytes != 0 { println!("  FAR {} [{name}]: {false_bytes} false bytes in {obs_count} obs", if gated { "FAIL" } else { "TELEMETRY" }); }
+                if gated { tf.fetch_add(false_bytes, Ordering::Relaxed); } else { of.fetch_add(false_bytes, Ordering::Relaxed); }
                 to.fetch_add(obs_count, Ordering::Relaxed);
             });
         }
     });
-    let (fails, obs) = (total_false.load(Ordering::Relaxed), total_obs.load(Ordering::Relaxed));
-    println!("=== 6b. {total_seconds:.1}s Continuous Quiet FAR ({obs} obs, Box-Muller unbounded tails): {fails} false bytes ===");
-    fails
+    let (fails, obs, outside) = (total_false.load(Ordering::Relaxed), total_obs.load(Ordering::Relaxed), outside_false.load(Ordering::Relaxed));
+    println!("=== 6b. {total_seconds:.1}s Continuous Quiet FAR ({obs} obs, Box-Muller unbounded tails): {fails} false bytes in gated rooms, {outside} in telemetry rooms ===");
+    (fails, outside)
 }
 
 /* =========================================================================
@@ -1702,8 +1770,9 @@ fn daylight_headroom_one(
     }
     // Readings the decoder actually consumed: an overflow advances the read count past
     // discarded readings, so it would overstate the work done.
-    let decoded_addr = rig.symbol("session_decoded_observations").expect("session_decoded_observations");
-    let census_rc0 = rig.machine.bus.read32(decoded_addr).unwrap_or(0);
+    // Absent before the headroom telemetry (0.2.0); only the census reads it.
+    let decoded_addr = rig.symbol("session_decoded_observations").ok();
+    let census_rc0 = decoded_addr.map_or(0, |a| rig.machine.bus.read32(a).unwrap_or(0));
     // A measurement firmware (IR_COST_BUILD=1 tools/build.sh) counts the decoder's work.
     let cost_addr = rig.symbol("ir_cost_counters").ok();
     let read_cost = |rig: &mut Rig, a: u32| -> [u64; 6] {
@@ -1775,7 +1844,7 @@ fn daylight_headroom_one(
     if std::env::var("HEADROOM_CURVE").is_ok() { println!("    curve:{curve}"); }
     if census {
         census_armed.set(false);
-        let consumed = f64::from(rig.machine.bus.read32(decoded_addr).unwrap_or(0).wrapping_sub(census_rc0)).max(1.0);
+        let consumed = f64::from(decoded_addr.map_or(0, |a| rig.machine.bus.read32(a).unwrap_or(0)).wrapping_sub(census_rc0)).max(1.0);
         let _ = rig.machine.reports();
         let (insns, traps) = census_out.borrow().clone();
         let total: u64 = insns.iter().map(|x| x.0).sum();
@@ -1802,8 +1871,10 @@ fn daylight_headroom_one(
     let pct = (f64::from(peak_backlog) / 8192.0) * 100.0;
     let growth = peak_backlog.saturating_sub(pre_backlog);
     let implied_c = 243.0 * (1.0 + f64::from(growth) / 11_660.0);
-    // Losing observations is the failure: the ring overflowed or filled completely.
-    let ok = session_ovf == 0 && peak_backlog < 8192;
+    // docs/infrared-requirements.md: the ring stays under half full, so the rest of
+    // the firmware's preemption has room; losing observations fails outright.
+    let ok = session_ovf == 0 && peak_backlog < 4096;
+    println!("REPORT cpu.{name}.peak_pct={pct:.1} gate<50");
     println!(
         "  CPU0-priced headroom [{name}]: {} | peak={peak_backlog}/8192 ({pct:.1}%) pre={pre_backlog} c~{implied_c:.0}cyc/obs fills={fills_rx} session_ovf={session_ovf}",
         if ok { "PASS" } else { "FAIL" }
@@ -1839,9 +1910,10 @@ pub fn run_cpu0_priced_daylight_headroom(rom_path: &Path, fw_dir: &Path) -> usiz
         .iter()
         .any(|v| std::env::var_os(v).is_some());
     if !exploring {
-        // The longest packet (136 bytes) in room light and in daylight, from a moderate
-        // signal to one strong enough to saturate every pulse, plus a sunlit high-trip pad.
-        for (amb, sig) in [(20.0, 80.0), (20.0, 500.0), (20.0, 2000.0), (160.0, 80.0), (160.0, 500.0)] {
+        // The longest packet (136 bytes) in the dark, room light and daylight, from a
+        // moderate signal to a close-range one (the Ascrex failure was dark, close and
+        // clean), plus a sunlit high-trip pad.
+        for (amb, sig) in [(1.5, 80.0), (1.5, 10_000.0), (20.0, 80.0), (20.0, 500.0), (20.0, 2000.0), (160.0, 80.0), (160.0, 500.0)] {
             f += daylight_headroom_one(&rom, &image, &elf, &format!("amb{amb}-sig{sig}"), day, amb, sig, &rnd);
         }
         return f + daylight_headroom_one(&rom, &image, &elf, "sun-contact-high-trip-180uA", sun_ht, 180.0, 80.0, &rnd);

@@ -138,7 +138,8 @@ fn main() {
         ir_dir.join("infrared_decoder.c"),
         manifest_dir.join("c_shim/ir_verify_shim.c"),
     ];
-    for extra in ["ir_physics.c", "infrared_session.c"] {
+    // Older trees split the decoder (ir_framer.c); compile what the tree has.
+    for extra in ["ir_physics.c", "infrared_session.c", "ir_framer.c"] {
         let p = ir_dir.join(extra);
         if p.exists() {
             c_sources.push(p);

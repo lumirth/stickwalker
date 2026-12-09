@@ -71,15 +71,15 @@ fn main() {
     }
     if env::var_os("FAR_ONLY").is_some() {
         // Debugging the quiet line: run only section 6b (FAR_DUMP=DIR keeps its readings).
-        let fails = suites::run_quiet_far(&base, fw, if quick { 1.0 } else { 10.0 });
+        let (fails, _) = suites::run_quiet_far(&base, fw, if quick { 1.0 } else { 10.0 });
         std::process::exit(i32::from(fails != 0));
     }
     if env::var_os("HOST_ONLY").is_some() {
         // The host-side gates that run in seconds: real captures, bootstrap, the quiet line.
         let hw = captures::run_hardware_captures(&fixtures_dir, fw);
         let (b1, b2) = captures::run_causal_bootstrap(&fixtures_dir);
-        let far = suites::run_quiet_far(&base, fw, 10.0);
-        println!("HOST ({:.1}s): hw={hw} boot1x={b1} boot_edge={b2} far={far}", t0.elapsed().as_secs_f64());
+        let (far, far_outside) = suites::run_quiet_far(&base, fw, 10.0);
+        println!("HOST ({:.1}s): hw={hw} boot1x={b1} boot_edge={b2} far={far} far_outside={far_outside}", t0.elapsed().as_secs_f64());
         std::process::exit(i32::from(hw + b1 + far != 0));
     }
     let hw_fails = captures::run_hardware_captures(&fixtures_dir, fw);
@@ -112,7 +112,7 @@ fn main() {
     }
 
     let (holdout_fails, _) = suites::run_profile_b_holdout(&base, fw);
-    let far_fails = if skip_far { 0 } else { suites::run_quiet_far(&base, fw, if quick { 1.0 } else { 10.0 }) };
+    let (far_fails, far_outside) = if skip_far { (0, 0) } else { suites::run_quiet_far(&base, fw, if quick { 1.0 } else { 10.0 }) };
     let diode_fails = suites::run_diode_monte_carlo(adc_err_mv, adc_clip_mv, fw);
     let lockstep_fails = if rom_path.is_file() && fw_dir.join("stickwalker.elf").is_file() {
         suites::run_assembly_lockstep(&rom_path, &fw_dir, fw)
@@ -127,14 +127,21 @@ fn main() {
     //   Tier 1 (Physical Contract): hard 0-fail gate across CI (--quick) and full mode.
     //   Tier 2 (Laboratory Telemetry): strictly non-gating diagnostic map & out-of-distribution thermometer.
     let tier1_fails = hw_fails + boot_t1_fails + struct_fails + mech_fails + cliff_fails + fleet_t1_fails
-        + enclosure_fails + diode_fails + lockstep_fails;
-    let tier2_telemetry = boot_t2_fails + edge_t2_fails + falsifier_hits + holdout_fails + far_fails;
+        + enclosure_fails + diode_fails + lockstep_fails + far_fails;
+    let tier2_telemetry = boot_t2_fails + edge_t2_fails + falsifier_hits + holdout_fails + far_outside;
 
+    for (k, v) in [("captures.fails", hw_fails), ("bootstrap.tier1_fails", boot_t1_fails), ("bootstrap.edge_fails", boot_t2_fails),
+                   ("structural.fails", struct_fails), ("mechanism.fails", mech_fails), ("floors.fails", cliff_fails),
+                   ("enclosure.fails", enclosure_fails), ("far.gated_false_bytes", far_fails), ("far.telemetry_false_bytes", far_outside),
+                   ("diode.fails", diode_fails), ("lockstep_and_cpu.fails", lockstep_fails), ("holdout.fails", holdout_fails),
+                   ("falsifier.hits", falsifier_hits), ("tier1.fails", tier1_fails)] {
+        println!("REPORT {k}={v}");
+    }
     println!(
-        "\nTIER 1 CONTRACT ({elapsed:.2}s): fails={tier1_fails} [hw={hw_fails} boot1x={boot_t1_fails} struct={struct_fails} mech={mech_fails} cliff={cliff_fails} fleet={fleet_t1_fails} enc={enclosure_fails} diode={diode_fails} lockstep={lockstep_fails}]"
+        "\nTIER 1 CONTRACT ({elapsed:.2}s): fails={tier1_fails} [hw={hw_fails} boot1x={boot_t1_fails} struct={struct_fails} mech={mech_fails} cliff={cliff_fails} fleet={fleet_t1_fails} enc={enclosure_fails} far={far_fails} diode={diode_fails} lockstep={lockstep_fails}]"
     );
     println!(
-        "TIER 2 TELEMETRY (non-gating): total={tier2_telemetry} [boot_edge={boot_t2_fails} weak_edge={edge_t2_fails} falsifier={falsifier_hits}(cliff_false={falsifier_cliff_false}) holdout={holdout_fails} far={far_fails}]"
+        "TIER 2 TELEMETRY (non-gating): total={tier2_telemetry} [boot_edge={boot_t2_fails} weak_edge={edge_t2_fails} falsifier={falsifier_hits}(cliff_false={falsifier_cliff_false}) holdout={holdout_fails} far_outside={far_outside}]"
     );
     if !baseline && (tier1_fails != 0 || (strict && tier2_telemetry != 0)) {
         std::process::exit(1);
