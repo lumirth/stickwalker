@@ -1646,6 +1646,14 @@ fn daylight_headroom_one(
     rig.machine.cores[1].price_control = true;
     if !open_receiver(&mut rig, opened_addr) {
         println!("  HEADROOM FAIL [{name}]: IR receiver never opened");
+        for _ in 0..6 {
+            rig.run(5).expect("stuck");
+            let pc0 = rig.machine.cores[0].pc;
+            let name = rig.machine.symbols.range(..=pc0).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
+            let pc1 = rig.machine.cores[1].pc;
+            let name1 = rig.machine.symbols.range(..=pc1).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
+            println!("    stuck: cpu0={name} cpu1={name1}");
+        }
         return 1;
     }
     // Wait for initial probe TX + noise measurement to settle, then inject a full

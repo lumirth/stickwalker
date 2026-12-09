@@ -43,7 +43,11 @@ typedef struct {
     uint32_t crossing;
     int32_t q;
     int32_t u;
-    int32_t x;   /* least excess over the background the poll gap allows, when scanned */
+    int32_t x;     /* excess over the scan's background, the least the poll gap allows */
+    /* Reserved: with IrReading at 24 bytes the firmware in the emulator never
+     * opens the receiver (CPU1's worker idles), an unexplained dependence on
+     * the .bss layout; see docs/infrared-receiver.md. */
+    int32_t reserved;
     uint16_t gap;
 } IrReading;
 
@@ -55,15 +59,22 @@ typedef struct {
     uint16_t floating_blocks;  /* window of the last reading */
     bool direct_pulled;
 
-    /* The light. */
+    /* The light, as the scan follows it between bytes. */
     int32_t r_bg;              /* background rate, IR_R_SCALE per cycle */
     int32_t q_v_allow;         /* noise floor of one reading's excess: twice noise_q999, plus 512 */
     int32_t noise_q999;        /* 99.9th percentile of quiet excess (1/64 charge) */
-    int32_t noise_pending;
+    int32_t slot_allow;        /* noise floor of a slot's charge: twice noise_s999, plus 512 */
+    int32_t noise_s999;        /* 99.9th percentile of three readings' quiet excess (1/64 charge) */
+    int32_t noise_pending, slot_pending;
     int32_t byte_amplitude;    /* charge of one pulse in the last byte */
     int32_t prev_s;            /* start evidence of the last scanned reading */
+    int32_t x1, x2;            /* excess of the last two scanned readings */
     uint32_t last_lit_crossing;
     uint32_t run_release;      /* release of the first reading of the off-background run in progress */
+    uint32_t bright_since;     /* release of the run that set a brighter background */
+    uint32_t foreign_until;    /* a burst of light outlasting any pulse ended: another emitter */
+    bool bright_valid;
+    bool foreign_seen;
     uint16_t quiet_d;          /* duration of the last unlit reading */
     uint16_t noise_count;
     bool noise_pending_valid;
@@ -78,20 +89,16 @@ typedef struct {
     uint32_t scanned;          /* readings checked for a start */
     uint32_t trigger;          /* the reading that started the pending byte */
     uint32_t settled_cycle;    /* crossing of the last reading judged */
-    /* The packet in progress: the last byte's lattice, which the next byte's follows. */
+    /* A pulse no frame explained: starts wait for a frame's worth of dark. */
+    bool resync;
+    uint32_t resync_until;
+    /* The packet in progress: its bit period and pulse window, and where its
+     * last byte's stop slot ended. */
     bool track_valid;
-    bool predicted;            /* the pending byte is where the track puts it, unscanned */
-    uint32_t predicted_onset;
-    int32_t predicted_reach;
-    uint32_t track_anchor;     /* onset of the packet's first byte */
-    uint32_t track_bytes;      /* bytes since, back to back */
-    uint32_t track_wsum;       /* their widths, the first's included */
-    int64_t track_st, track_skt; /* onsets after the anchor: sums of t and k t */
-    float track_sigma;         /* one onset's error, cycles */
-    float track_r2;            /* sum of squared misses of the onsets it predicted */
-    uint32_t track_rn;
-    int32_t track_period;
-    int32_t track_width;
+    uint32_t track_bytes;
+    uint32_t track_end;
+    float track_period;
+    int32_t track_window;
     IrReading ring[INFRARED_READING_RING];
 } InfraredDecoder;
 

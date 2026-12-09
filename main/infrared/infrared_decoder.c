@@ -1,62 +1,56 @@
 #include "infrared_decoder.h"
 #include "ir_physics.h"
 #include "infrared.h"
-#include "ir_tables.h"
 
 #include <string.h>
-#ifdef IR_SCORE_DEBUG
+#ifdef IR_REFINE_DEBUG
 #include <stdio.h>
-#include <stdlib.h>
 #endif
 
-/* Turns sampler readings into 8N1 bytes.
+/* Turns sampler readings into 8N1 bytes. docs/infrared-receiver.md gives the
+ * physics; in short:
  *
  * A reading says the pad collected one trip charge between its release and its
  * crossing: photocharge plus, while the pad was pulled down, the pull-down's
  * charge. Taking the pull-down's share out leaves the photocharge q the reading
- * collected over its duration d. That is all the receiver knows about the light.
+ * collected over its duration d.
  *
- * A byte is ten bit slots of T = 2083 cycles (115200 baud, within a few percent).
- * A slot holding a 0 starts with a pulse of light at most ~770 cycles long as
- * received; a slot holding a 1 is dark. The start slot is a 0, the stop slot a
- * 1, and the slot before the start is dark too: the previous byte's stop bit or
- * an idle line. Every pulse of a byte comes from the same emitter at the same
- * distance, so the lit slots carry the same charge.
+ * A byte is ten bit slots of T = 2083 cycles (115200 baud, within 2.5%). A slot
+ * holding a 0 starts with a pulse of light; a slot holding a 1 is dark. The
+ * start slot is a 0, the stop slot a 1, and the slot before the start is dark
+ * too. Every pulse of a byte comes from the same emitter at the same distance,
+ * so lit slots carry the same charge.
  *
- * So the receiver scans readings for the start of a byte: a reading, or two
- * neighbours, with more charge than the background explains. Once readings
- * through the stop slot have arrived, it lays the slot lattice over them, for
- * the start times the start reading allows and bit periods across the baud
- * tolerance, and sums for each slot the charge of the readings that end in it:
- * those that started inside the slot's pulse window (the pulse's charge) and
- * those wholly in its dark part (the background's rate). The lattice that puts
- * the most charge into pulse windows is the byte's; a slot is lit when its
- * excess over the background is more than half a pulse's charge. */
+ * The scan follows the background between bytes and looks for a start: a
+ * reading, or two neighbours, with more charge than the background explains.
+ * Once readings through the stop slot have arrived, the decision lays a slot
+ * lattice over them. Each slot opens a pulse window at its onset; the rest of
+ * the slot is its flank. A reading that touches a pulse window gives that slot
+ * all its charge; a reading wholly in a flank measures the background there.
+ * A slot's evidence is its pulse window's charge over the background of the
+ * flanks either side. Light in a flank beyond what its neighbours show is light
+ * where the byte has none. */
 
 enum {
     RING_MASK = INFRARED_READING_RING - 1u,
-    /* Readings through this far past the stop slot's onset settle a byte:
-     * the longest received pulse. */
-    PULSE_WINDOW = 800,
-    ONSET_GUARD = 16,
-    DARK_GUARD = 64,
-    /* Bit periods searched: 115200 baud within +-2.5%. */
+    /* Bit periods: 115200 baud within +-2.5%. */
     BIT_MIN = 2031,
     BIT_NOMINAL = 2083,
     BIT_MAX = 2135,
-    BIT_STEP = 26,
-    ONSET_STEP = 64,
-    /* A lit run lasting longer than any pulse is background. */
+    /* A lit run lasting longer than any pulse is background. A burst of
+     * light that lasts longer than a pulse but ends within two bits is another
+     * emitter (a remote control's carrier runs 1071 to 1667 cycles on and
+     * repeats), where a lamp's level holds; for the next two milliseconds (a
+     * remote's mark and space) a lone pulse may be its last, so a packet's
+     * first byte then needs two lit slots. */
     LONGEST_PULSE = 900,
+    FOREIGN_SPAN = 2 * 2083,
+    FOREIGN_HOLD = 480000,
     /* A crossing this far past the release is inside a polling loop. */
     IN_LOOP_MIN = 16,
     LAST_POLL_MAX = 5,
-    /* A pulse's edges move this far either way from the transmitter's bit clock. */
-    EDGE_JITTER = 24,
-    /* Three reads of a pulse spaced 2J/3 leave at most J/3 of its jitter. */
-    JITTER_STEP = 2 * EDGE_JITTER / 3,
     /* Startup readings to learn the noise from before framing, without a
-     * measure_noise() call (pre-recorded fixtures). */
+     * measure_noise() call. */
     UNCALIBRATED_SAMPLES = 512
 };
 
@@ -98,16 +92,18 @@ static void reset_ring(InfraredDecoder *decoder)
     decoder->scanned = 0;
     decoder->pending = false;
     decoder->prev_s = NO_PREVIOUS;
+    decoder->x1 = decoder->x2 = 0;
     decoder->run_sign = 0;
     decoder->noise_pending_valid = false;
     decoder->track_valid = false;
-    decoder->predicted = false;
+    decoder->resync = false;
 }
 
 void infrared_decoder_init(InfraredDecoder *decoder)
 {
     memset(decoder, 0, sizeof(*decoder));
     decoder->q_v_allow = IR_MIN_CHARGE_THRESHOLD;
+    decoder->slot_allow = IR_MIN_CHARGE_THRESHOLD;
     decoder->prev_s = NO_PREVIOUS;
 }
 
@@ -131,46 +127,46 @@ void infrared_decoder_rearm(InfraredDecoder *decoder)
     reset_ring(decoder);
 }
 
-/* ---- Noise floor ---------------------------------------------------------
+/* ---- Noise floors ----------------------------------------------------------
  * Quiet excess is noise: supply ripple on the trip charge, comparator noise,
- * poll timing, flicker. The floor clears its 99.9th percentile with a factor of
- * two (a real StickS3 after a transfer shows q99 ~300, q99.9 ~1400 and a
- * maximum ~2300 over 6600 quiet readings: the 99th percentile alone would let
- * the tail through).
- * A follower estimates it from startup on, because the noise moves: after a
- * transfer a real StickS3 stalls the sampler on ~40% of readings. The follower
- * (in 1/64 charge) steps up 4000 on a reading above it and down 4 on one below,
- * so it settles where 0.1% of readings exceed it.
- * Only the quiet line feeds it: an unlit reading more than a bit after the last
- * lit one, fed once the reading after it is unlit too. Readings at a pulse's
- * edges hold sub-threshold signal; fed, they ratchet the floor up until it
- * swallows the signal. */
+ * poll timing as core 0's activity delays core 1's polls, flicker. A floor
+ * clears its 99.9th percentile with a factor of two (a real StickS3 after a
+ * transfer shows q99 ~300, q99.9 ~1400 and a maximum ~2300 over 6600 quiet
+ * readings: the 99th percentile alone would let the tail through).
+ * Two floors follow the quiet line from startup on, because the noise moves:
+ * one for a reading's excess (the scan's start), one for three neighbours'
+ * (a slot's charge, which a pulse window gathers from two to four readings).
+ * Each follower (in 1/64 charge) steps up 4000 on a value above it and down 4
+ * on one below, so it settles where 0.1% of values exceed it.
+ * Only the quiet line feeds them: an unlit reading more than a bit after the
+ * last lit one, fed once the reading after it is unlit too. Readings at a
+ * pulse's edges hold sub-threshold signal; fed, they ratchet the floor up
+ * until it swallows the signal. */
 
 enum { NOISE_FRAC_BITS = 6, NOISE_STEP_UP = 4000 };
 
-static inline void set_floor(InfraredDecoder *decoder)
+static inline int32_t floor_of(int32_t q999)
 {
-    int32_t floor = 2 * (decoder->noise_q999 >> NOISE_FRAC_BITS) + 512;
+    int32_t floor = 2 * (q999 >> NOISE_FRAC_BITS) + 512;
     if (floor < IR_MIN_CHARGE_THRESHOLD) floor = IR_MIN_CHARGE_THRESHOLD;
     if (floor > IR_Q_SCALE / 2) floor = IR_Q_SCALE / 2;
-    decoder->q_v_allow = floor;
+    return floor;
 }
 
-static inline void follow_noise(InfraredDecoder *decoder, int32_t excess)
+static inline void set_floor(InfraredDecoder *decoder)
 {
-    int32_t q = decoder->noise_q999;
-    if (excess > (q >> NOISE_FRAC_BITS)) {
-        q += NOISE_STEP_UP;
-    } else if (q > 0) {
-        q -= 4;
-    } else {
-        return;
-    }
-    decoder->noise_q999 = q;
-    set_floor(decoder);
+    decoder->q_v_allow = floor_of(decoder->noise_q999);
+    decoder->slot_allow = floor_of(decoder->noise_s999);
 }
 
-static inline void observe_noise(InfraredDecoder *decoder, const IrReading *r, int32_t excess, bool lit)
+static inline int32_t follow_quantile(int32_t q, int32_t value)
+{
+    if (value > (q >> NOISE_FRAC_BITS)) return q + NOISE_STEP_UP;
+    return q > 4 ? q - 4 : 0;
+}
+
+static inline void observe_noise(InfraredDecoder *decoder, const IrReading *r, int32_t excess,
+                                 int32_t slot_excess, bool lit)
 {
     if (lit) {
         decoder->noise_pending_valid = false;
@@ -178,8 +174,13 @@ static inline void observe_noise(InfraredDecoder *decoder, const IrReading *r, i
         decoder->last_lit_crossing = r->crossing;
         return;
     }
-    if (decoder->noise_pending_valid) follow_noise(decoder, decoder->noise_pending);
+    if (decoder->noise_pending_valid) {
+        decoder->noise_q999 = follow_quantile(decoder->noise_q999, decoder->noise_pending);
+        decoder->noise_s999 = follow_quantile(decoder->noise_s999, decoder->slot_pending);
+        set_floor(decoder);
+    }
     decoder->noise_pending = excess;
+    decoder->slot_pending = slot_excess;
     decoder->noise_pending_valid =
         !decoder->lit_seen || (uint32_t)(r->release - decoder->last_lit_crossing) > BIT_MAX;
 }
@@ -236,54 +237,66 @@ static inline void push(InfraredDecoder *decoder, const InfraredObservation *obs
 #endif
 }
 
-/* ---- Background and the start --------------------------------------------
- * The background is the light rate of unlit readings, followed with a time
- * constant of eight readings. A level that holds longer than any pulse is
- * background too: a lamp switching, a PWM dimmer's edge.
+/* ---- The scan ----------------------------------------------------------------
+ * Between bytes the background is the light rate of unlit readings, followed
+ * with a time constant of eight readings. A level that holds longer than any
+ * pulse is background too: a lamp switching, a PWM dimmer's edge.
  * A byte may start at a reading whose excess, alone or with the reading before
  * it (a pulse split across two), clears one and a half noise floors, where the
- * reading before did not. */
-
-/* Returns whether reading k may start a byte. The excess is the least the
- * poll gap allows: a stalled poll does not read as light. */
-static bool scan_one(InfraredDecoder *decoder, uint32_t k)
+ * reading before did not. The excess is the least the poll gap allows: a
+ * stalled poll does not read as light. */
+static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *decoder, uint32_t k)
 {
     IrReading *r = slot(decoder, k);
     int32_t d = (int32_t)(r->crossing - r->release);
     int32_t bg = decoder->r_bg;
     int32_t u = r->u + (ir_mul_shr8(bg > 0 ? bg : 0, r->gap) >> 1);
     int32_t x = r->q - ir_mul_shr8(bg, d) - u;
-    r->x = x;
     decoder->settled_cycle = r->crossing;
     int32_t floor = decoder->q_v_allow;
     int32_t thresh = floor + (floor >> 1);
     bool lit = x > thresh;
-    int32_t s = x;
-    if (decoder->prev_s != NO_PREVIOUS) {
-        int32_t xp = slot(decoder, k - 1u)->x;
-        if (xp > 0 && x > 0) s = x + xp;
-    }
+    int32_t xp = decoder->x1;
+    int32_t s = (xp > 0 && x > 0) ? x + xp : x;
+    int32_t s3 = x + xp + decoder->x2;
     /* A level held longer than any pulse, brighter or darker, is background:
      * take it as the background from here. */
     int8_t sign = lit ? 1 : (x < -thresh ? -1 : 0);
-    if (sign != decoder->run_sign) {
+    if (__builtin_expect(sign != decoder->run_sign, 0)) {
         decoder->run_sign = sign;
         decoder->run_release = r->release;
     }
-    int32_t rate = reading_rate(r->q, d);
-    if (sign && (int32_t)(r->crossing - decoder->run_release) > LONGEST_PULSE) {
+    if (__builtin_expect(sign && (int32_t)(r->crossing - decoder->run_release) > LONGEST_PULSE, 0)) {
+        int32_t rate = reading_rate(r->q, d);
+        if (sign > 0) {
+            decoder->bright_since = decoder->run_release;
+            decoder->bright_valid = true;
+        } else if (decoder->bright_valid &&
+                   (int32_t)(decoder->run_release - decoder->bright_since) < FOREIGN_SPAN) {
+            decoder->foreign_until = r->crossing + FOREIGN_HOLD;
+            decoder->foreign_seen = true;
+            decoder->bright_valid = false;
+        } else {
+            decoder->bright_valid = false;
+        }
         decoder->r_bg = rate;
         decoder->run_sign = 0;
         x = r->q - ir_mul_shr8(rate, d) - (r->u + (ir_mul_shr8(rate > 0 ? rate : 0, r->gap) >> 1));
-        r->x = x;
         lit = false;
         s = x;
+        s3 = x;
     } else if (!lit) {
-        decoder->r_bg = bg + ((rate - bg) >> 3);
+        decoder->r_bg = bg + ((reading_rate(r->q, d) - bg) >> 3);
     }
-    if (!lit) decoder->quiet_d = (uint16_t)(d > 65535 ? 65535 : d);
-    observe_noise(decoder, r, x, lit);
-    bool start = decoder->background_ready && s > thresh &&
+    r->x = x;
+    decoder->x2 = xp;
+    decoder->x1 = x;
+    observe_noise(decoder, r, x, s3, lit);
+    if (__builtin_expect(decoder->resync, 0)) {
+        if (lit) decoder->resync_until = r->crossing + 10u * BIT_MAX;
+        if ((int32_t)(r->release - decoder->resync_until) > 0) decoder->resync = false;
+    }
+    bool start = decoder->background_ready && !decoder->resync && s > thresh &&
                  (decoder->prev_s == NO_PREVIOUS || decoder->prev_s <= thresh);
     decoder->prev_s = s;
     if (__builtin_expect(!decoder->background_ready, 0)) {
@@ -294,513 +307,455 @@ static bool scan_one(InfraredDecoder *decoder, uint32_t k)
     return start;
 }
 
-/* ---- The byte --------------------------------------------------------------
- * A forward model of the readings: reading i collected
- *     q_i = R d_i + a sum_b lit_b |[release_i, crossing_i] & [c_b, c_b + W]| + noise,
- * background rate R, pulse rate a, slot onsets c_b = t0 + b T and pulses W
- * cycles long. Light that falls between readings (the sampler's blind gap) or
- * after a reading crossed reaches no reading in the model either, so split
- * pulses, gaps and saturated readings (which cross early) need no rules.
- * For given t0 and T, each slot's pulse rate is the least-squares fit
- * a_b = sum x_i o_ib / sum o_ib^2 of the excesses x_i = q_i - R d_i to the
- * overlaps o_ib. The byte's pulses share one rate a: slot b is lit when
- * a_b > a / 2, and the lattice explains sum_lit (sum x o)^2 / sum o^2 of the
- * readings' variance. The byte is the lattice that explains most. */
+/* ---- The lattice -------------------------------------------------------------
+ * A lattice is an onset t0, a bit period T and a pulse window W. Slot k
+ * (k = -1 for the slot before the start through 9 for the stop) has onset
+ * c_k = t0 + k T; its pulse window opens LEAD before the onset and runs W, and
+ * its flank runs from there to the next slot's window. The sweep covers the
+ * flank before slot -1 through the stop slot's flank: windows F_-2, then
+ * P_k, F_k for each slot.
+ *
+ * The pulse window holds the pulse, its edge jitter and most of the diode's
+ * tail. How long it must be belongs to the transmitter (390 cycles for a Stick,
+ * longer for some drivers, saturation recovery on strong light), so the
+ * packet's first byte chooses it from WINDOWS. */
 
 enum {
-    SLOT_FIRST = -1,
-    SLOTS = 11,          /* slot -1 (before the start) through 9 (stop) */
-    ALL_SLOTS = (1u << SLOTS) - 1u,
-    /* W, a pulse's width as received: the transmitter's LED drive (3/16 of a
-     * bit is 390 cycles; DS cards and LED drivers stretch it) widened by the
-     * photodiode's response. It belongs to the transmitter, so the lattice fits
-     * it with the onset and period. */
-    WIDTH_MIN = 300,
-    WIDTH_MAX = 1200,
-    /* Readings this close to a lit pulse window may hold its edges or tail. */
-    LIT_GUARD_BEFORE = 64,
-    LIT_GUARD_AFTER = 256
+    SLOTS = 11,
+    SWEEP_WINDOWS = 2 * SLOTS + 1,
+    LEAD = 48,
+    /* A flank measures the background once its readings span this long. */
+    FLANK_MIN = 160,
+    /* The onset grid's step: the light's centroid places the lattice within it. */
+    ONSET_STEP = 96,
+    BIT_STEP = 13
 };
 
+static const int16_t WINDOWS[3] = {760, 1100, 1450};
+
+#define LIT_SHARE 0.42f
+enum { SEEK_PASSES = 4 };
+/* What a step in the background must explain, in squared noise: four
+ * standard deviations' worth. */
+#define STEP_EVIDENCE 16.0f
+
 typedef struct {
-    /* Sums over the readings near each slot's pulse of x o, x g, o o, o g and
-     * g g: o a reading's overlap with the pulse, g with its tail, x its excess
-     * over the background. */
-    float xo[SLOTS], xg[SLOTS], oo[SLOTS], og[SLOTS], gg[SLOTS];
-} SlotFit;
-
-/* A pulse's light after it ends: a fraction of its rate decaying with the
- * photodiode's recovery time TAIL_TAU (strong light saturates the diode; its
- * stored carriers drain over a few hundred cycles). The exponential holds
- * for the tail's first TAIL_SPAN, under 2% left; past that real tails run
- * heavier, and the lattice leaves them out. */
-enum { TAIL_TAU = 300, TAIL_SPAN = 4 * TAIL_TAU };
-
-/* The noise on one reading's charge: the floor clears its 99.9th percentile
- * twice over, about six standard deviations. */
-static inline int32_t reading_noise(const InfraredDecoder *decoder)
-{
-    int32_t n = decoder->q_v_allow / 6;
-    return n > 64 ? n : 64;
-}
-
-/* The background under each reading. The transmitter only adds light, and a
- * bit holds at most one pulse and its tail, so the bit before a reading and
- * the bit after it each hold dark readings: the least light among them is the
- * background there. Each reading's light is the most its poll gap allows, so a
- * blurred crossing cannot pose as darker than the light was. A lamp switching
- * on leaves the bit before low and the bit after high; the background is the
- * higher of the two, which follows the step at once.
- * x_i is each reading's excess over it.
- * Each reading counts by the inverse of its charge's variance: the noise on
- * every reading, sigma^2, plus its poll gap's, u^2 / 3 (uniform over +-u) with
- * the light at the background's rate. The weights w_i are relative to a clean
- * reading's.
- * The least over a bit slides with the reading: a queue of the readings that
- * may yet be a later window's least (each darker than those after it) gives
- * every reading's in one pass each way. */
-static inline int32_t poll_scatter(const IrReading *r, int32_t rate)
-{
-    return r->u + (ir_mul_shr8(rate > 0 ? rate : 0, r->gap) >> 1);
-}
-
-static int32_t least(const int32_t *rates, uint32_t lo, uint32_t hi)
-{
-    int32_t m = rates[lo];
-    for (uint32_t j = lo + 1u; j <= hi; ++j) if (rates[j] < m) m = rates[j];
-    return m;
-}
-
-PRICED static void reading_excess(InfraredDecoder *decoder, uint32_t first, uint32_t end, int32_t noise,
-                           float *x, float *w)
-{
-    float s2 = (float)noise * (float)noise;
-    int32_t rates[INFRARED_READING_RING], before[INFRARED_READING_RING];
-    uint8_t queue[INFRARED_READING_RING];
-    uint32_t n = end - first;
-    for (uint32_t i = 0; i < n; ++i) {
-        const IrReading *r = slot(decoder, first + i);
-        rates[i] = reading_rate(r->q + poll_scatter(r, decoder->r_bg), (int32_t)(r->crossing - r->release));
-    }
-    /* The bit before each reading: readings crossing within a bit before its
-     * crossing; it counts only if it spans half a bit (the ring may cut it). */
-    uint32_t head = 0, tail = 0, lo = 0;
-    for (uint32_t i = 0; i < n; ++i) {
-        const IrReading *r = slot(decoder, first + i);
-        while (tail > head && rates[queue[tail - 1u]] >= rates[i]) tail--;
-        queue[tail++] = (uint8_t)i;
-        while ((int32_t)(r->crossing - slot(decoder, first + lo)->crossing) > BIT_NOMINAL) lo++;
-        while (queue[head] < lo) head++;
-        bool spans = (int32_t)(r->crossing - slot(decoder, first + lo)->release) >= BIT_NOMINAL / 2;
-        before[i] = spans ? rates[queue[head]] : INT32_MIN;
-    }
-    /* The bit after, backwards; then each reading's background. */
-    head = tail = 0;
-    uint32_t hi = n - 1u;
-    for (uint32_t i = n; i-- > 0;) {
-        const IrReading *r = slot(decoder, first + i);
-        while (tail > head && rates[queue[tail - 1u]] >= rates[i]) tail--;
-        queue[tail++] = (uint8_t)i;
-        while ((int32_t)(slot(decoder, first + hi)->crossing - r->crossing) > BIT_NOMINAL) hi--;
-        while (queue[head] > hi) head++;
-        bool spans = (int32_t)(slot(decoder, first + hi)->crossing - r->release) >= BIT_NOMINAL / 2;
-        int32_t after = spans ? rates[queue[head]] : INT32_MIN;
-        if (before[i] == INT32_MIN && spans && hi > i + 2u) {
-            /* At the ring's start (a rearm, often just after our own
-             * transmission) only the bit after speaks. A pulse there is
-             * followed by a flat dark level; our LED's echo by one still
-             * falling. Each half's least light lies near its end for a
-             * falling level; an echo decays exponentially, so carry the
-             * ratio of the two back one more half. */
-            uint32_t mid = i + (hi - i) / 2u;
-            int32_t near = least(rates, i + 1u, mid);
-            int32_t far = least(rates, mid, hi);
-            if (near > far && far > 0) after = (int32_t)((int64_t)near * near / far);
-        }
-        int32_t bg = before[i] > after ? before[i] : after;
-        if (bg == INT32_MIN) bg = decoder->r_bg;
-        x[i] = (float)(r->q - ir_mul_shr8(bg, (int32_t)(r->crossing - r->release)));
-        float u = (float)poll_scatter(r, bg);
-        w[i] = s2 / (s2 + u * u * (1.0f / 3.0f));
-    }
-}
-
-/* Slot i's sums against the pulse shape h = o + rho g. */
-static inline void shape_sums(const SlotFit *f, int i, float rho, float *xh, float *hh)
-{
-    *xh = f->xo[i] + rho * f->xg[i];
-    *hh = f->oo[i] + rho * (2.0f * f->og[i] + rho * f->gg[i]);
-}
-
-/* The tail's share of the lit slots' light: least squares for x = a o + c g
- * over them, rho = c / a, held to [0, 1]. */
-static float fit_tail(const SlotFit *f, uint32_t lit)
-{
-    float xo = 0, xg = 0, oo = 0, og = 0, gg = 0;
-    for (int i = 0; i < SLOTS; ++i) {
-        if (!(lit & (1u << i))) continue;
-        xo += f->xo[i]; xg += f->xg[i]; oo += f->oo[i]; og += f->og[i]; gg += f->gg[i];
-    }
-    float det = oo * gg - og * og;
-    if (det <= 0.0f) return 0.0f;
-    float a = (xo * gg - xg * og) / det;
-    float c = (oo * xg - og * xo) / det;
-    if (a <= 0.0f || c <= 0.0f) return 0.0f;
-    float rho = c / a;
-    return rho > 1.0f ? 1.0f : rho;
-}
-
-/* The light slot i's pulse and its tail explain, x = a o + c g with a > 0 and
- * c >= 0 by least squares: (x h)^2 / h h at the best shape. */
-static float pulse_fit(const SlotFit *f, int i)
-{
-    float xo = f->xo[i], xg = f->xg[i], oo = f->oo[i], og = f->og[i], gg = f->gg[i];
-    if (oo <= 0 || xo <= 0) return 0.0f;
-    float det = oo * gg - og * og;
-    if (det > 0) {
-        float a = (xo * gg - xg * og) / det;
-        float c = (oo * xg - og * xo) / det;
-        if (a > 0 && c > 0) return (xo * xo * gg - 2.0f * xo * xg * og + xg * xg * oo) / det;
-    }
-    return xo * xo / oo;
-}
-
-/* Lit slots among 0..8 (bits 1..9 of the mask, slot -1 at bit 0) for a common
- * rate a; returns a's numerator and denominator.
- * A slot's fitted rate a_b is uncertain by the readings' noise, v_b =
- * sigma^2 / sum o^2, and by how far the light departs from the model. A lit
- * slot departs by LIT_MISMATCH of a: a saturated reading a few dozen cycles
- * long samples one part of a pulse whose true shape is no rectangle, and the
- * pulse's tail fills the readings after it. A dark slot departs by
- * DARK_MISMATCH of a: the tail of the pulse before, and the background's
- * error. The slot is lit when that hypothesis explains a_b better: at half of
- * a when noise dominates, at about a quarter when the model's mismatch does. */
-#define LIT_MISMATCH 0.4f
-#define DARK_MISMATCH 0.1f
-/* Evidence (log-likelihood ratio) for a pulse that makes or vetoes a byte, and
- * for every slot of a byte the packet's track lays. */
-#define PULSE_EVIDENCE 2.0f
-#define LOCK_EVIDENCE 2.0f
-
-/* The log-likelihood ratio of lit over dark. */
-static float lit_evidence(float ab, float a, float v)
-{
-    float ml = v + LIT_MISMATCH * LIT_MISMATCH * a * a;
-    float md = v + DARK_MISMATCH * DARK_MISMATCH * a * a;
-    return 0.5f * (ab * ab / md - (ab - a) * (ab - a) / ml - __builtin_logf(ml / md));
-}
-
-/* The same test without a division or a logarithm per slot. With z = a_b / a
- * the slot's fraction of the byte's rate and u = a^2 hh / sigma^2 its signal
- * to noise, twice the evidence is A z^2 - B (z - 1)^2 - L with
- * A = u / (1 + DARK_MISMATCH^2 u), B = u / (1 + LIT_MISMATCH^2 u) and
- * L = ln(A / B): above 2E exactly when z exceeds the positive root z*(u, E),
- * which runs from ~0.58 (noise) down to ~0.25 (mismatch). A table over log2 u
- * holds z* for E = 0 (lit) and E = PULSE_EVIDENCE (a pulse that vetoes). */
-enum { ZT_LOG_MIN = -12, ZT_LOG_MAX = 40, ZT_N = ZT_LOG_MAX - ZT_LOG_MIN + 2 };
-_Static_assert(sizeof zt_lit / sizeof zt_lit[0] == ZT_N, "tools/ir_tables.py out of step");
-
-static inline float z_threshold(const float *table, float u)
-{
-    union { float f; uint32_t i; } v = { .f = u };
-    int32_t e = (int32_t)((v.i >> 23) & 255u) - 127 - ZT_LOG_MIN;
-    /* Below the table a slot the readings barely see: as u -> 0, z* -> 1/2
-     * for a bit's own call, and without bound for a pulse that would veto. */
-    if (e < 0) return table == zt_pulse ? 1e30f : table[0];
-    if (e >= ZT_N - 1) return table[ZT_N - 1];
-    float m = (float)(v.i & 0x7fffffu) * (1.0f / 8388608.0f);
-    return table[e] + (table[e + 1] - table[e]) * m;
-}
-
-/* Whether a slot with sums xh, hh holds a pulse at rate a: xh > z* a hh. */
-static inline bool lit_at(const float *table, float xh, float hh, float a, float a2_s2)
-{
-    return xh > 0 && xh > z_threshold(table, a2_s2 * hh) * a * hh;
-}
-
-PRICED static uint32_t classify(const SlotFit *f, int32_t noise, float rho, float *num, float *den)
-{
-    *num = 0;
-    *den = 1;
-    float xh, hh;
-    shape_sums(f, 1, rho, &xh, &hh);
-    if (xh <= 0 || hh <= 0) return 0;
-    float sigma2 = (float)noise * (float)noise;
-    float n = xh, d = hh;
-    uint32_t lit = 0;
-    float inv_s2 = 1.0f / sigma2;
-    for (int pass = 0; pass < 3; ++pass) {
-        float a = n / d;
-        float a2_s2 = a * a * inv_s2;
-        lit = 0;
-        float nn = 0, dd = 0;
-        for (int i = 1; i <= 9; ++i) {
-            shape_sums(f, i, rho, &xh, &hh);
-            if (hh <= 0) continue;
-            if (lit_at(zt_lit, xh, hh, a, a2_s2)) {
-                lit |= 1u << i;
-                nn += xh;
-                dd += hh;
-            }
-        }
-        if (dd <= 0 || !(lit & 2u)) return 0;
-        n = nn;
-        d = dd;
-    }
-    *num = n;
-    *den = d;
-    return lit;
-}
-
-/* Whether slot i holds a pulse at the common rate, on evidence: the start
- * pulse that makes a byte, and the idle slot before it or the stop slot that
- * veto one. A slot the readings barely see (the ring's start, a blind gap,
- * saturated readings whose charge the poll gap blurs) holds no pulse. */
-
-static bool slot_lit(const SlotFit *f, int i, int32_t noise, float rho, float num, float den)
-{
-    float xh, hh;
-    shape_sums(f, i, rho, &xh, &hh);
-    if (hh <= 0 || xh <= 0) return false;
-    float a = num / den;
-    return lit_at(zt_pulse, xh, hh, a, a * a / ((float)noise * (float)noise));
-}
+    float q[SWEEP_WINDOWS], d[SWEEP_WINDOWS];
+    /* Each pulse window's charge and time, weighted by where in the window
+     * they fell: the light's centroid is the first less the background's
+     * share of the second. */
+    float tq[SLOTS], td[SLOTS];
+} Sweep;
 
 typedef struct {
     uint32_t t0;
     int32_t period;
-    int32_t width;
+    int32_t window;
     float score;
 } Lattice;
 
-/* Bits under the pulse shape alone, then with the tail the lit slots show. */
-static uint32_t fit_byte(const SlotFit *f, int32_t noise, float *rho, float *num, float *den)
-{
-    *rho = 0.0f;
-    uint32_t lit = classify(f, noise, 0.0f, num, den);
-    if (!lit) return 0;
-    *rho = fit_tail(f, lit);
-    if (*rho > 0.0f) lit = classify(f, noise, *rho, num, den);
-    return lit;
-}
-
-/* The readings of one decision as intervals on a line, with running sums.
- * A pulse window's sums: the readings wholly inside contribute sum w x d and
- * sum w d^2, differences of running sums; the two at its edges are summed
- * piecewise. Its tail's: the light after the pulse decays as exp(-t / tau), so
- * over the readings from the first after the pulse's end the tail sums are
- * that reading's decay times a sum each reading carries back to the one
- * before, decayed over the time between them; less the same from the
- * reading across the next slot's onset. A slot's sums cost a few
- * lookups, however many readings it covers or its tail reaches. */
 typedef struct {
-    const IrReading *ring;
-    uint32_t first, origin;
-    int32_t n;
-    const float *w, *x;   /* each reading's weight and excess rate */
-    float pxd[INFRARED_READING_RING + 1], pdd[INFRARED_READING_RING + 1];
-    float txg[INFRARED_READING_RING + 1], tgg[INFRARED_READING_RING + 1];
-    uint8_t at_onset[SLOTS], at_end[SLOTS], at_span[SLOTS], at_next[SLOTS];   /* where each slot's last lookups landed */
-} Span;
+    float e[SLOTS];      /* each slot's pulse window charge over its background */
+    float light[SLOTS];  /* the light's centroid past the slot's window opening, cycles */
+    float a;             /* one pulse's charge */
+    float flank_rate;    /* the stop slot's flank's background rate per cycle; < 0 if unmeasured */
+    uint32_t lit;        /* bit k + 1 for slot k */
+    int verdict;         /* 1 byte; 2 no start; 3 slot -1 lit; 4 stop lit;
+                            5 light in a flank; 6 a slot neither lit nor dark;
+                            7 a slot darker than the background;
+                            8 a lone start while another emitter is on the line */
+} Judgement;
 
-_Static_assert(INFRARED_READING_RING <= 255, "span cursors are bytes");
-/* A decision's scratch. The firmware runs one decoder on one task; the host
- * verifier runs one per thread, so there each thread keeps its own. */
-#ifdef ESP_PLATFORM
-#define DECISION_SCRATCH static
-#else
-#define DECISION_SCRATCH static _Thread_local
-#endif
-DECISION_SCRATCH Span span;
-
-static inline int32_t span_rs(int32_t i)
+/* The first reading of the sweep: the earliest held that crosses after t. */
+static uint32_t first_after(InfraredDecoder *decoder, uint32_t from, uint32_t t)
 {
-    return (int32_t)(span.ring[(span.first + (uint32_t)i) & RING_MASK].release - span.origin);
-}
-
-static inline int32_t span_re(int32_t i)
-{
-    return (int32_t)(span.ring[(span.first + (uint32_t)i) & RING_MASK].crossing - span.origin);
-}
-
-/* exp(-t / TAIL_TAU) for t >= 0 cycles, from two tables. */
-enum { EXP_FINE = 16, EXP_COARSE = 8 * TAIL_TAU / EXP_FINE };
-_Static_assert(sizeof decay_coarse / sizeof decay_coarse[0] == EXP_COARSE &&
-               sizeof decay_fine / sizeof decay_fine[0] == EXP_FINE, "tools/ir_tables.py out of step");
-static inline float decay(int32_t t)
-{
-    if (t >= EXP_COARSE * EXP_FINE) return 0.0f;
-    return decay_coarse[t / EXP_FINE] * decay_fine[t % EXP_FINE];
-}
-
-PRICED static void span_build(InfraredDecoder *decoder, uint32_t first, uint32_t end, const float *w, const float *xs)
-{
-    span.ring = decoder->ring;
-    span.first = first;
-    span.origin = slot(decoder, first)->release;
-    span.n = (int32_t)(end - first);
-    span.w = w;
-    span.x = xs;
-    span.pxd[0] = span.pdd[0] = 0.0f;
-    for (int32_t i = 0; i < span.n; ++i) {
-        float d = (float)(span_re(i) - span_rs(i));
-        span.pxd[i + 1] = span.pxd[i] + w[i] * xs[i] * d;
-        span.pdd[i + 1] = span.pdd[i] + w[i] * d * d;
-    }
-    /* A reading wholly after a pulse's end e sees g = tau E(rs - e)(1 - E(d)),
-     * E(t) = exp(-t / tau): txg[k] = sum over j >= k of w x (1 - E(d)) E(rs_j - rs_k),
-     * tgg[k] the same for w (1 - E(d))^2 with E squared. */
-    span.txg[span.n] = span.tgg[span.n] = 0.0f;
-    for (int32_t i = span.n - 1; i >= 0; --i) {
-        float q = i + 1 < span.n ? decay(span_rs(i + 1) - span_rs(i)) : 0.0f;
-        float c = 1.0f - decay(span_re(i) - span_rs(i));
-        span.txg[i] = w[i] * xs[i] * c + q * span.txg[i + 1];
-        span.tgg[i] = w[i] * c * c + q * q * span.tgg[i + 1];
-    }
-    for (int i = 0; i < SLOTS; ++i) span.at_onset[i] = span.at_end[i] = span.at_span[i] = span.at_next[i] = 0;
-}
-
-/* The first reading ending after t, and the first starting at or after t,
- * walked from where the last lookup landed: a search's lattices move little. */
-static inline int32_t span_ending_after(int32_t t, uint8_t *at)
-{
-    int32_t i = *at;
-    while (i > 0 && span_re(i - 1) > t) --i;
-    while (i < span.n && span_re(i) <= t) ++i;
-    *at = (uint8_t)i;
+    uint32_t oldest = decoder->pushed > INFRARED_READING_RING ? decoder->pushed - INFRARED_READING_RING : 0u;
+    uint32_t i = from;
+    if (i > decoder->pushed) i = decoder->pushed;
+    if (i < oldest) i = oldest;
+    while (i > oldest && (int32_t)(slot(decoder, i - 1u)->crossing - t) > 0) i--;
+    while (i < decoder->pushed && (int32_t)(slot(decoder, i)->crossing - t) <= 0) i++;
     return i;
 }
 
-static inline int32_t span_starting_from(int32_t t, uint8_t *at)
+/* Every reading's charge goes to one window: the pulse window it touches (in
+ * proportion, in the rare case it touches two), else the flank that holds it
+ * whole. Readings that run past the sweep's ends are left out. */
+PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, uint32_t hint)
 {
-    int32_t i = *at;
-    while (i > 0 && span_rs(i - 1) >= t) --i;
-    while (i < span.n && span_rs(i) < t) ++i;
-    *at = (uint8_t)i;
-    return i;
-}
-
-/* Each slot's sums for a lattice. */
-static void pulse_sums(uint32_t t0, int32_t period, int32_t width, uint32_t slots, SlotFit *f)
-{
-    COST(COST_FITS, slots == ALL_SLOTS);
-    int32_t a = (int32_t)(t0 - span.origin) - period;
-    for (int s = 0; s < SLOTS; ++s, a += period) {
-        if (!(slots & (1u << s))) {
-            f->xo[s] = f->oo[s] = f->xg[s] = f->og[s] = f->gg[s] = 0.0f;
-            continue;
-        }
-        COST(COST_VISITS, 1);
-        int32_t b = a + width;
-        /* Slots run in order: a slot's readings start no earlier than the
-         * last slot's. */
-        if (s > 0) {
-            if (span.at_onset[s] < span.at_end[s - 1] - 1) span.at_onset[s] = (uint8_t)(span.at_end[s - 1] - 1);
-            if (span.at_end[s] < span.at_onset[s]) span.at_end[s] = span.at_onset[s];
-            if (span.at_span[s] < span.at_end[s]) span.at_span[s] = span.at_end[s];
-            if (span.at_next[s] < span.at_end[s]) span.at_next[s] = span.at_end[s];
-        }
-        /* The pulse [a, b): readings i..j overlap it. */
-        int32_t i = span_ending_after(a, &span.at_onset[s]);
-        int32_t m = span_starting_from(b, &span.at_end[s]), j = m - 1;
-        float xo = 0.0f, oo = 0.0f, xg = 0.0f, og = 0.0f, gg = 0.0f;
-        if (i <= j) {
-            int32_t rsi = span_rs(i), rej = span_re(j);
-            if (i == j) {
-                float o = (float)((rej < b ? rej : b) - (rsi > a ? rsi : a));
-                xo = span.w[i] * span.x[i] * o;
-                oo = span.w[i] * o * o;
+    int32_t T = l->period, W = l->window;
+    uint32_t origin = l->t0 - (uint32_t)(2 * T - W + LEAD);
+    int32_t edge[SWEEP_WINDOWS + 1];
+    edge[0] = 0;
+    for (int j = 0; j < SLOTS; ++j) {
+        edge[1 + 2 * j] = (j + 1) * T - W;
+        edge[2 + 2 * j] = (j + 1) * T;
+    }
+    edge[SWEEP_WINDOWS] = (SLOTS + 1) * T - W;
+    memset(s, 0, sizeof(*s));
+    uint32_t i = first_after(decoder, hint, origin);
+    int w = 0;
+    unsigned visits = 0;
+    for (; i < decoder->pushed; ++i) {
+        const IrReading *r = slot(decoder, i);
+        int32_t rs = (int32_t)(r->release - origin), re = (int32_t)(r->crossing - origin);
+        if (rs >= edge[SWEEP_WINDOWS]) break;
+        visits++;
+        while (w < SWEEP_WINDOWS - 1 && edge[w + 1] <= rs) w++;
+        int last = w;
+        while (last < SWEEP_WINDOWS - 1 && edge[last + 1] < re) last++;
+        int p0 = (w & 1) ? w : w + 1;
+        int p1 = (last & 1) ? last : last - 1;
+        if (p0 <= p1) {
+            if (p0 == p1) {
+                float at = (float)((rs + re) / 2 - edge[p0]);
+                s->q[p0] += (float)r->q;
+                s->d[p0] += (float)(re - rs);
+                s->tq[p0 >> 1] += (float)r->q * at;
+                s->td[p0 >> 1] += (float)(re - rs) * at;
             } else {
-                float oi = (float)(span_re(i) - (rsi > a ? rsi : a));
-                float oj = (float)((rej < b ? rej : b) - span_rs(j));
-                xo = span.w[i] * span.x[i] * oi + span.w[j] * span.x[j] * oj + (span.pxd[j] - span.pxd[i + 1]);
-                oo = span.w[i] * oi * oi + span.w[j] * oj * oj + (span.pdd[j] - span.pdd[i + 1]);
+                /* Touches two pulse windows: split at the flank between. */
+                for (int p = p0; p <= p1; p += 2) {
+                    int32_t a = p > p0 ? edge[p - 1] : rs;
+                    int32_t b = p < p1 ? edge[p + 2] : re;
+                    if (a < rs) a = rs;
+                    if (b > re) b = re;
+                    if (b <= a) continue;
+                    float part = (float)r->q * (float)(b - a) / (float)(re - rs);
+                    float at = (float)((a + b) / 2 - edge[p]);
+                    s->q[p] += part;
+                    s->d[p] += (float)(b - a);
+                    s->tq[p >> 1] += part * at;
+                    s->td[p >> 1] += (float)(b - a) * at;
+                }
             }
-            /* Reading j runs past the pulse's end: it holds the tail's start. */
-            if (rej > b) {
-                int32_t rsj = span_rs(j), lo = rsj > a ? rsj : a;
-                float g = (float)TAIL_TAU * (1.0f - decay(rej - b));
-                xg = span.w[j] * span.x[j] * g;
-                gg = span.w[j] * g * g;
-                og = span.w[j] * (float)(b - lo) * g;
-            }
+        } else if (rs >= 0 && re <= edge[SWEEP_WINDOWS]) {
+            s->q[w] += (float)r->q;
+            s->d[w] += (float)(re - rs);
         }
-        /* The readings after it that start within TAIL_SPAN of its end and
-         * end before the next slot's onset (the one across it holds the
-         * next pulse). */
-        int32_t k = span_starting_from(b + TAIL_SPAN, &span.at_span[s]);
-        int32_t kn = span_ending_after(a + period, &span.at_next[s]);
-        if (kn < k) k = kn;
-        if (m < k) {
-            float tm = (float)TAIL_TAU * decay(span_rs(m) - b);
-            float tk = k < span.n ? (float)TAIL_TAU * decay(span_rs(k) - b) : 0.0f;
-            xg += tm * span.txg[m] - tk * span.txg[k];
-            gg += tm * tm * span.tgg[m] - tk * tk * span.tgg[k];
-            if (gg < 0.0f) gg = 0.0f;   /* rounding, where the tail is next to nothing */
-        }
-        f->xo[s] = xo;
-        f->oo[s] = oo;
-        f->xg[s] = xg;
-        f->og[s] = og;
-        f->gg[s] = gg;
     }
+    COST(COST_FITS, 1);
+    COST(COST_VISITS, visits);
+    (void)visits;
 }
 
-static void try_lattice(InfraredDecoder *decoder, uint32_t first, uint32_t end, const float *w,
-                        const float *xs, uint32_t t0, int32_t period, int32_t width, Lattice *best)
+static float median(float *v, int n)
 {
-    (void)first; (void)end; (void)w; (void)xs;
-    SlotFit f;
-    float num, den, rho;
-    pulse_sums(t0, period, width, ALL_SLOTS, &f);
-    if (!fit_byte(&f, reading_noise(decoder), &rho, &num, &den)) return;
-    /* The variance the lattice explains: each slot's background, then the
-     * pulses, (sum x h)^2 / sum h^2 over lit slots. */
-    float score = num * (num / den);
-#ifdef IR_SCORE_DEBUG
-    if (getenv("IR_SCORES")) {
-        uint32_t lit = fit_byte(&f, reading_noise(decoder), &rho, &num, &den);
-        printf("S %u %d %d %.0f lit=%03x a=%.0f rho=%.2f", t0, period, width, score, lit, num / den, rho);
-        if (getenv("IR_SLOTS")) for (int i = 0; i < SLOTS; ++i) { float xh, hh; shape_sums(&f, i, rho, &xh, &hh); printf(" %.0f/%.0f", hh > 0 ? xh / hh : 0, hh); }
-        printf("\n");
+    for (int i = 1; i < n; ++i) {
+        float x = v[i];
+        int k = i;
+        while (k > 0 && v[k - 1] > x) {
+            v[k] = v[k - 1];
+            --k;
+        }
+        v[k] = x;
     }
-#endif
-    if (score > best->score) {
-        best->score = score;
-        best->t0 = t0;
-        best->period = period;
-        best->width = width;
-    }
+    return (n & 1) ? v[n / 2] : 0.5f * (v[n / 2 - 1] + v[n / 2]);
 }
 
-/* The onsets the start reading allows: its pulse reached it, so it began at
- * most a pulse before the reading's release (before the reading before's, if
- * that one holds part of it), and no later than the next reading's crossing. */
-PRICED static void onset_range(InfraredDecoder *decoder, uint32_t *lo, uint32_t *hi)
+static float lower_quartile(float *v, int n)
 {
-    if (decoder->predicted) {
-        *lo = decoder->predicted_onset - (uint32_t)decoder->predicted_reach;
-        *hi = decoder->predicted_onset + (uint32_t)decoder->predicted_reach;
+    median(v, n);
+    return v[n / 4];
+}
+
+/* The background under each slot and flank, as a rate per cycle. */
+typedef struct {
+    float slot[SLOTS];
+    float flank[SLOTS + 1];
+    float spread[SLOTS];  /* half the step a slot holds, if one falls in it */
+} Background;
+
+/* Before the lit slots are known: every flank counts, and a pulse's tail only
+ * adds light, so the dimmer flanks (the lower quartile) of each half of the
+ * byte stand for the background, joined by a line. */
+static void background_rough(const Sweep *s, int32_t T, int32_t W, float fallback, Background *g)
+{
+    float lo[SLOTS + 1], hi[SLOTS + 1];
+    int nlo = 0, nhi = 0;
+    for (int f = 0; f <= SLOTS; ++f) {
+        if (s->d[2 * f] < (float)FLANK_MIN) continue;
+        float rate = s->q[2 * f] / s->d[2 * f];
+        if (f < SLOTS / 2 + 1) lo[nlo++] = rate;
+        else hi[nhi++] = rate;
+    }
+    float b0 = fallback, slope = 0.0f;
+    if (nlo && nhi) {
+        float mlo = lower_quartile(lo, nlo), mhi = lower_quartile(hi, nhi);
+        /* The halves' middles: flanks 0..5 and 6..11, at slot -1.5 and 4.5. */
+        float tlo = 3.0f * (float)T - 0.5f * (float)(T + W);
+        float thi = tlo + 6.0f * (float)T;
+        slope = (mhi - mlo) / (thi - tlo);
+        b0 = mlo - slope * tlo;
+    } else if (nlo) {
+        b0 = lower_quartile(lo, nlo);
+    } else if (nhi) {
+        b0 = lower_quartile(hi, nhi);
+    }
+    for (int k = 0; k < SLOTS; ++k) {
+        g->slot[k] = b0 + slope * (float)((k + 1) * T - W / 2);
+        g->spread[k] = 0.0f;
+    }
+    for (int f = 0; f <= SLOTS; ++f) g->flank[f] = b0 + slope * ((float)((f + 1) * T - W) - 0.5f * (float)(T - W));
+}
+
+/* Once the lit slots are known. A photodiode carries a pulse's light on for a
+ * while after it (17% of the peak decaying over 450 cycles, after strong
+ * light): when the flanks after lit slots read brighter than those after dark
+ * ones, only the latter measure the background. The background holds between
+ * steps (a lamp's PWM edge, one switching on): the flanks are fit as levels,
+ * each run of at least two flanks, and a step costs what it must explain, the
+ * slot floor squared, so noise makes none. A slot takes its level, or the mean
+ * of the two either side when a step falls in it. */
+static void background_fit(const Sweep *s, uint32_t after_lit, float fallback, float scale,
+                           float reading_noise, Background *g)
+{
+    float rate[SLOTS + 1], w[SLOTS + 1];
+    int8_t at[SLOTS + 1];
+    bool tail[SLOTS + 1];
+    int n = 0;
+    float lit_r[SLOTS + 1], dark_r[SLOTS + 1];
+    int nl = 0, nd = 0;
+    for (int f = 0; f <= SLOTS; ++f) {
+        if (s->d[2 * f] < (float)FLANK_MIN) continue;
+        rate[n] = s->q[2 * f] / s->d[2 * f];
+        /* A flank's rate errs by a reading's noise over its time. */
+        w[n] = s->d[2 * f] * s->d[2 * f];
+        tail[n] = (after_lit >> f) & 1u;
+        if (tail[n]) lit_r[nl++] = rate[n];
+        else dark_r[nd++] = rate[n];
+        at[n++] = (int8_t)f;
+    }
+    /* Drop the flanks after lit slots if they carry a tail: more light than
+     * a reading's noise over a flank. */
+    float flank_d = scale > 0.0f ? scale : 1.0f;
+    if (nl && nd && (median(lit_r, nl) - median(dark_r, nd)) * flank_d > reading_noise) {
+        int m = 0;
+        for (int i = 0; i < n; ++i) {
+            if (tail[i]) continue;
+            rate[m] = rate[i];
+            w[m] = w[i];
+            at[m++] = at[i];
+        }
+        n = m;
+    }
+    if (n == 0) {
+        for (int k = 0; k < SLOTS; ++k) {
+            g->slot[k] = fallback;
+            g->spread[k] = 0.0f;
+        }
+        for (int f = 0; f <= SLOTS; ++f) g->flank[f] = fallback;
         return;
     }
-    uint32_t k = decoder->trigger;
-    const IrReading *r = slot(decoder, k);
-    uint32_t earliest = r->release - INFRARED_MAX_PULSE_CYCLES;
-    if (k > 0u) {
-        const IrReading *p = slot(decoder, k - 1u);
-        if (p->x > 0) earliest = p->release - INFRARED_MAX_PULSE_CYCLES;
+    /* Levels by dynamic programming over weighted prefix sums, in units of
+     * the noise (charge over a reading's noise): cost[i] is the least cost of
+     * the first i flanks, and a step must buy STEP_EVIDENCE. */
+    float inv = 1.0f / (reading_noise * reading_noise);
+    float sw[SLOTS + 2], sum[SLOTS + 2], sq[SLOTS + 2];
+    sw[0] = sum[0] = sq[0] = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float wi = w[i] * inv;
+        sw[i + 1] = sw[i] + wi;
+        sum[i + 1] = sum[i] + wi * rate[i];
+        sq[i + 1] = sq[i] + wi * rate[i] * rate[i];
     }
-    *lo = earliest;
-    *hi = slot(decoder, k + 1u)->crossing;
+    float cost[SLOTS + 2];
+    int8_t cut[SLOTS + 2];
+    float penalty = STEP_EVIDENCE;
+    cost[0] = -penalty;
+    for (int i = 1; i <= n; ++i) {
+        cost[i] = 1e30f;
+        cut[i] = 0;
+        for (int j = 0; j < i; ++j) {
+            int len = i - j;
+            /* A level of one flank only at an end (a step at the byte's edge):
+             * inside, a lone flank is more likely a late crossing. */
+            if (len < 2 && j > 0 && i < n) continue;
+            if (cost[j] >= 1e29f) continue;
+            float ws = sw[i] - sw[j], ss = sum[i] - sum[j];
+            float sse = (sq[i] - sq[j]) - ss * ss / ws;
+            float c = cost[j] + penalty + (sse > 0.0f ? sse : 0.0f);
+            if (c < cost[i]) {
+                cost[i] = c;
+                cut[i] = (int8_t)j;
+            }
+        }
+    }
+    float level[SLOTS + 1];
+    for (int i = n; i > 0;) {
+        int j = cut[i];
+        float mean = (sum[i] - sum[j]) / (sw[i] - sw[j]);
+        for (int k = j; k < i; ++k) level[k] = mean;
+        i = j;
+    }
+    /* Each slot and flank from the nearest measured flanks either side. */
+    int i = 0;
+    for (int f = 0; f <= SLOTS; ++f) {
+        while (i < n && at[i] < f) i++;
+        float before = i > 0 ? level[i - 1] : level[0];
+        float here = i < n ? level[i] : level[n - 1];
+        g->flank[f] = (i < n && at[i] == f) ? here : 0.5f * (before + here);
+    }
+    i = 0;
+    for (int k = 0; k < SLOTS; ++k) {
+        while (i < n && at[i] <= k) i++;
+        float before = i > 0 ? level[i - 1] : level[0];
+        float after = i < n ? level[i] : level[n - 1];
+        g->slot[k] = 0.5f * (before + after);
+        g->spread[k] = 0.5f * (after > before ? after - before : before - after);
+    }
 }
 
-/* Index of the first reading crossing after cycle, searching back from the trigger. */
-PRICED static uint32_t first_after(InfraredDecoder *decoder, uint32_t cycle)
+static void excess_of(const Sweep *s, const Background *g, Judgement *j, float *flank_excess)
 {
-    uint32_t i = decoder->trigger;
+    for (int k = 0; k < SLOTS; ++k) j->e[k] = s->q[1 + 2 * k] - g->slot[k] * s->d[1 + 2 * k];
+    for (int f = 0; f <= SLOTS; ++f) flank_excess[f] = s->q[2 * f] - g->flank[f] * s->d[2 * f];
+}
+
+/* Which slots hold well over a share of a pulse's charge, the lit slots' mean
+ * (the start's to begin with). Lit slots hold less than the mean, not more: a
+ * pulse split by the sampler's dead time loses its share of it, and a
+ * saturating pulse that one reading swallows gives one trip charge where two
+ * readings give two. */
+static void classify(Judgement *j)
+{
+    float a = j->e[1];
+    j->lit = 0;
+    for (int pass = 0; pass < 2 && a > 0.0f; ++pass) {
+        float sum = 0.0f;
+        int n = 0;
+        uint32_t lit = 0;
+        for (int k = 1; k < SLOTS - 1; ++k) {
+            if (j->e[k] > LIT_SHARE * a) {
+                lit |= 1u << k;
+                sum += j->e[k];
+                n++;
+            }
+        }
+        j->lit = lit;
+        if (n) a = sum / (float)n;
+    }
+    j->a = a;
+}
+
+/* Lay the lattice and say what it holds. */
+PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hint, Judgement *j)
+{
+    Sweep s;
+    sweep(decoder, l, &s, hint);
+    int32_t T = l->period, W = l->window;
+    float fallback = (float)decoder->r_bg * (1.0f / 256.0f);
+    float flank_excess[SLOTS + 1];
+    /* The background roughly first, then fit once the lit slots are known. */
+    Background g;
+    background_rough(&s, T, W, fallback, &g);
+    excess_of(&s, &g, j, flank_excess);
+    classify(j);
+    if (j->lit) {
+        background_fit(&s, j->lit << 1, fallback, (float)(T - W), (float)decoder->q_v_allow, &g);
+        excess_of(&s, &g, j, flank_excess);
+        classify(j);
+    }
+    /* Where each lit slot's light sits past its window's opening. */
+    for (int k = 0; k < SLOTS; ++k) {
+        j->light[k] = j->e[k] > 0.0f ? (s.tq[k] - g.slot[k] * s.td[k]) / j->e[k] : 0.0f;
+    }
+    float rate[SLOTS + 1];
+    for (int f = 0; f <= SLOTS; ++f) rate[f] = s.d[2 * f] > 0.0f ? s.q[2 * f] / s.d[2 * f] : -1.0f;
+    j->flank_rate = s.d[2 * SLOTS] >= (float)FLANK_MIN ? rate[SLOTS] : -1.0f;
+    float floor = (float)decoder->slot_allow;
+    float a = j->a;
+    if (a < floor || !(j->lit & 2u)) {
+        j->verdict = 2;
+        return;
+    }
+    /* A slot within half a floor of the line could be either: the noise
+     * reaches that far. */
+    float half = LIT_SHARE * a;
+    float margin = 0.5f * floor;
+    if (j->e[0] > half) {
+        j->verdict = 3;
+        return;
+    }
+    if (j->e[SLOTS - 1] > half) {
+        j->verdict = 4;
+        return;
+    }
+    for (int k = 0; k < SLOTS; ++k) {
+        float off = j->e[k] - half;
+        /* A step in the background inside the slot leaves its charge unsure
+         * by half the step. */
+        float m = margin + g.spread[k] * s.d[1 + 2 * k];
+        if (off < m && off > -m) {
+            j->verdict = 6;
+            return;
+        }
+        /* Light is never negative: a slot far darker than the background says
+         * the background is wrong, measured from flanks that hold pulses. */
+        if (j->e[k] < -(floor + 0.25f * a)) {
+            j->verdict = 7;
+            return;
+        }
+    }
+    /* Light in a flank beyond the background its neighbours show: a pulse
+     * where the byte has none. */
+    float bump_max = half > floor ? half : floor;
+    for (int f = 0; f <= SLOTS; ++f) {
+        if (flank_excess[f] > bump_max) {
+            j->verdict = 5;
+            return;
+        }
+    }
+    j->verdict = 1;
+}
+
+/* How well a lattice holds a byte: the charge it puts into lit pulse windows,
+ * less what lands in windows it calls dark. A lattice that holds no byte
+ * ranks below every one that does. */
+static float score_of(const Judgement *j)
+{
+    float half = LIT_SHARE * j->a, score = 0.0f;
+    for (int k = 0; k < SLOTS; ++k) {
+        float e = j->e[k];
+        score += e > half ? e : -(e > 0.0f ? e : -e);
+    }
+    return j->verdict == 1 ? score : score - 1e9f;
+}
+
+static void try_lattice(InfraredDecoder *decoder, Lattice *l, uint32_t hint, Lattice *best,
+                        Judgement *best_j)
+{
+    Judgement j;
+    judge(decoder, l, hint, &j);
+    l->score = score_of(&j);
+    if (l->score > best->score) {
+        *best = *l;
+        *best_j = j;
+    }
+}
+
+/* ---- Deciding ---------------------------------------------------------------
+ * A transmitter may idle between bytes for as long as it likes (the stop slot
+ * stretches), so each byte is found from its own start, as a UART finds it.
+ * Inside a packet its bit period and pulse window are known, from the light of
+ * the bytes before. A byte ends where its stop slot does. */
+
+enum {
+    /* A start this long after a packet's last byte begins another packet. */
+    PACKET_GAP = 20 * BIT_MAX,
+    /* The period follows the packet's bytes over this many. */
+    TRACK_BYTES = 8
+};
+
+/* The onsets a pending byte may have: from the reading before the trigger
+ * (a pulse split across two) to the trigger's crossing. */
+static void onset_range(InfraredDecoder *decoder, uint32_t *lo, uint32_t *hi)
+{
+    const IrReading *tr = slot(decoder, decoder->trigger);
     uint32_t oldest = decoder->pushed > INFRARED_READING_RING ? decoder->pushed - INFRARED_READING_RING : 0u;
-    while (i > oldest && (int32_t)(slot(decoder, i - 1u)->crossing - cycle) > 0) i--;
-    return i;
+    const IrReading *before = decoder->trigger > oldest ? slot(decoder, decoder->trigger - 1u) : tr;
+    *lo = before->release - LEAD;
+    *hi = tr->crossing;
 }
 
 static bool lattice_ready(InfraredDecoder *decoder)
@@ -808,486 +763,323 @@ static bool lattice_ready(InfraredDecoder *decoder)
     if (decoder->trigger + 1u >= decoder->pushed) return false;
     uint32_t lo, hi;
     onset_range(decoder, &lo, &hi);
-    uint32_t horizon = hi + 9u * BIT_MAX + PULSE_WINDOW + DARK_GUARD;
+    uint32_t horizon = hi + 10u * BIT_MAX;
     return (int32_t)(slot(decoder, decoder->pushed - 1u)->crossing - horizon) > 0;
 }
 
-/* The packet's clock and pulse, from its bytes so far. Bytes sent back to back
- * start at t_k = t_0 + 10 k T: the period is the least-squares slope of the
- * onsets over the byte count, and predicts the next onset to within the
- * onsets' error over the fit. A byte's onset is good to its readings: one
- * that holds a whole pulse places it anywhere along its length, about 0.3 of
- * the length either way. The width is the mean of the bytes' fits. */
-static uint32_t track_next(const InfraredDecoder *decoder, int32_t *reach);
-
-PRICED static void follow_track(InfraredDecoder *decoder, const Lattice *best, bool tracked, float sigma)
+/* The onset across [lo, hi] at the period and window given; the best two. */
+static void onset_grid(InfraredDecoder *decoder, uint32_t lo, uint32_t hi, uint32_t hint,
+                       int32_t period, int32_t window, Lattice top[2])
 {
-    if (!tracked) {
-        decoder->track_anchor = best->t0;
-        decoder->track_bytes = 0;
-        decoder->track_period = best->period;
-        decoder->track_wsum = 0;
-        decoder->track_st = decoder->track_skt = 0;
-        decoder->track_sigma = sigma;
-        decoder->track_r2 = 0.0f;
-        decoder->track_rn = 0;
+    top[0].score = top[1].score = -1e30f;
+    /* A lattice holds its light mid-window: past the onset by up to half a
+     * window. */
+    int32_t span = (int32_t)(hi - lo) + window / 2;
+    for (int32_t off = 0; off <= span; off += ONSET_STEP) {
+        Lattice l = {lo + (uint32_t)off, period, window, 0.0f};
+        Judgement j;
+        judge(decoder, &l, hint, &j);
+        /* The whole byte ranks onsets: a reading longer than the window's
+         * slack holds the start pulse whole for onsets across its length,
+         * and only the later slots tell those apart. */
+        l.score = score_of(&j);
+        if (l.score > top[0].score) {
+            top[1] = top[0];
+            top[0] = l;
+        } else if (l.score > top[1].score) {
+            top[1] = l;
+        }
+    }
+}
+
+/* The period and onset from the light itself. Long readings hold a pulse
+ * whole for any lattice that puts it anywhere in the window, so a family of
+ * onsets and periods ties on charge; the light's centroids tell them apart: a
+ * period off by dT moves slot k's light k dT along its window. Fit the lit
+ * slots' centroids as c + s k, take s off the period and put the light in the
+ * middle of the window, where it has the most room either side. */
+static void refine(InfraredDecoder *decoder, uint32_t hint, Lattice *best, Judgement *bj)
+{
+    for (int pass = 0; pass < 3 && bj->verdict == 1; ++pass) {
+        float sk = 0, st = 0, skk = 0, skt = 0;
+        int n = 0;
+        for (int k = 1; k < SLOTS - 1; ++k) {
+            if (!(bj->lit & (1u << k))) continue;
+            float t = bj->light[k], kk = (float)k;
+            sk += kk;
+            st += t;
+            skk += kk * kk;
+            skt += kk * t;
+            n++;
+        }
+        if (n == 0) break;
+        float den = (float)n * skk - sk * sk;
+        float slope = n >= 3 && den > 0.0f ? ((float)n * skt - sk * st) / den : 0.0f;
+        float c = (st - slope * sk) / (float)n;
+#ifdef IR_REFINE_DEBUG
+        fprintf(stdout, "refine pass=%d T=%d n=%d slope=%.1f c=%.0f light=", pass, (int)best->period, n, slope, c);
+        for (int k = 0; k < SLOTS; ++k) fprintf(stdout, "%.0f,", bj->light[k]);
+        fprintf(stdout, "\n");
+#endif
+        int32_t dT = (int32_t)(slope + (slope > 0 ? 0.5f : -0.5f));
+        float shift = c - 0.5f * (float)best->window;
+        int32_t dt0 = (int32_t)(shift + (shift > 0 ? 0.5f : -0.5f));
+        if (dT == 0 && dt0 > -12 && dt0 < 12) break;
+        Lattice l = *best;
+        l.period = best->period + dT;
+        if (l.period < BIT_MIN) l.period = BIT_MIN;
+        if (l.period > BIT_MAX) l.period = BIT_MAX;
+        l.t0 = best->t0 + (uint32_t)dt0;
+        Judgement j;
+        judge(decoder, &l, hint, &j);
+        /* The charge ties across the family, within the background's noise:
+         * a move that reads the same byte is kept for where it puts the
+         * light; one that reads another byte must hold it better. */
+        l.score = score_of(&j);
+#ifdef IR_REFINE_DEBUG
+        fprintf(stdout, "  move dT=%d dt0=%d -> v=%d score=%.0f vs %.0f e=", (int)dT, (int)dt0, j.verdict, l.score, best->score);
+        for (int k = 0; k < SLOTS; ++k) fprintf(stdout, "%.0f,", j.e[k]);
+        fprintf(stdout, "\n");
+#endif
+        if (j.verdict != 1 || (j.lit != bj->lit && l.score <= best->score)) break;
+        *best = l;
+        *bj = j;
+    }
+}
+
+/* The lattice from where the light is. Seeded with the start's light (the
+ * trigger reading, or the boundary of a pulse split across two) in the middle
+ * of the start's window, each pass fits the lit slots' light centroids and
+ * moves the lattice to put the light mid-window; the light's drift over the
+ * slots corrects the period. A few passes settle where a grid of onsets
+ * would take dozens of judgements. False if no pass holds a byte. */
+static bool seek_from(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judgement *j,
+                      bool *start_seen)
+{
+    *start_seen = false;
+    Lattice found = *l;
+    Judgement fj;
+    bool ok = false;
+    for (int pass = 0; pass < SEEK_PASSES; ++pass) {
+        judge(decoder, l, hint, j);
+        l->score = score_of(j);
+        if (j->verdict == 1) {
+            found = *l;
+            fj = *j;
+            ok = true;
+        }
+        if (!(j->lit & 2u) || j->a < (float)decoder->slot_allow) break;
+        *start_seen = true;
+        float sk = 0, st = 0, skk = 0, skt = 0;
+        int n = 0;
+        for (int k = 1; k < SLOTS - 1; ++k) {
+            if (!(j->lit & (1u << k))) continue;
+            float t = j->light[k], kk = (float)k;
+            sk += kk;
+            st += t;
+            skk += kk * kk;
+            skt += kk * t;
+            n++;
+        }
+        float den = (float)n * skk - sk * sk;
+        float slope = n >= 3 && den > 0.0f ? ((float)n * skt - sk * st) / den : 0.0f;
+        float c = (st - slope * sk) / (float)n;
+        int32_t dT = (int32_t)(slope + (slope > 0 ? 0.5f : -0.5f));
+        float shift = c - 0.5f * (float)l->window;
+        int32_t dt0 = (int32_t)(shift + (shift > 0 ? 0.5f : -0.5f));
+        if (dT == 0 && dt0 > -12 && dt0 < 12) break;
+        int32_t T = l->period + dT;
+        if (T < BIT_MIN) T = BIT_MIN;
+        if (T > BIT_MAX) T = BIT_MAX;
+        l->period = T;
+        l->t0 += (uint32_t)dt0;
+    }
+    if (ok) {
+        *l = found;
+        *j = fj;
+    }
+    return ok;
+}
+
+static bool seek(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judgement *j, bool *start_seen)
+{
+    const IrReading *tr = slot(decoder, decoder->trigger);
+    uint32_t oldest = decoder->pushed > INFRARED_READING_RING ? decoder->pushed - INFRARED_READING_RING : 0u;
+    uint32_t centre = tr->release + (tr->crossing - tr->release) / 2u;
+    if (decoder->trigger > oldest && slot(decoder, decoder->trigger - 1u)->x > 0) centre = tr->release;
+    l->t0 = centre + (uint32_t)(LEAD - l->window / 2);
+    return seek_from(decoder, hint, l, j, start_seen);
+}
+
+/* A packet's first byte: the onset across the start readings at the nominal
+ * period, then the period at the best two onsets, then the pulse window. */
+static void acquire(InfraredDecoder *decoder, uint32_t lo, uint32_t hi, uint32_t hint,
+                    Lattice *best, Judgement *bj)
+{
+    Lattice seeded = {0, BIT_NOMINAL, WINDOWS[1], 0.0f};
+    Judgement sj;
+    bool start_seen;
+    Lattice top[2];
+    top[0].score = top[1].score = -1e30f;
+    if (seek(decoder, hint, &seeded, &sj, &start_seen)) {
+        *best = seeded;
+        *bj = sj;
+    } else if (start_seen || decoder->prev_s > 3 * decoder->q_v_allow) {
+        /* A start the light's centroids could not place, or a trigger well
+         * clear of the noise: search for it. */
+        COST(COST_TRACKED_FITS, 1);
+        onset_grid(decoder, lo, hi, hint, BIT_NOMINAL, WINDOWS[1], top);
     } else {
-        if (decoder->track_bytes > 0u) {
-            int32_t reach;
-            float miss = (float)(int32_t)(best->t0 - track_next(decoder, &reach));
-            decoder->track_r2 += miss * miss;
-            decoder->track_rn++;
-        }
-        int64_t k = ++decoder->track_bytes;
-        int64_t t = (int32_t)(best->t0 - decoder->track_anchor);
-        decoder->track_st += t;
-        decoder->track_skt += k * t;
-        /* Over k = 0..n (t_0 = 0): Sk = n(n+1)/2, Skk = n(n+1)(2n+1)/6. */
-        int64_t n = k + 1, sk = k * (k + 1) / 2, skk = k * (k + 1) * (2 * k + 1) / 6;
-        float slope = (float)(n * decoder->track_skt - sk * decoder->track_st) / (float)(n * skk - sk * sk);
-        decoder->track_period = (int32_t)(slope * 0.1f + 0.5f);
-        decoder->track_sigma += (sigma - decoder->track_sigma) / (float)n;
+        /* No start where the trigger is: noise. */
+        bj->verdict = 2;
+        return;
     }
-    decoder->track_wsum += (uint32_t)best->width;
-    decoder->track_width = (int32_t)(decoder->track_wsum / (decoder->track_bytes + 1u));
-    decoder->track_valid = true;
-}
-
-/* A byte's onset error: 0.3 of its readings' mean length. */
-PRICED static float onset_error(InfraredDecoder *decoder, uint32_t first, uint32_t end)
-{
-    if (end - first < 2u) return 64.0f;
-    int32_t span = (int32_t)(slot(decoder, end - 1u)->crossing - slot(decoder, first)->release);
-    float e = 0.3f * (float)span / (float)(end - first);
-    return e > 8.0f ? e : 8.0f;
-}
-
-/* Where the packet's next byte starts, and how far off that may be. */
-PRICED static uint32_t track_next(const InfraredDecoder *decoder, int32_t *reach)
-{
-    int64_t k = decoder->track_bytes, n = k + 1;
-    float mk = (float)k * 0.5f;
-    float mt = (float)decoder->track_st / (float)n;
-    float slope = (float)decoder->track_period * 10.0f;
-    float next = mt + slope * ((float)(k + 1) - mk);
-    /* Prediction error of a line fitted to n points at k = 0..n-1. */
-    float skk = (float)(n * (n * n - 1)) / 12.0f;
-    float d = (float)(k + 1) - mk;
-    float var = decoder->track_sigma * decoder->track_sigma * (1.0f / (float)n + (skk > 0 ? d * d / skk : 1.0f));
-    *reach = (int32_t)(2.0f * __builtin_sqrtf(var));
-    return decoder->track_anchor + (uint32_t)(int32_t)(next + 0.5f);
-}
-
-/* The scan reads no readings while a byte is pending, so its background
- * stands still while the light moves (a dimmer's lamp, a cloud). The lattice
- * measured the background under every reading from both sides of it; the scan
- * goes on from that at reading k. */
-PRICED static void rebase_background(InfraredDecoder *decoder, uint32_t first, const float *xs, uint32_t k)
-{
-    const IrReading *r = slot(decoder, k);
-    int32_t d = (int32_t)(r->crossing - r->release);
-    if (d > 0) decoder->r_bg = (int32_t)(((int64_t)(r->q - (int32_t)xs[k - first]) << 8) / d);
-}
-
-/* The light a set of lit slots explains for a lattice: (sum x h)^2 / sum h h. */
-PRICED static float lit_score(uint32_t t0, int32_t period, int32_t width, uint32_t lit, float rho)
-{
-    SlotFit f;
-    pulse_sums(t0, period, width, lit, &f);
-    float n = 0.0f, d = 0.0f;
-    for (int i = 1; i <= 9; ++i) {
-        if (!(lit & (1u << i))) continue;
-        float xh, hh;
-        shape_sums(&f, i, rho, &xh, &hh);
-        n += xh;
-        d += hh;
-    }
-    return n > 0.0f && d > 0.0f ? n * n / d : 0.0f;
-}
-
-/* Onset, period and width each finer in turn, the steps halving each round. */
-PRICED static void refine(InfraredDecoder *decoder, uint32_t first, uint32_t end, const float *w, const float *xs,
-                   Lattice *best, int32_t dt, int32_t dp, int32_t dw, int rounds)
-{
-    for (int round = 0; round < rounds; ++round, dt >>= 1, dp >>= 1, dw >>= 1) {
-        for (int param = 0; param < 3; ++param) {
-            int32_t step = param == 0 ? dt : param == 1 ? dp : dw;
-            if (step <= 0) continue;
-            for (int sign = -1; sign <= 1; sign += 2) {
-                Lattice c = *best;
-                if (param == 0) c.t0 += (uint32_t)(sign * step);
-                else if (param == 1) c.period += sign * step;
-                else c.width += sign * step;
-                if (c.period < BIT_MIN || c.period > BIT_MAX) continue;
-                float before = best->score;
-                try_lattice(decoder, first, end, w, xs, c.t0, c.period, c.width, best);
-                if (best->score > before) break;
-            }
+    for (int c = 0; c < 2; ++c) {
+        if (top[c].score <= -1e29f) continue;
+        Lattice l = top[c];
+        Judgement j;
+        bool seen;
+        if (seek_from(decoder, hint, &l, &j, &seen) && l.score > best->score) {
+            *best = l;
+            *bj = j;
         }
     }
-}
-
-/* The byte a lattice lays: which slots are lit, each slot as the charge of a
- * full pulse at its fitted rate, and the verdict: 1 a byte, 2 no start pulse,
- * 3 a pulse before the start (not a start), 4 a pulse in the stop slot, 5 a
- * pulse beside a dark slot. */
-DECISION_SCRATCH float judge_doubt, judge_shift;
-static int judge(InfraredDecoder *decoder, uint32_t first, uint32_t end, const float *w, const float *xs,
-                 const Lattice *best, uint32_t *lit, int32_t *e, int32_t *amp)
-{
-    SlotFit f;
-    float num, den, rho;
-    int32_t noise = reading_noise(decoder);
-    pulse_sums(best->t0, best->period, best->width, ALL_SLOTS, &f);
-    /* Each pulse leaves the transmitter within its own edge jitter of the
-     * lattice: each slot is read where its pulse fits the readings best. */
-    float fit[SLOTS], at[3][SLOTS];
-    for (int i = 0; i < SLOTS; ++i) fit[i] = at[1][i] = f.oo[i] > 0 && f.xo[i] > 0 ? f.xo[i] * f.xo[i] / f.oo[i] : 0.0f;
-    for (int32_t dj = -JITTER_STEP; dj <= JITTER_STEP; dj += JITTER_STEP) {
-        if (!dj) continue;
-        SlotFit g;
-        pulse_sums(best->t0 + (uint32_t)dj, best->period, best->width, ALL_SLOTS, &g);
-        for (int i = 0; i < SLOTS; ++i) {
-            float gi = g.oo[i] > 0 && g.xo[i] > 0 ? g.xo[i] * g.xo[i] / g.oo[i] : 0.0f;
-            at[dj > 0 ? 2 : 0][i] = gi;
-            if (gi > fit[i]) {
-                fit[i] = gi;
-                f.xo[i] = g.xo[i]; f.xg[i] = g.xg[i]; f.oo[i] = g.oo[i]; f.og[i] = g.og[i]; f.gg[i] = g.gg[i];
-            }
+    if (best->score <= -1e8f) return;
+    /* The shortest pulse window that holds the byte nearly as well as the longest. */
+    Lattice base = *best;
+    Lattice by_w[3];
+    Judgement j_w[3];
+    float top_score = -1e30f;
+    for (int w = 0; w < 3; ++w) {
+        by_w[w] = base;
+        by_w[w].window = WINDOWS[w];
+        judge(decoder, &by_w[w], hint, &j_w[w]);
+        by_w[w].score = score_of(&j_w[w]);
+        if (by_w[w].score > top_score) top_score = by_w[w].score;
+    }
+    for (int w = 0; w < 3; ++w) {
+        if (j_w[w].verdict == 1 && by_w[w].score >= 0.9f * top_score) {
+            *best = by_w[w];
+            *bj = j_w[w];
+            break;
         }
     }
-    *lit = fit_byte(&f, noise, &rho, &num, &den);
-    /* The lit pulses read early, on time and late of the lattice: each one's
-     * parabola peaks at its offset, and their mean, weighted by light, is
-     * the lattice's. */
-    float sv = 0.0f, sw = 0.0f;
-    for (int i = 1; i <= 9; ++i) {
-        if (!(*lit & (1u << i)) || at[1][i] <= 0.0f) continue;
-        float curve = at[0][i] - 2.0f * at[1][i] + at[2][i], v;
-        if (curve < 0.0f) {
-            v = 0.5f * (at[0][i] - at[2][i]) / curve;
-            if (v > 1.0f) v = 1.0f;
-            if (v < -1.0f) v = -1.0f;
+    refine(decoder, hint, best, bj);
+}
+
+/* A byte inside a packet: its period and window are the packet's. */
+static void frame(InfraredDecoder *decoder, uint32_t lo, uint32_t hi, uint32_t hint, Lattice *best,
+                  Judgement *bj)
+{
+    int32_t T = (int32_t)(decoder->track_period + 0.5f);
+    Lattice seeded = {0, T, decoder->track_window, 0.0f};
+    bool start_seen;
+    if (seek(decoder, hint, &seeded, bj, &start_seen) && (int32_t)(seeded.t0 - lo) >= 0) {
+        *best = seeded;
+        return;
+    }
+    (void)start_seen;
+    COST(COST_TRACKED_FITS, 1);
+    memset(bj, 0, sizeof(*bj));
+    Lattice top[2];
+    onset_grid(decoder, lo, hi, hint, T, decoder->track_window, top);
+    for (int c = 0; c < 2; ++c) {
+        if (top[c].score <= -1e29f) continue;
+        Lattice l = top[c];
+        Judgement j;
+        bool seen;
+        if (seek_from(decoder, hint, &l, &j, &seen) && l.score > best->score) {
+            *best = l;
+            *bj = j;
         } else {
-            v = at[2][i] > at[0][i] ? 1.0f : -1.0f;
-        }
-        sv += v * at[1][i];
-        sw += at[1][i];
-    }
-    judge_shift = sw > 0.0f ? sv / sw * (float)JITTER_STEP : 0.0f;
-    for (int i = 0; i < SLOTS; ++i) {
-        float xh, hh;
-        shape_sums(&f, i, rho, &xh, &hh);
-        e[i] = hh > 0 ? (int32_t)(xh * best->width / hh) : 0;
-    }
-    *amp = den > 0 ? (int32_t)(num * best->width / den) : 0;
-    judge_doubt = 1e30f;
-    if (den > 0) {
-        for (int i = 1; i <= 9; ++i) {
-            float xh, hh;
-            shape_sums(&f, i, rho, &xh, &hh);
-            if (hh <= 0) continue;
-            float ev = lit_evidence(xh / hh, num / den, (float)noise * (float)noise / hh);
-            if (ev < 0) ev = -ev;
-            if (ev < judge_doubt) judge_doubt = ev;
+            try_lattice(decoder, &top[c], hint, best, bj);
         }
     }
-    if (!(*lit & 2u) || e[1] <= decoder->q_v_allow || !slot_lit(&f, 1, noise, rho, num, den)) return 2;
-    if (slot_lit(&f, 0, noise, rho, num, den)) return 3;
-    if (slot_lit(&f, 10, noise, rho, num, den)) return 4;
-    /* A dark slot is dark across its bit, but for the tail of the pulse
-     * before (under 1% by then): a pulse a third of a width off its point
-     * is light the lattice does not explain. */
-    uint32_t unlit = ALL_SLOTS & ~(*lit & 0x3feu);
-    for (int sign = -1; sign <= 1; sign += 2) {
-        SlotFit g;
-        pulse_sums(best->t0 + (uint32_t)(sign * best->width / 3), best->period, best->width, unlit, &g);
-        for (int i = 0; i < SLOTS; ++i) {
-            if (i >= 1 && i <= 9 && (*lit & (1u << i))) continue;
-            if (slot_lit(&g, i, noise, rho, num, den)) return 5;
-        }
-    }
-    return 1;
+    if (best->score <= -1e8f) return;
+    refine(decoder, hint, best, bj);
 }
 
-/* Decide the pending byte. Returns true with a byte when one was found. */
 static bool __attribute__((noinline))
 decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
 {
-    uint32_t lo, hi;
     COST(COST_DECIDES, 1);
+    uint32_t lo, hi;
     onset_range(decoder, &lo, &hi);
-    uint32_t first = first_after(decoder, lo - BIT_MAX - ONSET_GUARD);
-    /* The byte's readings, the bit before it and the bit after: however far
-     * the ring runs ahead (a receiver behind its readings), the decision
-     * reads the same ones. */
-    uint32_t horizon = hi + 9u * BIT_MAX + PULSE_WINDOW + DARK_GUARD + BIT_NOMINAL;
-    uint32_t end = decoder->trigger + 1u;
-    while (end < decoder->pushed && (int32_t)(slot(decoder, end - 1u)->crossing - horizon) <= 0) end++;
-    float w[INFRARED_READING_RING];
-    float xs[INFRARED_READING_RING];
-    reading_excess(decoder, first, end, reading_noise(decoder), xs, w);
-    span_build(decoder, first, end, w, xs);
-#ifdef IR_SCORE_DEBUG
-    if (getenv("IR_XS")) { printf("X first=%u", first); for (uint32_t i = first; i != end && i < first + 60u; ++i) printf(" %u:%.0f/%.2f", slot(decoder, i)->crossing, xs[i - first], w[i - first]); printf("\n"); }
-#endif
-
-    Lattice best = { .score = 0 };
-    int32_t e[SLOTS] = {0};
-    int32_t amp = 0;
-    uint32_t lit = 0;
-    int verdict = 0;
-    /* Inside a packet the transmitter's clock and pulse carry from the last
-     * byte, and a byte sent back to back starts as the last one's stop slot
-     * ends: the lattice is sought near there. A byte that does not show there
-     * (a gap, a clock the track has wrong) is sought as the first of a packet
-     * is: from its start reading, across the baud and pulse tolerances. */
-    int32_t reach = 0;
-    uint32_t next = decoder->track_valid ? track_next(decoder, &reach) : 0u;
-    if (reach < ONSET_STEP / 2) reach = ONSET_STEP / 2;
-    bool tracked = decoder->track_valid && decoder->track_bytes > 0u &&
-                   (int32_t)(next - lo) >= -ONSET_STEP && (int32_t)(next - hi) <= ONSET_STEP;
-    bool back_to_back = decoder->track_valid &&
-                        (int32_t)(next - lo) >= -ONSET_STEP && (int32_t)(next - hi) <= ONSET_STEP;
-    bool lost = false;
-    COST(COST_TRACKED, tracked);
-#ifdef IR_DECODER_COST
-    unsigned long long fits_before = IR_DECODER_COST[COST_FITS];
-#endif
-    if (tracked) {
-        /* Decision-directed: the slots lit at the predicted onset say where
-         * the light is; the onset that puts most of it in their pulses is
-         * the byte's, and its slots are judged again. */
-        int32_t T = decoder->track_period, W = decoder->track_width;
-        uint32_t t = next;
-        /* A track that has measured its own misses and predicts within the
-         * jitter reads lays the byte: judged where it predicts, the lit
-         * pulses' early and late reads measure the onset for the track. */
-        bool locked = false;
-        if (decoder->track_rn >= 3u) {
-            float n = (float)(decoder->track_bytes + 1u), k = (float)decoder->track_bytes;
-            float d = k + 1.0f - 0.5f * k, skk = n * (n * n - 1.0f) / 12.0f;
-            float var = decoder->track_r2 / (float)decoder->track_rn * (1.0f / n + d * d / skk);
-            if (4.0f * var <= (float)(EDGE_JITTER * EDGE_JITTER)) {
-                best.t0 = next;
-                best.period = T;
-                best.width = W;
-                best.score = 1.0f;
-                verdict = judge(decoder, first, end, w, xs, &best, &lit, e, &amp);
-                locked = verdict == 1 && judge_doubt >= LOCK_EVIDENCE;
-                if (locked) best.t0 = next + (uint32_t)(int32_t)(judge_shift + (judge_shift > 0 ? 0.5f : -0.5f));
-                else best.score = 0;
-            }
-        }
-        for (int round = 0; !locked && round < 2; ++round) {
-            SlotFit f;
-            float num, den, rho;
-            pulse_sums(t, T, W, ALL_SLOTS, &f);
-            uint32_t set = fit_byte(&f, reading_noise(decoder), &rho, &num, &den);
-            /* No start pulse at the prediction: look for one across the
-             * reach, outward a half pulse at a time. */
-            for (int32_t k = W / 2; !set && round == 0 && k <= reach + W / 2; k += W / 2) {
-                for (int sign = 1; sign >= -1 && !set; sign -= 2) {
-                    t = next + (uint32_t)(sign * k);
-                    pulse_sums(t, T, W, ALL_SLOTS, &f);
-                    set = fit_byte(&f, reading_noise(decoder), &rho, &num, &den);
-                }
-            }
-            if (!set) break;
-            /* The lit slots' light against the onset peaks where their
-             * pulses sit, smooth over a fraction of a pulse: climb to the
-             * peak in steps of a quarter pulse, then take the vertex of the
-             * parabola through it and its neighbours, at that step and at a
-             * quarter of it. */
-            float top = lit_score(t, T, W, set, rho);
-            int32_t step = round == 0 ? W / 4 : ONSET_STEP / 4;
-            for (int pass = 0; pass < 2; ++pass, step >>= 2) {
-                float lo_s = lit_score(t - (uint32_t)step, T, W, set, rho);
-                float hi_s = lit_score(t + (uint32_t)step, T, W, set, rho);
-                for (int k = 0; k < 8 && (lo_s > top || hi_s > top) &&
-                                (int32_t)(t - next) <= reach + W && (int32_t)(next - t) <= reach + W; ++k) {
-                    if (hi_s > lo_s) {
-                        lo_s = top; top = hi_s; t += (uint32_t)step;
-                        hi_s = lit_score(t + (uint32_t)step, T, W, set, rho);
-                    } else {
-                        hi_s = top; top = lo_s; t -= (uint32_t)step;
-                        lo_s = lit_score(t - (uint32_t)step, T, W, set, rho);
-                    }
-                }
-                float curve = lo_s - 2.0f * top + hi_s;
-                if (curve < 0.0f) {
-                    float v = 0.5f * (lo_s - hi_s) / curve;
-                    if (v > 0.5f) v = 0.5f;
-                    if (v < -0.5f) v = -0.5f;
-                    int32_t dv = (int32_t)(v * (float)step + (v > 0 ? 0.5f : -0.5f));
-                    if (dv) {
-                        float sc = lit_score(t + (uint32_t)dv, T, W, set, rho);
-                        if (sc > top) { top = sc; t += (uint32_t)dv; }
-                    }
-                }
-                if (step < 4) break;
-            }
-            best.t0 = t;
-            best.period = T;
-            best.width = W;
-            best.score = top;
-        }
-        if (!locked && best.score > 0) verdict = judge(decoder, first, end, w, xs, &best, &lit, e, &amp);
-#ifdef IR_SCORE_DEBUG
-        if (getenv("IR_CHK") && verdict == 1) {
-            float doubt = judge_doubt;
-            Lattice ref = { .score = 0 };
-            for (int32_t W = WIDTH_MIN; W <= WIDTH_MAX; W += W / 3)
-                for (int32_t T = BIT_MIN; T <= BIT_MAX; T += BIT_STEP)
-                    for (uint32_t t0 = lo; (int32_t)(t0 - hi) <= 0; t0 += ONSET_STEP)
-                        try_lattice(decoder, first, end, w, xs, t0, T, W, &ref);
-            uint32_t rlit = 0; int32_t re[SLOTS], ramp; int rv = 0;
-            if (ref.score > 0) {
-                for (int round = 0; round < 2; ++round) {
-                    uint32_t t_best = ref.t0; int32_t p_best = ref.period, w_best = ref.width;
-                    for (int dw = -1; dw <= 1; ++dw) { int32_t W = w_best + dw * (w_best >> 3);
-                        for (int dp = -BIT_STEP / 2; dp <= BIT_STEP / 2; dp += BIT_STEP / 4) {
-                            if (p_best + dp < BIT_MIN || p_best + dp > BIT_MAX) continue;
-                            for (int dt = -ONSET_STEP / 2; dt <= ONSET_STEP / 2; dt += ONSET_STEP / 4)
-                                if (dt || dp || dw) try_lattice(decoder, first, end, w, xs, t_best + (uint32_t)dt, p_best + dp, W, &ref); } }
-                }
-                rv = judge(decoder, first, end, w, xs, &ref, &rlit, re, &ramp);
-            }
-            printf("CHK %s doubt=%.2f ratio=%.3f k=%u dt=%d\n", (rv == 1 && (rlit & 0x3feu) == (lit & 0x3feu)) ? "same" : "diff",
-                   doubt, decoder->byte_amplitude ? (float)amp / (float)decoder->byte_amplitude : 0.0f, decoder->track_bytes,
-                   (int32_t)(best.t0 - next));
-            judge_doubt = doubt;
-        }
-#endif
-        /* Locked: every slot plainly lit or plainly dark. A slot between says
-         * the lattice is off the pulses. */
-        if (verdict != 1 || judge_doubt < LOCK_EVIDENCE) {
-            lost = true;
-            tracked = false;
-            best.score = 0;
-        }
+    uint32_t hint = decoder->trigger;
+    Lattice best = {0, 0, 0, -1e30f};
+    Judgement bj;
+    memset(&bj, 0, sizeof(bj));
+    const IrReading *tr = slot(decoder, decoder->trigger);
+    bool in_packet = decoder->track_valid && (int32_t)(tr->crossing - decoder->track_end) < PACKET_GAP;
+    if (in_packet) {
+        COST(COST_TRACKED, 1);
+        /* No byte starts inside the last one, whose lattice sits to within
+         * its light's spread: half a window. */
+        uint32_t earliest = decoder->track_end - (uint32_t)decoder->track_window / 2u;
+        if ((int32_t)(lo - earliest) < 0) lo = earliest;
+        if ((int32_t)(hi - lo) < 0) hi = lo;
+        frame(decoder, lo, hi, hint, &best, &bj);
+    } else {
+        decoder->track_valid = false;
+        acquire(decoder, lo, hi, hint, &best, &bj);
     }
-#ifdef IR_DECODER_COST
-    if (tracked) COST(COST_TRACKED_FITS, IR_DECODER_COST[COST_FITS] - fits_before);
-#endif
-    if (decoder->predicted && (verdict == 0 || verdict == 2)) {
-        /* No start pulse where the track put one: the packet ended. */
-        lost = true;
-    } else if (!tracked && lost) {
-        lost = false;
-        /* A byte the packet's track did not find: the full search. */
-        for (int32_t W = WIDTH_MIN; W <= WIDTH_MAX; W += W / 3) {
-            for (int32_t T = BIT_MIN; T <= BIT_MAX; T += BIT_STEP) {
-                for (uint32_t t0 = lo; (int32_t)(t0 - hi) <= 0; t0 += ONSET_STEP) {
-                    try_lattice(decoder, first, end, w, xs, t0, T, W, &best);
-                }
-            }
-        }
-        verdict = 0;
-        if (best.score > 0) {
-            for (int round = 0; round < 2; ++round) {
-                uint32_t t_best = best.t0;
-                int32_t p_best = best.period, w_best = best.width;
-                for (int dw = -1; dw <= 1; ++dw) {
-                    int32_t W = w_best + dw * (w_best >> 3);
-                    for (int dp = -BIT_STEP / 2; dp <= BIT_STEP / 2; dp += BIT_STEP / 4) {
-                        if (p_best + dp < BIT_MIN || p_best + dp > BIT_MAX) continue;
-                        for (int dt = -ONSET_STEP / 2; dt <= ONSET_STEP / 2; dt += ONSET_STEP / 4) {
-                            if (dt || dp || dw) try_lattice(decoder, first, end, w, xs, t_best + (uint32_t)dt, p_best + dp, W, &best);
-                        }
-                    }
-                }
-            }
-            verdict = judge(decoder, first, end, w, xs, &best, &lit, e, &amp);
-        }
-    } else if (!tracked) {
-        /* The start pulse first, from the readings about it alone: its width.
-         * Then the onset and period at that width. */
-        int32_t sw = 0;
-        float start = 0.0f;
-        for (int32_t W = WIDTH_MIN; W <= WIDTH_MAX; W += W / 3) {
-            for (uint32_t t0 = lo; (int32_t)(t0 - hi) <= 0; t0 += ONSET_STEP) {
-                SlotFit g;
-                pulse_sums(t0, BIT_NOMINAL, W, 3u, &g);
-                /* The pulse and its tail; light in the slot before the start
-                 * counts against it. */
-                float fit = pulse_fit(&g, 1);
-                if (g.oo[0] > 0 && g.xo[0] > 0) fit -= g.xo[0] * g.xo[0] / g.oo[0];
-                if (fit > start) { start = fit; sw = W; }
-            }
-        }
-        verdict = 0;
-        if (start > 0.0f) {
-            /* A period error moves slot b by b dT: at the nominal period the
-             * onset that fits best is a compromise across the slots: the
-             * start's when its pulse dominates, the middle's when the slots
-             * share the light. The period is sought from the two onsets that
-             * fit best, pivoting on the start and on the middle (-4 dT). */
-            Lattice top[2] = { { .score = 0 }, { .score = 0 } };
-            for (uint32_t t0 = lo; (int32_t)(t0 - hi) <= 0; t0 += ONSET_STEP) {
-                Lattice c = { .score = 0 };
-                try_lattice(decoder, first, end, w, xs, t0, BIT_NOMINAL, sw, &c);
-                if (c.score > top[0].score) { top[1] = top[0]; top[0] = c; }
-                else if (c.score > top[1].score) top[1] = c;
-            }
-            for (int k = 0; k < 2; ++k) {
-                if (top[k].score <= 0) continue;
-                if (top[k].score > best.score) best = top[k];
-                for (int32_t T = BIT_MIN; T <= BIT_MAX; T += BIT_STEP) {
-                    if (T == BIT_NOMINAL) continue;
-                    try_lattice(decoder, first, end, w, xs, top[k].t0, T, sw, &best);
-                    try_lattice(decoder, first, end, w, xs, top[k].t0 - (uint32_t)(4 * (T - BIT_NOMINAL)), T, sw, &best);
-                }
-            }
-        }
-        if (best.score > 0) {
-            refine(decoder, first, end, w, xs, &best, ONSET_STEP / 2, BIT_STEP / 2, best.width >> 3, 3);
-            verdict = judge(decoder, first, end, w, xs, &best, &lit, e, &amp);
-        }
-    }
+    int verdict = best.score > -1e8f ? bj.verdict : (bj.verdict ? bj.verdict : 2);
 #ifdef IR_DECODER_TRACE
-#ifdef IR_SCORE_DEBUG
-    if (getenv("IR_XS")) printf("W %d tracked=%d doubt=%.2f\n", best.width, tracked, judge_doubt);
-#endif
-    IR_LATTICE_TRACE(decoder, best.t0, best.period, e, amp, verdict);
-#endif
-    if (decoder->predicted && (lost || verdict != 1)) {
-        /* No byte where the track put one: the packet ended, or the track
-         * lost it. The scan takes up the readings after the last byte. */
-        decoder->track_valid = false;
-        decoder->predicted = false;
-        decoder->pending = false;
-        return false;
+    {
+        int32_t e[SLOTS];
+        for (int k = 0; k < SLOTS; ++k) e[k] = (int32_t)bj.e[k];
+        IR_LATTICE_TRACE(decoder, best.t0, best.period, e, (int32_t)bj.a, verdict);
     }
+#endif
+    if (verdict == 1 && !in_packet && decoder->foreign_seen &&
+        (int32_t)(tr->crossing - decoder->foreign_until) < 0 && bj.lit == 2u) {
+        verdict = 8;
+    }
+    decoder->pending = false;
     if (verdict != 1) {
-        /* Not a byte: look for a start from the reading after this one, over
-         * the background the readings either side of it show. */
-        rebase_background(decoder, first, xs, decoder->trigger);
-        decoder->track_valid = false;
-        decoder->pending = false;
+        /* Not a byte: look for a start from the reading after this one. Inside
+         * a packet, a pulse no frame holds (a reading well clear of the noise,
+         * three floors) leaves the framing unknown: a later
+         * start could be a pulse inside a byte, so starts wait until the line
+         * has been dark for a whole frame. */
+        if (in_packet && decoder->prev_s > 3 * decoder->q_v_allow) {
+            decoder->resync = true;
+            decoder->resync_until = tr->crossing + 10u * BIT_MAX;
+            decoder->track_valid = false;
+        }
         decoder->scanned = decoder->trigger + 1u;
         return false;
     }
     uint8_t dark = 0;
     for (int i = 0; i < 8; ++i) {
-        if (!(lit & (1u << (2 + i)))) dark |= (uint8_t)(1u << i);
+        if (!(bj.lit & (1u << (2 + i)))) dark |= (uint8_t)(1u << i);
     }
     byte->value = dark ^ 0xaau;
     byte->errors = 0;
     byte->completed_cycle = best.t0 + 9u * (uint32_t)best.period + (uint32_t)best.period / 2u;
-    decoder->byte_amplitude = amp;
-    follow_track(decoder, &best, tracked || back_to_back, onset_error(decoder, first, end));
-    decoder->pending = false;
-    decoder->predicted = false;
-    /* Readings up to the stop slot's dark part belong to this byte. */
-    uint32_t stop_dark = best.t0 + 9u * (uint32_t)best.period + PULSE_WINDOW;
+    decoder->byte_amplitude = (int32_t)bj.a;
+    /* The packet's period, from its bytes' light. */
+    if (!in_packet) {
+        decoder->track_valid = true;
+        decoder->track_bytes = 0;
+        decoder->track_period = (float)best.period;
+        decoder->track_window = best.window;
+    }
+    uint32_t n = ++decoder->track_bytes;
+    if (n > TRACK_BYTES) n = TRACK_BYTES;
+    decoder->track_period += ((float)best.period - decoder->track_period) / (float)n;
+    decoder->track_end = best.t0 + 10u * (uint32_t)best.period - LEAD;
+    /* Readings through the stop slot's pulse window belong to this byte. */
+    uint32_t stop_end = best.t0 + 9u * (uint32_t)best.period - LEAD + (uint32_t)best.window;
     uint32_t i = decoder->trigger + 1u;
-    while (i < decoder->pushed && (int32_t)(slot(decoder, i)->crossing - stop_dark) <= 0) i++;
+    while (i < decoder->pushed && (int32_t)(slot(decoder, i)->crossing - stop_end) <= 0) i++;
     decoder->scanned = i;
-    rebase_background(decoder, first, xs, i - 1u);
+    if (bj.flank_rate >= 0.0f) decoder->r_bg = (int32_t)(bj.flank_rate * 256.0f);
     decoder->prev_s = NO_PREVIOUS;
+    decoder->x1 = decoder->x2 = 0;
     decoder->settled_cycle = slot(decoder, i - 1u)->crossing;
     decoder->last_lit_crossing = decoder->settled_cycle;
+    decoder->lit_seen = true;
     return true;
 }
 
@@ -1300,35 +1092,12 @@ static bool advance(InfraredDecoder *decoder, InfraredDecodedByte *byte)
                 /* Readings outrunning the ring: drop the start. */
                 if (decoder->pushed - decoder->trigger >= INFRARED_READING_RING - 16u) {
                     decoder->pending = false;
-                    if (decoder->predicted) {
-                        decoder->predicted = false;
-                        decoder->track_valid = false;
-                    } else {
-                        decoder->scanned = decoder->trigger + 1u;
-                    }
+                    decoder->scanned = decoder->trigger + 1u;
                     continue;
                 }
                 return false;
             }
             if (decide_byte(decoder, byte)) return true;
-            continue;
-        }
-        /* Inside a packet the track says where the next byte starts: the
-         * readings before it need no scan for one, and the lattice measures
-         * the background under them. The byte is decided from the reading
-         * that holds the predicted onset. */
-        if (decoder->track_valid && decoder->track_bytes > 0u) {
-            int32_t reach;
-            uint32_t next = track_next(decoder, &reach);
-            if (reach < ONSET_STEP / 2) reach = ONSET_STEP / 2;
-            uint32_t k = decoder->scanned;
-            while (k < decoder->pushed && (int32_t)(slot(decoder, k)->crossing - next) <= 0) k++;
-            if (k + 1u >= decoder->pushed) return false;
-            decoder->predicted = true;
-            decoder->predicted_onset = next;
-            decoder->predicted_reach = reach;
-            decoder->pending = true;
-            decoder->trigger = k;
             continue;
         }
         if (decoder->scanned == decoder->pushed) return false;
@@ -1360,6 +1129,7 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     decoder->background_ready = false;
     decoder->measuring = true;
     decoder->noise_q999 = 0;
+    decoder->noise_s999 = 0;
     set_floor(decoder);
     decoder->lit_seen = false;
     reset_ring(decoder);
@@ -1371,8 +1141,8 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
         const InfraredObservation *o = &observations[i];
         if (o->flags || o->duration == 0u || o->duration > INFRARED_MAX_OBSERVATION_CYCLES) continue;
         push(decoder, o);
-        const IrReading *r = slot(decoder, decoder->pushed - 1u);
-        rates[n++] = reading_rate(r->q, (int32_t)(r->crossing - r->release));
+        const IrReading *last = slot(decoder, decoder->pushed - 1u);
+        rates[n++] = reading_rate(last->q, (int32_t)(last->crossing - last->release));
     }
     reset_ring(decoder);
     if (n) {
@@ -1423,6 +1193,13 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
         }
         push(decoder, obs);
         COST(COST_READINGS, 1);
+        /* Between bytes each reading is scanned as it arrives. */
+        if (__builtin_expect(!decoder->pending && decoder->scanned + 1u == decoder->pushed, 1)) {
+            uint32_t k = decoder->scanned++;
+            if (!scan_one(decoder, k)) continue;
+            decoder->pending = true;
+            decoder->trigger = k;
+        }
         if (advance(decoder, byte)) {
             *consumed = index;
             return true;
