@@ -1055,6 +1055,11 @@ bool pw_host_infrared_open(void)
 {
     // A previous stop may have timed out. Reclaim CPU1 before touching its pin.
     if (!infrared_close()) return false;
+    /* The transmitter's DMA buffer needs 6 KiB contiguous and is kept once made.
+     * Take it before the trace sizes its buffers from the free heap: free bytes
+     * are not a contiguous block, and a trace chunk taken first left RMT with
+     * ESP_ERR_NO_MEM whenever the layout put the heap just over a chunk. */
+    if (!initialize_transmitter()) return false;
     session_reconfigures = 0;
     session_overflows = 0;
     session_ring_peak = 0;

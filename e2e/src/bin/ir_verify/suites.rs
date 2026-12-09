@@ -1644,8 +1644,35 @@ fn daylight_headroom_one(
     // throughput headroom reflects realistic branch/loop latency on the decoder core.
     rig.machine.cores[0].price_control = true;
     rig.machine.cores[1].price_control = true;
-    if !open_receiver(&mut rig, opened_addr) {
-        println!("  HEADROOM FAIL [{name}]: IR receiver never opened");
+    if let Ok(dir) = std::env::var("HANG_SNAP") { rig.snapshot(std::path::Path::new(&dir), "before-open").ok(); }
+    if std::env::var_os("HANG_TRACE").is_some() {
+        rig.center().expect("press");
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..600 {
+            rig.run(1).expect("trace");
+            for c in 0..2 {
+                let pc = rig.machine.cores[c].pc;
+                let n = rig.machine.symbols.range(..=pc).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
+                let tag = format!("cpu{c}:{n}");
+                if !seen.contains(&tag) { seen.push(tag); }
+            }
+        }
+        println!("    trace: {}", seen.join(" "));
+    }
+    let opened_ok = open_receiver(&mut rig, opened_addr);
+    if let Ok(dir) = std::env::var("HANG_SNAP") { rig.snapshot(std::path::Path::new(&dir), "after-open").ok(); }
+    if !opened_ok {
+        println!("  HEADROOM FAIL [{name}]: IR receiver never opened (home screen drawn: {})", rig.frame().iter().any(|&p| p != 0));
+        {
+            for n in ["session_started", "session_diode_icon", "transmitter_enabled", "eeprom_owner", "ir_failed"] {
+                if let Ok(a) = rig.symbol(n) { let v = rig.machine.bus.read8(a).ok(); println!("    {n}={v:?}"); }
+            }
+            let wt = rig.symbol("worker_task").ok();
+            let b = &mut rig.machine.bus;
+            let (r0, r1, r2) = (b.read32(rx_addr).ok(), b.read32(rx_addr + 4).ok(), b.read32(rx_addr + 8).ok());
+            let wv = wt.and_then(|a| b.read32(a).ok());
+            println!("    receiver: requested={r0:?} actual={r1:?} init_failed={r2:?} worker_task={wv:?} rx@{rx_addr:#x}");
+        }
         for _ in 0..6 {
             rig.run(5).expect("stuck");
             let pc0 = rig.machine.cores[0].pc;

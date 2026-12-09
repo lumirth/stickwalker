@@ -44,10 +44,6 @@ typedef struct {
     int32_t q;
     int32_t u;
     int32_t x;     /* excess over the scan's background, the least the poll gap allows */
-    /* Reserved: with IrReading at 24 bytes the firmware in the emulator never
-     * opens the receiver (CPU1's worker idles), an unexplained dependence on
-     * the .bss layout; see docs/infrared-receiver.md. */
-    int32_t reserved;
     uint16_t gap;
 } IrReading;
 

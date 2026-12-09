@@ -216,7 +216,8 @@ void ir_trace_begin(uint64_t now_us)
     if (trace_buf && trace_obs_num_chunks == 0u) {
         /* Allocate up to 2048 observations (2 x 12 KiB chunks) in internal DRAM
          * heap (above _bss_end, physically separated from DRAM_ATTR receiver by
-         * >150 KiB / 2+ 64 KiB SRAM banks) while keeping >= 16 KiB free for RMT. */
+         * >150 KiB / 2+ 64 KiB SRAM banks) while keeping >= 16 KiB free. The
+         * transmitter's DMA buffer is allocated before this (pw_host_infrared_open). */
         const size_t chunk_bytes = IR_TRACE_OBS_CHUNK * sizeof(InfraredObservation);
         const size_t reserve_bytes = 16384u;
         for (unsigned c = 0u; c < IR_TRACE_MAX_CHUNKS; ++c) {
