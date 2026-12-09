@@ -37,7 +37,8 @@ void ir_replay_lattice(const InfraredDecoder *d, uint32_t t0, int32_t period, co
 {
     if (!trace_on) return;
     const IrReading *tr = &d->ring[d->trigger & (INFRARED_READING_RING - 1u)];
-    printf("L %u %d verdict=%d amp=%d trigger=%u/%u e=", t0, period, verdict, amp, tr->release, tr->crossing);
+    printf("L %u %d verdict=%d amp=%d floor=%d trigger=%u/%u e=", t0, period, verdict, amp, d->slot_allow,
+           tr->release, tr->crossing);
     for (int i = 0; i < 11; ++i) printf("%s%d", i ? "," : "", e[i]);
     printf("\n");
 }
@@ -159,6 +160,13 @@ int main(int argc, char **argv)
                 obs_push(&batch, o);
             }
             break;
+        case 'A':
+            /* The driver rearms the decoder when it transmits and drops what it
+             * had not read: a new receive turn. */
+            infrared_decoder_rearm(&dec);
+            batch.n = 0;
+            printf("TURN\n");
+            break;
         case 'D': {
             if (!started) {
                 started = 1;
@@ -218,6 +226,7 @@ int main(int argc, char **argv)
             break;
         }
     }
+    if (trace_on) printf("NOISE q999=%d s999=%d pushed=%u\n", dec.noise_q999 >> 6, dec.noise_s999 >> 6, dec.pushed);
     unsigned err = no_false_only ? wrong
                  : min_recovery_rx ? wrong + (min_recovery_rx > rec_good ? min_recovery_rx - rec_good : 0)
                  : errors + (rx > payload_len ? rx - payload_len : payload_len - rx);

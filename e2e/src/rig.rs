@@ -31,6 +31,7 @@ struct ObsLog {
     states: fs::File,
     next: u32,
     last_state: Option<u64>,
+    last_turn: u32,
 }
 
 impl Rig {
@@ -268,8 +269,11 @@ impl Rig {
 
     /// With STICK_OBS_LOG=FILE, append every new sampler observation from the
     /// receive ring, each 12-byte record prefixed by the bus cycle it was copied
-    /// at, and the decoder's state with its read cursor to FILE.state, so a replay
-    /// can start at any millisecond. A second Stick in the same run writes FILE.1.
+    /// at, and the decoder's state with its read cursor, write count and receive
+    /// turn to FILE.state, every millisecond and whenever a new receive turn
+    /// starts (the driver rearms the decoder after each transmission), so a
+    /// replay can start at any millisecond or turn. A second Stick in the same
+    /// run writes FILE.1.
     /// The ring holds about 35 ms, so the 1 ms peer cadence never laps it.
     pub fn log_observations(&mut self) {
         static STICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -278,6 +282,7 @@ impl Rig {
         let (Some(receiver), Some(stream), Some(decoder)) = (find("receiver"), find("capture_stream"), find("decoder")) else { return };
         let bus = &mut self.machine.bus;
         let (Ok(written), Ok(ring)) = (bus.read32_unpriced(receiver + 12), bus.read32_unpriced(stream + 12)) else { return };
+        let turn = bus.read32_unpriced(receiver + 28).unwrap_or(0);
         let cycle = bus.cycles();
         let log = self.obs_log.get_or_insert_with(|| {
             let mut base = path.clone();
@@ -290,13 +295,16 @@ impl Rig {
                 states: fs::File::create(states).expect("STICK_OBS_LOG"),
                 next: written,
                 last_state: None,
+                last_turn: turn,
             }
         });
-        if log.last_state.is_none_or(|last| cycle >= last + crate::CYCLES_PER_MS) {
+        if log.last_state.is_none_or(|last| cycle >= last + crate::CYCLES_PER_MS) || turn != log.last_turn {
             log.last_state = Some(cycle);
+            log.last_turn = turn;
             let mut state = cycle.to_le_bytes().to_vec();
-        state.extend_from_slice(&bus.read32_unpriced(receiver + 16).unwrap_or(0).to_le_bytes());
-        state.extend_from_slice(&written.to_le_bytes());
+            state.extend_from_slice(&bus.read32_unpriced(receiver + 16).unwrap_or(0).to_le_bytes());
+            state.extend_from_slice(&written.to_le_bytes());
+            state.extend_from_slice(&turn.to_le_bytes());
             for offset in 0..4096 {
                 state.push(bus.read8_unpriced(decoder + offset).unwrap_or(0));
             }
