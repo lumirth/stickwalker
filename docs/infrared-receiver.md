@@ -26,7 +26,7 @@ None of these is Gaussian, several are one-sided, and they change with what the 
 
 Between bytes the decoder follows the background, the light rate of unlit readings, with a time constant of eight readings. A level that holds longer than any pulse is background too: a lamp switching, a PWM dimmer's edge. Each quiet reading's excess over the background feeds quantile followers, which set two floors: how far a quiet reading's excess reaches, and how far a slot's.
 
-A byte may start at a reading whose excess, alone or with the reading before it (a pulse split across two), clears one and a half reading floors where the reading before did not. The excess is the least the poll gap allows, so a stalled poll does not read as light. A quiet reading costs a few dozen instructions; anything else goes to the slower path that follows runs and level changes.
+A byte may start at a reading whose excess, alone or with the reading before it (a pulse split across two), clears one and a half reading floors where the reading before did not. The excess is the least the poll gap allows, so a stalled poll does not read as light. A quiet reading takes a short inline path; anything else goes to the slower one that follows runs and level changes.
 
 Once a start is seen, the decoder waits until a reading crosses ten of the slowest bits past it, so the whole byte has arrived before it is judged.
 
