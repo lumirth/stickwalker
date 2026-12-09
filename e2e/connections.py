@@ -20,7 +20,7 @@ parser.add_argument('--seed', type=int, default=1)
 parser.add_argument('--story', action='append', choices=('hot', 'delayed', 'glitch', 'retry'))
 parser.add_argument('--path', action='append', choices=(
     'nominal', 'weak', 'weak-low-trip', 'high-trip', 'wide-pad',
-    'slow-pad', 'slow-pad-low-trip', 'pwm-room', 'bright', 'daylight'))
+    'slow-pad', 'slow-pad-low-trip', 'lamp-room', 'bright', 'daylight'))
 parser.add_argument('--jobs', type=int, default=os.cpu_count() or 1,
                     help='scenarios to simulate at once (default: one per CPU core)')
 args = parser.parse_args()
@@ -36,7 +36,7 @@ if args.story or args.path:
              for story in args.story or ['hot', 'delayed', 'glitch', 'retry']]
 else:
     cases = [('weak', 'hot'), ('slow-pad', 'hot'), ('bright', 'hot'),
-             ('high-trip', 'hot'), ('slow-pad-low-trip', 'delayed'), ('pwm-room', 'glitch'),
+             ('high-trip', 'hot'), ('slow-pad-low-trip', 'delayed'), ('lamp-room', 'glitch'),
              ('weak', 'delayed'), ('slow-pad', 'glitch'), ('bright', 'retry')]
 output = threading.Lock()
 finished = 0
@@ -71,7 +71,7 @@ def scenario(work, path, story):
             environment['STICK_INTER_BYTE_GAP_US'] = '30'
             environment['STICK_DS_VBLANK_JITTER'] = '1'
         if path == 'slow-pad-low-trip':
-            environment['STICK_CLOCK_SKEW_PPM'] = '-15000'
+            environment['STICK_CLOCK_SKEW_PPM'] = '-8700'
         if story == 'glitch' and direction == 'return': environment['STICK_CORRUPT_BEFORE_COMMIT'] = '1'
         try:
             with (out / 'run.log').open('w') as log:

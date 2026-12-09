@@ -239,7 +239,7 @@ pub fn run(
         Ok("wide-pad") => PathModel::WidePad,
         Ok("slow-pad") => PathModel::SlowPad,
         Ok("slow-pad-low-trip") => PathModel::SlowPadLowTrip,
-        Ok("pwm-room") => PathModel::PwmRoom,
+        Ok("lamp-room") => PathModel::LampRoom,
         Ok("bright") => PathModel::Bright,
         Ok("daylight") => PathModel::Daylight,
         Ok("nominal") => PathModel::Nominal,

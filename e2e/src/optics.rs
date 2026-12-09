@@ -13,6 +13,8 @@ pub const OPTICAL_CHANNEL_LATENCY: u64 = 480;
 
 // The fitted nominal model uses 19 pF and 45 kΩ. The weak cases vary
 // received current, pad trip level, and timing independently of the decoder.
+const APPROACH_FLOOR_UA: f64 = 4.0;
+
 #[derive(Clone, Copy)]
 pub enum PathModel {
     Nominal,
@@ -22,18 +24,18 @@ pub enum PathModel {
     WidePad,
     SlowPad,
     SlowPadLowTrip,
-    PwmRoom,
+    LampRoom,
     Bright,
     Daylight,
 }
 
 impl PathModel {
     fn capacitance_pf(self) -> f64 {
+        // The receiver requirements accept pads of 9-30 pF (pin plus diode);
+        // the slow and wide pads sit at that ceiling.
         match self {
-            Self::SlowPadLowTrip => 55.0,
-            Self::SlowPad => 50.0,
-            Self::WidePad => 35.0,
-            Self::PwmRoom => 25.0,
+            Self::SlowPadLowTrip | Self::SlowPad | Self::WidePad => 30.0,
+            Self::LampRoom => 25.0,
             _ => 19.0,
         }
     }
@@ -43,14 +45,14 @@ impl PathModel {
             Self::SlowPadLowTrip => 85.0,
             Self::SlowPad => 80.0,
             Self::WidePad => 60.0,
-            Self::PwmRoom => 50.0,
+            Self::LampRoom => 50.0,
             _ => 45.0,
         }
     }
 
     fn light_ua(self) -> f64 {
         match self {
-            Self::Nominal | Self::PwmRoom => 28.5,
+            Self::Nominal | Self::LampRoom => 28.5,
             Self::Weak | Self::WeakLowTrip => 3.5,
             Self::HighTrip | Self::WidePad | Self::SlowPad | Self::SlowPadLowTrip => 10.0,
             Self::Bright => 500.0,
@@ -67,7 +69,7 @@ impl PathModel {
             | Self::Weak
             | Self::WidePad
             | Self::SlowPad
-            | Self::PwmRoom
+            | Self::LampRoom
             | Self::Bright
             | Self::Daylight => 1.55,
         }
@@ -82,9 +84,12 @@ impl PathModel {
                 1.0 + phase.min(500 - phase) as f64 * (1.0 / 250.0)
             }
             Self::Nominal | Self::HighTrip | Self::WidePad | Self::SlowPad | Self::SlowPadLowTrip => 1.5,
-            Self::PwmRoom => {
-                // 4 kHz PWM-dimmed room LED / monitor lighting (35% duty, 3.5 uA step).
-                2.0 + if (t * 4_000.0).fract() < 0.35 { 3.5 } else { 0.0 }
+            Self::LampRoom => {
+                // A room lit by a filament lamp on 60 Hz mains, flickering at 120 Hz
+                // as fast as the requirements allow ambient light to change: 15% of
+                // its level over 0.5 ms. (White LED lamps and screens emit no near
+                // infrared, so their PWM is telemetry.)
+                3.2 + 1.25 * (t * std::f64::consts::TAU * 120.0).sin()
             }
             Self::Bright => 20.0 + 6.0 * (t * std::f64::consts::TAU * 120.0).sin(),
             Self::Daylight => 160.0 + 12.0 * (t * std::f64::consts::TAU * 100.0).sin(),
@@ -101,7 +106,7 @@ impl PathModel {
     fn bit_cycles(self) -> f64 {
         CYCLES_PER_BIT
             * match self {
-                Self::Nominal | Self::PwmRoom => 1.00156,
+                Self::Nominal | Self::LampRoom => 1.00156,
                 Self::Weak => 0.994,
                 Self::WeakLowTrip | Self::HighTrip => 1.006,
                 Self::WidePad | Self::SlowPad => 1.0087,
@@ -688,13 +693,16 @@ impl Optics {
                     * std::f64::consts::TAU;
                 5.0 * 100.0_f64.powf(0.5 * (1.0 + phase.sin()))
             } else if self.approach_ms > 0 {
+                // The approach starts at the receiver's signal floor (4 uA, the
+                // requirements' IrDA low-power minimum at 5 cm): below it no
+                // decoder is held to anything.
                 if self.sent.is_empty() {
-                    0.8
+                    APPROACH_FLOOR_UA
                 } else {
                     let start_at = *self.approach_started.get_or_insert(self.pad_time);
                     let span = self.approach_ms as f64 * 1000.0 * CYCLES_PER_US as f64;
                     let frac = (self.pad_time.saturating_sub(start_at) as f64 / span).clamp(0.0, 1.0);
-                    0.8 + frac * (nominal_light - 0.8)
+                    APPROACH_FLOOR_UA + frac * (nominal_light - APPROACH_FLOOR_UA)
                 }
             } else {
                 nominal_light
@@ -837,7 +845,7 @@ impl Optics {
         let path_amb_max = self.ambient_override_ua.unwrap_or(match self.path {
             PathModel::Daylight => 172.0,
             PathModel::Bright => 26.0,
-            PathModel::PwmRoom => 5.5,
+            PathModel::LampRoom => 4.5,
             PathModel::Weak | PathModel::WeakLowTrip => 2.0,
             _ => 1.5,
         });
@@ -882,7 +890,7 @@ impl Optics {
         if self.startup_ambient_ua.is_some() && cycle < self.startup_ambient_until {
             safe_cyc = safe_cyc.min(self.startup_ambient_until.saturating_sub(cycle));
         }
-        if matches!(self.path, PathModel::PwmRoom) || (self.pwm_hz > 0.0 && self.pwm_ua > 0.0) {
+        if self.pwm_hz > 0.0 && self.pwm_ua > 0.0 {
             safe_cyc = safe_cyc.min(120);
         }
         if safe_cyc > 2 {
@@ -1587,7 +1595,7 @@ mod tests {
             PathModel::WidePad,
             PathModel::SlowPad,
             PathModel::SlowPadLowTrip,
-            PathModel::PwmRoom,
+            PathModel::LampRoom,
             PathModel::Bright,
             PathModel::Daylight,
         ] {

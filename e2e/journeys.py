@@ -304,8 +304,10 @@ def run(args, output: Path) -> None:
                 retail_eep[off + 39] ^= 0x55
             retail_path = output / f"{name}.eeprom"
             retail_path.write_bytes(retail_eep)
+            # Peer clocks stay inside IrDA's +-0.87% (8,700 ppm), the bit-rate
+            # tolerance the requirements page holds the receiver to.
             opts = dict(STICK_PEER_EEPROM=str(retail_path),
-                        STICK_IR_PATH=path, STICK_CLOCK_SKEW_PPM="15000", STICK_SELF_ECHO="1",
+                        STICK_IR_PATH=path, STICK_CLOCK_SKEW_PPM="8700", STICK_SELF_ECHO="1",
                         STICK_CACHE_TIMING="1", STICK_SEED="1")
             opts.update(extra)
             boot(name, "retail-peer", peer_a, **opts)
@@ -350,11 +352,11 @@ def run(args, output: Path) -> None:
     add("pair-slow-pad-low-trip", lambda: paired_course(boot(
         "pair-slow-pad-low-trip", "pair", erased, STICK_PEER_EEPROM=str(args.empty),
         STICK_COURSE_EEPROM=str(args.course), STICK_IR_PATH="slow-pad-low-trip",
-        STICK_POWER="battery", STICK_CLOCK_SKEW_PPM="-15000",
+        STICK_POWER="battery", STICK_CLOCK_SKEW_PPM="-8700",
         STICK_SELF_ECHO="1", STICK_SEED="3")[0]), priority=75)
-    add("pair-pwm-room", lambda: paired_course(boot(
-        "pair-pwm-room", "pair", erased, STICK_PEER_EEPROM=str(args.empty),
-        STICK_COURSE_EEPROM=str(args.course), STICK_IR_PATH="pwm-room",
+    add("pair-lamp-room", lambda: paired_course(boot(
+        "pair-lamp-room", "pair", erased, STICK_PEER_EEPROM=str(args.empty),
+        STICK_COURSE_EEPROM=str(args.course), STICK_IR_PATH="lamp-room",
         STICK_DS_VBLANK_JITTER="1", STICK_INTER_BYTE_GAP_US="30",
         STICK_SELF_ECHO="1", STICK_SEED="2")[0]), priority=74)
     add("pair-synthetic", lambda: paired_course(boot(
@@ -362,9 +364,9 @@ def run(args, output: Path) -> None:
         STICK_COURSE_EEPROM=str(args.course), STICK_IR_PATH="weak",
         STICK_SELF_ECHO="1", STICK_SEED="1")[0]), priority=73)
     add("ds-vblank-jitter", checked_send("ds-vblank-jitter", STICK_DS_VBLANK_JITTER="1", STICK_INTER_BYTE_GAP_US="25", STICK_IR_PATH="weak", STICK_SEED="1"), priority=68)
-    add("pwm-room-send", checked_send("pwm-room-send", STICK_IR_PATH="pwm-room", STICK_DS_VBLANK_JITTER="1", STICK_INTER_BYTE_GAP_US="30", STICK_SEED="1"), priority=67)
+    add("lamp-room-send", checked_send("lamp-room-send", STICK_IR_PATH="lamp-room", STICK_DS_VBLANK_JITTER="1", STICK_INTER_BYTE_GAP_US="30", STICK_SEED="1"), priority=67)
     add("aim-delay-nominal-tx", checked_send("aim-delay-nominal-tx", STICK_AIM_DELAY_MS="550", STICK_EXPECT_NOMINAL_TX="1", STICK_IR_PATH="weak", STICK_SEED="1"), priority=66)
-    add("hand-wobble", checked_send("hand-wobble", STICK_HAND_WOBBLE="1", STICK_CLOCK_SKEW_PPM="-15000", STICK_SEED="1"), priority=65)
+    add("hand-wobble", checked_send("hand-wobble", STICK_HAND_WOBBLE="1", STICK_CLOCK_SKEW_PPM="-8700", STICK_SEED="1"), priority=65)
     add("daylight-send", checked_send("daylight-send", STICK_IR_PATH="daylight", STICK_SEED="1"), priority=64)
     add("cache-timed-send", checked_send("cache-timed-send", STICK_CACHE_TIMING="1", STICK_IR_PATH="weak", STICK_SEED="1"), priority=63)
     add("aim-lamp-to-dark", checked_send("aim-lamp-to-dark", STICK_IR_PATH="slow-pad", STICK_STARTUP_AMBIENT_UA="35", STICK_SEED="1"), priority=62)
@@ -407,10 +409,10 @@ def run(args, output: Path) -> None:
                                       STICK_SEED="5", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="37"), deps=("send",), priority=92)
     add("peers-asym-skew-trip", peers("peers-asym-skew-trip", STICK_POWER="battery",
                                       STICK_IR_PATH="high-trip", STICK_IR_PATH_B="slow-pad-low-trip",
-                                      STICK_CLOCK_SKEW_PPM="12000", STICK_CLOCK_SKEW_PPM_B="-12000",
+                                      STICK_CLOCK_SKEW_PPM="8700", STICK_CLOCK_SKEW_PPM_B="-8700",
                                       STICK_TX_STRETCH_CYCLES="110", STICK_TX_STRETCH_CYCLES_B="-20",
                                       STICK_SEED="6", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="53"), deps=("send",), priority=92)
-    add("peers-pwm-room", peers("peers-pwm-room", STICK_IR_PATH="pwm-room", STICK_IR_PATH_B="weak-low-trip",
+    add("peers-lamp-room", peers("peers-lamp-room", STICK_IR_PATH="lamp-room", STICK_IR_PATH_B="weak-low-trip",
                                 STICK_SEED="7", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="29"), deps=("send",), priority=92)
     add("peers-stretch", peers("peers-stretch", STICK_IR_PATH="slow-pad", STICK_IR_PATH_B="wide-pad",
                                STICK_SEED="1", STICK_TX_STRETCH_CYCLES="120", STICK_PEER_STAGGER_MS="44"), deps=("send",), priority=91)
@@ -426,17 +428,17 @@ def run(args, output: Path) -> None:
     add("retail-peer", retail_peer(), deps=("send",), priority=84)
     add("retail-peer-droop-ack-drop", retail_peer("retail-peer-droop-ack-drop", path="slow-pad",
                                                   STICK_DROP_IR_ACK="1", STICK_CR2032_DROOP="0.35",
-                                                  STICK_CLOCK_SKEW_PPM="20000", STICK_RETAIL_RESPONDER="1",
+                                                  STICK_CLOCK_SKEW_PPM="8700", STICK_RETAIL_RESPONDER="1",
                                                   STICK_SEED="2"), deps=("send",), priority=85)
     add("retail-peer-bright", retail_peer("retail-peer-bright", path="bright", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
     add("retail-peer-daylight", retail_peer("retail-peer-daylight", path="daylight", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
     add("retail-peer-slow-pad", retail_peer("retail-peer-slow-pad", path="slow-pad", STICK_INTER_BYTE_GAP_US="20",
                                             STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
-    add("retail-peer-neg-skew", retail_peer("retail-peer-neg-skew", path="high-trip", STICK_CLOCK_SKEW_PPM="-15000",
+    add("retail-peer-neg-skew", retail_peer("retail-peer-neg-skew", path="high-trip", STICK_CLOCK_SKEW_PPM="-8700",
                                             STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
     add("retail-peer-slow-low-trip", retail_peer("retail-peer-slow-low-trip", path="slow-pad-low-trip", STICK_POWER="battery",
                                                  STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
-    add("retail-peer-pwm-room", retail_peer("retail-peer-pwm-room", path="pwm-room", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
+    add("retail-peer-lamp-room", retail_peer("retail-peer-lamp-room", path="lamp-room", STICK_RETAIL_SYMMETRIC="1"), deps=("send",), priority=84)
     add("retail-peer-collision", retail_peer("retail-peer-collision", path="weak-low-trip", STICK_RETAIL_SYMMETRIC="1",
                                              STICK_FORCE_COLLISION="1"), deps=("send",), priority=84)
     add("retail-peer-weak-droop", retail_peer("retail-peer-weak-droop", path="weak",
