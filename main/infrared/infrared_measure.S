@@ -198,10 +198,11 @@ infrared_capture_batch:
     /* From the crossing to the next release the pad is blind: light that arrives
      * now is lost. So recharge at once, and set the next measurement's pull in the
      * same breath, then store the observation while the pad charges. The two
-     * writes are posted in order. Once the pin reads high the recharge write has
-     * taken effect, so the pull is set too and the release write below meets an
-     * empty queue. Reading the pin costs a cycle where an APB read-back costs 24,
-     * and it checks the charge itself. A stuck pin ends the wait after 64 cycles. */
+     * writes are posted in order. Wait for the pin to read high: that checks the
+     * charge itself, and polling the pin costs a cycle where an APB read-back
+     * costs 24. A stuck pin ends the wait after 64 cycles. A memw after the wait
+     * then makes sure the recharge write has landed, so the pull is set too and
+     * the release write below meets an empty queue. */
 .Lrecharge_packed:
     l32i a7, a11, CAPTURE_FLOATING_READS_OFFSET
     movi a6, GPIO5_MUX_REGISTER
@@ -229,6 +230,8 @@ infrared_capture_batch:
     bbsi a10, 0, .Lcharged
 .Lcharge_wait_end:
 .Lcharged:
+    /* Light alone can raise the pin before the recharge write lands. */
+    memw
     addi a12, a12, 12
     addi a13, a13, -1
     bnez a13, .Lnext_measurement
