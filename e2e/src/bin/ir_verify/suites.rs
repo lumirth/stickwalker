@@ -268,15 +268,23 @@ pub fn in_requirements(c: &SiliconChannel) -> bool {
     // A peer built to IrDA SIR, up to 500 mW/cm^2, with the measured tail.
     let wire = !receiving
         || ((BIT_LO..=BIT_HI).contains(&c.bit) && (337.9..=535.1).contains(&c.width)
-            && c.signal <= 30_000.0 && (c.tail1 == 0.0 || (c.tail1 <= 0.1701 && c.tau1 <= 300.1)));
+            && c.signal <= 30_000.0 && (c.tail1 == 0.0 || (c.tail1 <= 0.1701 && c.tau1 <= 300.1))
+            && c.tail2 == 0.0 && c.power_law_tail_share == 0.0);
     // Rooms: no LED or screen PWM, fluorescent at IrDA's level (x10), no instant steps.
-    let room = c.pwm_ua == 0.0 && c.cfl_pp_ua <= 0.2 && !c.mid_packet_step
+    // Sunlight up to the 160 uA gate.
+    let room = c.ambient <= 160.0 && c.pwm_ua == 0.0 && c.cfl_pp_ua <= 0.2 && !c.mid_packet_step
         && !(c.use_startup_ambient && c.startup_ambient != c.ambient)
         && !matches!(c.holdout, HoldoutInterferer::TriacDimmer { .. });
-    // Remotes and face sensors must not make false bytes; receiving through them is not asked.
-    let interferer = c.tv_remote_ua > 0.0 || c.faceid_ua > 0.0
-        || !matches!(c.holdout, HoldoutInterferer::None | HoldoutInterferer::TriacDimmer { .. });
-    pad && wire && room && !(interferer && receiving)
+    // Remote controls: an IrDA receiver and UART like the peers' frame a carrier's
+    // pulses as bytes (56 kHz puts one every two bit slots) and the packet checksum
+    // discards them, so the bytes a remote makes are telemetry. A packet after the
+    // burst must decode. Face sensors flash for longer than a byte and must make
+    // no false byte; receiving through them is not asked.
+    let remote = c.tv_remote_ua > 0.0
+        || matches!(c.holdout, HoldoutInterferer::RemoteRc5 { .. } | HoldoutInterferer::RemoteSonySirc { .. }
+            | HoldoutInterferer::Remote56k25 { .. });
+    let remote_ok = !remote || receiving;
+    pad && wire && room && remote_ok && !(c.faceid_ua > 0.0 && receiving)
 }
 
 pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
@@ -849,6 +857,18 @@ pub fn run_core_fleet_contract(
         }
     }
 
+    // Daylight at the gate (160 uA): the weakest signal it promises, a moderate one
+    // and a close one, both bit-rate limits.
+    for (i, &sig) in [30.0, 80.0, 500.0].iter().enumerate() {
+        for (b, &bit) in [BIT_LO, BIT_HI].iter().enumerate() {
+            let mut d = base.clone();
+            d.ambient = 160.0; d.signal = sig; d.bit = bit; d.poll_noise_rms = 0.002;
+            if sig >= 160.0 { d.tail1 = 0.17; d.tau1 = 300.0; }
+            d.seed = 0x7d00 + i as u32 * 7 + b as u32;
+            t1_jobs.push(SweepJob::new(format!("daylight amb=160 sig={sig:.0} bit={bit:.0}"), d, PAYLOAD));
+        }
+    }
+
     // 2. Strong flash + recovery tail sweep (enclosure anchor for recovery_depth_max).
     for (si, &sig) in [160.0, 500.0, 2000.0, 10_000.0].iter().enumerate() {
         for (ti, &t1) in [0.08, 0.17, 0.34].iter().enumerate() {
@@ -986,6 +1006,31 @@ pub fn run_core_fleet_contract(
         t1_jobs.push(SweepJob::new(format!("CFL {:.0}kHz {pp:.0}uApp", hz * 1e-3), s, PAYLOAD));
     }
     {
+        // Remote controls (docs/infrared-requirements.md): carriers of 36-56 kHz [Vishay
+        // 80071], from across a room to a TSAL6200 at 1 A pressed at 5 cm (600 mW/sr:
+        // ~1.7 mA on a BPV10NF 20% above typical). The bytes a burst makes are
+        // telemetry (see in_requirements); a packet after it must decode.
+        for &amp in &[4.0, 40.0, 400.0, 1700.0] {
+            let kinds: [(&str, HoldoutInterferer); 3] = [
+                ("RC5-36kHz", HoldoutInterferer::RemoteRc5 { amp_ua: amp, burst_start: 0.0 }),
+                ("SIRC-40kHz", HoldoutInterferer::RemoteSonySirc { amp_ua: amp, burst_start: 0.0 }),
+                ("56kHz", HoldoutInterferer::Remote56k25 { amp_ua: amp, burst_start: 0.0 }),
+            ];
+            for (i, (name, h)) in kinds.into_iter().enumerate() {
+                let mut r = base.clone();
+                r.holdout = h; r.signal = 0.0; r.check_no_false_only = true; r.poll_noise_rms = 0.002;
+                r.seed = 0x9e00 + amp as u32 + 7 * i as u32;
+                t1_jobs.push(SweepJob::new(format!("remote {name} {amp:.0}uA quiet"), r.clone(), 48));
+                r.signal = 10.0; r.check_no_false_only = false; r.seed += 0x100;
+                t1_jobs.push(SweepJob::new(format!("remote {name} {amp:.0}uA -> RX"), r, 48));
+            }
+            let mut n = base.clone();
+            n.tv_remote_ua = amp; n.signal = 0.0; n.check_no_false_only = true; n.poll_noise_rms = 0.002;
+            n.seed = 0x9f00 + amp as u32;
+            t1_jobs.push(SweepJob::new(format!("remote NEC-38kHz {amp:.0}uA quiet"), n.clone(), 48));
+            n.signal = 10.0; n.check_no_false_only = false; n.seed += 0x100;
+            t1_jobs.push(SweepJob::new(format!("remote NEC-38kHz {amp:.0}uA -> RX"), n, 48));
+        }
         let mut tv = base.clone();
         tv.tv_remote_ua = 50.0; tv.signal = 28.5; tv.poll_noise_rms = 0.002; tv.seed = 0x9932;
         t1_jobs.push(SweepJob::new("NEC-38kHz 50uA -> RX", tv, 48));
@@ -1874,12 +1919,14 @@ fn daylight_headroom_one(
     // docs/infrared-requirements.md: the ring stays under half full, so the rest of
     // the firmware's preemption has room; losing observations fails outright.
     let ok = session_ovf == 0 && peak_backlog < 4096;
-    println!("REPORT cpu.{name}.peak_pct={pct:.1} gate<50");
+    // Sunlight past the 160 uA gate (docs/infrared-requirements.md) is telemetry.
+    let gated = amb <= 160.0;
+    if gated { println!("REPORT cpu.{name}.peak_pct={pct:.1} gate<50"); } else { println!("REPORT cpu.{name}.peak_pct={pct:.1}"); }
     println!(
         "  CPU0-priced headroom [{name}]: {} | peak={peak_backlog}/8192 ({pct:.1}%) pre={pre_backlog} c~{implied_c:.0}cyc/obs fills={fills_rx} session_ovf={session_ovf}",
-        if ok { "PASS" } else { "FAIL" }
+        if ok { "PASS" } else if gated { "FAIL" } else { "TELEMETRY" }
     );
-    usize::from(!ok)
+    usize::from(!ok && gated)
 }
 
 pub fn run_cpu0_priced_daylight_headroom(rom_path: &Path, fw_dir: &Path) -> usize {

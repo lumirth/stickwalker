@@ -12,7 +12,9 @@ What the receiver must do, with a source for each number. A requirement here is 
 - **[DOE]** US DOE, *Characterizing photometric flicker*. Incandescent lamps modulate at twice the mains frequency by 6–10% (60 Hz) or about 15% (50 Hz), smoothed by the filament's thermal inertia.
 - **[LED]** Most phosphor-converted white LEDs emit no deep red or near-infrared ([PMC4763133, Fig. 1](https://pmc.ncbi.nlm.nih.gov/articles/PMC4763133/figure/fig1)). The BPV10NF responds from 780 to 1050 nm (half sensitivity).
 - **[Stick]** Measurements of the StickS3 board in this repository: the bare-pin capacitance from the original Stick's touch reference (`diode.c` before 633663c: 7–14 pF), and the hardware statistical enclosure in `ir_verify` section 4, which the simulator must match or exceed in quiet spread, gap, recovery depth and rail ripple.
-- **[Pokéwalker]** The Pokéwalker clocks its UART from 3.6864 MHz, which divides exactly to 115,200 baud.
+- **[Pokéwalker]** The Pokéwalker clocks its UART from 3.6864 MHz, which divides exactly to 115,200 baud. Nintendo states the link distance as 5 cm.
+- **[TSAL6200]** Vishay TSAL6200 datasheet, document 81010, rev. 2.4, 13 March 2014: a 940 nm remote-control emitter, 600 mW/sr typical (340 minimum) at 1 A, 100 µs pulses.
+- **[Vishay 80071]** Vishay, *Data Formats for IR Remote Control*, document 80071: carriers of 30–56 kHz (RC5 at 36 kHz, NEC at 38 kHz, Sony SIRC at 40 kHz, several codes at 56 kHz).
 - **Ambient currents** come from `tools/ir/ambient_current.py`. It integrates a blackbody spectrum, scaled to the stated illuminance, against the BPV10NF's relative sensitivity. The sensitivity curve is anchored at 60 µA per mW/cm² at 940 nm and 55 µA at 870 nm [BPV10NF].
 
 ## The peer's signal
@@ -24,7 +26,7 @@ What the receiver must do, with a source for each number. A requirement here is 
 | Edge jitter | ±6.5% of the bit: ±135 cycles | [IrDA] Table 3, §1.4.2 | The spec gives this as a percentage of the bit (§1.4.2) and of the pulse (Table 3). The bit reading is the larger, so it is the gate. |
 | Strongest signal | 500 mW/cm²: 30 mA | [IrDA] Table 4 × 60 µA per mW/cm² | None. |
 | Strong-signal tail | up to 0.17 of peak, τ = 300 cycles | [Stick] enclosure at 500 µA | The only measurement. Longer tails are telemetry until a capture at stronger signal says otherwise. |
-| Weakest signal | **Chosen, not sourced:** 4.0 µA dark and room, 4.5 µA at 0.825 V trip, 6.0 µA at 2.475 V trip, 30 µA in daylight | — | See *Open: range* below. |
+| Weakest signal | 4.0 µA in the dark and room light; 4.5 µA at 0.825 V trip and 6.0 µA at 2.475 V trip; 30 µA in daylight | A low-power IrDA emitter gives at least 3.6 mW/sr [IrDA] Table 4. At Nintendo's 5 cm [Pokéwalker] that is 144 µW/cm². A minimum-sensitivity BPV10NF gives 30 µA per mW/cm² at 940 nm, 27.5 µA at 870 nm [BPV10NF]: 4.0 µA. | None in the dark and room light. The trip corners and daylight are relaxed: see *Range* below. |
 
 ## The Stick
 
@@ -45,7 +47,8 @@ What the receiver must do, with a source for each number. A requirement here is 
 | Fluorescent | 0.3 µW/cm² peak square wave at 20–200 kHz: 0.017 µA | [IrDA] A.1 item 4 × 55 µA per mW/cm² | Gate at 0.2 µA, about 10×, because passing it costs nothing. The 4–8 µA CFL cases are telemetry. |
 | White LED lamps, OLED and LCD screens | No near-infrared | [LED] | All LED and screen PWM cases are telemetry. |
 | Ambient changes | No faster than a filament or a moving shadow: ±15% over 0.5 ms, ±25% over 12.5 ms | [DOE]: a full-depth 120 Hz modulation moves 38% of its amplitude in 0.5 ms | Instant steps (`mid-step`, `teleport`, the triac holdouts and the triac FAR file) are telemetry. No lamp makes them. |
-| Remotes and phone face sensors | No false byte, at any strength | 940 nm emitters at the diode's peak [BPV10NF] | Receiving a byte while one is firing is telemetry: no source asks for it. |
+| Remote controls | A 10 µA packet after each burst of RC5, NEC, SIRC or 56 kHz codes, at 4, 40, 400 and 1,700 µA, decodes | Carriers 36–56 kHz [Vishay 80071]. Strongest: a TSAL6200 at 1 A, 600 mW/sr [TSAL6200], pressed 5 cm from the Stick, which is 24 mW/cm², 1.4 mA on a typical BPV10NF. Weakest: the same remote about 1 m away. | 1.7 mA is 20% above typical, as for sunlight. A peer's own IrDA receiver and UART frame a carrier's pulses as bytes (at 56 kHz a pulse falls every two bit slots) and its packet checksum discards them, so the bytes a burst makes are telemetry, as is receiving during one. Duration does not tell a carrier pulse from an IrDA pulse at weak light: a reading there lasts as long as either, so both arrive as one reading's extra charge. The 30 and 33 kHz carriers are not modelled. |
+| Phone face sensors | No false byte at 50 and 300 µA | No source for their strength | A face sensor's flash lasts about 600 µs, far longer than any pulse, so the gate's levels matter less than its shape. |
 | A quiet line | No false byte in 10 s, in every gated room | Design rule: a false byte is worse than a lost one | — |
 
 ## The processor
@@ -64,13 +67,15 @@ The sampler hands CPU0 a reading each time the pad charges. Brighter light charg
 | Room, 20 µA | ~510 | ~83 | ~215 |
 | Daylight, 160 µA | ~1,000 | ~79 | ~85 |
 
-While a byte is in flight the receive path costs about 13 fewer. A 136-byte packet lasts 11.8 ms, so the 50% ring gate lets a decoder run over these figures for the length of a packet. It can spend up to about 1.35× in daylight, 1.7× in room light and 1.9× in the dark, but only if CPU0 enters the packet caught up. Local main's decoder costs ~110–160 per reading in daylight, ~330 in room light and ~500 in the dark. Its quiet line alone costs more than a dark reading's period, so it enters dark packets thousands of readings behind.
+While a byte is in flight the receive path costs about 13 fewer. A 136-byte packet lasts 11.8 ms, so the 50% ring gate lets a decoder run over these figures for the length of a packet. It can spend up to about 1.35× in daylight, 1.7× in room light and 1.9× in the dark, but only if CPU0 enters the packet caught up. Local main's decoder costs ~110–160 per reading in daylight, ~330 in room light and ~500 in the dark. Its quiet line alone costs more than a dark reading's period, so it enters dark packets thousands of readings behind. This branch's decoder costs about 175 per reading in the dark, 150 in room light and 120 in daylight, through a 136-byte packet at 80 µA (`e2e/ir_tools/cost.sh`, 2026-12-09). Daylight is over its share, so the ring fills during a packet: it peaks at 17–18% at 80 and 500 µA, and 1.7–4.7% in the dark and 2.2% in room light.
 
-## Open: range
+## Range
 
-IrDA asks a receiver to work down to 4 µW/cm², or 9 µW/cm² for low-power devices [IrDA] Table 4. On this diode that is 0.24–0.54 µA. No decoder here comes near it: local main reaches 2.1 µA in the dark, the slot receiver 2.4 µA. The Stick has no amplifier, and the pad's reading noise sets the floor.
+The weakest signal is a peer at the edge of its own promise: a low-power IrDA emitter (3.6 mW/sr) at the 5 cm Nintendo states, read by the least sensitive BPV10NF the datasheet allows. That is 4.0 µA, and it is the gate in the dark and in room light.
 
-So the weakest signal the Stick promises is a range decision, not a fact. The gates above keep the existing floors (4 µA dark, 30 µA in daylight), which main clears with about 2× margin. What distance those floors mean depends on how bright the DS and Pokéwalker emitters are. That has not been measured.
+Two corners are relaxed, and the reasons are physical. A pad that trips at the edge of the S3's input thresholds collects a different charge per reading, which changes its quantization: 4.5 µA at 0.825 V and 6.0 µA at 2.475 V. In daylight, 160 µA of background makes each reading short. The sampler times each reading to within a poll of a few cycles, so the uncertainty in each reading's charge grows with the background. A 4 µA pulse then stands about one quantization step above the quiet readings, which no detector can separate reliably. The sampler also waits at least 224 cycles between releases, which caps CPU0's readings, and at 160 µA the pad trips in about 51 of them: it sees a pulse only through the one or two readings that land in it. The daylight gate is 30 µA: the same link at about 1.8 cm, or a typical-sensitivity diode at 2.6 cm.
+
+IrDA's own minimum irradiance, 4 µW/cm² (0.24 µA here), assumes an amplified receiver. The Stick reads its diode straight into a GPIO, so it does not try.
 
 ## Telemetry
 
@@ -81,5 +86,5 @@ Still run and printed, blocking nothing:
 - instant ambient steps;
 - clocks beyond ±0.87%, and pulses wider than 535 cycles;
 - tails beyond the measured enclosure;
-- reception during a remote or face sensor;
+- the bytes a remote makes, and reception during a remote or face sensor;
 - the Profile B holdouts and the dual falsifiers.

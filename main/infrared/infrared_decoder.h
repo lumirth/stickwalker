@@ -59,6 +59,7 @@ typedef struct {
     /* The light, as the scan follows it between bytes. */
     int32_t r_bg;              /* background rate, IR_R_SCALE per cycle */
     int32_t q_v_allow;         /* noise floor of one reading's excess: twice noise_q999, plus 512 */
+    int32_t scan_thresh;       /* a start's threshold: one and a half q_v_allow */
     int32_t noise_q999;        /* 99.9th percentile of quiet excess (1/64 charge) */
     int32_t slot_allow;        /* noise floor of a slot's charge: twice noise_s999, plus 512 */
     int32_t noise_s999;        /* 99.9th percentile of three readings' quiet excess (1/64 charge) */
@@ -79,12 +80,14 @@ typedef struct {
     int8_t run_sign;           /* +1 brighter than the background, -1 darker, 0 neither */
     bool background_ready;
     bool measuring;            /* inside measure_noise(): learn the light, frame nothing */
+    uint8_t floor_age;         /* readings since the floors were recomputed */
 
     /* The readings. Indices count readings since the ring was reset. */
     bool pending;              /* a start was seen: a byte may be in flight */
     uint32_t pushed;
     uint32_t scanned;          /* readings checked for a start */
     uint32_t trigger;          /* the reading that started the pending byte */
+    uint32_t horizon;          /* the pending byte's readings are in past this cycle */
     uint32_t settled_cycle;    /* crossing of the last reading judged */
     /* A pulse no frame explained: starts wait for a frame's worth of dark. */
     bool resync;
@@ -94,7 +97,7 @@ typedef struct {
     bool track_valid;
     uint32_t track_bytes;
     uint32_t track_end;
-    float track_period;
+    int32_t track_period16;    /* the packet's bit period, 1/16 cycle */
     int32_t track_window;
     IrReading ring[INFRARED_READING_RING];
 } InfraredDecoder;
