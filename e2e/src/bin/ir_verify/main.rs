@@ -69,6 +69,19 @@ fn main() {
         let (fails, _, _) = suites::run_core_fleet_contract(&base, fw, &fixtures_dir, quick);
         std::process::exit(i32::from(fails != 0));
     }
+    if env::var_os("FAR_ONLY").is_some() {
+        // Debugging the quiet line: run only section 6b (FAR_DUMP=DIR keeps its readings).
+        let fails = suites::run_quiet_far(&base, fw, if quick { 1.0 } else { 10.0 });
+        std::process::exit(i32::from(fails != 0));
+    }
+    if env::var_os("HOST_ONLY").is_some() {
+        // The host-side gates that run in seconds: real captures, bootstrap, the quiet line.
+        let hw = captures::run_hardware_captures(&fixtures_dir, fw);
+        let (b1, b2) = captures::run_causal_bootstrap(&fixtures_dir);
+        let far = suites::run_quiet_far(&base, fw, 10.0);
+        println!("HOST ({:.1}s): hw={hw} boot1x={b1} boot_edge={b2} far={far}", t0.elapsed().as_secs_f64());
+        std::process::exit(i32::from(hw + b1 + far != 0));
+    }
     let hw_fails = captures::run_hardware_captures(&fixtures_dir, fw);
     let (boot_t1_fails, boot_t2_fails) = captures::run_causal_bootstrap(&fixtures_dir);
     let struct_fails = suites::run_structural_invariants(&base, fw);

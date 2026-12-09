@@ -1237,6 +1237,14 @@ pub fn run_profile_b_holdout(base: &SiliconChannel, fw: FwConsts) -> (usize, usi
     (fails, jobs.len())
 }
 
+fn dump_far_record(f: &mut impl std::io::Write, o: &InfraredObservation) {
+    f.write_all(&o.end_cycle.to_le_bytes()).unwrap();
+    f.write_all(&o.duration.to_le_bytes()).unwrap();
+    f.write_all(&[o.flags, o.sample_gap_cycles]).unwrap();
+    f.write_all(&o.floating_blocks.to_le_bytes()).unwrap();
+    f.write_all(&o.floating_cycles.to_le_bytes()).unwrap();
+}
+
 pub fn run_quiet_far(base: &SiliconChannel, fw: FwConsts, total_seconds: f64) -> usize {
     let mk = |seed: u32, f: fn(&mut SiliconChannel)| -> SiliconChannel {
         let mut c = base.clone();
@@ -1271,6 +1279,19 @@ pub fn run_quiet_far(base: &SiliconChannel, fw: FwConsts, total_seconds: f64) ->
                 let mut batch = vec![InfraredObservation::default(); fw.capture_batch];
                 let end_t = c.now + cycles_each;
                 let (mut false_bytes, mut obs_count) = (0usize, 0usize);
+                // FAR_DUMP=DIR writes DIR/<name>.far: a header (window, probe
+                // duration and floating cycles, startup count), the startup
+                // readings, then every traffic reading, 12 bytes each with the
+                // window in place (see dump_far_record).
+                let mut far_dump = std::env::var("FAR_DUMP").ok().map(|d| {
+                    let mut f = std::io::BufWriter::new(std::fs::File::create(format!("{d}/{name}.far")).unwrap());
+                    use std::io::Write;
+                    for v in [cal.floating_blocks, u32::from(cal.probe_median_dur), u32::from(cal.probe_median_flt), startup.len() as u32] {
+                        f.write_all(&v.to_le_bytes()).unwrap();
+                    }
+                    for o in &startup { dump_far_record(&mut f, o); }
+                    f
+                });
                 while c.now < end_t {
                     if let HoldoutInterferer::RemoteRc5 { burst_start, .. } = &mut c.holdout {
                         if c.now > *burst_start + 28_800_000.0 { *burst_start = c.now + 240_000.0; }
@@ -1280,6 +1301,7 @@ pub fn run_quiet_far(base: &SiliconChannel, fw: FwConsts, total_seconds: f64) ->
                     for slot in &mut batch { *slot = c.fast_measure_silicon(cpu1_blocks, fw.min_sample_cycles, fw.measurement_blocks); }
                     obs_count += batch.len();
                     batch[0].flags |= bflag;
+                    if let Some(f) = far_dump.as_mut() { for o in &batch { dump_far_record(f, o); } }
                     drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |_, b| {
                         if b.errors == 0 { false_bytes += 1; }
                     });

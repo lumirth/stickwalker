@@ -45,7 +45,19 @@ pub fn load_obs_file(path: &Path, header_bytes: usize, legacy_8b: bool) -> (Vec<
                 floating_cycles: flt,
             }
         })
-        .collect();
+        .collect::<Vec<InfraredObservation>>();
+    // A reading that crossed while floating stored signal_duration = dur and no
+    // floating time, so it carries no window of its own; the sampler was in the
+    // same window as the floating readings around it (firmware stamps every
+    // record with its window). Read as window 0 it would pose as a direct-pulled
+    // reading, charging the pull-down for its whole duration.
+    let mut out = out;
+    if !legacy_8b {
+        let mut prev = out.iter().map(|o| o.floating_blocks).find(|&b| b != 0).unwrap_or(0);
+        for o in &mut out {
+            if o.floating_cycles != 0 { prev = o.floating_blocks; } else { o.floating_blocks = prev; }
+        }
+    }
     (hdr, out)
 }
 
@@ -110,6 +122,12 @@ fn replay_state_capture(name: &str, path: &Path, quiet_prefix: usize, extra_nois
     decoded != expected.len() || damaged != 0
 }
 
+/// The peer capture holds seven header bytes: the seventh's stop slot ends 1749
+/// cycles before the capture does, dark, and its pulses match the other six in
+/// amplitude. Its first list stopped at six because the decoder of the day
+/// decided a byte only from readings past its stop.
+const PEER_PACKET: &[u8] = &[0xfa, 0x02, 0xf0, 0x91, 0xf3, 0xc0, 0xa4];
+
 pub fn run_hardware_captures(fixtures_dir: &Path, fw: FwConsts) -> usize {
     println!("=== 1. Real StickS3 Hardware Captures (7 fixtures) ===");
     let (_, timed_quiet_obs) = load_obs_file(&fixtures_dir.join("gpio5-timed-quiet.bin"), 0, false);
@@ -123,7 +141,12 @@ pub fn run_hardware_captures(fixtures_dir: &Path, fw: FwConsts) -> usize {
         let (_, obs) = load_obs_file(&fixtures_dir.join(fname), 0, legacy);
         assert_eq!(obs.len(), 8192);
         let (mut failed, mut windows, mut false_bytes, mut errors) = (0, 0, 0, 0);
-        let mut start: isize = -64;
+        // The window before 0 calibrates from something other than the
+        // fixture's own readings: a perturbed copy (the legacy capture) or
+        // another session's quiet line (post-transfer). The firmware never
+        // decodes uncalibrated (measure_receiver_noise runs first), so the
+        // other fixtures start at their own first window.
+        let mut start: isize = if legacy || fixture_idx == 3 { -64 } else { 0 };
         while start + fw.cal_samples as isize <= 8192 {
             let mut dec = Decoder::new();
             if legacy && start < 0 {
@@ -197,11 +220,11 @@ pub fn run_hardware_captures(fixtures_dir: &Path, fw: FwConsts) -> usize {
     ));
     total_failed += usize::from(replay_state_capture(
         "Weak Stick-to-Stick capture (nominal baseline)",
-        &fixtures_dir.join("gpio5-stick-peer.bin"), 0, 0, &[0xfa, 0x02, 0xf0, 0x91, 0xf3, 0xc0],
+        &fixtures_dir.join("gpio5-stick-peer.bin"), 0, 0, PEER_PACKET,
     ));
     total_failed += usize::from(replay_state_capture(
         "Weak Stick-to-Stick capture (noisy +/-2 cyc baseline)",
-        &fixtures_dir.join("gpio5-stick-peer.bin"), 0, 2, &[0xfa, 0x02, 0xf0, 0x91, 0xf3, 0xc0],
+        &fixtures_dir.join("gpio5-stick-peer.bin"), 0, 2, PEER_PACKET,
     ));
     total_failed
 }

@@ -604,7 +604,14 @@ typedef struct {
 } Span;
 
 _Static_assert(INFRARED_READING_RING <= 255, "span cursors are bytes");
-static Span span;
+/* A decision's scratch. The firmware runs one decoder on one task; the host
+ * verifier runs one per thread, so there each thread keeps its own. */
+#ifdef ESP_PLATFORM
+#define DECISION_SCRATCH static
+#else
+#define DECISION_SCRATCH static _Thread_local
+#endif
+DECISION_SCRATCH Span span;
 
 static inline int32_t span_rs(int32_t i)
 {
@@ -924,7 +931,7 @@ PRICED static void refine(InfraredDecoder *decoder, uint32_t first, uint32_t end
  * full pulse at its fitted rate, and the verdict: 1 a byte, 2 no start pulse,
  * 3 a pulse before the start (not a start), 4 a pulse in the stop slot, 5 a
  * pulse beside a dark slot. */
-static float judge_doubt, judge_shift;
+DECISION_SCRATCH float judge_doubt, judge_shift;
 static int judge(InfraredDecoder *decoder, uint32_t first, uint32_t end, const float *w, const float *xs,
                  const Lattice *best, uint32_t *lit, int32_t *e, int32_t *amp)
 {
