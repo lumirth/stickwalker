@@ -66,6 +66,14 @@
 // enough budget for 4096 samples even on slow pads (~800-1000 cycles/sample).
 #define NOISE_CALIBRATION_SAMPLES 4096u
 #define NOISE_CALIBRATION_TIMEOUT_US 25000u
+/* The ring stays unread while the noise is measured, and measuring a reading
+ * costs CPU0 about what the sampler takes to make one in daylight (~350 of
+ * ~400 cycles at 180 uA, priced): 6144 readings measured with 2048 slots left
+ * overflowed it. So the wait ends at half the ring, and the last 2048 readings
+ * are measured (3.5 ms of daylight, more elsewhere) while the free half
+ * gathers ~1800. */
+#define NOISE_CALIBRATION_WAIT_LIMIT (OBSERVATION_CAPACITY / 2u)
+#define NOISE_CALIBRATION_MEASURED 2048u
 
 typedef enum {
     RECEIVE_OFF,
@@ -542,7 +550,7 @@ static void measure_receiver_noise(void)
             if (receiver.observations[scanned].flags) clean_start = scanned + 1;
         }
         if (published - clean_start >= NOISE_CALIBRATION_SAMPLES ||
-            published >= OBSERVATION_CAPACITY - 2048u) {
+            published >= NOISE_CALIBRATION_WAIT_LIMIT) {
             break;
         }
         // Pace from flash/I-cache using CCOUNT (zero IRAM/APB traffic) so CPU0
@@ -558,6 +566,7 @@ static void measure_receiver_noise(void)
                                    (uint16_t)(probe_packed >> 16));
     /* If a late startup flag left < 64 trailing samples before timeout, pass the
      * full buffer (measure_noise skips flagged records) rather than exiting uncalibrated. */
+    if (published - clean_start > NOISE_CALIBRATION_MEASURED) clean_start = published - NOISE_CALIBRATION_MEASURED;
     if (published - clean_start >= 64u) {
         infrared_decoder_measure_noise(&decoder, receiver.observations + clean_start,
                                        published - clean_start);
