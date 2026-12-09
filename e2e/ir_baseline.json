@@ -1,6 +1,4 @@
 {
   "streams": 4,
-  "known": {
-    "CPU0-priced headroom [amb160-sig500]": 4
-  }
+  "known": {}
 }

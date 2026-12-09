@@ -22,14 +22,37 @@ Goal: every gate in docs/infrared-requirements.md passing on noise streams 0–3
 - [x] Fleet gated: 0 on streams 0–3
 - [x] FAR gated rooms: 0 false bytes on streams 0–3
 - [x] Report card clean on streams 0–3 (`e2e/local/ir/report/lattice-final.json`)
-- [ ] `e2e/infrared.py` baseline check (record the baseline if only intended changes)
-- [ ] Journeys pass (full set)
+- [x] `e2e/infrared.py` baseline check (record the baseline if only intended changes)
+- [x] Journeys pass (full set). Main passes 78 of 82; this branch was at 53. Fixed so far, each from a replayed session:
+  - [x] Peer clocks in the journeys held to IrDA's ±0.87% (were ±1.2–2%, past the requirement; a retail Pokéwalker divides 3.6864 MHz exactly)
+  - [x] An in-packet byte with a slot near the line goes on to the checksum (verdict 6 inside a packet, pulses at least half the last byte's)
+  - [x] Scan background after a saturating byte stays the scan's own (the dimmest flank ran 20% low and ratcheted the noise floor ~250 a turn)
+  - [x] Background follows a quiet reading one reading late (half a split start lifted it and hid the start)
+  - [x] A capture that begins more than a byte after the last reading re-seeds the background (light moved during the transmission)
+  - [x] Level change measured from the first lit reading's end (a slow pad's 950-cycle reading alone exceeded the 900-cycle span, so every pulse reset the background); a darker level after a pulse's length
+  - [x] Start light: 900 cycles from the trigger plus always the reading after the first lit one (the rest of a split pulse)
+  - [x] Saturated byte's dimmest flank hands over to the scan only upward
+  - [x] PWM room overflow: light held at one level after a start is a level, not a start (was 8 slot visits per reading); over the scan's 900-cycle span, out of packets; in packets only once the search fails, instead of resync
+  - [x] peers-* bright path: a 940 nm tail put 0.4 of a saturated pulse into the next slot; a slot after a lit one is its tail when its shortest reading lasts > 8x the lit slot's
+  - [x] In-packet ambiguous lattice ranks above other rejects (a stop-lit lattice outscored it, so the checksum never got the byte)
+  - [x] Missed in-packet start (half of a split start under the threshold): try the byte that follows on when the seek's onset is half a slot past it. Tried first always, it carried the period error forward and broke strong 10 mA.
+  - [x] CPU: daylight ring peak had risen to 52% (gate 50%): the deferred follow looked the last reading up again. Carried its rate forward: 22–35% (layout moves it ±5)
+  - [x] Sampler fence: light can raise the pin before the recharge write lands, so the release write could queue behind it (unfenced-recharge failures on main too); memw after the charge wait
+  - [x] Saturated tail at slot -1 and the stop; flank light fainter than a pulse is a tail (peers-battery-bright)
+  - [x] Sparse sampling: a slot after a lit one is its tail if its brightest light over the background is under a quarter of the lit slot's (peers-bright-daylight); same test for flanks
+  - [x] Journeys aligned with the requirements: slow/wide pads at the 30 pF ceiling, the PWM room replaced by a 120 Hz filament room at the ambient-change limit (`lamp-room`), approach from the 4 µA floor
+  - [x] CPU: the sparse tail weighing first pushed the daylight peak to 57–63%; weighed only for adjacent slots both over the line, once per judgement, without division, and the flank's shortest reading found only when a flank holds light: 39–43%
+  - [x] Full journeys: 82 passed, 0 failed (r7). `e2e/infrared.py`: PASS on four streams, 0 known. Report card: every gated row passes
+  - [x] Docs: tail tests in infrared-receiver.md, cost figures and peaks in infrared-requirements.md, obs_replay in e2e/README.md
+  - [x] History: WIP folded into commits by topic; old tip kept as backup/ir-lattice-before-tidy
+  - [x] Re-run report card and `e2e/infrared.py` after the decoder changes
 - [x] Docs: requirements (remote row, sparse sampling, decoder costs), infrared-receiver.md rewritten, architecture core-0 text, e2e README IR tools, decoder header comment
-- [ ] History: squash WIP commits, clear messages; nothing pushed
+- [x] History: squash WIP commits, clear messages; nothing pushed
 
 ## Notes
 
 - Report card: `python3 e2e/ir_tools/report_card.py --name NAME` (all 4 streams, ~3 min).
 - Cost census: `e2e/ir_tools/cost.sh` (builds the cost firmware, runs dark/room/daylight, rebuilds the normal firmware).
 - Budget per reading after the receive path: ~280 dark, ~215 room, ~85 daylight instructions.
+- Replay a journey: `SIM_STOP_US=100 STICK_OBS_LOG=X.obs python3 e2e/journeys.py ... --filter NAME --output OUT`, then `python3 e2e/ir_tools/obs_replay.py --continuous X.obs OUT/NAME/reply.txt --dump DIR` (names the first reply the current decoder misses; trace the dump with `e2e/ir_replay.py --trace`).
 - Replay a case: `IR_DUMP=DIR/ IR_ONLY="name" ir_verify > DIR/index.log; python3 e2e/ir_replay.py --trace DIR/000123.txt`.
