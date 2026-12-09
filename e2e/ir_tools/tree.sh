@@ -2,6 +2,8 @@
 # Prepare another firmware version for the report card: a worktree of REF with this
 # tree's e2e suite laid over its own, sharing the toolchain (.deps) and the emulator
 # (build/esp32sim). Builds REF's firmware and the suite against REF's decoder.
+# The overlay is for ir_verify only: journeys need the tree's own e2e/ (git checkout
+# HEAD -- e2e in the worktree), since its trace replay compiles that tree's decoder.
 # Usage: e2e/ir_tools/tree.sh REF NAME   ->  e2e/local/trees/NAME
 set -e
 root=$(cd "$(dirname "$0")/../.." && pwd)

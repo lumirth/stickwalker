@@ -54,6 +54,18 @@ What the receiver must do, with a source for each number. A requirement here is 
 |---|---|---|---|
 | CPU0 keeps up | Capture-ring peak under 50% through a 136-byte packet, under the emulator's priced CPU0, in dark (1.5 µA), room (20 µA) and daylight (160 µA), at 80 µA and at a close-range signal (2,000 µA in room light; 10,000 µA in the dark) | The one field failure (Ascrex, 2026-11-30) was CPU0 falling behind on a clean, strong, close-range packet. | 50% leaves room for the rest of the firmware's preemption. The priced model is harsher than silicon (e2e README), which adds margin. |
 
+### What that leaves a decoder
+
+The sampler hands CPU0 a reading each time the pad charges. Brighter light charges it sooner, so the reading rate follows the light, not the signal. The emulator's census of the receive path with decoding removed (`IR_INGEST_ONLY=1 tools/build.sh`, then `HEADROOM_BLOCKS=1 ir_verify --sweeps-only`), in CPU0 instructions per reading, 2026-12-09:
+
+| Light | Readings per ms | Receive path | Left for decoding |
+|---|---|---|---|
+| Dark, 1.5 µA | ~370 | ~98 | ~280 |
+| Room, 20 µA | ~510 | ~83 | ~215 |
+| Daylight, 160 µA | ~1,000 | ~79 | ~85 |
+
+While a byte is in flight the receive path costs about 13 fewer. A 136-byte packet lasts 11.8 ms, so the 50% ring gate lets a decoder run over these figures for the length of a packet. It can spend up to about 1.35× in daylight, 1.7× in room light and 1.9× in the dark, but only if CPU0 enters the packet caught up. Local main's decoder costs ~110–160 per reading in daylight, ~330 in room light and ~500 in the dark. Its quiet line alone costs more than a dark reading's period, so it enters dark packets thousands of readings behind.
+
 ## Open: range
 
 IrDA asks a receiver to work down to 4 µW/cm², or 9 µW/cm² for low-power devices [IrDA] Table 4. On this diode that is 0.24–0.54 µA. No decoder here comes near it: local main reaches 2.1 µA in the dark, the slot receiver 2.4 µA. The Stick has no amplifier, and the pad's reading noise sets the floor.
