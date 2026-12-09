@@ -138,8 +138,7 @@ fn main() {
         ir_dir.join("infrared_decoder.c"),
         manifest_dir.join("c_shim/ir_verify_shim.c"),
     ];
-    // Automatically pick up split C units once Stage A3 introduces them.
-    for extra in ["ir_physics.c", "ir_framer.c", "infrared_session.c"] {
+    for extra in ["ir_physics.c", "infrared_session.c"] {
         let p = ir_dir.join(extra);
         if p.exists() {
             c_sources.push(p);
@@ -151,8 +150,6 @@ fn main() {
         ir_dir.join("infrared_decoder.h"),
         ir_dir.join("ir_physics.c"),
         ir_dir.join("ir_physics.h"),
-        ir_dir.join("ir_framer.c"),
-        ir_dir.join("ir_framer.h"),
         ir_dir.join("infrared_session.c"),
         ir_dir.join("infrared_session.h"),
         ir_dir.join("infrared_calibration.h"),

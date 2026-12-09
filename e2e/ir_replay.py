@@ -54,7 +54,8 @@ def export_revision(rev):
 
 
 def build(ir=IR, name="ir_replay"):
-    sources = [SRC] + [os.path.join(ir, n) for n in ("infrared_decoder.c", "ir_physics.c", "ir_framer.c")]
+    sources = [SRC] + [os.path.join(ir, n) for n in ("infrared_decoder.c", "ir_physics.c", "ir_framer.c")
+               if os.path.exists(os.path.join(ir, n))]
     headers = [os.path.join(ir, n) for n in os.listdir(ir) if n.endswith(".h")]
     binary = os.path.join(OUT, name)
     if os.path.exists(binary):
@@ -64,7 +65,7 @@ def build(ir=IR, name="ir_replay"):
     os.makedirs(OUT, exist_ok=True)
     cc = os.environ.get("CC", "cc")
     cmd = [cc, "-O2", "-g", "-w", "-I", ir, "-I", os.path.join(ROOT, "pokewalker", "include"),
-           "-DCALIBRATION_SAMPLES=4096u", "-DIR_DECODER_TRACE=ir_replay_trace",
+           "-DCALIBRATION_SAMPLES=4096u", "-DIR_DECODER_TRACE=ir_replay_trace", "-DIR_LATTICE_TRACE=ir_replay_lattice", "-DIR_DECODER_COST=ir_replay_cost",
            "-o", binary] + sources
     subprocess.run(cmd, check=True)
     return binary
@@ -85,8 +86,8 @@ def run(binary, path, *flags):
     return subprocess.run([binary, *flags, path], capture_output=True, text=True, check=True).stdout
 
 
-def summary(binary, path):
-    out = run(binary, path)
+def summary(binary, path, *flags):
+    out = run(binary, path, *flags)
     last = out.strip().splitlines()[-1]
     fields = dict(kv.split("=", 1) for kv in last.split()[2:])
     return last.split()[1], fields
@@ -98,8 +99,11 @@ def main():
     ap.add_argument("--trace", action="store_true", help="print every decided reading (one file)")
     ap.add_argument("--failing", action="store_true", help="list only the cases ir_verify's rule fails")
     ap.add_argument("--against", metavar="REV", help="require the same decisions as the decoder at REV")
+    ap.add_argument("--fresh", action="store_true",
+                    help="ignore the dumped decoder state: calibrate from the startup readings")
+    ap.add_argument("--rev", metavar="REV", help="replay with the decoder as it is at git revision REV")
     args = ap.parse_args()
-    binary = build()
+    binary = build(export_revision(args.rev), "ir_replay-" + args.rev.replace("/", "_")) if args.rev else build()
 
     if args.trace:
         if len(args.paths) != 1 or os.path.isdir(args.paths[0]):
@@ -133,15 +137,26 @@ def main():
 
     kinds = {}
     failing = 0
+    cost = dict.fromkeys(("readings", "decides", "fits", "visits", "tracked", "tracked_fits"), 0)
     for path, label in cases:
-        kind, f = summary(binary, path)
+        kind, f = summary(binary, path, *(["-a"] if args.fresh else []))
         kinds[kind] = kinds.get(kind, 0) + 1
         failed = int(f["err"]) > 0
+        for k in cost:
+            cost[k] += int(f.get(k, 0))
         failing += failed
         if failed or not args.failing:
             print(f"{label[:64]:64s} {kind:11s} err={f['err']:>4s} good={f['good']:>9s} {f['rule']}")
     print(f"{len(cases)} cases, {failing} failing by ir_verify's rule; "
           + ", ".join(f"{n} {k}" for k, n in sorted(kinds.items())))
+    if cost["readings"]:
+        # The decoder's work per reading: CPU0 has ~240 (bright) to ~640 (dark) cycles for each.
+        n = cost["readings"]
+        print(f"cost: {cost['visits'] / n:.1f} visits/reading, {1000 * cost['fits'] / n:.1f} fits and "
+              f"{1000 * cost['decides'] / n:.2f} decides per 1000 readings; "
+              f"{cost['tracked']} of {cost['decides']} decides tracked, "
+              f"{cost['tracked_fits'] / max(cost['tracked'], 1):.0f} fits each, "
+              f"{(cost['fits'] - cost['tracked_fits']) / max(cost['decides'] - cost['tracked'], 1):.0f} untracked")
 
 
 if __name__ == "__main__":

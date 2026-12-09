@@ -9,6 +9,10 @@ use stickwalker_e2e::pad_physics::{
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+/// Quiet readings whose normalized duration spreads more than this are too
+/// noisy for any decoder to frame bytes in: the case falsifies, not gates.
+const MAX_QUIET_VARIATION: u32 = 128;
+
 #[derive(Clone, Copy, Default)]
 pub struct EnclosureStats {
     pub quiet_span_max: u32,
@@ -152,7 +156,7 @@ pub fn channel_beyond_physical_cliff(mut c: SiliconChannel, fw: FwConsts) -> u32
     spans.sort_unstable();
     let noise_pp = spans[24];
     let correlated = c.pwm_ua > 0.0 || c.cfl_pp_ua > 0.0 || matches!(c.holdout, HoldoutInterferer::TriacDimmer { .. });
-    if noise_pp > fw.max_quiet_variation
+    if noise_pp > MAX_QUIET_VARIATION
         || (f64::from(worst_peak) <= 1.35 * f64::from(noise_pp) + 3.0
             && (f64::from(worst_pair) <= 1.75 * f64::from(noise_pp) + 4.0 || correlated))
     {

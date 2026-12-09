@@ -27,19 +27,15 @@ typedef struct {
 
 typedef struct {
     uint8_t floating_blocks;
-    uint8_t min_gap;
-    uint8_t cal_floating;
     uint8_t direct_pulled;
     uint16_t probe_dur;
     uint16_t probe_flt;
-    uint16_t cal_d_ref;
-    uint16_t noise_d_ref;
+    uint16_t quiet_d;
     int32_t r_pd;
     int32_t r_bg;
     int32_t q_v_allow;
-    int32_t r_i_allow;
-    int32_t r_i_guard;
-    uint32_t floating_minimum;
+    int32_t noise_q999;
+    int32_t byte_amplitude;
 } TraceDecoderSnap;
 
 #define IR_TRACE_OBS_CHUNK 1024u
@@ -89,38 +85,30 @@ static void capture_dec_snap(TraceDecoderSnap *out, const InfraredDecoder *decod
 {
     *out = (TraceDecoderSnap){
         .floating_blocks = floating_blocks,
-        .min_gap = decoder->min_gap,
-        .cal_floating = decoder->cal_floating ? 1u : 0u,
         .direct_pulled = decoder->direct_pulled ? 1u : 0u,
         .probe_dur = decoder->probe_dur,
         .probe_flt = decoder->probe_flt,
-        .cal_d_ref = decoder->cal_d_ref,
-        .noise_d_ref = decoder->noise_d_ref,
+        .quiet_d = decoder->quiet_d,
         .r_pd = decoder->r_pd,
         .r_bg = decoder->r_bg,
-        .q_v_allow = ir_effective_q_v(decoder),
-        .r_i_allow = decoder->r_i_allow,
-        .r_i_guard = decoder->r_i_guard,
-        .floating_minimum = decoder->floating_minimum,
+        .q_v_allow = decoder->q_v_allow,
+        .noise_q999 = decoder->noise_q999,
+        .byte_amplitude = decoder->byte_amplitude,
     };
 }
 
 static void apply_dec_snap(IrTraceHeader *h, const TraceDecoderSnap *s)
 {
     h->snap_floating_blocks = s->floating_blocks;
-    h->snap_min_gap = s->min_gap;
-    h->snap_cal_floating = s->cal_floating;
     h->snap_direct_pulled = s->direct_pulled;
     h->snap_probe_dur = s->probe_dur;
     h->snap_probe_flt = s->probe_flt;
-    h->snap_cal_d_ref = s->cal_d_ref;
-    h->snap_noise_d_ref = s->noise_d_ref;
+    h->snap_quiet_d = s->quiet_d;
     h->snap_r_pd = s->r_pd;
     h->snap_r_bg = s->r_bg;
     h->snap_q_v_allow = s->q_v_allow;
-    h->snap_r_i_allow = s->r_i_allow;
-    h->snap_r_i_guard = s->r_i_guard;
-    h->snap_floating_minimum = s->floating_minimum;
+    h->snap_noise_q999 = s->noise_q999;
+    h->snap_byte_amplitude = s->byte_amplitude;
 }
 
 static void push_event(uint32_t rel_us, IrTraceEventKind kind,
@@ -336,8 +324,8 @@ void ir_trace_on_open(uint64_t abs_us, uint32_t epoch_cycle, uint8_t floating_bl
         trace_buf->header.snap_epoch_cycle = epoch_cycle;
     }
     push_event(trace_rel_us(abs_us), IR_TRACE_EVT_OPEN,
-               floating_blocks, decoder->min_gap,
-               (uint8_t)(decoder->cal_d_ref > 2040u ? 255u : (decoder->cal_d_ref >> 3)),
+               floating_blocks, 0u,
+               (uint8_t)(decoder->quiet_d > 2040u ? 255u : (decoder->quiet_d >> 3)),
                (uint32_t)decoder->r_bg, (uint32_t)decoder->q_v_allow);
 }
 
@@ -356,7 +344,7 @@ void ir_trace_on_reconfig(uint64_t abs_us, uint8_t floating_blocks,
 {
     push_event(trace_rel_us(abs_us), IR_TRACE_EVT_RECONFIG,
                floating_blocks, trace_prev_blocks, 0u,
-               (uint32_t)decoder->r_bg, (uint32_t)ir_effective_q_v(decoder));
+               (uint32_t)decoder->r_bg, (uint32_t)decoder->q_v_allow);
     trace_prev_blocks = floating_blocks;
 }
 
@@ -365,7 +353,7 @@ void ir_trace_on_overrun(uint64_t abs_us, uint8_t floating_blocks,
 {
     push_event(trace_rel_us(abs_us), IR_TRACE_EVT_RX_ERROR,
                INFRARED_ERROR_OVERRUN, trace_rx_count, floating_blocks,
-               (uint32_t)decoder->r_bg, (uint32_t)ir_effective_q_v(decoder));
+               (uint32_t)decoder->r_bg, (uint32_t)decoder->q_v_allow);
     if (trace_rx_errors < UINT8_MAX) trace_rx_errors++;
     ir_trace_flush_rx();
 }
@@ -383,7 +371,7 @@ void ir_trace_on_rx_byte(uint64_t abs_us, uint32_t read_idx, uint32_t completed_
         }
         push_event(trace_rel_us(abs_us), IR_TRACE_EVT_RX_ERROR,
                    errors, trace_rx_count, floating_blocks,
-                   (uint32_t)decoder->r_bg, (uint32_t)ir_effective_q_v(decoder));
+                   (uint32_t)decoder->r_bg, (uint32_t)decoder->q_v_allow);
         return;
     }
     trace_turn_has_rx = true;
@@ -394,8 +382,8 @@ void ir_trace_on_rx_byte(uint64_t abs_us, uint32_t read_idx, uint32_t completed_
         trace_rx_first[trace_rx_count] = value;
     }
     if (trace_rx_count < UINT8_MAX) trace_rx_count++;
-    if (decoder->byte_peak_depth > trace_rx_peak_depth) {
-        trace_rx_peak_depth = decoder->byte_peak_depth;
+    if (decoder->byte_amplitude > trace_rx_peak_depth) {
+        trace_rx_peak_depth = decoder->byte_amplitude;
     }
 }
 
@@ -410,7 +398,7 @@ void ir_trace_on_damaged(uint64_t abs_us, uint32_t read_idx, uint32_t cycle,
     }
     push_event(trace_rel_us(abs_us), IR_TRACE_EVT_RX_ERROR,
                0x08u, trace_rx_count, floating_blocks,
-               (uint32_t)decoder->r_bg, (uint32_t)ir_effective_q_v(decoder));
+               (uint32_t)decoder->r_bg, (uint32_t)decoder->q_v_allow);
 }
 
 static int8_t select_checkpoint(uint32_t floor_idx, uint32_t end_idx, uint32_t cap)

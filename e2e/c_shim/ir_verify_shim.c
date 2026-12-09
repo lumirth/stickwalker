@@ -77,15 +77,10 @@ bool ir_dec_consume(InfraredDecoder *d, const InfraredObservation *obs,
 
 bool ir_dec_is_idle(const InfraredDecoder *d)
 {
-    return d->background_ready && !d->receiving_byte && !d->pulse.active;
+    return infrared_decoder_is_idle(d);
 }
 
 int32_t ir_dec_q_v_allow(const InfraredDecoder *d)
-{
-    return d->q_v_allow;
-}
-
-int32_t ir_dec_effective_q_v(const InfraredDecoder *d)
 {
     return d->q_v_allow;
 }
@@ -139,7 +134,6 @@ unsigned ir_const_calibration_timeout_us(void) { return CALIBRATION_TIMEOUT_US; 
 unsigned ir_const_recharge_unfenced(void) { return RECHARGE_UNFENCED; }
 unsigned ir_const_initial_float_blocks(void) { return INFRARED_INITIAL_FLOAT_BLOCKS; }
 unsigned ir_const_min_sample_cycles(void) { return INFRARED_MIN_SAMPLE_CYCLES; }
-unsigned ir_const_max_quiet_variation(void) { return INFRARED_MAX_QUIET_VARIATION; }
 unsigned ir_const_measurement_blocks(void) { return INFRARED_MEASUREMENT_BLOCKS; }
 unsigned ir_const_capture_batch(void) { return INFRARED_CAPTURE_BATCH; }
 unsigned ir_const_error_acquisition_gap(void) { return INFRARED_ERROR_ACQUISITION_GAP; }

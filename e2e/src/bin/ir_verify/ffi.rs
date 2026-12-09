@@ -18,7 +18,6 @@ extern "C" {
     ) -> bool;
     fn ir_dec_is_idle(d: *const c_void) -> bool;
     fn ir_dec_q_v_allow(d: *const c_void) -> i32;
-    fn ir_dec_effective_q_v(d: *const c_void) -> i32;
     fn ir_dec_digest(d: *const c_void) -> u64;
     fn ir_dec_state(d: *const c_void, out: *mut u8, cap: usize) -> usize;
     fn ir_dec_sizeof() -> usize;
@@ -36,7 +35,6 @@ extern "C" {
     fn ir_const_recharge_unfenced() -> u32;
     fn ir_const_initial_float_blocks() -> u32;
     fn ir_const_min_sample_cycles() -> u32;
-    fn ir_const_max_quiet_variation() -> u32;
     fn ir_const_measurement_blocks() -> u32;
     fn ir_const_capture_batch() -> u32;
     fn ir_const_diode_drive_cap() -> u32;
@@ -71,7 +69,6 @@ impl Decoder {
     }
     pub fn is_idle(&self) -> bool { unsafe { ir_dec_is_idle(self.ptr) } }
     pub fn q_v_allow(&self) -> i32 { unsafe { ir_dec_q_v_allow(self.ptr) } }
-    pub fn effective_q_v(&self) -> i32 { unsafe { ir_dec_effective_q_v(self.ptr) } }
     /// A hash of all decision-making decoder state, for equivalence checks.
     pub fn digest(&self) -> u64 { unsafe { ir_dec_digest(self.ptr) } }
     /// The decision-making decoder state bytes, for locating an equivalence difference.
@@ -94,7 +91,6 @@ pub struct FwConsts {
     pub recharge_unfenced: bool,
     pub initial_float_blocks: u32,
     pub min_sample_cycles: u32,
-    pub max_quiet_variation: u32,
     pub measurement_blocks: u32,
     pub capture_batch: usize,
     pub diode_drive_cap: u32,
@@ -110,7 +106,6 @@ impl FwConsts {
                 recharge_unfenced: ir_const_recharge_unfenced() != 0,
                 initial_float_blocks: ir_const_initial_float_blocks(),
                 min_sample_cycles: ir_const_min_sample_cycles(),
-                max_quiet_variation: ir_const_max_quiet_variation(),
                 measurement_blocks: ir_const_measurement_blocks(),
                 capture_batch: ir_const_capture_batch() as usize,
                 diode_drive_cap: ir_const_diode_drive_cap(),

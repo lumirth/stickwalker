@@ -8,7 +8,7 @@
 #define IR_TRACE_MAGIC1 'W'
 #define IR_TRACE_MAGIC2 'T'
 #define IR_TRACE_MAGIC3 'R'
-#define IR_TRACE_VERSION 1u
+#define IR_TRACE_VERSION 2u
 
 #define IR_TRACE_MAX_EVENTS 512u
 #define IR_TRACE_HEAD_EVENTS 64u
@@ -44,19 +44,19 @@ typedef struct {
 
     /* Exact InfraredDecoder state at the start of the captured observations[] slice. */
     uint8_t snap_floating_blocks;
-    uint8_t snap_min_gap;
-    uint8_t snap_cal_floating;
+    uint8_t snap_reserved0;
+    uint8_t snap_reserved1;
     uint8_t snap_direct_pulled;
     uint16_t snap_probe_dur;
     uint16_t snap_probe_flt;
-    uint16_t snap_cal_d_ref;
-    uint16_t snap_noise_d_ref;
+    uint16_t snap_quiet_d;
+    uint16_t snap_reserved2;
     int32_t snap_r_pd;
     int32_t snap_r_bg;
     int32_t snap_q_v_allow;
-    int32_t snap_r_i_allow;
-    int32_t snap_r_i_guard;
-    uint32_t snap_floating_minimum;
+    int32_t snap_noise_q999;
+    int32_t snap_byte_amplitude;
+    uint32_t snap_reserved3;
     uint32_t snap_epoch_cycle;
 
     /* Session outcome & counters. */

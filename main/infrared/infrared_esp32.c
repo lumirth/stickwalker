@@ -129,6 +129,9 @@ static uint16_t session_overflows;
 static uint32_t session_ring_peak;
 static uint32_t session_decode_cycles;
 static uint32_t session_decoded_observations;
+#ifdef IR_DECODER_COST
+unsigned long long IR_DECODER_COST[6];
+#endif
 static uint16_t session_framing_errors;
 static bool session_started;
 
@@ -554,7 +557,7 @@ static void measure_receiver_noise(void)
     } else if (published >= 16u) {
         infrared_decoder_measure_noise(&decoder, receiver.observations, published);
     }
-    // Seed background_ready and floating_minimum from the trailing quiet window
+    // Seed the background and noise floor from the trailing quiet window
     // without re-running live quiet analysis across all 4096 samples while CPU1
     // continues filling the ring.
     unsigned position = published > clean_start + 256u ? published - 256u : clean_start;
@@ -841,9 +844,8 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
         last_event_us = event->time_us;
         return true;
     }
-    uint32_t pace = (decoder.receiving_byte || decoder.pulse.active)
-        ? ACTIVE_POLL_PACE_CYCLES : EMPTY_POLL_PACE_CYCLES;
-    if (last_poll_empty && !decoder.win.ready_count &&
+    uint32_t pace = decoder.pending ? ACTIVE_POLL_PACE_CYCLES : EMPTY_POLL_PACE_CYCLES;
+    if (last_poll_empty &&
         (uint32_t)(cycle_count() - last_empty_poll_cycle) < pace) {
         return false;
     }
@@ -864,7 +866,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
     if (available - read_count > session_ring_peak) session_ring_peak = available - read_count;
     uint32_t last_cycle = consumed_cycle;
     bool progressed = read_count != available;
-    while (read_count != available || decoder.win.ready_count) {
+    while (read_count != available) {
         unsigned offset = read_count & (OBSERVATION_CAPACITY - 1u);
         unsigned count = available - read_count;
         if (count > 256u) {
@@ -886,20 +888,6 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             read_count += consumed;
             last_cycle = observations[consumed - 1u].end_cycle;
             publish_word(&receiver.read_count, read_count);
-            if (__builtin_expect(decoder.win.last_batch_fast_floating, 0)) {
-                /* Every observation in this batch was verified by enqueue_floating_batch()
-                 * to have flags == 0, floating_cycles == 0, and duration < 640, so none
-                 * can reconfigure, time out, or advance any calibration streak. */
-                if (__builtin_expect((live_calibration.dark_streak |
-                                      live_calibration.deadzone_streak |
-                                      live_calibration.bright_streak) != 0u, 0)) {
-                    live_calibration.dark_streak = 0;
-                    live_calibration.dark_longest = 0;
-                    live_calibration.deadzone_streak = 0;
-                    live_calibration.bright_streak = 0;
-                    live_calibration.bright_longest = 0;
-                }
-            } else {
             bool adapt_allowed = !received || (decoded.errors & INFRARED_ERROR_ACQUISITION_GAP);
             bool idle = infrared_decoder_is_idle(&decoder) &&
                         (epoch_us + elapsed_us >= adapt_holdoff_until_us);
@@ -959,7 +947,8 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                     }
                 }
             }
-            }
+            
+
         }
         if (received) {
             if ((decoded.errors & INFRARED_ERROR_FRAMING) && session_framing_errors < UINT16_MAX) {
@@ -988,8 +977,8 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
     if (progressed) {
         account_for_cycles(last_cycle);
     }
-    if (decoder.win.processed_cycle && !decoder.receiving_byte && !decoder.pulse.active) {
-        uint32_t quiet_cycle = decoder.win.processed_cycle - INFRARED_MAX_PULSE_CYCLES -
+    if (decoder.settled_cycle && !decoder.pending) {
+        uint32_t quiet_cycle = decoder.settled_cycle - INFRARED_MAX_PULSE_CYCLES -
                                INFRARED_RELEASE_LEAD_CYCLES;
         uint32_t pending_cycles = last_cycle - quiet_cycle;
         if (elapsed_cycles >= pending_cycles) {
@@ -1013,7 +1002,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
 bool infrared_can_yield(void)
 {
     uint32_t pending = acquire_word(&receiver.write_count) - receiver.read_count;
-    return !opened || (!decoder.receiving_byte && !decoder.pulse.active &&
+    return !opened || (!decoder.pending &&
                        pending <= OBSERVATION_CAPACITY / 16u);
 }
 
@@ -1023,9 +1012,8 @@ void infrared_pace_idle(void)
      * spinning app_main -> pw_tick -> IrProtocolTick -> infrared_receive, which
      * triggers millions of Xtensa register-window overflow traps in IRAM and
      * contends with CPU1's sampler. */
-    if (opened && last_poll_empty && !decoder.win.ready_count) {
-        uint32_t pace = (decoder.receiving_byte || decoder.pulse.active)
-            ? ACTIVE_POLL_PACE_CYCLES : EMPTY_POLL_PACE_CYCLES;
+    if (opened && last_poll_empty) {
+        uint32_t pace = decoder.pending ? ACTIVE_POLL_PACE_CYCLES : EMPTY_POLL_PACE_CYCLES;
         while ((uint32_t)(cycle_count() - last_empty_poll_cycle) < pace) {
         }
     }
@@ -1033,9 +1021,8 @@ void infrared_pace_idle(void)
 
 static void record_ir_telemetry(void)
 {
-    int32_t d_hi = decoder.win.quiet_d_est ? (int32_t)decoder.win.quiet_d_est
-                 : (decoder.cal_d_ref ? (int32_t)decoder.cal_d_ref : 240);
-    bool is_flt = !decoder.direct_pulled && decoder.floating_minimum == 0u;
+    int32_t d_hi = decoder.quiet_d ? (int32_t)decoder.quiet_d : 240;
+    bool is_flt = !decoder.direct_pulled;
     int32_t r_cross = ir_crossing_rate(&decoder, is_flt);
     int32_t thresh = decoder.q_v_allow;
     uint32_t rc_half = (uint32_t)r_cross >> 1;

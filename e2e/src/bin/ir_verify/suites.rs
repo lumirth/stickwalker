@@ -381,7 +381,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         if spec_fails != 0 {
             split_fails += 1;
             let (ph, rx, err, sw, pf) = first_fail.unwrap();
-            println!("  SWEEP FAIL [split-START {0}]: {spec_fails}/{1} phases failed (first ph={ph}: rx={rx}/16 err={err} silent={sw} pre_false={pf} eff_q_v={2})", sp.name, sp.phases, dec.effective_q_v());
+            println!("  SWEEP FAIL [split-START {0}]: {spec_fails}/{1} phases failed (first ph={ph}: rx={rx}/16 err={err} silent={sw} pre_false={pf} eff_q_v={2})", sp.name, sp.phases, dec.q_v_allow());
         }
     }
     fails += split_fails;
@@ -557,7 +557,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
                     }
                     batch[0].flags |= bflag; bflag = 0;
                     drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |d, b| {
-                        eff_peak = eff_peak.max(d.effective_q_v());
+                        eff_peak = eff_peak.max(d.q_v_allow());
                         if (b.completed_cycle.wrapping_sub(ts_u32) as i32) < 0 {
                             if turn == 2 && b.errors == 0 { pre_false_t2 += 1; }
                         } else {
@@ -567,12 +567,12 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
                             rx += 1;
                         }
                     });
-                    eff_peak = eff_peak.max(dec.effective_q_v());
+                    eff_peak = eff_peak.max(dec.q_v_allow());
                 }
                 if turn >= 5 && rx != bytes.len() { late_err += 1; }
-                if turn == 17 { eff_turn17 = dec.effective_q_v(); }
+                if turn == 17 { eff_turn17 = dec.q_v_allow(); }
             }
-            (eff_peak, eff_turn17, dec.effective_q_v(), dec.q_v_allow(), pre_false_t2, late_err)
+            (eff_peak, eff_turn17, dec.q_v_allow(), dec.q_v_allow(), pre_false_t2, late_err)
         };
         let (eff_peak, eff_turn17, eff_end, persist_end, pre_false_t2, late_err) = run(true);
         let (ctl_peak, ctl_t17, _, ctl_persist, _, _) = run(false);
@@ -637,7 +637,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         let ok = pre_false == 0 && rx_err == 0;
         println!(
             "  Short-turn persistent noise [weak 20mV PFM, 15x4ms turns]: {} (pre_false={pre_false} rx_err={rx_err} eff_end={} persist_end={})",
-            if ok { "PASS" } else { "FAIL" }, dec.effective_q_v(), dec.q_v_allow()
+            if ok { "PASS" } else { "FAIL" }, dec.q_v_allow(), dec.q_v_allow()
         );
         if !ok { rec_fails += 1; }
     }
@@ -1647,6 +1647,18 @@ fn daylight_headroom_one(
     // discarded readings, so it would overstate the work done.
     let decoded_addr = rig.symbol("session_decoded_observations").expect("session_decoded_observations");
     let census_rc0 = rig.machine.bus.read32(decoded_addr).unwrap_or(0);
+    // A measurement firmware (IR_COST_BUILD=1 tools/build.sh) counts the decoder's work.
+    let cost_addr = rig.symbol("ir_cost_counters").ok();
+    let read_cost = |rig: &mut Rig, a: u32| -> [u64; 6] {
+        let mut c = [0u64; 6];
+        for (k, v) in c.iter_mut().enumerate() {
+            let lo = rig.machine.bus.read32(a + 8 * k as u32).unwrap_or(0) as u64;
+            let hi = rig.machine.bus.read32(a + 8 * k as u32 + 4).unwrap_or(0) as u64;
+            *v = lo | hi << 32;
+        }
+        c
+    };
+    let cost0 = cost_addr.map(|a| read_cost(&mut rig, a));
     census_armed.set(census);
     let mut depth_max = 0i32;
 
@@ -1711,6 +1723,11 @@ fn daylight_headroom_one(
         let (insns, traps) = census_out.borrow().clone();
         let total: u64 = insns.iter().map(|x| x.0).sum();
         println!("    CPU0 {:.0} insns/obs over {consumed} obs", total as f64 / consumed);
+        if let (Some(a), Some(c0)) = (cost_addr, cost0) {
+            let c1 = read_cost(&mut rig, a);
+            let d: Vec<u64> = (0..6).map(|k| c1[k] - c0[k]).collect();
+            println!("    work: readings={} decides={} fits={} visits={} tracked={} tracked_fits={}", d[0], d[1], d[2], d[3], d[4], d[5]);
+        }
         for (n, name) in insns.iter().take(std::env::var("HEADROOM_BLOCK_PCS").ok().map_or(14, |v| v.parse().unwrap_or(60))) { println!("      {:6.1} insns/obs  {name}", *n as f64 / consumed); }
         for (n, name) in traps.iter().take(8) { println!("      {:6.2} traps/obs  {name}", *n as f64 / consumed); }
     }

@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 MAGIC = b"SWTR"
-VERSION = 1
+VERSION = 2  # v1 captures still parse: same layout, older decoder fields
 HEADER_FMT = "<4sBBBBHH16s16sBBBBHHHHiiiiiIIBBBBHHHHHHIHHIIHHII"
 HEADER_SIZE = struct.calcsize(HEADER_FMT)
 EVENT_FMT = "<IBBBBII"
@@ -68,19 +68,19 @@ def parse_trace(raw: bytes) -> dict:
         fw_ver,
         fw_build,
         s_fb,
-        s_mg,
-        s_cf,
+        _s_res0,
+        _s_res1,
         s_dp,
         s_pdur,
         s_pflt,
-        s_cdref,
-        s_ndref,
+        s_quiet_d,
+        _s_res2,
         s_rpd,
         s_rbg,
         s_qv,
-        s_ri,
-        s_rig,
-        s_fmin,
+        s_q999,
+        s_amp,
+        _s_res3,
         s_epoch,
         l_res,
         l_phase,
@@ -104,8 +104,12 @@ def parse_trace(raw: bytes) -> dict:
     ) = fields
     if magic != MAGIC:
         raise ValueError(f"Bad trace magic: {magic!r}")
-    if ver != VERSION:
+    if ver not in (1, VERSION):
         raise ValueError(f"Unsupported trace version: {ver}")
+    if ver == 1:
+        # v1 held the old decoder's cal_d_ref, noise_d_ref, r_i_allow, r_i_guard and
+        # floating_minimum where v2 holds quiet_d, -, noise_q999, byte_amplitude, -.
+        s_quiet_d, s_q999, s_amp = 0, 0, 0
     expected = HEADER_SIZE + ev_n * EVENT_SIZE + obs_n * OBS_SIZE + dec_state_sz + 4
     if len(raw) != expected:
         raise ValueError(f"Length mismatch: got {len(raw)}, expected {expected}")
@@ -124,19 +128,15 @@ def parse_trace(raw: bytes) -> dict:
         "fw_version": fw_ver.split(b"\x00", 1)[0].decode("utf-8", errors="replace"),
         "fw_build": fw_build.hex(),
         "snap_floating_blocks": s_fb,
-        "snap_min_gap": s_mg,
-        "snap_cal_floating": bool(s_cf),
         "snap_direct_pulled": bool(s_dp),
         "snap_probe_dur": s_pdur,
         "snap_probe_flt": s_pflt,
-        "snap_cal_d_ref": s_cdref,
-        "snap_noise_d_ref": s_ndref,
+        "snap_quiet_d": s_quiet_d,
         "snap_r_pd": s_rpd,
         "snap_r_bg": s_rbg,
         "snap_q_v_allow": s_qv,
-        "snap_r_i_allow": s_ri,
-        "snap_r_i_guard": s_rig,
-        "snap_floating_minimum": s_fmin,
+        "snap_noise_q999": s_q999,
+        "snap_byte_amplitude": s_amp,
         "snap_epoch_cycle": s_epoch,
         "link_result": l_res,
         "link_phase": l_phase,
@@ -237,13 +237,11 @@ def inspect_trace(trace: dict) -> None:
     )
     print(
         f"Decoder:   fb={h['snap_floating_blocks']} direct={int(h['snap_direct_pulled'])} "
-        f"cal_flt={int(h['snap_cal_floating'])} min_gap={h['snap_min_gap']} "
-        f"probe={h['snap_probe_dur']}/{h['snap_probe_flt']} d_ref={h['snap_cal_d_ref']}/{h['snap_noise_d_ref']}"
+        f"probe={h['snap_probe_dur']}/{h['snap_probe_flt']} quiet_d={h['snap_quiet_d']}"
     )
     print(
         f"           r_pd={h['snap_r_pd']} r_bg={h['snap_r_bg']} "
-        f"q_v={h['snap_q_v_allow']} r_i={h['snap_r_i_allow']} r_i_guard={h['snap_r_i_guard']} "
-        f"flt_min={h['snap_floating_minimum']}"
+        f"q_v={h['snap_q_v_allow']} q999={h['snap_noise_q999']} amp={h['snap_byte_amplitude']}"
     )
 
     events = trace["events"]
@@ -256,8 +254,8 @@ def inspect_trace(trace: dict) -> None:
             name = EVENT_NAMES.get(k, f"EVT_{k}")
             if k == 1:  # OPEN
                 print(
-                    f"  {t_ms:9.3f} ms  {name:7s}  fb={ev['a']} min_gap={ev['b']} "
-                    f"d_ref~{ev['c'] * 8} r_bg={struct.unpack('<i', struct.pack('<I', ev['v0']))[0]} "
+                    f"  {t_ms:9.3f} ms  {name:7s}  fb={ev['a']} "
+                    f"quiet_d~{ev['c'] * 8} r_bg={struct.unpack('<i', struct.pack('<I', ev['v0']))[0]} "
                     f"q_v={struct.unpack('<i', struct.pack('<I', ev['v1']))[0]}"
                 )
             elif k == 2:  # TX
@@ -380,22 +378,16 @@ int main(int argc, char **argv) {
 
     if (!loaded_exact) {
         infrared_decoder_init(&dec);
+        dec.floating_blocks = h.snap_floating_blocks;
         dec.direct_pulled = h.snap_direct_pulled != 0;
-        dec.min_gap = h.snap_min_gap ? h.snap_min_gap : 2u;
         dec.probe_dur = h.snap_probe_dur;
         dec.probe_flt = h.snap_probe_flt;
         dec.r_pd = h.snap_r_pd;
         dec.r_bg = h.snap_r_bg;
         dec.q_v_allow = h.snap_q_v_allow;
-        dec.r_i_allow = h.snap_r_i_allow;
-        dec.r_i_guard = h.snap_r_i_guard;
-        dec.cal_d_ref = h.snap_cal_d_ref;
-        dec.noise_d_ref = h.snap_noise_d_ref;
-        dec.noise_d_inv_q16 = h.snap_noise_d_ref
-            ? ((1u << 16) + (uint32_t)h.snap_noise_d_ref / 2u) / (uint32_t)h.snap_noise_d_ref
-            : 0u;
-        dec.cal_floating = h.snap_cal_floating != 0;
-        dec.floating_minimum = h.snap_floating_minimum;
+        dec.noise_q999 = h.snap_noise_q999;
+        dec.byte_amplitude = h.snap_byte_amplitude;
+        dec.quiet_d = h.snap_quiet_d;
         dec.background_ready = h.snap_r_pd > 0;
         infrared_decoder_rearm(&dec);
     }
@@ -430,20 +422,18 @@ int main(int argc, char **argv) {
             if (out.errors) {
                 errors++;
                 printf("  +%6u us  ERR=0x%02x  at_obs=%u  r_bg=%d q_v=%d\n",
-                       dt_us, out.errors, at + consumed, dec.r_bg,
-                       dec.q_v_rearm > dec.q_v_allow ? dec.q_v_rearm : dec.q_v_allow);
+                       dt_us, out.errors, at + consumed, dec.r_bg, dec.q_v_allow);
             } else {
                 decoded++;
-                printf("  +%6u us  BYTE=0x%02x (wire 0x%02x)  peak=%d  at_obs=%u\n",
-                       dt_us, out.value, out.value ^ 0xaa, dec.byte_peak_depth, at + consumed);
+                printf("  +%6u us  BYTE=0x%02x (wire 0x%02x)  amp=%d  at_obs=%u\n",
+                       dt_us, out.value, out.value ^ 0xaa, dec.byte_amplitude, at + consumed);
             }
         }
         if (consumed == 0 && !got) break;
         at += consumed;
     }
-    printf("Replay summary: %u bytes decoded, %u errors (final r_bg=%d q_v=%d r_i=%d)\n",
-           decoded, errors, dec.r_bg,
-           dec.q_v_rearm > dec.q_v_allow ? dec.q_v_rearm : dec.q_v_allow, dec.r_i_allow);
+    printf("Replay summary: %u bytes decoded, %u errors (final r_bg=%d q_v=%d)\n",
+           decoded, errors, dec.r_bg, dec.q_v_allow);
     free(obs);
     return 0;
 }
@@ -464,7 +454,6 @@ int main(int argc, char **argv) {
                 str(harness),
                 str(ROOT / "main/infrared/infrared_decoder.c"),
                 str(ROOT / "main/infrared/ir_physics.c"),
-                str(ROOT / "main/infrared/ir_framer.c"),
                 "-o",
                 str(exe),
             ],

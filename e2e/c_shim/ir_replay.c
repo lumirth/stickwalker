@@ -8,7 +8,8 @@
  * and rearms, which is close but not the same run.
  *
  * Usage: ir_replay [-t] [-a] FILE
- *   -t   print every decided reading: R crossing release d q gap floating r bg excess threshold in_byte
+ *   -t   print every scanned reading (R crossing release d q background excess threshold) and
+ *        every lattice decided (L t0 period verdict amplitude, slot excesses -1..9)
  *   -a   ignore the dump's decoder state: start from the startup readings, so two
  *        decoders of different layout replay from the same start
  * Output: BYTE lines, then one SUMMARY line whose err= is ir_verify's verdict for
@@ -21,14 +22,24 @@
 #include <string.h>
 
 static int trace_on;
+unsigned long long ir_replay_cost[6];
 
 void ir_replay_trace(const InfraredDecoder *d, const IrReading *r, int32_t bg, int32_t excess)
 {
     if (!trace_on) return;
     int32_t floor = d->q_v_allow;
-    printf("R %u %u %d %d %u %d %d %d %d %d %d\n", r->crossing, r->release, r->d, r->q, r->gap,
-           r->crossed_floating, r->r, bg, excess, d->receiving_byte ? floor : floor + (floor >> 1),
-           d->receiving_byte);
+    printf("R %u %u %d %d %d %d %d\n", r->crossing, r->release, (int32_t)(r->crossing - r->release), r->q, bg,
+           excess, floor + (floor >> 1));
+}
+
+void ir_replay_lattice(const InfraredDecoder *d, uint32_t t0, int32_t period, const int32_t *e,
+                       int32_t amp, int verdict)
+{
+    if (!trace_on) return;
+    const IrReading *tr = &d->ring[d->trigger & (INFRARED_READING_RING - 1u)];
+    printf("L %u %d verdict=%d amp=%d trigger=%u/%u e=", t0, period, verdict, amp, tr->release, tr->crossing);
+    for (int i = 0; i < 11; ++i) printf("%s%d", i ? "," : "", e[i]);
+    printf("\n");
 }
 
 static uint64_t digest(const InfraredDecoder *d)
@@ -211,9 +222,11 @@ int main(int argc, char **argv)
                  : min_recovery_rx ? wrong + (min_recovery_rx > rec_good ? min_recovery_rx - rec_good : 0)
                  : errors + (rx > payload_len ? rx - payload_len : payload_len - rx);
     printf("SUMMARY %s err=%u wrong=%u batches=%u diverged_at=%u bytes=%u dump_bytes=%u matched_dump=%u "
-           "good=%u/%u bad=%u rule=%s\n",
+           "good=%u/%u bad=%u rule=%s readings=%llu decides=%llu fits=%llu visits=%llu tracked=%llu tracked_fits=%llu\n",
            exact ? (diverged_at ? "diverged" : "exact") : "approximate", err, wrong, batches, diverged_at,
            decoded, dump_bytes, matched_dump, good, payload_len, bad,
-           no_false_only ? "no-false-bytes" : min_recovery_rx ? "recovery" : "payload");
+           no_false_only ? "no-false-bytes" : min_recovery_rx ? "recovery" : "payload",
+           ir_replay_cost[0], ir_replay_cost[1], ir_replay_cost[2], ir_replay_cost[3],
+           ir_replay_cost[4], ir_replay_cost[5]);
     return 0;
 }

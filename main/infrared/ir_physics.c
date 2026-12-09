@@ -89,7 +89,7 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
 {
     int32_t d_samp[64], f_samp[64];
     unsigned ns = 0, flt_pos = 0;
-    decoder->r_pd_provisional = false;
+    bool provisional = false;
 
     if (decoder->probe_dur > 0u) {
         for (unsigned i = 0; i < count && ns < 12u; ++i) {
@@ -115,7 +115,6 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
     }
     if (!ns) {
         decoder->r_pd = IR_R_SCALE / 120;
-        decoder->r_pd_provisional = true;
         return;
     }
 
@@ -135,14 +134,6 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
     if (d_cal < 16) d_cal = 16;
     int32_t f_cal = f_samp[mid];
 
-    if (flt_pos > 0u) {
-        int32_t f_min = INT32_MAX;
-        for (unsigned i = 0; i < ns; ++i) {
-            if (f_samp[i] > 0 && f_samp[i] < f_min) f_min = f_samp[i];
-        }
-        if (f_min < INT32_MAX) decoder->floating_minimum = (uint32_t)f_min;
-    }
-
     if (decoder->probe_dur > 0u) {
         int32_t d_probe = (int32_t)decoder->probe_dur - IR_TRAIL_CYCLES;
         if (d_probe < 16) d_probe = 16;
@@ -159,10 +150,9 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
                 decoder->r_pd = ir_clamp_i32(r_pd, IR_MIN_R_PD, IR_MAX_R_PD);
             } else {
                 /* Small startup lever arm (bright daylight floating startup):
-                 * keep a conservative provisional r_pd and refine immediately
-                 * on the first quiet pulled observation if ambient drops. */
+                 * keep a conservative provisional r_pd. */
                 decoder->r_pd = ir_clamp_i32(IR_R_SCALE / 360, IR_MIN_R_PD, IR_MAX_R_PD);
-                decoder->r_pd_provisional = true;
+                provisional = true;
             }
         } else if (flt_pos * 2u >= ns && f_cal > 0) {
             int32_t p_cal = d_cal > f_cal ? d_cal - f_cal : 0;
@@ -177,12 +167,12 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
             decoder->r_pd = ir_clamp_i32(IR_R_SCALE / d_probe - IR_R_SCALE / d_cal, IR_MIN_R_PD, IR_MAX_R_PD);
         } else {
             decoder->r_pd = ir_clamp_i32(IR_R_SCALE / 360, IR_MIN_R_PD, IR_MAX_R_PD);
-            decoder->r_pd_provisional = true;
+            provisional = true;
         }
         /* Universal physical law I_amb >= 0: if probe and startup straddled a
          * bright->dark optical edge, r_pd is overestimated and predicts negative
          * ambient light on dark chunks. Clamp against the quietest chunk median. */
-        if (!decoder->direct_pulled && !decoder->r_pd_provisional && count >= 64u) {
+        if (!decoder->direct_pulled && !provisional && count >= 64u) {
             int32_t p_off_max = 0;
             unsigned nchunks = count / 32u;
             unsigned cstep = nchunks > 32u ? nchunks / 32u : 1u;
@@ -243,21 +233,4 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
     if (denom < 16) denom = 16;
     decoder->r_pd = ir_clamp_i32((int32_t)(((int64_t)(256 - alpha_q8) * (IR_R_SCALE / 256)) / denom),
                                  IR_MIN_R_PD, IR_MAX_R_PD);
-}
-
-bool ir_refine_provisional_r_pd(InfraredDecoder *decoder, int32_t p_quiet, int32_t d_quiet)
-{
-    if (!decoder->r_pd_provisional) return false;
-    if (decoder->direct_pulled && d_quiet >= 24) {
-        decoder->r_pd = ir_clamp_i32(IR_R_SCALE / d_quiet, IR_MIN_R_PD, IR_MAX_R_PD);
-        decoder->r_pd_provisional = false;
-        return true;
-    }
-    /* Physical non-negativity bound: I_amb >= 0 implies r_pd * p_quiet <= Q_SCALE. */
-    if (p_quiet >= 24 && ((int64_t)decoder->r_pd * p_quiet) > ((int64_t)IR_Q_SCALE << 8)) {
-        int32_t bound = (int32_t)(((int64_t)IR_R_SCALE * 7) / ((int64_t)p_quiet * 8));
-        decoder->r_pd = ir_clamp_i32(bound, IR_MIN_R_PD, IR_MAX_R_PD);
-        return true;
-    }
-    return false;
 }
