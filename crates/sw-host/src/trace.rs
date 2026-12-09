@@ -2,7 +2,9 @@ use crate::usb::{Diagnostics, Info, IrTelemetry, Link};
 use anyhow::{Result, bail, ensure};
 
 pub const MAGIC: &[u8; 4] = b"SWTR";
-pub const VERSION: u8 = 1;
+/// Version 2 keeps version 1's layout; the decoder snapshot fields changed
+/// with the slot receiver, and version 1 captures read them as zero.
+pub const VERSION: u8 = 2;
 pub const HEADER_SIZE: usize = 128;
 pub const EVENT_SIZE: usize = 16;
 pub const OBS_SIZE: usize = 12;
@@ -74,19 +76,15 @@ pub struct IrTraceHeader {
     pub fw_version: String,
     pub fw_build: String,
     pub snap_floating_blocks: u8,
-    pub snap_min_gap: u8,
-    pub snap_cal_floating: bool,
     pub snap_direct_pulled: bool,
     pub snap_probe_dur: u16,
     pub snap_probe_flt: u16,
-    pub snap_cal_d_ref: u16,
-    pub snap_noise_d_ref: u16,
+    pub snap_quiet_d: u16,
     pub snap_r_pd: i32,
     pub snap_r_bg: i32,
     pub snap_q_v_allow: i32,
-    pub snap_r_i_allow: i32,
-    pub snap_r_i_guard: i32,
-    pub snap_floating_minimum: u32,
+    pub snap_noise_q999: i32,
+    pub snap_byte_amplitude: i32,
     pub snap_epoch_cycle: u32,
     pub link_result: u8,
     pub link_phase: u8,
@@ -155,7 +153,7 @@ impl IrTrace {
         ensure!(&bytes[0..4] == MAGIC, "Not a Stickwalker IR trace.");
         let version = bytes[4];
         ensure!(
-            version == VERSION,
+            version == 1 || version == VERSION,
             "Unsupported IR trace version {version}."
         );
         let event_count = usize::from(u16_le(bytes, 104));
@@ -198,19 +196,15 @@ impl IrTrace {
             fw_version,
             fw_build,
             snap_floating_blocks: bytes[44],
-            snap_min_gap: bytes[45],
-            snap_cal_floating: bytes[46] != 0,
             snap_direct_pulled: bytes[47] != 0,
             snap_probe_dur: u16_le(bytes, 48),
             snap_probe_flt: u16_le(bytes, 50),
-            snap_cal_d_ref: u16_le(bytes, 52),
-            snap_noise_d_ref: u16_le(bytes, 54),
+            snap_quiet_d: if version == 1 { 0 } else { u16_le(bytes, 52) },
             snap_r_pd: i32_le(bytes, 56),
             snap_r_bg: i32_le(bytes, 60),
             snap_q_v_allow: i32_le(bytes, 64),
-            snap_r_i_allow: i32_le(bytes, 68),
-            snap_r_i_guard: i32_le(bytes, 72),
-            snap_floating_minimum: u32_le(bytes, 76),
+            snap_noise_q999: if version == 1 { 0 } else { i32_le(bytes, 68) },
+            snap_byte_amplitude: if version == 1 { 0 } else { i32_le(bytes, 72) },
             snap_epoch_cycle: u32_le(bytes, 80),
             link_result: bytes[84],
             link_phase: bytes[85],
