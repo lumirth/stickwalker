@@ -117,6 +117,14 @@ fn main() {
         .expect("Failed to read main/infrared/infrared_esp32.c");
     let cal_samples = parse_u32_define(&esp32_src, "NOISE_CALIBRATION_SAMPLES");
     let cal_timeout_us = parse_u32_define(&esp32_src, "NOISE_CALIBRATION_TIMEOUT_US");
+    let timing_h = fs::read_to_string(ir_dir.join("infrared_timing.h"))
+        .expect("Failed to read main/infrared/infrared_timing.h");
+    let merge_window = parse_u32_define(&timing_h, "INFRARED_MERGE_WINDOW_CYCLES");
+    fs::write(
+        out_dir.join("firmware_timing.rs"),
+        format!("/// infrared_timing.h's INFRARED_MERGE_WINDOW_CYCLES.\npub const FIRMWARE_MERGE_WINDOW: u32 = {merge_window};\n"),
+    )
+    .expect("Failed to write firmware_timing.rs");
     let asm_src = fs::read_to_string(ir_dir.join("infrared_measure.S"))
         .expect("Failed to read main/infrared/infrared_measure.S");
     let recharge_unfenced = check_recharge_unfenced(&asm_src);

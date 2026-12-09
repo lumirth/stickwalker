@@ -14,7 +14,7 @@
  * last, ends within this many cycles of the reading's first release (0: one
  * trip per reading). From the merge decision to the release: */
 #ifndef INFRARED_MERGE_WINDOW_CYCLES
-#define INFRARED_MERGE_WINDOW_CYCLES 0
+#define INFRARED_MERGE_WINDOW_CYCLES 448
 #endif
 #define INFRARED_MERGE_LEAD_CYCLES 16
 #define INFRARED_MAX_OBSERVATION_CYCLES 1840

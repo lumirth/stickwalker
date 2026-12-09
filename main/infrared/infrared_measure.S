@@ -203,9 +203,7 @@ infrared_capture_batch:
      * same breath, then store the observation while the pad charges. The two
      * writes are posted in order. Wait for the pin to read high: that checks the
      * charge itself, and polling the pin costs a cycle where an APB read-back
-     * costs 24. A stuck pin ends the wait after 64 cycles. A memw after the wait
-     * then makes sure the recharge write has landed, so the pull is set too and
-     * the release write below meets an empty queue. */
+     * costs 24. */
 .Lrecharge_packed:
     l32i a7, a11, CAPTURE_FLOATING_READS_OFFSET
     movi a6, GPIO5_MUX_REGISTER
@@ -230,7 +228,96 @@ infrared_capture_batch:
     slli a5, a14, 16
     or a9, a9, a5
     s32i a9, a12, 8
-    j .Lstored
+.Lstored:
+    /* While the pad recharges, decide whether the next trip merges into this
+     * reading: when this one crossed floating and unflagged, in a floating
+     * window, the batch has a slot after this one, the reading holds fewer
+     * than eight trips, and a next trip as long as this one still ends inside
+     * the merge window. The pad is then released at once: the minimum period
+     * is for readings, not trips. Either way the period runs from the
+     * reading's first release, its end less its span: the window already
+     * bounds the reading rate, and a merged reading outlasts the period. */
+    movi a4, 0
+    bnez a14, .Ldecided
+    movi a6, INFRARED_MERGE_WINDOW_CYCLES - INFRARED_MERGE_LEAD_CYCLES
+    bltu a6, a3, .Ldecided
+    l32i a5, a12, 4
+    l32i a6, a12, 0
+    extui a9, a5, 0, 16
+    sub a8, a6, a9
+    beqz a7, .Ldecided
+    movi a6, 1
+    bgeu a6, a13, .Ldecided
+    extui a6, a5, 16, 3
+    bnez a6, .Ldecided
+    extui a6, a5, 19, 3
+    movi a9, 7
+    bgeu a6, a9, .Ldecided
+    rsr.ccount a9
+    add a9, a9, a3
+    addi a9, a9, INFRARED_MERGE_LEAD_CYCLES
+    sub a9, a9, a8
+    movi a6, INFRARED_MERGE_WINDOW_CYCLES
+    bltu a6, a9, .Ldecided
+    movi a4, 1
+.Ldecided:
+    s32i a4, a1, 0
+    mov a14, a7
+    /* A pin already high says nothing of the recharge write: the pad never
+     * fell (a timed-out reading), so fence. A pin that rises proves the write
+     * landed, and the release write below then meets an empty queue. A stuck
+     * pin ends the wait after 64 cycles, and fences too. */
+    ee.get_gpio_in a10
+    bbsi a10, 0, .Lcharge_fence
+    movi a5, 32
+    loop a5, .Lcharge_wait_end
+    ee.get_gpio_in a10
+    bbsi a10, 0, .Lcharged
+.Lcharge_wait_end:
+.Lcharge_fence:
+    memw
+.Lcharged:
+    movi a6, GPIO5_MUX_REGISTER
+    beqz a4, .Lno_merge
+    addi a3, a2, GPIO_PULL_DOWN - 1
+    addi a4, a14, -1
+    addi a5, a15, -1
+    j .Lprepare_node
+.Lno_merge:
+    addi a12, a12, 12
+    addi a13, a13, -1
+    bnez a13, .Lnext_measurement
+
+    l32i a3, a11, CAPTURE_STREAM_OFFSET
+    beqz a3, .Lreturn
+    l32i a4, a3, STREAM_WRITE_COUNT_OFFSET
+    l32i a5, a4, 0
+    addi a5, a5, INFRARED_CAPTURE_BATCH
+    memw
+    s32i a5, a4, 0
+
+    l32i a4, a3, STREAM_REQUESTED_MODE_OFFSET
+    l32i a9, a4, 0
+    bnei a9, INFRARED_CAPTURE_LISTEN_MODE, .Lreturn
+    l32i a4, a3, STREAM_READ_COUNT_OFFSET
+    l32i a9, a4, 0
+    memw
+    sub a9, a5, a9
+    movi a4, INFRARED_CAPTURE_RING_CAPACITY - INFRARED_CAPTURE_BATCH
+    bltu a4, a9, .Lreturn
+
+    extui a4, a5, 0, INFRARED_CAPTURE_RING_BITS
+    slli a9, a4, 1
+    add a4, a4, a9
+    slli a4, a4, 2
+    l32i a12, a3, STREAM_OBSERVATIONS_OFFSET
+    add a12, a12, a4
+    movi a13, INFRARED_CAPTURE_BATCH
+    j .Lnext_measurement
+
+.Lreturn:
+    s32i a8, a11, CAPTURE_PREVIOUS_RELEASE_OFFSET
+    retw
 
 /* A trip after the open reading's: merged when it too crossed floating and
  * unflagged. The reading then spans from its first release to this crossing,
@@ -282,86 +369,4 @@ infrared_capture_batch:
     addi a13, a13, -1
     j .Lstore_plain
 
-.Lstored:
-    mov a14, a7
-    movi a5, 32
-    loop a5, .Lcharge_wait_end
-    ee.get_gpio_in a10
-    bbsi a10, 0, .Lcharged
-.Lcharge_wait_end:
-.Lcharged:
-    /* Light alone can raise the pin before the recharge write lands. */
-    memw
-    /* Merge the next trip into this reading when this one crossed floating
-     * and unflagged, in a floating window, the batch has a slot after this
-     * one, the reading holds fewer than eight trips, and a next trip as long
-     * as this one still ends inside the merge window. The pad is then
-     * released at once: the minimum period is for readings, not trips. */
-    beqz a7, .Lno_merge
-    movi a4, 1
-    bgeu a4, a13, .Lno_merge
-    l32i a4, a12, 4
-    extui a5, a4, 16, 3
-    bnez a5, .Lno_merge
-    extui a5, a4, 19, 3
-    movi a6, 7
-    bgeu a5, a6, .Lno_merge
-    bnez a5, .Lmerge_time
-    l32i a6, a12, 8
-    extui a6, a6, 16, 16
-    bnez a6, .Lno_merge
-.Lmerge_time:
-    l32i a6, a12, 0
-    extui a4, a4, 0, 16
-    sub a6, a6, a4
-    rsr.ccount a4
-    add a4, a4, a3
-    addi a4, a4, INFRARED_MERGE_LEAD_CYCLES
-    sub a4, a4, a6
-    movi a6, INFRARED_MERGE_WINDOW_CYCLES
-    bltu a6, a4, .Lno_merge
-    movi a4, 1
-    s32i a4, a1, 0
-    addi a3, a2, GPIO_PULL_DOWN - 1
-    addi a4, a14, -1
-    addi a5, a15, -1
-    movi a6, GPIO5_MUX_REGISTER
-    j .Lprepare_node
-.Lno_merge:
-    movi a4, 0
-    s32i a4, a1, 0
-    addi a12, a12, 12
-    addi a13, a13, -1
-    bnez a13, .Lnext_measurement
-
-    l32i a3, a11, CAPTURE_STREAM_OFFSET
-    beqz a3, .Lreturn
-    l32i a4, a3, STREAM_WRITE_COUNT_OFFSET
-    l32i a5, a4, 0
-    addi a5, a5, INFRARED_CAPTURE_BATCH
-    memw
-    s32i a5, a4, 0
-
-    l32i a4, a3, STREAM_REQUESTED_MODE_OFFSET
-    l32i a9, a4, 0
-    bnei a9, INFRARED_CAPTURE_LISTEN_MODE, .Lreturn
-    l32i a4, a3, STREAM_READ_COUNT_OFFSET
-    l32i a9, a4, 0
-    memw
-    sub a9, a5, a9
-    movi a4, INFRARED_CAPTURE_RING_CAPACITY - INFRARED_CAPTURE_BATCH
-    bltu a4, a9, .Lreturn
-
-    extui a4, a5, 0, INFRARED_CAPTURE_RING_BITS
-    slli a9, a4, 1
-    add a4, a4, a9
-    slli a4, a4, 2
-    l32i a12, a3, STREAM_OBSERVATIONS_OFFSET
-    add a12, a12, a4
-    movi a13, INFRARED_CAPTURE_BATCH
-    j .Lnext_measurement
-
-.Lreturn:
-    s32i a8, a11, CAPTURE_PREVIOUS_RELEASE_OFFSET
-    retw
     .size infrared_capture_batch, .-infrared_capture_batch

@@ -271,28 +271,31 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
         if (gap > d_hi - 3) gap = d_hi - 3;
     }
     int32_t d = d_hi - (gap >> 1);
-    const uint32_t release = end - (uint32_t)dur;
+    uint32_t release = end - (uint32_t)dur;
     int32_t q = IR_Q_SCALE;
     int32_t u = 0;
     const uint32_t more = ((uint32_t)obs->flags & INFRARED_OBSERVATION_TRIPS_MASK) >> INFRARED_OBSERVATION_TRIPS_SHIFT;
     if (__builtin_expect(more != 0u, 0)) {
-        /* Merged trips, every one crossing while floating: n trip charges over
-         * the time the pad was released, each trip's crossing mid its own gap.
-         * The span also holds the blind recharges between trips, so the charge
-         * is the light over the span had the pad been released throughout, and
-         * the gaps' uncertainty scales the same way. */
+        /* Merged trips, every one crossing while floating: n trip charges,
+         * collected while the pad was released, each trip's crossing mid its
+         * own poll gap. Between trips the pad recharges blind; light then is
+         * not seen, so the reading is what was: n trip charges over the
+         * released time, placed mid its span. The sum of gaps holds each
+         * trip's last poll and every stall in its loop. A stall is rare and
+         * leaves each crossing within its own last poll, so at most one trip's
+         * poll exceeds the stall-free three cycles, by at most LAST_POLL_MAX's
+         * two. The trips cross independently in their own gaps, so their
+         * errors largely cancel: the reading keeps one trip's gap. */
         const int32_t n = (int32_t)more + 1;
         gap = obs->sample_gap_cycles;
-        d = dur - IR_TRAIL_CYCLES - gap / (2 * n);
-        int32_t released = (int32_t)flt - n * IR_TRAIL_CYCLES - (gap >> 1);
-        if (released < 6 * n) released = 6 * n;
-        if (d < released) d = released;
-        /* In 32 bits: the span over the released time in 1/1024 (under
-         * 2^14 for eight trips of six cycles in a 1840-cycle span), then the
-         * charge, eight trip charges in 1/16 times that under 2^31. */
-        const int32_t share = (d << 10) / released;
-        q = (n * IR_Q_SCALE >> 4) * share >> 6;
-        gap = (gap * share) >> 10;
+        if (gap > (n - 1) * (LAST_POLL_MAX - 2) + LAST_POLL_MAX) gap = (n - 1) * (LAST_POLL_MAX - 2) + LAST_POLL_MAX;
+        int32_t span = dur - IR_TRAIL_CYCLES - gap / (2 * n);
+        d = (int32_t)flt - n * IR_TRAIL_CYCLES - (gap >> 1);
+        if (d < 6 * n) d = 6 * n;
+        if (span < d) span = d;
+        release += (uint32_t)((span - d) >> 1);
+        q = n * IR_Q_SCALE;
+        gap /= n;
         if (gap < 2) gap = 2;
     } else if (blocks == 0u || flt != 0u) {
         int32_t p = d - (int32_t)flt;
@@ -498,9 +501,9 @@ typedef struct {
      * they fell: the light's centroid is the first less the background's
      * share of the second. */
     int32_t tq[SLOTS], td[SLOTS];
-    /* Each pulse window's shortest reading of those that lie in it: the
-     * brightest light it saw. Zero if none. */
-    int32_t shortest[SLOTS];
+    /* Each pulse window's brightest reading of those that lie in it, as its
+     * charge and length: the most light it saw. Length zero if none. */
+    int32_t bq[SLOTS], bd[SLOTS];
 } Sweep;
 
 typedef struct {
@@ -536,6 +539,15 @@ static uint32_t first_after(InfraredDecoder *decoder, uint32_t from, uint32_t t)
     while (i > oldest && (int32_t)(slot(decoder, i - 1u)->crossing - t) > 0) i--;
     while (i < decoder->pushed && (int32_t)(slot(decoder, i)->crossing - t) <= 0) i++;
     return i;
+}
+
+/* Keep (q, d) as the brightest reading if it outshines (*bq, *bd). */
+static inline void brighter(int32_t *bq, int32_t *bd, int32_t q, int32_t d)
+{
+    if (d > 0 && (*bd == 0 || (int64_t)q * *bd > (int64_t)*bq * d)) {
+        *bq = q;
+        *bd = d;
+    }
 }
 
 /* Every reading's charge goes to one window: the pulse window it touches (in
@@ -574,8 +586,7 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
             /* Wholly inside one window. */
             if (w & 1) {
                 int32_t at = ((rs + re) >> 1) - lo_e;
-                int32_t *m = &s->shortest[w >> 1];
-                if (*m == 0 || re - rs < *m) *m = re - rs;
+                brighter(&s->bq[w >> 1], &s->bd[w >> 1], q, re - rs);
                 s->q[w] += q;
                 s->d[w] += re - rs;
                 s->tq[w >> 1] += q * at;
@@ -700,21 +711,21 @@ static inline int32_t share_of(int32_t a)
  * a tail if that light, over the background, is under a quarter of the lit
  * slot's: the tail is a twentieth, a poll step adds a few hundredths of the
  * background, and at the floor a pulse adds a fifth. */
-/* Whether a window whose shortest reading lasts d is only the tail of light
- * whose shortest lasts lit_d: under saturation or sparse sampling only. A
- * reading of a trip charge Q lasting d has the rate Q/d, so the excess test
- * TAIL_EXCESS (Q/d - bg) < Q/lit_d - bg is taken multiplied through by
- * d lit_d, without a division. */
-static inline bool fainter(int32_t d, int32_t lit_d, bool saturated, bool sparse, int32_t bg)
+/* Whether a window whose brightest reading (q over d) is only the tail of
+ * light whose brightest is (lq over ld): under saturation or sparse sampling
+ * only. Rates compare multiplied through by both lengths, without a division:
+ * a tail is under 1 / TAIL_READING of the light when saturated, and under
+ * sparse sampling its excess over the background bg (charge x 256 per cycle)
+ * is under 1 / TAIL_EXCESS of the light's. */
+static inline bool fainter(int32_t q, int32_t d, int32_t lq, int32_t ld, bool saturated, bool sparse, int32_t bg)
 {
-    if (d <= 0 || lit_d <= 0) return false;
-    if (saturated) return d > TAIL_READING * lit_d;
+    if (d <= 0 || ld <= 0) return false;
+    if (saturated) return (int64_t)TAIL_READING * q * ld < (int64_t)lq * d;
     if (!sparse) return false;
-    const int64_t q = (int64_t)IR_Q_SCALE * 256;
-    return q * (TAIL_EXCESS * lit_d - d) < (int64_t)(TAIL_EXCESS - 1) * bg * d * lit_d;
+    return 256 * ((int64_t)TAIL_EXCESS * q * ld - (int64_t)lq * d) < (int64_t)(TAIL_EXCESS - 1) * bg * d * ld;
 }
 
-static void classify(Judgement *j, bool sparse, const int32_t *shortest, int32_t bg)
+static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t bg)
 {
     int32_t a = j->e[1];
     int32_t line = share_of(a);
@@ -732,11 +743,11 @@ static void classify(Judgement *j, bool sparse, const int32_t *shortest, int32_t
             bool lit_here = j->e[k] > line;
             if (lit_here && after_lit) {
                 if (saturated) {
-                    lit_here = !fainter(shortest[k], shortest[k - 1], true, false, 0);
+                    lit_here = !fainter(s->bq[k], s->bd[k], s->bq[k - 1], s->bd[k - 1], true, false, 0);
                 } else if (sparse) {
                     if (!((weighed >> k) & 1u)) {
                         weighed |= 1u << k;
-                        if (fainter(shortest[k], shortest[k - 1], false, true, bg)) tails |= 1u << k;
+                        if (fainter(s->bq[k], s->bd[k], s->bq[k - 1], s->bd[k - 1], false, true, bg)) tails |= 1u << k;
                     }
                     lit_here = !((tails >> k) & 1u);
                 }
@@ -763,24 +774,29 @@ static void classify(Judgement *j, bool sparse, const int32_t *shortest, int32_t
     j->line = line;
 }
 
-/* The shortest reading that lies wholly in flank f of the lattice, as sweep()
- * counts them; zero if none. Only a flank that holds light asks. */
-static int32_t flank_shortest(InfraredDecoder *decoder, const Lattice *l, int f, uint32_t hint)
+/* The brightest reading that lies wholly in flank f of the lattice, as
+ * sweep() counts them, into (*bq, *bd); length zero if none. Only a flank that
+ * holds light asks. */
+static void flank_brightest(InfraredDecoder *decoder, const Lattice *l, int f, uint32_t hint,
+                            int32_t *bq, int32_t *bd)
 {
     const int32_t T = l->period, W = l->window;
     const uint32_t origin = l->t0 - (uint32_t)(2 * T - W + LEAD);
     const int32_t lo = f * T, hi = (f + 1) * T - W;
-    int32_t least = 0;
+    *bq = 0;
+    *bd = 0;
     for (uint32_t i = first_after(decoder, hint, origin + (uint32_t)lo); i < decoder->pushed; ++i) {
         const IrReading *r = slot(decoder, i);
         const int32_t rs = (int32_t)(r->release - origin), re = (int32_t)(r->crossing - origin);
         if (rs >= hi) break;
         if (rs < lo || re > hi) continue;
-        if (least == 0 || re - rs < least) least = re - rs;
+        brighter(bq, bd, r->q, re - rs);
     }
-    return least;
 }
 
+#ifndef IR_SPARSE_FORCE
+#define IR_SPARSE_FORCE 0
+#endif
 /* Lay the lattice and say what it holds. */
 PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hint, Judgement *j)
 {
@@ -788,9 +804,9 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
     sweep(decoder, l, &s, hint);
     int32_t bg = decoder->r_bg;
     int32_t flank_excess[SLOTS + 1];
-    const bool sparse = decoder->quiet_d != 0u && 2u * decoder->quiet_d < INFRARED_MIN_SAMPLE_CYCLES;
+    const bool sparse = IR_SPARSE_FORCE || (decoder->quiet_d != 0u && 2u * decoder->quiet_d < INFRARED_MIN_SAMPLE_CYCLES);
     excess_of(&s, bg, j, flank_excess);
-    classify(j, sparse, s.shortest, bg);
+    classify(j, sparse, &s, bg);
     j->flank_rate = -1;
     if (j->lit) {
         int32_t r = dark_flank_rate(&s, j->lit, j->a >= 2 * IR_Q_SCALE);
@@ -798,7 +814,7 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
             bg = r;
             j->flank_rate = r;
             excess_of(&s, bg, j, flank_excess);
-            classify(j, sparse, s.shortest, bg);
+            classify(j, sparse, &s, bg);
         }
     }
     /* Where each lit slot's light sits past its window's opening. */
@@ -826,12 +842,13 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
      * after a lit last bit, or slot -1 after the last byte's, which is far
      * fainter than the start. */
     const bool saturated = a >= 2 * IR_Q_SCALE;
-    if (j->e[0] > half && !fainter(s.shortest[0], s.shortest[1], saturated, sparse, bg)) {
+    if (j->e[0] > half && !fainter(s.bq[0], s.bd[0], s.bq[1], s.bd[1], saturated, sparse, bg)) {
         j->verdict = 3;
         return;
     }
     if (j->e[SLOTS - 1] > half &&
-        !((j->lit & (1u << (SLOTS - 2))) && fainter(s.shortest[SLOTS - 1], s.shortest[SLOTS - 2], saturated, sparse, bg))) {
+        !((j->lit & (1u << (SLOTS - 2))) &&
+          fainter(s.bq[SLOTS - 1], s.bd[SLOTS - 1], s.bq[SLOTS - 2], s.bd[SLOTS - 2], saturated, sparse, bg))) {
         j->verdict = 4;
         return;
     }
@@ -859,27 +876,32 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
     uint32_t after_lit = saturated ? j->lit << 1 : 0u;
     /* A tail can outlast a slot, and lights the flanks after a tail slot too.
      * A pulse in a flank is as bright as the lit slots: when saturated, its
-     * shortest reading is within TAIL_READING of the brightest lit slot's;
+     * brightest reading is within TAIL_READING of the brightest lit slot's;
      * under sparse sampling, where every pulse holds a reading wholly inside
-     * it, no longer than the dimmest lit slot's. A flank is wider than a
+     * it, at least as bright as the dimmest lit slot's. A flank is wider than a
      * window, and where a poll's quantum is a pulse's whole excess, the few
      * stalled readings elsewhere set the background low enough for a flank of
      * plain readings to sum past the bump; the readings themselves say no
      * pulse is there. */
-    int32_t brightest = -1, dimmest = 0;
+    bool ranked = false;
+    int32_t bq = 0, bd = 0, dq = 0, dd = 0;
     for (int f = 0; f <= SLOTS; ++f) {
         if (((after_lit >> f) & 1u) || flank_excess[f] <= bump_max) continue;
-        if (brightest < 0) {
-            brightest = 0;
+        if (!ranked) {
+            ranked = true;
             for (int k = 1; k < SLOTS - 1; ++k) {
-                if (!(j->lit & (1u << k)) || s.shortest[k] <= 0) continue;
-                if (brightest == 0 || s.shortest[k] < brightest) brightest = s.shortest[k];
-                if (s.shortest[k] > dimmest) dimmest = s.shortest[k];
+                if (!(j->lit & (1u << k)) || s.bd[k] <= 0) continue;
+                brighter(&bq, &bd, s.bq[k], s.bd[k]);
+                if (dd == 0 || (int64_t)s.bq[k] * dd < (int64_t)dq * s.bd[k]) {
+                    dq = s.bq[k];
+                    dd = s.bd[k];
+                }
             }
         }
-        const int32_t fs = flank_shortest(decoder, l, f, hint);
-        const bool quiet = saturated ? fainter(fs, brightest, true, false, 0)
-                                     : sparse && fs > 0 && dimmest > 0 && fs > dimmest;
+        int32_t fq, fd;
+        flank_brightest(decoder, l, f, hint, &fq, &fd);
+        const bool quiet = saturated ? fainter(fq, fd, bq, bd, true, false, 0)
+                                     : sparse && fd > 0 && dd > 0 && (int64_t)fq * dd < (int64_t)dq * fd;
         if (!quiet) {
             j->verdict = 5;
             return;

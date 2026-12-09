@@ -26,8 +26,17 @@ const SAMPLER_CROSSING_TAIL: f64 = 4.0;
 /// From there to the release sequence: the recharge and pull writes, storing the
 /// observation, and waiting for the pin to read high. The sampler fences on the pin
 /// rather than with APB read-backs, which kept the pad blind about 57 cycles longer
-/// (a 693-cycle dark-room period on silicon, against about 640 now).
-const SAMPLER_OVERHEAD: f64 = 50.0;
+/// (a 693-cycle dark-room period on silicon, against about 640 now). Twelve of
+/// these cycles are the merge bookkeeping every reading pays (infrared_measure.S).
+const SAMPLER_OVERHEAD: f64 = 62.0;
+/// A merged trip's further cost: folding it into the open reading before the next
+/// merge decision (calibrated on the assembly lockstep).
+const SAMPLER_MERGE_EXTRA: f64 = 33.0;
+/// The merge decision's cost for a floating trip short enough to merge, beyond the
+/// bookkeeping every reading pays (calibrated on the assembly lockstep).
+const SAMPLER_MERGE_DECISION: f64 = 16.0;
+/// infrared_timing.h's INFRARED_MERGE_LEAD_CYCLES.
+const SAMPLER_MERGE_LEAD: u32 = 16;
 
 pub const INFRARED_OBSERVATION_RECONFIGURE: u8 = 0x40;
 pub const INFRARED_OBSERVATION_REARM: u8 = 0x80;
@@ -1173,6 +1182,11 @@ impl SiliconChannel {
         }
         let (mut n, mut released, mut gaps, mut last) = (1u32, u32::from(first.duration), u32::from(first.sample_gap_cycles), first);
         while n < 8 {
+            // A trip short enough to merge takes the whole decision (the
+            // sampler's early exit spares longer ones).
+            if u32::from(last.duration) + SAMPLER_MERGE_LEAD <= window {
+                self.now += SAMPLER_MERGE_DECISION;
+            }
             let next_end = self.now + SAMPLER_RELEASE_LEAD + f64::from(last.duration);
             if next_end - f64::from(first_release) > f64::from(window) { break; }
             let t = self.fast_measure_trip(floating_blocks, 0, measurement_blocks);
@@ -1184,10 +1198,12 @@ impl SiliconChannel {
             released += u32::from(t.duration);
             gaps += u32::from(t.sample_gap_cycles);
             last = t;
+            // Folding the trip into the open reading, before the next decision.
+            self.now += SAMPLER_MERGE_EXTRA;
         }
-        // The minimum period runs from the last trip's release, as in the sampler.
-        let last_release = last.end_cycle.wrapping_sub(u32::from(last.duration));
-        self.now = self.now.max(f64::from(last_release) + f64::from(min_sample_cycles));
+        // The minimum period runs from the reading's first release: the window
+        // already bounds the reading rate, and a merged reading outlasts it.
+        self.now = self.now.max(f64::from(first_release) + f64::from(min_sample_cycles));
         if n == 1 { return first; }
         InfraredObservation {
             end_cycle: last.end_cycle,
@@ -1342,9 +1358,10 @@ impl SiliconChannel {
 /// change with the stream are draws from a distribution, not properties of the model.
 pub static NOISE_STREAM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// The merging sampler's window in cycles (0: one trip per reading, the firmware's
-/// sampler). An experiment in the host model before the sampler changes.
-pub static MERGE_WINDOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+include!(concat!(env!("OUT_DIR"), "/firmware_timing.rs"));
+/// The merging sampler's window in cycles, the firmware's unless set (IR_MERGE_WINDOW);
+/// 0 is one trip per reading.
+pub static MERGE_WINDOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(FIRMWARE_MERGE_WINDOW);
 
 /// Grid shared with the junction-capacitance LUT, so `C_eff(v)` is exactly
 /// piecewise linear between nodes for 0 <= v < 3.6 V and the charge curve
