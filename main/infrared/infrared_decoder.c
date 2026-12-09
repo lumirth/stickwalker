@@ -755,7 +755,7 @@ static inline bool decays_into(const Sweep *s, int k)
     return (int64_t)TAIL_EXCESS * s->xq[k] < s->xq[k - 1];
 }
 
-static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t bg)
+static void classify(Judgement *j, bool sparse, const Sweep *s)
 {
     int32_t a = j->e[1];
     /* Under sparse sampling a slot's charge counts the readings that landed
@@ -826,9 +826,6 @@ static void flank_brightest(InfraredDecoder *decoder, const Lattice *l, int f, u
     }
 }
 
-#ifndef IR_SPARSE_FORCE
-#define IR_SPARSE_FORCE 0
-#endif
 /* Lay the lattice and say what it holds. */
 PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hint, Judgement *j)
 {
@@ -836,9 +833,9 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
     sweep(decoder, l, &s, hint);
     int32_t bg = decoder->r_bg;
     int32_t flank_excess[SLOTS + 1];
-    const bool sparse = IR_SPARSE_FORCE || (decoder->quiet_d != 0u && 2u * decoder->quiet_d < INFRARED_MIN_SAMPLE_CYCLES);
+    const bool sparse = decoder->quiet_d != 0u && 2u * decoder->quiet_d < INFRARED_MIN_SAMPLE_CYCLES;
     excess_of(&s, bg, j, flank_excess);
-    classify(j, sparse, &s, bg);
+    classify(j, sparse, &s);
     j->flank_rate = -1;
     if (j->lit) {
         int32_t r = dark_flank_rate(&s, j->lit, j->a >= 2 * IR_Q_SCALE);
@@ -846,7 +843,7 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
             bg = r;
             j->flank_rate = r;
             excess_of(&s, bg, j, flank_excess);
-            classify(j, sparse, &s, bg);
+            classify(j, sparse, &s);
         }
     }
     /* Where each lit slot's light sits past its window's opening. */
@@ -1340,6 +1337,16 @@ static void frame(InfraredDecoder *decoder, uint32_t lo, uint32_t hi, uint32_t h
  * lattice, a dimmer's edge a few bits before a packet would frame its first
  * byte a slot early, and a search in it would cost dozens of judgements per
  * edge of a 4 kHz dimmer. */
+/* A trip that crossed by the first read after its release crossed anywhere
+ * in that time: its light is bounded only from below. At 30 mA a pulse's
+ * readings and its tail's both clip at ~6 cycles a trip and read within a
+ * factor two of each other, the tail a fortieth of the pulse. */
+static inline bool clipped(const IrReading *r)
+{
+    const int32_t n = r->q > IR_Q_SCALE ? r->q / IR_Q_SCALE : 1;
+    return (int32_t)(r->crossing - r->release) / n - (r->gap >> 1) < IN_LOOP_MIN;
+}
+
 static bool held_level(InfraredDecoder *decoder)
 {
     const IrReading *tr = slot(decoder, decoder->trigger);
@@ -1351,6 +1358,8 @@ static bool held_level(InfraredDecoder *decoder)
         int32_t d = (int32_t)(r->crossing - r->release);
         int32_t x = r->q - r->u - background_charge(bg, d, r->gap);
         if (x <= thresh) return false;
+        /* A clipped reading's rate says nothing of a level. */
+        if (clipped(r)) continue;
         int32_t rate = reading_rate(x, d);
         if (rate < least) least = rate;
         if (rate > most) most = rate;
