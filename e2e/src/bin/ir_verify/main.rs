@@ -26,6 +26,9 @@ fn main() {
     // Independent noise/stall realization for every channel (0 = historical streams).
     let stream: u32 = args.windows(2).find(|w| w[0] == "--stream").and_then(|w| w[1].parse().ok()).unwrap_or(0);
     stickwalker_e2e::pad_physics::NOISE_STREAM.store(stream, std::sync::atomic::Ordering::Relaxed);
+    if let Some(w) = std::env::var("IR_MERGE_WINDOW").ok().and_then(|v| v.parse().ok()) {
+        stickwalker_e2e::pad_physics::MERGE_WINDOW.store(w, std::sync::atomic::Ordering::Relaxed);
+    }
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let fixtures_dir = root.join("e2e/fixtures");

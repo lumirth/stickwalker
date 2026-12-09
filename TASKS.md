@@ -49,6 +49,21 @@ Goal: every gate in docs/infrared-requirements.md passing on noise streams 0–3
 - [x] Docs: requirements (remote row, sparse sampling, decoder costs), infrared-receiver.md rewritten, architecture core-0 text, e2e README IR tools, decoder header comment
 - [x] History: squash WIP commits, clear messages; nothing pushed
 
+## Structural (2026-12-09; before the review list)
+
+- [x] Sampler trip merging, host model first (`IR_MERGE_WINDOW`), then `infrared_measure.S` (`INFRARED_MERGE_WINDOW_CYCLES`, default 0). Stream 0, stable decoder: readings 991/ms (W=0) → 878 (224) → 499 (448); daylight CPU peak 59–64% → 7.2–9.9% (W=448); daylight floor worse: 16-seed failure rate at 160 µA ambient, 12/16/20 µA: 3,4,1 of 16 unmerged vs 10,10,4 merged. Amplitude 4.3x, quiet sd 3.7x: the decoder does not yet use a merged reading's extra charge.
+- [ ] Decide the daylight CPU fix from that: merge, an exact repeat count at the sampler, or the parked decoder lane (79.5 insns/obs, peak 32.1%, exact)
+- [x] `STICK_PRICE_CPU0=1` prices CPU0 in the journeys (rig.rs)
+- [ ] Report priced journey failures, branch and main, before fixing any
+- [ ] Upstream walker peer: `pokewalker/upstream/src/support/ir.c` and the M95512 driver unmodified, host-built with the H8 data model (`e2e/c_shim/upstream_walker`); journey `upstream-peer`
+- [ ] Reuse path parked (`e2e/local/parked/`) until the merge result is weighed
+
+## Review (2026-12-08), still open
+
+- [ ] Gates: 4 µA under a fully flickering 20 µA lamp (7.74 now), trip/capacitance corners at 160 µA CPU, slow ambient change (fleet cases in), weak approach (dark and room fail: the light-side floor ratchets on sub-floor pulses)
+- [ ] Recover or justify: clock tolerance, flicker, holdouts, out-of-contract fleet vs main
+- [ ] Finished-means list: fresh streams, joint falsifier, margins, tails to 30 mA, CPU above 160 µA, 2.5 µA floor, peer timing row, trip corners at 30 µA, speaker silent during receive, transmit requirements, diode and capacitance upper bounds
+
 ## Notes
 
 - Report card: `python3 e2e/ir_tools/report_card.py --name NAME` (all 4 streams, ~3 min).

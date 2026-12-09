@@ -450,6 +450,20 @@ pub struct SiliconChannel {
     pub recharge_unfenced: bool,
     pub min_gap_cycles: u8,
     pub holdout: HoldoutInterferer,
+    /// With `use_startup_ambient`: after calibration the ambient moves from
+    /// `startup_ambient` to `ambient` geometrically over this many cycles
+    /// (0: at once).
+    pub ramp_cycles: f64,
+    pub ramp_start: f64,
+    /// A peer coming closer: the packet's first byte arrives at this signal and
+    /// each later one brighter, up to `signal` (0: off).
+    pub approach_from_ua: f64,
+    /// Only bytes from this index on must decode (an approach's bytes under the
+    /// signal floor are not asked for); earlier ones may be lost or wrong.
+    pub required_from_byte: usize,
+    /// A trip the merging sampler ended a reading on but could not merge: it
+    /// crossed pulled or carried a flag. Delivered as the next reading.
+    pub merge_pending: Option<InfraredObservation>,
 
     // Live simulation state
     pub cal_phase: bool,
@@ -491,6 +505,8 @@ impl Default for SiliconChannel {
             hand_ramp: false, startup_probe: false, wrap_ccount: false, check_no_false_only: false,
             bursty_stalls: true, no_cal_stalls: false, recharge_unfenced: false,
             min_gap_cycles: 3, holdout: HoldoutInterferer::None,
+            ramp_cycles: 0.0, ramp_start: 0.0, approach_from_ua: 0.0, required_from_byte: 0,
+            merge_pending: None,
             cal_phase: false, lull_phase: false, traffic_start: 1e18,
             seed: 0x1234_5678, burst_seed: 0x51a3_9c7d, now: 10_000.0, last_v: 3.3,
             ar1_noise: 0.0, gauss_spare: None, pink_octaves: [0.0; 6], pink_step: 0,
@@ -597,6 +613,9 @@ impl SiliconChannel {
                 if self.cal_phase || t < step_t { self.startup_ambient } else { self.ambient }
             } else if self.cal_phase {
                 self.startup_ambient
+            } else if self.ramp_cycles > 0.0 {
+                let frac = ((t - self.ramp_start) / self.ramp_cycles).clamp(0.0, 1.0);
+                self.startup_ambient * (self.ambient / self.startup_ambient).powf(frac)
             } else {
                 self.ambient
             }
@@ -1136,6 +1155,56 @@ impl SiliconChannel {
         min_sample_cycles: u32,
         measurement_blocks: u32,
     ) -> InfraredObservation {
+        let window = MERGE_WINDOW.load(std::sync::atomic::Ordering::Relaxed);
+        if window == 0 {
+            return self.fast_measure_trip(floating_blocks, min_sample_cycles, measurement_blocks);
+        }
+        if let Some(o) = self.merge_pending.take() {
+            return o;
+        }
+        // Merging sampler: after a trip that crossed while floating, recharge and
+        // release again rather than wait out the minimum period, while the next
+        // trip, as long as the last, still ends inside the window.
+        let first = self.fast_measure_trip(floating_blocks, 0, measurement_blocks);
+        let first_release = first.end_cycle.wrapping_sub(u32::from(first.duration));
+        if first.flags != 0 || first.floating_cycles != 0 || floating_blocks == 0 {
+            self.now = self.now.max(f64::from(first_release) + f64::from(min_sample_cycles));
+            return first;
+        }
+        let (mut n, mut released, mut gaps, mut last) = (1u32, u32::from(first.duration), u32::from(first.sample_gap_cycles), first);
+        while n < 8 {
+            let next_end = self.now + SAMPLER_RELEASE_LEAD + f64::from(last.duration);
+            if next_end - f64::from(first_release) > f64::from(window) { break; }
+            let t = self.fast_measure_trip(floating_blocks, 0, measurement_blocks);
+            if t.flags != 0 || t.floating_cycles != 0 {
+                self.merge_pending = Some(t);
+                break;
+            }
+            n += 1;
+            released += u32::from(t.duration);
+            gaps += u32::from(t.sample_gap_cycles);
+            last = t;
+        }
+        // The minimum period runs from the last trip's release, as in the sampler.
+        let last_release = last.end_cycle.wrapping_sub(u32::from(last.duration));
+        self.now = self.now.max(f64::from(last_release) + f64::from(min_sample_cycles));
+        if n == 1 { return first; }
+        InfraredObservation {
+            end_cycle: last.end_cycle,
+            duration: last.end_cycle.wrapping_sub(first_release).min(65535) as u16,
+            flags: ((n - 1) << 3) as u8,
+            sample_gap_cycles: gaps.min(255) as u8,
+            floating_blocks: floating_blocks as u16,
+            floating_cycles: released.min(65535) as u16,
+        }
+    }
+
+    fn fast_measure_trip(
+        &mut self,
+        floating_blocks: u32,
+        min_sample_cycles: u32,
+        measurement_blocks: u32,
+    ) -> InfraredObservation {
         for _ in 0..NOISE_STREAM.load(std::sync::atomic::Ordering::Relaxed) {
             let _ = self.rng_u32();
         }
@@ -1272,6 +1341,10 @@ impl SiliconChannel {
 /// first discards this many draws. 0 reproduces the historical streams. Results that
 /// change with the stream are draws from a distribution, not properties of the model.
 pub static NOISE_STREAM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The merging sampler's window in cycles (0: one trip per reading, the firmware's
+/// sampler). An experiment in the host model before the sampler changes.
+pub static MERGE_WINDOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Grid shared with the junction-capacitance LUT, so `C_eff(v)` is exactly
 /// piecewise linear between nodes for 0 <= v < 3.6 V and the charge curve

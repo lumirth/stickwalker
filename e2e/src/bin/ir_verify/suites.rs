@@ -257,6 +257,16 @@ pub fn run_structural_invariants(base: &SiliconChannel, fw: FwConsts) -> usize {
 pub const BIT_LO: f64 = 2065.2;
 pub const BIT_HI: f64 = 2101.5;
 
+/// The fastest change the requirements allow ambient light: 25% over 12.5 ms
+/// (and 15% over 0.5 ms, which a geometric ramp that meets this also meets).
+pub fn slow_ramp_cycles(from: f64, to: f64) -> f64 {
+    12.5 * 240_000.0 * (to / from).ln().abs() / 1.25f64.ln()
+}
+
+fn slow_ramp(c: &SiliconChannel) -> bool {
+    c.ramp_cycles > 0.0 && c.ramp_cycles >= slow_ramp_cycles(c.startup_ambient, c.ambient) * 0.999
+}
+
 /// Whether a channel lies inside what docs/infrared-requirements.md asks the
 /// receiver to handle. Cases outside it are telemetry: run, printed, never gating.
 pub fn in_requirements(c: &SiliconChannel) -> bool {
@@ -273,7 +283,7 @@ pub fn in_requirements(c: &SiliconChannel) -> bool {
     // Rooms: no LED or screen PWM, fluorescent at IrDA's level (x10), no instant steps.
     // Sunlight up to the 160 uA gate.
     let room = c.ambient <= 160.0 && c.pwm_ua == 0.0 && c.cfl_pp_ua <= 0.2 && !c.mid_packet_step
-        && !(c.use_startup_ambient && c.startup_ambient != c.ambient)
+        && !(c.use_startup_ambient && c.startup_ambient != c.ambient && !slow_ramp(c))
         && !matches!(c.holdout, HoldoutInterferer::TriacDimmer { .. });
     // Remote controls: an IrDA receiver and UART like the peers' frame a carrier's
     // pulses as bytes (56 kHz puts one every two bit slots) and the packet checksum
@@ -727,7 +737,8 @@ pub fn run_cliff_table(base: &SiliconChannel, fw: FwConsts, quick: bool) -> usiz
         ("I_sig_min highTrip(2.475V)", 1.0, 40.0, 10, true, Some((6.0, true)), Box::new(|c| c.pad.trip_v = 2.475), Box::new(|c, v| c.signal = v)),
         ("I_sig_min slowPad", 1.0, 60.0, 10, true, None, Box::new(|c| { c.pad.capacitance_pf = 50.0; c.pad.r_pd_kohm = 80.0; c.pad.trip_v = 1.10; }), Box::new(|c, v| c.signal = v)),
         ("I_sig_min highC", 1.0, 100.0, 10, true, None, Box::new(|c| { c.pad.capacitance_pf = 80.0; c.pad.r_pd_kohm = 60.0; c.pad.trip_v = 1.20; }), Box::new(|c, v| c.signal = v)),
-        ("I_sig_min 20+20pp120Hz", 2.0, 120.0, 10, true, None, Box::new(|c| { c.ambient = 20.0; c.flicker_pp_ua = 20.0; }), Box::new(|c, v| c.signal = v)),
+        // A dimmed filament lamp flickers fully at 120 Hz (docs/infrared-requirements.md).
+        ("I_sig_min 20+40pp120Hz", 1.0, 120.0, 10, true, Some((4.0, true)), Box::new(|c| { c.ambient = 20.0; c.flicker_pp_ua = 40.0; }), Box::new(|c, v| c.signal = v)),
         ("I_sig_min day160", 5.0, 200.0, 10, true, Some((30.0, true)), Box::new(|c| c.ambient = 160.0), Box::new(|c, v| c.signal = v)),
         ("I_amb_max @60uA", 1.0, 400.0, 10, false, None, Box::new(|c| c.signal = 60.0), Box::new(|c, v| c.ambient = v)),
         ("I_amb_max @200uA", 1.0, 600.0, 10, false, None, Box::new(|c| c.signal = 200.0), Box::new(|c, v| c.ambient = v)),
@@ -762,8 +773,8 @@ pub fn run_cliff_table(base: &SiliconChannel, fw: FwConsts, quick: bool) -> usiz
     });
     if quick {
         println!(
-            "  I_sig_min floors: dark={:.2} room={:.2} low={:.2} high2.475V={:.2} day160={:.2} | Jit={:.1}cyc | Width=[{:.0}..{:.0}] sat500={:.0} | Baud 0x55=[-{:.2}%,+{:.2}%] 0xAA=[-{:.2}%,+{:.2}%]",
-            vals[0].unwrap(), vals[1].unwrap(), vals[2].unwrap(), vals[3].unwrap(), vals[7].unwrap(),
+            "  I_sig_min floors: dark={:.2} room={:.2} low={:.2} high2.475V={:.2} flk={:.2} day160={:.2} | Jit={:.1}cyc | Width=[{:.0}..{:.0}] sat500={:.0} | Baud 0x55=[-{:.2}%,+{:.2}%] 0xAA=[-{:.2}%,+{:.2}%]",
+            vals[0].unwrap(), vals[1].unwrap(), vals[2].unwrap(), vals[3].unwrap(), vals[6].unwrap(), vals[7].unwrap(),
             vals[17].unwrap(), vals[18].unwrap(), vals[19].unwrap(), vals[20].unwrap(),
             vals[21].unwrap(), vals[22].unwrap(), vals[23].unwrap(), vals[24].unwrap(),
         );
@@ -857,6 +868,20 @@ pub fn run_core_fleet_contract(
         }
     }
 
+    // Debugging aid: IR_PROBE=ambient,signal[,seeds] adds cases at that light (run it
+    // alone with IR_ONLY=probe, dump it with IR_DUMP).
+    if let Some(v) = std::env::var("IR_PROBE").ok() {
+        let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+        let seeds = p.get(2).map_or(1, |&n| n as u32);
+        for k in 0..if p.len() >= 2 { seeds } else { 0 } {
+            let mut d = base.clone();
+            d.ambient = p[0]; d.signal = p[1]; d.poll_noise_rms = 0.002;
+            if p[1] >= 160.0 { d.tail1 = 0.17; d.tau1 = 300.0; }
+            d.bit = if k & 1 == 0 { BIT_LO } else { BIT_HI };
+            d.seed = 0x7f00 + k * 13;
+            t1_jobs.push(SweepJob::new(format!("probe amb={} sig={} seed={k}", p[0], p[1]), d, PAYLOAD));
+        }
+    }
     // Daylight at the gate (160 uA): the weakest signal it promises, a moderate one
     // and a close one, both bit-rate limits.
     for (i, &sig) in [30.0, 80.0, 500.0].iter().enumerate() {
@@ -866,6 +891,21 @@ pub fn run_core_fleet_contract(
             if sig >= 160.0 { d.tail1 = 0.17; d.tau1 = 300.0; }
             d.seed = 0x7d00 + i as u32 * 7 + b as u32;
             t1_jobs.push(SweepJob::new(format!("daylight amb=160 sig={sig:.0} bit={bit:.0}"), d, PAYLOAD));
+        }
+    }
+    // Daylight at the pad's corners: trip at V_IL and V_IH, 9 and 30 pF. A trip
+    // corner's floor scales from the daylight gate as its room floor does from
+    // 4 uA (docs/infrared-requirements.md): 30 x 4.5/4 and 30 x 6/4.
+    for (i, (name, pad)) in daylight_pad_corners().into_iter().enumerate() {
+        let floor = match name { "trip0.825" => 34.0, "trip2.475" => 45.0, _ => 30.0 };
+        for (k, &sig) in [floor, 500.0].iter().enumerate() {
+            let mut d = base.clone();
+            d.pad = PadParams { contact_ohm: d.pad.contact_ohm, ..pad };
+            d.ambient = 160.0; d.signal = sig; d.bit = if (i + k) & 1 == 0 { BIT_LO } else { BIT_HI };
+            d.poll_noise_rms = 0.002;
+            if sig >= 160.0 { d.tail1 = 0.17; d.tau1 = 300.0; }
+            d.seed = 0x7e00 + i as u32 * 11 + k as u32;
+            t1_jobs.push(SweepJob::new(format!("daylight amb=160 sig={sig:.0} {name}"), d, PAYLOAD));
         }
     }
 
@@ -930,6 +970,30 @@ pub fn run_core_fleet_contract(
         s.ambient = amb; s.flicker_pp_ua = pp; s.flicker_hz = hz; s.signal = 28.5; s.poll_noise_rms = 0.002;
         s.seed = 0x9d00 + amb as u32 + hz as u32;
         t1_jobs.push(SweepJob::new(format!("incandescent {amb:.0}uA {pp:.0}pp {hz:.0}Hz"), s, PAYLOAD));
+    }
+
+    // A large ambient change between calibration and the packet, as fast as the
+    // requirements allow: a Stick calibrated indoors carried into sunlight, or
+    // the reverse, receiving at the floor of where it ends up.
+    for (i, &(sa, a, sig)) in [(1.5, 160.0, 30.0), (160.0, 1.5, 4.0), (0.1, 60.0, 4.0), (60.0, 0.1, 4.0), (20.0, 160.0, 30.0)].iter().enumerate() {
+        let mut s = base.clone();
+        s.use_startup_ambient = true; s.startup_ambient = sa; s.ambient = a;
+        s.ramp_cycles = slow_ramp_cycles(sa, a);
+        s.ambient_grace_ms = s.ramp_cycles / 240_000.0 + 20.0;
+        s.signal = sig; s.poll_noise_rms = 0.002; s.bit = if i & 1 == 0 { BIT_LO } else { BIT_HI };
+        s.seed = 0x9e00 + i as u32 * 29;
+        t1_jobs.push(SweepJob::new(format!("slow-change {sa:.1}->{a:.0}uA sig={sig:.0}"), s, PAYLOAD));
+    }
+    // A peer coming closer through the signal floor: the packet begins under it
+    // and brightens byte by byte. Bytes at 4 uA and above must decode.
+    for (i, &(amb, from, to)) in [(0.1, 0.8, 12.0), (1.5, 0.8, 12.0), (20.0, 1.0, 8.0), (160.0, 10.0, 60.0)].iter().enumerate() {
+        let floor: f64 = if amb > 20.0 { 30.0 } else { 4.0 };
+        let mut s = base.clone();
+        s.ambient = amb; s.signal = to; s.approach_from_ua = from; s.poll_noise_rms = 0.002;
+        s.required_from_byte = (((floor - from) / (to - from)) * (PAYLOAD - 1) as f64).ceil() as usize;
+        s.bit = if i & 1 == 0 { BIT_HI } else { BIT_LO };
+        s.seed = 0x9f00 + i as u32 * 31;
+        t1_jobs.push(SweepJob::new(format!("approach amb={amb:.1} {from:.1}->{to:.0}uA"), s, PAYLOAD));
     }
 
     // 4. In-envelope structural contract scenarios (rearm, lull, teleport, mid-step, W1, W3, W4,
@@ -1799,6 +1863,15 @@ fn daylight_headroom_one(
     // Wait for initial probe TX + noise measurement to settle, then inject a full
     // 136-byte packet with 50% zero bits and sample ring backlog every 1 ms.
     rig.run(20).expect("settle");
+    // Debugging aid: the firmware decoder's background and noise state (offsets of
+    // InfraredDecoder's r_bg ... noise_m999, the same on both targets).
+    if std::env::var_os("HEADROOM_NOISE").is_some() {
+        if let Ok(a) = rig.symbol("decoder") {
+            let w: Vec<i32> = (0..10).map(|k| rig.machine.bus.read32(a + 12 + 4 * k).unwrap_or(0) as i32).collect();
+            println!("    noise: r_bg={} q_v={} thresh={} q999={} slot={} s999={} n999={} m999={}",
+                     w[0], w[2], w[3], w[4] >> 6, w[5], w[6] >> 6, w[7] >> 6, w[8] >> 6);
+        }
+    }
     let inject_at = rig.machine.bus.cycles + 240_000;
     rig.optics.borrow_mut().illuminate(frame, inject_at);
     let mut curve = String::new();
@@ -1929,6 +2002,18 @@ fn daylight_headroom_one(
     usize::from(!ok && gated)
 }
 
+/// The pad corners the requirements accept: trip at the S3's V_IL and V_IH, and
+/// 9 and 30 pF of pin plus diode.
+pub fn daylight_pad_corners() -> [(&'static str, PadParams); 4] {
+    let day = PadParams::default();
+    [
+        ("trip0.825", PadParams { trip_v: 0.825, ..day }),
+        ("trip2.475", PadParams { trip_v: 2.475, ..day }),
+        ("C9", PadParams { capacitance_pf: 9.0, ..day }),
+        ("C30", PadParams { capacitance_pf: 30.0, ..day }),
+    ]
+}
+
 pub fn run_cpu0_priced_daylight_headroom(rom_path: &Path, fw_dir: &Path) -> usize {
     let Ok(rom) = fs::read(rom_path) else {
         println!("=== 8b. CPU0-Priced Daylight Headroom: SKIP (no ROM) ===");
@@ -1955,6 +2040,7 @@ pub fn run_cpu0_priced_daylight_headroom(rom_path: &Path, fw_dir: &Path) -> usiz
     let mut f = 0;
     let exploring = ["HEADROOM_SIGS", "HEADROOM_AMB", "HEADROOM_LENS", "HEADROOM_WIRES"]
         .iter()
+        .chain(&["HEADROOM_PAD"])
         .any(|v| std::env::var_os(v).is_some());
     if !exploring {
         // The longest packet (136 bytes) in the dark, room light and daylight, from a
@@ -1963,10 +2049,22 @@ pub fn run_cpu0_priced_daylight_headroom(rom_path: &Path, fw_dir: &Path) -> usiz
         for (amb, sig) in [(1.5, 80.0), (1.5, 10_000.0), (20.0, 80.0), (20.0, 500.0), (20.0, 2000.0), (160.0, 80.0), (160.0, 500.0)] {
             f += daylight_headroom_one(&rom, &image, &elf, &format!("amb{amb}-sig{sig}"), day, amb, sig, &rnd);
         }
+        // Daylight at the pad's corners (docs/infrared-requirements.md): the trip
+        // voltage sets each reading's charge and the capacitance its length, so
+        // both move the reading rate the decoder must keep up with.
+        for (name, pad) in daylight_pad_corners() {
+            for sig in [80.0, 500.0] {
+                f += daylight_headroom_one(&rom, &image, &elf, &format!("amb160-sig{sig}-{name}"), pad, 160.0, sig, &rnd);
+            }
+        }
         return f + daylight_headroom_one(&rom, &image, &elf, "sun-contact-high-trip-180uA", sun_ht, 180.0, 80.0, &rnd);
     }
     // Exploration: HEADROOM_AMB, HEADROOM_SIGS, HEADROOM_LENS and HEADROOM_WIRES (hex byte or "rnd").
     let amb: f64 = std::env::var("HEADROOM_AMB").ok().and_then(|v| v.parse().ok()).unwrap_or(160.0);
+    // HEADROOM_PAD=trip0.825 (or any name daylight_pad_corners() gives) prices that pad.
+    let day = std::env::var("HEADROOM_PAD").ok()
+        .and_then(|n| daylight_pad_corners().into_iter().find(|(name, _)| *name == n).map(|(_, p)| p))
+        .unwrap_or(day);
     let sigs: Vec<f64> = std::env::var("HEADROOM_SIGS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![80.0]);
     let lens: Vec<usize> = std::env::var("HEADROOM_LENS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![136]);
     let wires: Vec<String> = std::env::var("HEADROOM_WIRES").ok().map(|v| v.split(',').map(String::from).collect()).unwrap_or(vec!["rnd".into()]);

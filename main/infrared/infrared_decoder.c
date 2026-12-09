@@ -160,7 +160,8 @@ void infrared_decoder_rearm(InfraredDecoder *decoder)
  * Only the quiet line feeds them: an unlit reading more than a bit after the
  * last lit one, fed once the reading after it is unlit too. Readings at a
  * pulse's edges hold sub-threshold signal; fed, they ratchet the floor up
- * until it swallows the signal. */
+ * until it swallows the signal.
+ */
 
 enum { NOISE_FRAC_BITS = 6, NOISE_STEP_UP = 4000 };
 
@@ -269,11 +270,31 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
         if (!first_read && !at_switch && gap > LAST_POLL_MAX) gap = LAST_POLL_MAX;
         if (gap > d_hi - 3) gap = d_hi - 3;
     }
-    const int32_t d = d_hi - (gap >> 1);
+    int32_t d = d_hi - (gap >> 1);
     const uint32_t release = end - (uint32_t)dur;
     int32_t q = IR_Q_SCALE;
     int32_t u = 0;
-    if (blocks == 0u || flt != 0u) {
+    const uint32_t more = ((uint32_t)obs->flags & INFRARED_OBSERVATION_TRIPS_MASK) >> INFRARED_OBSERVATION_TRIPS_SHIFT;
+    if (__builtin_expect(more != 0u, 0)) {
+        /* Merged trips, every one crossing while floating: n trip charges over
+         * the time the pad was released, each trip's crossing mid its own gap.
+         * The span also holds the blind recharges between trips, so the charge
+         * is the light over the span had the pad been released throughout, and
+         * the gaps' uncertainty scales the same way. */
+        const int32_t n = (int32_t)more + 1;
+        gap = obs->sample_gap_cycles;
+        d = dur - IR_TRAIL_CYCLES - gap / (2 * n);
+        int32_t released = (int32_t)flt - n * IR_TRAIL_CYCLES - (gap >> 1);
+        if (released < 6 * n) released = 6 * n;
+        if (d < released) d = released;
+        /* In 32 bits: the span over the released time in 1/1024 (under
+         * 2^14 for eight trips of six cycles in a 1840-cycle span), then the
+         * charge, eight trip charges in 1/16 times that under 2^31. */
+        const int32_t share = (d << 10) / released;
+        q = (n * IR_Q_SCALE >> 4) * share >> 6;
+        gap = (gap * share) >> 10;
+        if (gap < 2) gap = 2;
+    } else if (blocks == 0u || flt != 0u) {
         int32_t p = d - (int32_t)flt;
         if (p < 0) p = 0;
         q = IR_Q_SCALE - ir_mul_shr8(r_pd, p);
@@ -310,6 +331,16 @@ static inline void follow_quiet(InfraredDecoder *decoder)
     decoder->r_bg += (decoder->quiet_rate - decoder->r_bg) >> 3;
 }
 
+/* x is the least light the poll gap allows, the crossing at the gap's end: a
+ * reading is lit only if even that clears the threshold. It is darker than
+ * the background only if the most light the gap allows, the crossing at the
+ * gap's start, a gap's background charge more, is darker too. Where a reading
+ * lasts a few dozen cycles, half a poll gap is more than the noise. */
+static inline bool darker(int32_t x, int32_t bg, int32_t gap, int32_t thresh)
+{
+    return x < -thresh && x + ir_mul_shr8(bg, gap) < -thresh;
+}
+
 static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrReading *r, int32_t x)
 {
     int32_t d = (int32_t)(r->crossing - r->release);
@@ -321,7 +352,7 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
     /* A level held longer than any pulse's light, or darker than the
      * background twice running, is background: take it as the background
      * from here. */
-    int8_t sign = lit ? 1 : (x < -thresh ? -1 : 0);
+    int8_t sign = lit ? 1 : (darker(x, decoder->r_bg, r->gap, thresh) ? -1 : 0);
     bool level = false;
     if (__builtin_expect(sign != decoder->run_sign, 0)) {
         decoder->run_sign = sign;
@@ -391,7 +422,7 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
     const int32_t x = q - r->u - background_charge(bg, d, r->gap);
     const int32_t thresh = decoder->scan_thresh;
     decoder->settled_cycle = crossing;
-    if (__builtin_expect(x <= thresh && x >= -thresh && decoder->run_sign == 0 &&
+    if (__builtin_expect(x <= thresh && !darker(x, bg, r->gap, thresh) && decoder->run_sign == 0 &&
                          decoder->background_ready && !decoder->resync, 1)) {
         const int32_t xp = decoder->x1;
         decoder->quiet_d = (uint16_t)d;
@@ -826,20 +857,30 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
      * such a byte is the tail's. */
     int32_t bump_max = share_of(a) > floor ? share_of(a) : floor;
     uint32_t after_lit = saturated ? j->lit << 1 : 0u;
-    /* A tail can outlast a slot, and lights the flanks after a tail slot too;
-     * a pulse in a flank is as bright as the lit slots. */
-    int32_t brightest = -1;
+    /* A tail can outlast a slot, and lights the flanks after a tail slot too.
+     * A pulse in a flank is as bright as the lit slots: when saturated, its
+     * shortest reading is within TAIL_READING of the brightest lit slot's;
+     * under sparse sampling, where every pulse holds a reading wholly inside
+     * it, no longer than the dimmest lit slot's. A flank is wider than a
+     * window, and where a poll's quantum is a pulse's whole excess, the few
+     * stalled readings elsewhere set the background low enough for a flank of
+     * plain readings to sum past the bump; the readings themselves say no
+     * pulse is there. */
+    int32_t brightest = -1, dimmest = 0;
     for (int f = 0; f <= SLOTS; ++f) {
         if (((after_lit >> f) & 1u) || flank_excess[f] <= bump_max) continue;
         if (brightest < 0) {
             brightest = 0;
             for (int k = 1; k < SLOTS - 1; ++k) {
-                if ((j->lit & (1u << k)) && s.shortest[k] > 0 && (brightest == 0 || s.shortest[k] < brightest)) {
-                    brightest = s.shortest[k];
-                }
+                if (!(j->lit & (1u << k)) || s.shortest[k] <= 0) continue;
+                if (brightest == 0 || s.shortest[k] < brightest) brightest = s.shortest[k];
+                if (s.shortest[k] > dimmest) dimmest = s.shortest[k];
             }
         }
-        if (!fainter(flank_shortest(decoder, l, f, hint), brightest, saturated, sparse, bg)) {
+        const int32_t fs = flank_shortest(decoder, l, f, hint);
+        const bool quiet = saturated ? fainter(fs, brightest, true, false, 0)
+                                     : sparse && fs > 0 && dimmest > 0 && fs > dimmest;
+        if (!quiet) {
             j->verdict = 5;
             return;
         }
@@ -1421,7 +1462,8 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     unsigned n = 0, step = count > 64u ? count / 64u : 1u;
     for (unsigned i = 0; i < count && n < 64u; i += step) {
         const InfraredObservation *o = &observations[i];
-        if (o->flags || o->duration == 0u || o->duration > INFRARED_MAX_OBSERVATION_CYCLES) continue;
+        if ((o->flags & ~INFRARED_OBSERVATION_TRIPS_MASK) || o->duration == 0u ||
+            o->duration > INFRARED_MAX_OBSERVATION_CYCLES) continue;
         push(decoder, o);
         const IrReading *last = slot(decoder, decoder->pushed - 1u);
         rates[n++] = reading_rate(last->q, (int32_t)(last->crossing - last->release));
@@ -1433,7 +1475,8 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     }
     for (unsigned i = 0; i < count; ++i) {
         const InfraredObservation *o = &observations[i];
-        if (o->flags || o->duration == 0u || o->duration > INFRARED_MAX_OBSERVATION_CYCLES) {
+        if ((o->flags & ~INFRARED_OBSERVATION_TRIPS_MASK) || o->duration == 0u ||
+            o->duration > INFRARED_MAX_OBSERVATION_CYCLES) {
             reset_ring(decoder);
             continue;
         }
@@ -1461,7 +1504,8 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
     while (index < count) {
         const InfraredObservation *obs = &observations[index++];
         uint8_t flags = obs->flags;
-        if (__builtin_expect(flags != 0u || obs->floating_blocks != decoder->floating_blocks, 0)) {
+        if (__builtin_expect((flags & ~INFRARED_OBSERVATION_TRIPS_MASK) != 0u ||
+                                 obs->floating_blocks != decoder->floating_blocks, 0)) {
             if (flags & INFRARED_ERROR_ACQUISITION_GAP) {
                 *consumed = index;
                 return reject(decoder, obs->end_cycle, INFRARED_ERROR_ACQUISITION_GAP, byte);

@@ -11,6 +11,11 @@
 #define INFRARED_FAST_CODE
 
 enum {
+    /* Trips merged into one reading, less one (bits 3..5): the pad tripped,
+     * was recharged and released again until the window ran out. The reading
+     * spans all of them; its floating time is the time the pad was released. */
+    INFRARED_OBSERVATION_TRIPS_SHIFT = 3u,
+    INFRARED_OBSERVATION_TRIPS_MASK = 0x38u,
     INFRARED_OBSERVATION_RECONFIGURE = 0x40u,
     INFRARED_OBSERVATION_REARM = 0x80u,
     /* Readings kept: a byte and a slot either side of it at the shortest

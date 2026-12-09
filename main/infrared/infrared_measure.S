@@ -15,6 +15,9 @@
 
 infrared_capture_batch:
     entry a1, 48
+    /* [a1]: the slot at a12 holds a reading still taking trips. */
+    movi a4, 0
+    s32i a4, a1, 0
     mov a12, a2
     mov a11, a3
     movi a13, INFRARED_CAPTURE_BATCH
@@ -212,9 +215,13 @@ infrared_capture_batch:
     movi a4, GPIO_ENABLE_REG
     movi a5, 32
     s32i a5, a4, (GPIO_OUTPUT_ENABLE_SET - GPIO_ENABLE_REG)
+    /* a3: this trip's duration, kept for the merge decision. */
+    sub a3, a9, a8
+    l32i a4, a1, 0
+    bnez a4, .Lmerge_into
+.Lstore_plain:
     s32i a9, a12, 0
-    sub a9, a9, a8
-    extui a9, a9, 0, 16
+    extui a9, a3, 0, 16
     or a9, a9, a10
     s32i a9, a12, 4
 /* Pack in-band floating_blocks (low 16) and floating_cycles (high 16) at offset 8. */
@@ -223,6 +230,59 @@ infrared_capture_batch:
     slli a5, a14, 16
     or a9, a9, a5
     s32i a9, a12, 8
+    j .Lstored
+
+/* A trip after the open reading's: merged when it too crossed floating and
+ * unflagged. The reading then spans from its first release to this crossing,
+ * counts one more trip, sums the poll gaps, and its floating time becomes the
+ * time the pad was released. Otherwise the open reading closes and this trip
+ * is stored in the next slot. */
+.Lmerge_into:
+    bnez a14, .Lmerge_break
+    extui a4, a10, 16, 8
+    bnez a4, .Lmerge_break
+    l32i a4, a12, 0
+    l32i a5, a12, 4
+    extui a6, a5, 0, 16
+    sub a4, a4, a6
+    s32i a9, a12, 0
+    sub a9, a9, a4
+    extui a9, a9, 0, 16
+    extui a6, a5, 16, 8
+    l32i a4, a12, 8
+    bnez a6, .Lmerge_released
+    extui a4, a5, 0, 16
+    j .Lmerge_released_have
+.Lmerge_released:
+    extui a4, a4, 16, 16
+.Lmerge_released_have:
+    add a4, a4, a3
+    extui a14, a10, 24, 8
+    extui a10, a5, 24, 8
+    add a10, a10, a14
+    movi a14, 255
+    minu a10, a10, a14
+    addi a6, a6, 8
+    slli a6, a6, 16
+    slli a10, a10, 24
+    or a9, a9, a6
+    or a9, a9, a10
+    s32i a9, a12, 4
+    l32i a9, a11, CAPTURE_FLOATING_BLOCKS_OFFSET
+    extui a9, a9, 0, 16
+    slli a4, a4, 16
+    or a9, a9, a4
+    s32i a9, a12, 8
+    movi a14, 0
+    j .Lstored
+.Lmerge_break:
+    movi a4, 0
+    s32i a4, a1, 0
+    addi a12, a12, 12
+    addi a13, a13, -1
+    j .Lstore_plain
+
+.Lstored:
     mov a14, a7
     movi a5, 32
     loop a5, .Lcharge_wait_end
@@ -232,6 +292,44 @@ infrared_capture_batch:
 .Lcharged:
     /* Light alone can raise the pin before the recharge write lands. */
     memw
+    /* Merge the next trip into this reading when this one crossed floating
+     * and unflagged, in a floating window, the batch has a slot after this
+     * one, the reading holds fewer than eight trips, and a next trip as long
+     * as this one still ends inside the merge window. The pad is then
+     * released at once: the minimum period is for readings, not trips. */
+    beqz a7, .Lno_merge
+    movi a4, 1
+    bgeu a4, a13, .Lno_merge
+    l32i a4, a12, 4
+    extui a5, a4, 16, 3
+    bnez a5, .Lno_merge
+    extui a5, a4, 19, 3
+    movi a6, 7
+    bgeu a5, a6, .Lno_merge
+    bnez a5, .Lmerge_time
+    l32i a6, a12, 8
+    extui a6, a6, 16, 16
+    bnez a6, .Lno_merge
+.Lmerge_time:
+    l32i a6, a12, 0
+    extui a4, a4, 0, 16
+    sub a6, a6, a4
+    rsr.ccount a4
+    add a4, a4, a3
+    addi a4, a4, INFRARED_MERGE_LEAD_CYCLES
+    sub a4, a4, a6
+    movi a6, INFRARED_MERGE_WINDOW_CYCLES
+    bltu a6, a4, .Lno_merge
+    movi a4, 1
+    s32i a4, a1, 0
+    addi a3, a2, GPIO_PULL_DOWN - 1
+    addi a4, a14, -1
+    addi a5, a15, -1
+    movi a6, GPIO5_MUX_REGISTER
+    j .Lprepare_node
+.Lno_merge:
+    movi a4, 0
+    s32i a4, a1, 0
     addi a12, a12, 12
     addi a13, a13, -1
     bnez a13, .Lnext_measurement

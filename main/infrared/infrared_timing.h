@@ -10,6 +10,13 @@
 #define INFRARED_MAX_PULSE_CYCLES 768
 #define INFRARED_PULSE_JITTER_CYCLES 64
 #define INFRARED_MIN_SAMPLE_CYCLES 224
+/* The sampler merges trips into one reading while a next trip, as long as the
+ * last, ends within this many cycles of the reading's first release (0: one
+ * trip per reading). From the merge decision to the release: */
+#ifndef INFRARED_MERGE_WINDOW_CYCLES
+#define INFRARED_MERGE_WINDOW_CYCLES 0
+#endif
+#define INFRARED_MERGE_LEAD_CYCLES 16
 #define INFRARED_MAX_OBSERVATION_CYCLES 1840
 // 432 cycles integrates a minimum-width flash; calibration reduces this
 // window when the physical dark crossing exceeds the 800-cycle target, or

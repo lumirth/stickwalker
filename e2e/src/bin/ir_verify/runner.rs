@@ -56,7 +56,10 @@ pub fn emit_bytes(c: &mut SiliconChannel, bytes: &[u8], start: f64, droop: f64) 
     let mut byte_t = start;
     let denom = bytes.len().saturating_sub(1).max(1) as f64;
     for (i, &byte) in bytes.iter().enumerate() {
-        let scale = 1.0 - droop * (i as f64 / denom);
+        let mut scale = 1.0 - droop * (i as f64 / denom);
+        if c.approach_from_ua > 0.0 && c.signal > 0.0 {
+            scale *= (c.approach_from_ua + (c.signal - c.approach_from_ua) * (i as f64 / denom)) / c.signal;
+        }
         let serial = 0x200u32 | (u32::from(byte) << 1);
         for bit in 0..10u32 {
             if (serial & (1u32 << bit)) == 0 {
@@ -321,6 +324,7 @@ pub fn run_silicon_full(
     }
 
     let mut dec = init_decoder_from_startup(&cal, &startup);
+    c.ramp_start = c.now;
     let mut live_cal = InfraredCalibration::new(cal.floating_blocks);
     live_cal.ready = true;
     let (mut cpu1_blocks, mut pending_reconfig, mut pending_rearm) = (cal.floating_blocks, false, false);
@@ -396,6 +400,9 @@ pub fn run_silicon_full(
 
     let end = c.traffic_start + payload_len as f64 * (10.0 * c.bit + c.inter_byte_gap_us * 240.0) + 300_000.0;
     let (mut rx, mut errors, mut wrong, mut rec_good) = (0usize, 0u32, 0u32, 0u32);
+    // With required_from_byte, each byte is placed by when it completed and
+    // only the required ones count.
+    let mut required_good = vec![false; payload_len];
     let (mut had_error, mut prev_sat, mut max_pkt_dip) = (false, false, 0u32);
     let bg_est = startup.last().unwrap().normalized_duration();
     let ts_u32 = (c.traffic_start.round() as i64) as u32;
@@ -462,7 +469,13 @@ pub fn run_silicon_full(
                 if b.errors == 0 && !(remote_burst && !c.check_no_false_only) { wrong += 1; errors += 1; }
                 return;
             }
-            if c.min_recovery_rx > 0 {
+            if c.required_from_byte > 0 {
+                let k = ((b.completed_cycle.wrapping_sub(ts_u32) as i32) as f64 / (10.0 * c.bit)).floor() as usize;
+                if k >= c.required_from_byte && k < payload_len && b.errors == 0 {
+                    if b.value == (bytes[k] ^ 0xaa) { required_good[k] = true; } else { wrong += 1; }
+                }
+                rx += 1;
+            } else if c.min_recovery_rx > 0 {
                 if b.errors == 0 { if b.value == (bytes[0] ^ 0xaa) { rec_good += 1; } else { wrong += 1; } }
                 rx += 1;
             } else {
@@ -491,6 +504,8 @@ pub fn run_silicon_full(
     }
     let total_err = if c.check_no_false_only {
         wrong
+    } else if c.required_from_byte > 0 {
+        wrong + required_good[c.required_from_byte.min(payload_len)..].iter().filter(|&&g| !g).count() as u32
     } else if c.min_recovery_rx > 0 {
         wrong + c.min_recovery_rx.saturating_sub(rec_good)
     } else {
