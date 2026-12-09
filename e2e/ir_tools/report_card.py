@@ -28,6 +28,11 @@ def run(tree: Path, stream: int) -> dict:
     exe = tree / "e2e/target/release/ir_verify"
     if not exe.is_file():
         sys.exit(f"{exe} is missing: build it with (cd {tree}/e2e && cargo build --release --bin ir_verify)")
+    sys.path.insert(0, str(ROOT / "e2e"))
+    from freshness import require_fresh, require_fresh_firmware
+    require_fresh(exe, ("main/infrared", "e2e/src", "e2e/c_shim", "e2e/build.rs"), "ir_verify", tree)
+    if (tree / "build/firmware/stickwalker.elf").exists():
+        require_fresh_firmware(tree / "build/firmware", tree)
     proc = subprocess.run([str(exe), "--stream", str(stream)], capture_output=True, text=True)
     found = {}
     for line in proc.stdout.splitlines():

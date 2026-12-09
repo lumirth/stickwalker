@@ -32,6 +32,35 @@ typedef struct {
     uint16_t floating_cycles;
 } InfraredObservation;
 
+/* What a reading's fields mean. One trip: duration runs from the release to
+ * the crossing, and floating_cycles is the time floating before the pull-down
+ * switch, 0 if the pad crossed floating. Merged trips (all crossed floating):
+ * duration is the span from the first release, floating_cycles the time the
+ * pad was released. Read them through these. */
+static inline uint32_t infrared_observation_trips(const InfraredObservation *o)
+{
+    return (((uint32_t)o->flags & INFRARED_OBSERVATION_TRIPS_MASK) >> INFRARED_OBSERVATION_TRIPS_SHIFT) + 1u;
+}
+
+/* One trip's time from release to crossing: a merged reading's mean. */
+static inline uint32_t infrared_trip_cycles(const InfraredObservation *o)
+{
+    uint32_t n = infrared_observation_trips(o);
+    return n == 1u ? o->duration : o->floating_cycles / n;
+}
+
+/* The time floating before the pull-down switch; 0 if the trip crossed floating. */
+static inline uint32_t infrared_pulled_after(const InfraredObservation *o)
+{
+    return (o->flags & INFRARED_OBSERVATION_TRIPS_MASK) ? 0u : o->floating_cycles;
+}
+
+/* Flags other than the trip count: errors and the sampler's marks. */
+static inline uint32_t infrared_observation_marks(const InfraredObservation *o)
+{
+    return (uint32_t)o->flags & ~(uint32_t)INFRARED_OBSERVATION_TRIPS_MASK;
+}
+
 typedef struct {
     uint32_t completed_cycle;
     uint8_t value;

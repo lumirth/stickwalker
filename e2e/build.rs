@@ -120,9 +120,11 @@ fn main() {
     let timing_h = fs::read_to_string(ir_dir.join("infrared_timing.h"))
         .expect("Failed to read main/infrared/infrared_timing.h");
     let merge_window = parse_u32_define(&timing_h, "INFRARED_MERGE_WINDOW_CYCLES");
+    let capture_batch = parse_u32_define(&timing_h, "INFRARED_CAPTURE_BATCH");
     fs::write(
         out_dir.join("firmware_timing.rs"),
-        format!("/// infrared_timing.h's INFRARED_MERGE_WINDOW_CYCLES.\npub const FIRMWARE_MERGE_WINDOW: u32 = {merge_window};\n"),
+        format!("/// infrared_timing.h's INFRARED_MERGE_WINDOW_CYCLES.\npub const FIRMWARE_MERGE_WINDOW: u32 = {merge_window};\n\
+                 /// infrared_timing.h's INFRARED_CAPTURE_BATCH: readings per sampler call.\npub const FIRMWARE_CAPTURE_BATCH: u32 = {capture_batch};\n"),
     )
     .expect("Failed to write firmware_timing.rs");
     let asm_src = fs::read_to_string(ir_dir.join("infrared_measure.S"))

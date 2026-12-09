@@ -595,6 +595,8 @@ if __name__ == "__main__":
         parser.error("Run the journeys with Python assertions enabled")
     for name in ("rom", "firmware", "empty", "course"):
         setattr(args, name, getattr(args, name).resolve())
+    from freshness import require_fresh_firmware
+    require_fresh_firmware(args.firmware, args.firmware.parent.parent)
     if args.pair:
         args.pair = [path.resolve() for path in args.pair]
     if args.output:

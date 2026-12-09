@@ -332,11 +332,12 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
                 uint32_t longest = 0;
                 bool deadzone = true;
                 for (unsigned index = 0; index < PUBLISH_INTERVAL; index++) {
-                    if (records[index].duration > longest) {
-                        longest = records[index].duration;
+                    uint32_t trip = infrared_trip_cycles(&records[index]);
+                    uint32_t pulled = infrared_pulled_after(&records[index]);
+                    if (trip > longest) {
+                        longest = trip;
                     }
-                    if (!records[index].floating_cycles ||
-                        records[index].duration > records[index].floating_cycles + 10u) {
+                    if (!pulled || trip > pulled + 10u) {
                         deadzone = false;
                     }
                 }
@@ -847,7 +848,7 @@ static inline bool window_holds(const InfraredObservation *o, unsigned n, uint32
     uint32_t lo = need_bright ? INFRARED_DARK_TARGET_CYCLES - 200u : 0u;
     uint32_t lo_floating = blocks == 0u ? lo : 0u;
     for (unsigned i = 0; i < n; ++i) {
-        uint32_t dur = o[i].duration, flt = o[i].floating_cycles;
+        uint32_t dur = infrared_trip_cycles(&o[i]), flt = infrared_pulled_after(&o[i]);
         if (dur > INFRARED_DARK_TARGET_CYCLES + 240u) return false;
         if (flt == 0u ? dur < lo_floating : (dur <= flt + 10u || dur < lo)) return false;
     }
@@ -952,8 +953,8 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                     need_bright = live_calibration.floating_blocks < INFRARED_INITIAL_FLOAT_BLOCKS;
                 }
                 if (live_calibration.ready && adapt_allowed) {
-                    uint32_t dur = observations[i].duration;
-                    uint32_t flt = observations[i].floating_cycles;
+                    uint32_t dur = infrared_trip_cycles(&observations[i]);
+                    uint32_t flt = infrared_pulled_after(&observations[i]);
                     bool timed_out = (flg & INFRARED_ERROR_ACQUISITION_GAP) != 0;
                     /* Exact fast-skip when sample cannot advance any adaptation streak. */
                     if (__builtin_expect(!timed_out &&

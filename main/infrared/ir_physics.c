@@ -63,7 +63,7 @@ static int32_t ir_estimate_local_alpha_q8(const InfraredObservation *observation
     for (unsigned i = 1u; i < count; ++i) {
         const InfraredObservation *a = &observations[i - 1u];
         const InfraredObservation *b = &observations[i];
-        if (a->flags || b->flags || !a->floating_cycles || !b->floating_cycles ||
+        if (a->flags || b->flags || !infrared_pulled_after(a) || !infrared_pulled_after(b) ||
             (max_gap && (a->sample_gap_cycles > max_gap || b->sample_gap_cycles > max_gap)) ||
             a->duration <= a->floating_cycles + 8u ||
             b->duration <= b->floating_cycles + 8u ||
@@ -93,23 +93,25 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
 
     if (decoder->probe_dur > 0u) {
         for (unsigned i = 0; i < count && ns < 12u; ++i) {
-            if (observations[i].flags || observations[i].duration > INFRARED_MAX_OBSERVATION_CYCLES) {
+            if (infrared_observation_marks(&observations[i]) ||
+                observations[i].duration > INFRARED_MAX_OBSERVATION_CYCLES) {
                 continue;
             }
-            d_samp[ns] = observations[i].duration;
-            f_samp[ns] = observations[i].floating_cycles;
-            if (observations[i].floating_cycles > 0u) flt_pos++;
+            d_samp[ns] = (int32_t)infrared_trip_cycles(&observations[i]);
+            f_samp[ns] = (int32_t)infrared_pulled_after(&observations[i]);
+            if (f_samp[ns] > 0) flt_pos++;
             ns++;
         }
     } else {
         unsigned step = count > 64u ? count / 64u : 1u;
         for (unsigned i = 0; i < count && ns < 64u; i += step) {
-            if (observations[i].flags || observations[i].duration > INFRARED_MAX_OBSERVATION_CYCLES) {
+            if (infrared_observation_marks(&observations[i]) ||
+                observations[i].duration > INFRARED_MAX_OBSERVATION_CYCLES) {
                 continue;
             }
-            d_samp[ns] = observations[i].duration;
-            f_samp[ns] = observations[i].floating_cycles;
-            if (observations[i].floating_cycles > 0u) flt_pos++;
+            d_samp[ns] = (int32_t)infrared_trip_cycles(&observations[i]);
+            f_samp[ns] = (int32_t)infrared_pulled_after(&observations[i]);
+            if (f_samp[ns] > 0) flt_pos++;
             ns++;
         }
     }
@@ -182,7 +184,7 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
                 unsigned base_i = ci * 32u;
                 for (unsigned k = 0; k < 32u && base_i + k < count; ++k) {
                     const InfraredObservation *o = &observations[base_i + k];
-                    if (o->flags || o->floating_cycles == 0u ||
+                    if (o->flags || infrared_pulled_after(o) == 0u ||
                         o->duration > INFRARED_MAX_OBSERVATION_CYCLES) {
                         continue;
                     }

@@ -728,7 +728,9 @@ static inline bool fainter(int32_t q, int32_t d, int32_t lq, int32_t ld, bool sa
 static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t bg)
 {
     int32_t a = j->e[1];
-    int32_t line = share_of(a);
+    /* Under sparse sampling a slot's charge counts the readings that landed
+     * in its pulse, one to three: the start is no measure of the others. */
+    int32_t line = sparse && a < 2 * IR_Q_SCALE ? a / 4 : share_of(a);
     j->lit = 0;
     /* Whether a slot is the tail of the one before depends on neither the
      * line nor the pass: each pair is weighed once, when first asked. */

@@ -125,6 +125,29 @@ pub struct IrObservation {
     pub floating_cycles: u16,
 }
 
+/// What the raw fields mean. One trip: `duration` runs from release to crossing,
+/// `floating_cycles` is the time floating before the pull-down switch (0: crossed
+/// floating). Merged trips (flags bits 3-5 hold trips - 1, all crossed floating):
+/// `duration` is the span from the first release, `floating_cycles` the released time.
+impl IrObservation {
+    pub fn trips(&self) -> u32 {
+        u32::from((self.flags >> 3) & 7) + 1
+    }
+
+    /// One trip's time from release to crossing: a merged reading's mean.
+    pub fn trip_cycles(&self) -> u32 {
+        match self.trips() {
+            1 => u32::from(self.duration),
+            n => u32::from(self.floating_cycles) / n,
+        }
+    }
+
+    /// The time floating before the pull-down switch; 0 if the trip crossed floating.
+    pub fn pulled_after(&self) -> u32 {
+        if self.trips() > 1 { 0 } else { u32::from(self.floating_cycles) }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IrTrace {
     pub header: IrTraceHeader,

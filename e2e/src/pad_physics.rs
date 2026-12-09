@@ -15,6 +15,12 @@ const SAMPLER_MIN_RECHARGE: f64 = 24.0;
 const SAMPLER_PULL_LEAD: f64 = 16.0;
 /// The first read after a phase change.
 const SAMPLER_FIRST_READ: f64 = 6.0;
+/// A crossing at the first floating read, counted on the assembly (LOCKSTEP_PATHS):
+/// its gap runs from the stamp before the release write, so it exceeds the trip's
+/// duration by this (the release write's posting, less the sampler's 4);
+const SAMPLER_FIRST_READ_GAP: u32 = 3;
+/// and its branch to the recharge is this much shorter than a polling loop's.
+const SAMPLER_FIRST_READ_SAVING: f64 = 7.0;
 /// The read right after the pull-down write lands, and the polling loop's first
 /// read after it.
 const SAMPLER_PULL_READ: f64 = 1.0;
@@ -28,13 +34,21 @@ const SAMPLER_CROSSING_TAIL: f64 = 4.0;
 /// rather than with APB read-backs, which kept the pad blind about 57 cycles longer
 /// (a 693-cycle dark-room period on silicon, against about 640 now). Twelve of
 /// these cycles are the merge bookkeeping every reading pays (infrared_measure.S).
-const SAMPLER_OVERHEAD: f64 = 62.0;
-/// A merged trip's further cost: folding it into the open reading before the next
-/// merge decision (calibrated on the assembly lockstep).
-const SAMPLER_MERGE_EXTRA: f64 = 33.0;
-/// The merge decision's cost for a floating trip short enough to merge, beyond the
-/// bookkeeping every reading pays (calibrated on the assembly lockstep).
-const SAMPLER_MERGE_DECISION: f64 = 16.0;
+/// Counted on the assembly (LOCKSTEP_PATHS below): 82 cycles from the crossing's
+/// stamp to the next release's, which this, SAMPLER_RELEASE_LEAD and the APB's
+/// alignment make up.
+const SAMPLER_OVERHEAD: f64 = 67.0;
+/// The merging paths of infrared_measure.S, counted on the assembly in the emulator
+/// (ir_verify LOCKSTEP_PATHS=1 --lockstep-only: cycles from a trip's crossing to the
+/// next release). A trip that closes its reading unmerged takes 82 (SAMPLER_OVERHEAD); one that goes on to merge 95; a merged trip that merges again 127, and one
+/// that closes the reading 136. So:
+/// the merge decision's full path, for a floating trip short enough to merge (a longer
+/// one leaves early, within SAMPLER_OVERHEAD);
+const SAMPLER_MERGE_DECISION: f64 = 22.0;
+/// folding a merged trip into the open reading;
+const SAMPLER_MERGE_FOLD: f64 = 32.0;
+/// and the close that a merge skips: the next slot and the minimum-period check.
+const SAMPLER_CLOSE: f64 = 9.0;
 /// infrared_timing.h's INFRARED_MERGE_LEAD_CYCLES.
 const SAMPLER_MERGE_LEAD: u32 = 16;
 
@@ -473,6 +487,8 @@ pub struct SiliconChannel {
     /// A trip the merging sampler ended a reading on but could not merge: it
     /// crossed pulled or carried a flag. Delivered as the next reading.
     pub merge_pending: Option<InfraredObservation>,
+    /// The slot the sampler fills next in its batch of FIRMWARE_CAPTURE_BATCH.
+    pub batch_slot: u32,
 
     // Live simulation state
     pub cal_phase: bool,
@@ -515,7 +531,7 @@ impl Default for SiliconChannel {
             bursty_stalls: true, no_cal_stalls: false, recharge_unfenced: false,
             min_gap_cycles: 3, holdout: HoldoutInterferer::None,
             ramp_cycles: 0.0, ramp_start: 0.0, approach_from_ua: 0.0, required_from_byte: 0,
-            merge_pending: None,
+            merge_pending: None, batch_slot: 0,
             cal_phase: false, lull_phase: false, traffic_start: 1e18,
             seed: 0x1234_5678, burst_seed: 0x51a3_9c7d, now: 10_000.0, last_v: 3.3,
             ar1_noise: 0.0, gauss_spare: None, pink_octaves: [0.0; 6], pink_step: 0,
@@ -915,6 +931,7 @@ impl SiliconChannel {
         let min_gap = u32::from(self.min_gap_cycles.max(2));
         let mut crossed = false;
         let mut crossed_floating = false;
+        let mut first_read = false;
         let mut flt_cycles: u16 = 0;
         let mut gap: u32 = min_gap;
 
@@ -925,7 +942,8 @@ impl SiliconChannel {
             if v + self.poll_noise_v(t) <= trip_eff {
                 crossed = true;
                 crossed_floating = true;
-                gap = (t - recharge_start).round().max(12.0) as u32;
+                gap = (t + SAMPLER_CROSSING_TAIL - release).round() as u32 + SAMPLER_FIRST_READ_GAP;
+                first_read = true;
             }
             if !crossed {
                 let burst = self.in_bus_burst(t);
@@ -1018,7 +1036,8 @@ impl SiliconChannel {
             gap = 0;
         }
         self.last_v = v;
-        let overhead = SAMPLER_OVERHEAD + self.bus_stall(end_t);
+        let overhead = SAMPLER_OVERHEAD - if first_read { SAMPLER_FIRST_READ_SAVING } else { 0.0 }
+            + self.bus_stall(end_t);
         self.now = (release + f64::from(min_sample_cycles)).max(end_t + overhead);
 
         InfraredObservation {
@@ -1168,6 +1187,10 @@ impl SiliconChannel {
         if window == 0 {
             return self.fast_measure_trip(floating_blocks, min_sample_cycles, measurement_blocks);
         }
+        // The sampler fills a batch of slots per call. It merges only with a slot
+        // after this one free, where an interrupted merge stores its trip.
+        let last_slot = self.batch_slot + 1 >= FIRMWARE_CAPTURE_BATCH;
+        self.batch_slot = if last_slot { 0 } else { self.batch_slot + 1 };
         if let Some(o) = self.merge_pending.take() {
             return o;
         }
@@ -1176,7 +1199,7 @@ impl SiliconChannel {
         // trip, as long as the last, still ends inside the window.
         let first = self.fast_measure_trip(floating_blocks, 0, measurement_blocks);
         let first_release = first.end_cycle.wrapping_sub(u32::from(first.duration));
-        if first.flags != 0 || first.floating_cycles != 0 || floating_blocks == 0 {
+        if first.flags != 0 || first.floating_cycles != 0 || floating_blocks == 0 || last_slot {
             self.now = self.now.max(f64::from(first_release) + f64::from(min_sample_cycles));
             return first;
         }
@@ -1189,6 +1212,7 @@ impl SiliconChannel {
             }
             let next_end = self.now + SAMPLER_RELEASE_LEAD + f64::from(last.duration);
             if next_end - f64::from(first_release) > f64::from(window) { break; }
+            self.now -= SAMPLER_CLOSE;
             let t = self.fast_measure_trip(floating_blocks, 0, measurement_blocks);
             if t.flags != 0 || t.floating_cycles != 0 {
                 self.merge_pending = Some(t);
@@ -1199,7 +1223,7 @@ impl SiliconChannel {
             gaps += u32::from(t.sample_gap_cycles);
             last = t;
             // Folding the trip into the open reading, before the next decision.
-            self.now += SAMPLER_MERGE_EXTRA;
+            self.now += SAMPLER_MERGE_FOLD;
         }
         // The minimum period runs from the reading's first release: the window
         // already bounds the reading rate, and a merged reading outlasts it.
@@ -1246,6 +1270,7 @@ impl SiliconChannel {
         let min_gap = u32::from(self.min_gap_cycles.max(2));
         let mut crossed = false;
         let mut crossed_floating = false;
+        let mut first_read = false;
         let mut flt_cycles: u16 = 0;
         let mut gap: u32 = min_gap;
 
@@ -1256,7 +1281,8 @@ impl SiliconChannel {
             if self.read_crosses(pad.v, t, trip_eff, bound, &mut pending) {
                 crossed = true;
                 crossed_floating = true;
-                gap = (t - recharge_start).round().max(12.0) as u32;
+                gap = (t + SAMPLER_CROSSING_TAIL - release).round() as u32 + SAMPLER_FIRST_READ_GAP;
+                first_read = true;
             }
             if !crossed {
                 let burst = self.in_bus_burst(t);
@@ -1335,7 +1361,8 @@ impl SiliconChannel {
             gap = 0;
         }
         self.last_v = pad.v;
-        let overhead = SAMPLER_OVERHEAD + self.bus_stall(end_t);
+        let overhead = SAMPLER_OVERHEAD - if first_read { SAMPLER_FIRST_READ_SAVING } else { 0.0 }
+            + self.bus_stall(end_t);
         self.now = (release + f64::from(min_sample_cycles)).max(end_t + overhead);
 
         InfraredObservation {

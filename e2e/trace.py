@@ -177,6 +177,12 @@ def parse_trace(raw: bytes) -> dict:
             "sample_gap_cycles": gap,
             "floating_blocks": flt_blk,
             "floating_cycles": flt_c,
+            # Merged trips (flags bits 3-5 hold trips - 1, all crossed floating):
+            # duration is the span from the first release, floating_cycles the
+            # released time. trip_cycles and pulled_after mean the same for both.
+            "trips": ((flg >> 3) & 7) + 1,
+            "trip_cycles": dur if not (flg & 0x38) else flt_c // (((flg >> 3) & 7) + 1),
+            "pulled_after": 0 if (flg & 0x38) else flt_c,
         })
 
     decoder_state = raw[pos : pos + dec_state_sz]
@@ -293,9 +299,9 @@ def inspect_trace(trace: dict) -> None:
 
     obs = trace["observations"]
     if obs:
-        durs = [o["duration"] for o in obs if o["flags"] == 0]
+        durs = [o["trip_cycles"] for o in obs if (o["flags"] & ~0x38) == 0]
         gaps = [o["sample_gap_cycles"] for o in obs]
-        flts = [o["floating_cycles"] for o in obs if o["floating_cycles"] > 0]
+        flts = [o["pulled_after"] for o in obs if o["pulled_after"] > 0]
         if durs:
             d_sorted = sorted(durs)
             med = d_sorted[len(d_sorted) // 2]
@@ -304,12 +310,13 @@ def inspect_trace(trace: dict) -> None:
             span_ms = ((obs[-1]["end_cycle"] - obs[0]["end_cycle"]) & 0xFFFFFFFF) / 240_000.0
             print(f"\n--- Raw GPIO5 Waveform ({len(obs)} obs, {span_ms:.2f} ms) ---")
             print(
-                f"  duration (cyc): min={d_sorted[0]} p05={p05} med={med} p95={p95} max={d_sorted[-1]} "
+                f"  trip (cyc): min={d_sorted[0]} p05={p05} med={med} p95={p95} max={d_sorted[-1]} "
                 f"(dip={med - d_sorted[0]} cyc)"
             )
             print(
                 f"  sample_gap max={max(gaps)} cyc  "
-                f"crossed_while_floating={sum(1 for o in obs if o['floating_cycles'] == 0)}/{len(obs)}  "
+                f"crossed_while_floating={sum(1 for o in obs if o['pulled_after'] == 0)}/{len(obs)}  "
+                f"merged={sum(1 for o in obs if o['trips'] > 1)}  "
                 f"flt_spread={(max(flts) - min(flts)) if flts else 0} cyc"
             )
 

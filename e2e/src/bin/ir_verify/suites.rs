@@ -1611,9 +1611,68 @@ fn open_receiver(rig: &mut Rig, opened_addr: u32) -> bool {
     false
 }
 
+/// LOCKSTEP_PATHS=1: the sampler's registers at its path marks (infrared_measure.S):
+/// the crossing (a9) and whether a reading was open (a4) where the trip is stored,
+/// the merge decision (a4), and each release stamp (a8). From them, each trip's
+/// cycles from crossing to the next release, by path: counted on the assembly,
+/// not fitted to a period.
+struct SamplerPaths {
+    pcs: [u32; 3],
+    events: std::rc::Rc<std::cell::RefCell<Vec<(u8, u32, u32)>>>,
+}
+
+impl esp_soc::Observer<esp32s3::S3> for SamplerPaths {
+    fn name(&self) -> &'static str { "sampler-paths" }
+    fn wants(&self) -> esp_soc::Wants { esp_soc::Wants::INSN }
+    fn on_insn(&mut self, _cx: &esp_soc::Ctx, core: usize, cpu: &<esp32s3::S3 as esp_soc::Soc>::Core,
+               _bus: &mut <esp32s3::S3 as esp_soc::Soc>::Bus, pc: u32) -> Option<esp_soc::Stop> {
+        if core != 1 { return None; }
+        let Some(k) = self.pcs.iter().position(|&p| p == pc) else { return None };
+        let ar = |n: u32| cpu.ar[((cpu.windowbase * 4 + n) % 64) as usize];
+        let e = match k {
+            0 => (0u8, ar(8), 0),
+            1 => (1u8, ar(9), ar(4) | (u32::from(ar(14) != 0) << 1)),
+            _ => (2u8, ar(4), 0),
+        };
+        self.events.borrow_mut().push(e);
+        None
+    }
+}
+
+fn fw_batch() -> usize { stickwalker_e2e::pad_physics::FIRMWARE_CAPTURE_BATCH as usize }
+
+/// Crossing-to-release cycles by path, from SamplerPaths' events: (folded into an
+/// open reading, merge decided) -> sorted costs.
+fn sampler_path_costs(ev: &[(u8, u32, u32)]) -> std::collections::BTreeMap<(bool, bool), Vec<u32>> {
+    let mut out: std::collections::BTreeMap<(bool, bool), Vec<u32>> = Default::default();
+    let mut i = 0;
+    while i < ev.len() {
+        if ev[i].0 != 1 { i += 1; continue; }
+        let (cross, open) = (ev[i].1, ev[i].2 & 1 != 0);
+        let dec = ev[i + 1..].iter().find(|e| e.0 == 2).map(|e| e.1 != 0);
+        let rel = ev[i + 1..].iter().find(|e| e.0 == 0).map(|e| e.1);
+        if let (Some(dec), Some(rel)) = (dec, rel) {
+            out.entry((open, dec)).or_default().push(rel.wrapping_sub(cross));
+        }
+        i += 1;
+    }
+    for v in out.values_mut() { v.sort_unstable(); }
+    out
+}
+
 fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, pad: PadParams, amb: f64) -> usize {
     let mut rig = Rig::new(rom, image, true, false, 3910).expect("Rig::new");
     rig.machine.add_symbols(elf).expect("add_symbols");
+    let path_events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    if std::env::var_os("LOCKSTEP_PATHS").is_some() {
+        let pcs = ["infrared_sampler_released", "infrared_sampler_crossed", "infrared_sampler_decided"]
+            .map(|n| esp_soc::elf::parse(elf).ok().and_then(|e| e.by_name.get(n).copied()).unwrap_or(0));
+        if pcs.iter().all(|&p| p != 0) {
+            rig.machine.add_observer(Box::new(SamplerPaths { pcs, events: path_events.clone() }));
+        } else {
+            println!("  LOCKSTEP_PATHS: firmware has no sampler path marks");
+        }
+    }
     {
         let mut opt = rig.optics.borrow_mut();
         opt.path = PathModel::Nominal;
@@ -1664,6 +1723,16 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
             }
         }
     }
+    {
+        let ev = path_events.borrow();
+        // The emulator's warm-up holds the boot's readings: count the last 4096 marks.
+        let from = ev.len().saturating_sub(4096);
+        for ((open, dec), v) in sampler_path_costs(&ev[from..]) {
+            let pick = |q: usize| v[(v.len() - 1) * q / 100];
+            println!("    paths [{name}] folded={open} merge_next={dec}: n={} crossing->release p5={} p50={} p95={}",
+                     v.len(), pick(5), pick(50), pick(95));
+        }
+    }
     if obs.len() < 16 {
         println!("  LOCKSTEP FAIL [{name}]: no observations from esp32sim CPU1");
         return 1;
@@ -1682,7 +1751,7 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
         pad, ambient: amb, bursty_stalls: false, now: 10_000.0, last_v: pad.vdd_v,
         ..Default::default()
     };
-    let fast_obs: Vec<_> = (0..64)
+    let fast_obs: Vec<_> = (0..128)
         .map(|_| fast.fast_measure_silicon(settled_blocks, fw.min_sample_cycles, fw.measurement_blocks))
         .collect();
     let f_dur = median_u32(fast_obs.iter().map(|o| u32::from(o.duration)).collect());
@@ -1697,11 +1766,34 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
     // A crossing at the pull-down switch or the final floating read is bounded by the
     // reads around the switch, so its gap is wider and the sampler reports it a few
     // cycles more conservatively than the model.
-    let transition = asm_gap > 4;
-    let gap_realistic = asm_gap >= 2 && asm_gap <= if transition { 16 } else { 4 };
-    let ok = gap_realistic && d_dur <= 6 && d_flt <= 4 && d_gap <= if transition { 4 } else { 1 } && d_per <= 8;
+    // A merged reading sums its trips' gaps: judge one trip's.
+    let trips = median_u32(obs.iter().map(|o| u32::from((o.flags >> 3) & 7) + 1).collect());
+    let f_trips = median_u32(fast_obs.iter().map(|o| u32::from((o.flags >> 3) & 7) + 1).collect());
+    let trip_gap = asm_gap / trips;
+    let transition = trip_gap > 4;
+    // A crossing at the first floating read reports the interval since the release
+    // write, a trip's duration and three cycles.
+    let first_read = asm_flt / trips <= 16;
+    let gap_realistic = trips == f_trips && trip_gap >= 2
+        && trip_gap <= if transition || first_read { 16 } else { 4 };
+    // Reading by reading: how many trips each slot of a batch merged. The sampler
+    // never merges in a batch's last slot, so the model must place its single trips
+    // where the assembly does. Both sequences start at a batch's first slot.
+    let batch = fw_batch();
+    let by_slot = |v: &[InfraredObservation]| -> Vec<u32> {
+        let mut t = vec![0u32; batch];
+        for (i, o) in v.iter().enumerate() { t[i % batch] += u32::from((o.flags >> 3) & 7) + 1; }
+        t.iter().map(|&x| (x * 8 + (v.len() / batch) as u32 / 2) / (v.len() / batch) as u32).collect()
+    };
+    let (a_slots, f_slots) = (by_slot(&obs), by_slot(&fast_obs));
+    // Mean trips per slot, in eighths: within half a trip at every slot.
+    let slots_ok = a_slots.iter().zip(&f_slots).all(|(a, f)| a.abs_diff(*f) <= 4);
+    if !slots_ok || std::env::var_os("LOCKSTEP_PATHS").is_some() {
+        println!("    slots [{name}] trips x8 by batch slot: .S {a_slots:?} vs fast {f_slots:?}");
+    }
+    let ok = slots_ok && gap_realistic && d_dur <= 6 && d_flt <= 4 && d_gap <= if transition { 4 } else { 1 } && d_per <= 8;
     println!(
-        "  Lockstep [{name}] (blocks={settled_blocks}): {} | .S(dur={asm_dur},flt={asm_flt},gap={asm_gap},per={asm_per}) vs fast(dur={f_dur},flt={f_flt},gap={f_gap},per={f_per}) | d=({d_dur},{d_flt},{d_gap},{d_per})",
+        "  Lockstep [{name}] (blocks={settled_blocks}, trips={trips}/{f_trips}): {} | .S(dur={asm_dur},flt={asm_flt},gap={asm_gap},per={asm_per}) vs fast(dur={f_dur},flt={f_flt},gap={f_gap},per={f_per}) | d=({d_dur},{d_flt},{d_gap},{d_per})",
         if ok { "PASS" } else { "DIVERGED" }
     );
     usize::from(!ok)
@@ -1730,6 +1822,9 @@ pub fn run_assembly_lockstep(rom_path: &Path, fw_dir: &Path, fw: FwConsts) -> us
     let fast_pd = PadParams { capacitance_pf: 19.0, r_pd_kohm: 25.0, trip_v: 1.55, ..nom };
     lockstep_one(&rom, &image, &elf, fw, "pulled-nominal", nom, 1.5)
         + lockstep_one(&rom, &image, &elf, fw, "floating-daylight", nom, 160.0)
+        // Brighter light merges three trips and more, folding trips that continue.
+        + lockstep_one(&rom, &image, &elf, fw, "floating-bright", nom, 600.0)
+        + lockstep_one(&rom, &image, &elf, fw, "floating-glare", nom, 5000.0)
         + lockstep_one(&rom, &image, &elf, fw, "slow-pad-direct-pulled", slow, 0.5)
         // Ambient that brings the crossing to the pull-down switch: just after it, and
         // at the last floating read before it.

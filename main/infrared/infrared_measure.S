@@ -53,6 +53,8 @@ infrared_capture_batch:
     s32i a10, a9, 0
     memw
     rsr.ccount a8
+    /* Path-timing marks for the lockstep (ir_verify LOCKSTEP_PATHS): code-free. */
+infrared_sampler_released:
     beqz a14, .Lpulled_poll_aligned
 
     j .Lfloat_poll_aligned
@@ -216,6 +218,7 @@ infrared_capture_batch:
     /* a3: this trip's duration, kept for the merge decision. */
     sub a3, a9, a8
     l32i a4, a1, 0
+infrared_sampler_crossed:
     bnez a4, .Lmerge_into
 .Lstore_plain:
     s32i a9, a12, 0
@@ -261,6 +264,7 @@ infrared_capture_batch:
     bltu a6, a9, .Ldecided
     movi a4, 1
 .Ldecided:
+infrared_sampler_decided:
     s32i a4, a1, 0
     mov a14, a7
     /* A pin already high says nothing of the recharge write: the pad never
