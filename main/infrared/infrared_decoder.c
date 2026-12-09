@@ -677,9 +677,10 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
  * light over a byte at its steepest, a few uA under a 20 uA lamp: a dark slot
  * at either end of the byte is then off by a third of a 4 uA pulse. So the
  * background is a line: the early and late halves' dark flanks give a slope
- * where they differ by more than twice what the poll lets them (half a poll
- * of background a trip, and a step holds across a flank's trips), and none
- * otherwise. Daylight's trips last 48 cycles, so a poll there is 2% a trip,
+ * where they differ by more than the noise lets them, and none otherwise:
+ * twice the poll's (half a poll of background a trip, and a step holds across
+ * a flank's trips) and each reading's own, the scan's floor's half (its 99.9th
+ * percentile) over the root of the readings. Daylight's trips last 48 cycles, so a poll there is 2% a trip,
  * and its light moves under half a percent a byte: its background stays flat.
  * False if no such flank holds readings enough. */
 static bool flank_pool(const Sweep *s, uint32_t dark, int f0, int f1, int32_t *q, int32_t *d, int32_t *t)
@@ -697,7 +698,19 @@ static bool flank_pool(const Sweep *s, uint32_t dark, int f0, int f1, int32_t *q
     return *d >= 2 * FLANK_MIN || (*d > 0 && *q >= FLANK_TRIPS * IR_Q_SCALE);
 }
 
-static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, Background *bg)
+/* What a half's charge may be off by: twice its trips' half polls of
+ * background, and one reading's noise over the root of its readings (each at
+ * least a trip, or a pulled reading's less). */
+static int64_t half_error(int32_t rate, int32_t q, int32_t reading_noise)
+{
+    int32_t n = q / IR_Q_SCALE;
+    if (n < 1) n = 1;
+    int32_t r = 1;
+    while ((r + 1) * (r + 1) <= n) r++;
+    return 2 * (((int64_t)rate * (POLL_CYCLES / 2) * q / IR_Q_SCALE) >> 8) + (int64_t)reading_noise * r;
+}
+
+static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, int32_t reading_noise, Background *bg)
 {
     uint32_t dark = ~(lit | (lit << 1));
     bg->slope = 0;
@@ -720,11 +733,11 @@ static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, Backgr
     if (flank_pool(s, dark, 0, SLOTS / 2, &qe, &de, &te) && flank_pool(s, dark, SLOTS / 2 + 1, SLOTS, &ql, &dl, &tl)) {
         const int32_t re = (int32_t)(((int64_t)qe << 8) / de), rl = (int32_t)(((int64_t)ql << 8) / dl);
         const int32_t ce = te / de, cl = tl / dl;
-        /* A trip's half poll of background, over each half's length. */
-        const int64_t err = (int64_t)bg->rate * (POLL_CYCLES / 2) * ((int64_t)qe * dl + (int64_t)ql * de) /
-                            ((int64_t)IR_Q_SCALE * de * dl);
+        /* Each half's charge error as a rate (x 256 a cycle). */
+        const int64_t err = (half_error(bg->rate, qe, reading_noise) << 8) / de +
+                            (half_error(bg->rate, ql, reading_noise) << 8) / dl;
         const int32_t diff = rl - re;
-        if (cl > ce && (diff > 2 * err || -diff > 2 * err)) bg->slope = (int32_t)(((int64_t)diff << 16) / (cl - ce));
+        if (cl > ce && (diff > err || -diff > err)) bg->slope = (int32_t)(((int64_t)diff << 16) / (cl - ce));
     }
     return true;
 }
@@ -956,7 +969,7 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
      * once more from those. */
     for (int round = 0; round < 2 && j->lit; ++round) {
         Background b;
-        if (!dark_flank_line(&s, j->lit, j->a >= 2 * IR_Q_SCALE, &b)) break;
+        if (!dark_flank_line(&s, j->lit, j->a >= 2 * IR_Q_SCALE, decoder->q_v_allow / 2, &b)) break;
         const uint32_t was = j->lit;
         line = b;
         /* The scan carries on from the flanks' own rate: a ripple's slope
