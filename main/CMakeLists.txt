@@ -13,6 +13,10 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra)
 if(DEFINED ENV{IR_COST_BUILD})
     target_compile_definitions(${COMPONENT_LIB} PRIVATE IR_DECODER_COST=ir_cost_counters)
 endif()
+# The ingest floor: readings are converted and summed, nothing decoded.
+if(DEFINED ENV{IR_INGEST_ONLY})
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE IR_INGEST_ONLY=1)
+endif()
 set_source_files_properties(
     "infrared/ir_physics.c" "infrared/infrared_decoder.c"
     "infrared/infrared_esp32.c" "infrared/infrared_trace.c"

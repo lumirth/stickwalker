@@ -1193,6 +1193,16 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
         }
         push(decoder, obs);
         COST(COST_READINGS, 1);
+#ifdef IR_INGEST_ONLY
+        /* Measurement build: the least any decoder does per reading, converting
+         * it to charge and adding it to running totals. Decodes nothing. */
+        {
+            const IrReading *r = slot(decoder, decoder->pushed - 1u);
+            decoder->x1 += r->q;
+            decoder->x2 += (int32_t)(r->crossing - r->release);
+            continue;
+        }
+#endif
         /* Between bytes each reading is scanned as it arrives. */
         if (__builtin_expect(!decoder->pending && decoder->scanned + 1u == decoder->pushed, 1)) {
             uint32_t k = decoder->scanned++;
