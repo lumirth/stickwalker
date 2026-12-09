@@ -472,6 +472,8 @@ enum {
     LEAD = 48,
     /* A flank measures the background once its readings span this long. */
     FLANK_MIN = 160,
+    /* Or once they hold this many trips: 2 * FLANK_MIN at a 50-cycle trip. */
+    FLANK_TRIPS = 6,
     /* The onset grid's step: the light's centroid places the lattice within it. */
     ONSET_STEP = 96,
     /* A lit slot holds more than this share of a pulse, in 64ths (0.42). */
@@ -504,6 +506,10 @@ typedef struct {
     /* Each pulse window's brightest reading of those that lie in it, as its
      * charge and length: the most light it saw. Length zero if none. */
     int32_t bq[SLOTS], bd[SLOTS];
+    /* Each pulse window's largest excess charge in one reading wholly inside
+     * it, over the scan's background: the light of the trips that reading
+     * spent in the pulse, however many it merged. */
+    int32_t xq[SLOTS];
 } Sweep;
 
 typedef struct {
@@ -565,6 +571,7 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
     }
     edge[SWEEP_WINDOWS] = (SLOTS + 1) * T - W;
     const int32_t end = edge[SWEEP_WINDOWS];
+    const int32_t sbg = decoder->r_bg;
     memset(s, 0, sizeof(*s));
     uint32_t i = first_after(decoder, hint, origin);
     const uint32_t pushed = decoder->pushed;
@@ -587,6 +594,8 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
             if (w & 1) {
                 int32_t at = ((rs + re) >> 1) - lo_e;
                 brighter(&s->bq[w >> 1], &s->bd[w >> 1], q, re - rs);
+                const int32_t x = q - ir_mul_shr8(sbg, re - rs);
+                if (x > s->xq[w >> 1]) s->xq[w >> 1] = x;
                 s->q[w] += q;
                 s->d[w] += re - rs;
                 s->tq[w >> 1] += q * at;
@@ -604,6 +613,9 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
         if (p0 <= p1) {
             if (p0 == p1) {
                 int32_t at = ((rs + re) >> 1) - edge[p0];
+                /* All its charge goes to that window: so does its excess. */
+                const int32_t x = q - ir_mul_shr8(sbg, re - rs);
+                if (x > s->xq[p0 >> 1]) s->xq[p0 >> 1] = x;
                 s->q[p0] += q;
                 s->d[p0] += re - rs;
                 s->tq[p0 >> 1] += q * at;
@@ -660,7 +672,10 @@ static int32_t dark_flank_rate(const Sweep *s, uint32_t lit, bool saturated)
         }
     }
     if (saturated) return least;
-    if (d < 2 * FLANK_MIN) return -1;
+    /* Each trip's crossing is placed within a poll: a rate's error falls with
+     * the trips counted, not the cycles. Merged readings hold their trips in
+     * less released time, so either measure qualifies. */
+    if (d < 2 * FLANK_MIN && q < FLANK_TRIPS * IR_Q_SCALE) return -1;
     return (int32_t)(((int64_t)q << 8) / d);
 }
 
@@ -725,6 +740,21 @@ static inline bool fainter(int32_t q, int32_t d, int32_t lq, int32_t ld, bool sa
     return 256 * ((int64_t)TAIL_EXCESS * q * ld - (int64_t)lq * d) < (int64_t)(TAIL_EXCESS - 1) * bg * d * ld;
 }
 
+/* Whether slot k's light is only the tail of slot k-1's, under sparse
+ * sampling: light after a pulse that only falls. Each reading's excess charge
+ * is the light of the trips it spent in a pulse, whatever else it merged, so
+ * it does not dilute as a rate would. Trips start at most about 190 cycles
+ * apart, so the shortest pulse (390 cycles) holds a whole trip, and a window
+ * of 320 cycles merges at most three: a pulse's best reading is at least a
+ * third of the one before. A tail a slot later is a twentieth of its pulse at
+ * most, and below the poll's resolution it shows only as a crossing moved a
+ * poll earlier, a step of the background in a reading. A slot is a tail if its
+ * best reading holds under a quarter of the one before. */
+static inline bool decays_into(const Sweep *s, int k)
+{
+    return (int64_t)TAIL_EXCESS * s->xq[k] < s->xq[k - 1];
+}
+
 static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t bg)
 {
     int32_t a = j->e[1];
@@ -749,7 +779,7 @@ static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t bg)
                 } else if (sparse) {
                     if (!((weighed >> k) & 1u)) {
                         weighed |= 1u << k;
-                        if (fainter(s->bq[k], s->bd[k], s->bq[k - 1], s->bd[k - 1], false, true, bg)) tails |= 1u << k;
+                        if (decays_into(s, k)) tails |= 1u << k;
                     }
                     lit_here = !((tails >> k) & 1u);
                 }
@@ -765,7 +795,7 @@ static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t bg)
         j->lit = lit;
         if (!n) break;
         a = sum / n;
-        if (pass == 0 || !sparse || a >= 2 * IR_Q_SCALE) {
+        if (!sparse || a >= 2 * IR_Q_SCALE) {
             line = share_of(a);
         } else {
             line = share_of(least);
