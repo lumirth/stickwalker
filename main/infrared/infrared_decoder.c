@@ -515,7 +515,17 @@ typedef struct {
     /* Each flank's readings' lengths weighted by their middles, from the
      * sweep's origin: their centroid in time is this over the flank's d. */
     int32_t tf[SLOTS + 1];
+    /* Each flank's floating trips and pulled readings: a poll moves a trip's
+     * crossing against the background, a pulled reading's against the
+     * pull-down. */
+    uint8_t trips[SLOTS + 1], pulled[SLOTS + 1];
 } Sweep;
+
+static inline void count_flank(Sweep *s, int f, int32_t q)
+{
+    if (q >= IR_Q_SCALE) s->trips[f] += (uint8_t)(q / IR_Q_SCALE);
+    else s->pulled[f]++;
+}
 
 /* The background over a byte: rate (charge x 256 a cycle) at cycle at of the
  * sweep, moving slope / 65536 a cycle. */
@@ -574,7 +584,7 @@ static inline void brighter(int32_t *bq, int32_t *bd, int32_t q, int32_t d)
 /* Every reading's charge goes to one window: the pulse window it touches (in
  * proportion, in the rare case it touches two), else the flank that holds it
  * whole. Readings that run past the sweep's ends are left out. */
-PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, uint32_t hint)
+PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, uint32_t hint, bool timed)
 {
     int32_t T = l->period, W = l->window;
     uint32_t origin = l->t0 - (uint32_t)(2 * T - W + LEAD);
@@ -618,7 +628,10 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
             } else if (rs >= 0) {
                 s->q[w] += q;
                 s->d[w] += re - rs;
-                s->tf[w >> 1] += (re - rs) * ((rs + re) >> 1);
+                if (timed) {
+                    s->tf[w >> 1] += (re - rs) * ((rs + re) >> 1);
+                    count_flank(s, w >> 1, q);
+                }
             }
             continue;
         }
@@ -655,7 +668,10 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
         } else if (rs >= 0 && re <= end) {
             s->q[w] += q;
             s->d[w] += re - rs;
-            s->tf[w >> 1] += (re - rs) * ((rs + re) >> 1);
+            if (timed) {
+                s->tf[w >> 1] += (re - rs) * ((rs + re) >> 1);
+                count_flank(s, w >> 1, q);
+            }
         }
     }
     COST(COST_FITS, 1);
@@ -678,39 +694,46 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
  * at either end of the byte is then off by a third of a 4 uA pulse. So the
  * background is a line: the early and late halves' dark flanks give a slope
  * where they differ by more than the noise lets them, and none otherwise:
- * twice the poll's (half a poll of background a trip, and a step holds across
- * a flank's trips) and each reading's own, the scan's floor's half (its 99.9th
- * percentile) over the root of the readings. Daylight's trips last 48 cycles, so a poll there is 2% a trip,
+ * twice the poll's (half a poll of background a floating trip, of the
+ * pull-down a pulled reading, and a step holds across a flank's readings) and
+ * each reading's own, the scan's floor's half (its 99.9th percentile) over the
+ * root of the readings. Daylight's trips last 48 cycles, so a poll there is 2% a trip,
  * and its light moves under half a percent a byte: its background stays flat.
  * False if no such flank holds readings enough. */
-static bool flank_pool(const Sweep *s, uint32_t dark, int f0, int f1, int32_t *q, int32_t *d, int32_t *t)
+typedef struct {
+    int32_t q, d, t, trips, pulled;
+} FlankPool;
+
+static bool flank_pool(const Sweep *s, uint32_t dark, int f0, int f1, FlankPool *p)
 {
-    *q = *d = *t = 0;
+    *p = (FlankPool){0, 0, 0, 0, 0};
     for (int f = f0; f <= f1; ++f) {
         if (!((dark >> f) & 1u)) continue;
-        *q += s->q[2 * f];
-        *d += s->d[2 * f];
-        *t += s->tf[f];
+        p->q += s->q[2 * f];
+        p->d += s->d[2 * f];
+        p->t += s->tf[f];
+        p->trips += s->trips[f];
+        p->pulled += s->pulled[f];
     }
     /* Each trip's crossing is placed within a poll: a rate's error falls with
      * the trips counted, not the cycles. Merged readings hold their trips in
      * less released time, so either measure qualifies. */
-    return *d >= 2 * FLANK_MIN || (*d > 0 && *q >= FLANK_TRIPS * IR_Q_SCALE);
+    return p->d >= 2 * FLANK_MIN || (p->d > 0 && p->q >= FLANK_TRIPS * IR_Q_SCALE);
 }
 
-/* What a half's charge may be off by: twice its trips' half polls of
- * background, and one reading's noise over the root of its readings (each at
- * least a trip, or a pulled reading's less). */
-static int64_t half_error(int32_t rate, int32_t q, int32_t reading_noise)
+/* What a half's charge may be off by: twice its readings' half polls, and
+ * one reading's noise over the root of its readings. */
+static int64_t half_error(const FlankPool *p, int32_t rate, int32_t r_pd, int32_t reading_noise)
 {
-    int32_t n = q / IR_Q_SCALE;
-    if (n < 1) n = 1;
+    const int32_t n = p->trips + p->pulled;
     int32_t r = 1;
     while ((r + 1) * (r + 1) <= n) r++;
-    return 2 * (((int64_t)rate * (POLL_CYCLES / 2) * q / IR_Q_SCALE) >> 8) + (int64_t)reading_noise * r;
+    const int64_t poll = ((int64_t)rate * p->trips + (int64_t)r_pd * p->pulled) * (POLL_CYCLES / 2);
+    return 2 * (poll >> 8) + (int64_t)reading_noise * r;
 }
 
-static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, int32_t reading_noise, Background *bg)
+static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool sparse, int32_t r_pd,
+                            int32_t reading_noise, Background *bg)
 {
     uint32_t dark = ~(lit | (lit << 1));
     bg->slope = 0;
@@ -725,19 +748,24 @@ static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, int32_
         bg->rate = least;
         return least >= 0;
     }
-    int32_t q, d, t;
-    if (!flank_pool(s, dark, 0, SLOTS, &q, &d, &t)) return false;
-    bg->rate = (int32_t)(((int64_t)q << 8) / d);
-    bg->at = t / d;
-    int32_t qe, de, te, ql, dl, tl;
-    if (flank_pool(s, dark, 0, SLOTS / 2, &qe, &de, &te) && flank_pool(s, dark, SLOTS / 2 + 1, SLOTS, &ql, &dl, &tl)) {
-        const int32_t re = (int32_t)(((int64_t)qe << 8) / de), rl = (int32_t)(((int64_t)ql << 8) / dl);
-        const int32_t ce = te / de, cl = tl / dl;
-        /* Each half's charge error as a rate (x 256 a cycle). */
-        const int64_t err = (half_error(bg->rate, qe, reading_noise) << 8) / de +
-                            (half_error(bg->rate, ql, reading_noise) << 8) / dl;
-        const int32_t diff = rl - re;
-        if (cl > ce && (diff > err || -diff > err)) bg->slope = (int32_t)(((int64_t)diff << 16) / (cl - ce));
+    FlankPool all, e, l;
+    if (!flank_pool(s, dark, 0, SLOTS, &all)) return false;
+    bg->rate = (int32_t)(((int64_t)all.q << 8) / all.d);
+    bg->at = all.t / all.d;
+    /* Under sparse sampling slots are judged by their best reading against
+     * the scan's background (or, saturated, by the dimmest flank): a slope
+     * would move no lit slot, and daylight moves under half a percent a byte. */
+    if (!sparse && flank_pool(s, dark, 0, SLOTS / 2, &e) && flank_pool(s, dark, SLOTS / 2 + 1, SLOTS, &l)) {
+        /* The halves' rates differ by more than their errors, multiplied
+         * through by both lengths: no division unless they do. */
+        const int64_t diff = (int64_t)l.q * e.d - (int64_t)e.q * l.d;
+        const int64_t err = half_error(&e, bg->rate, r_pd, reading_noise) * l.d +
+                            half_error(&l, bg->rate, r_pd, reading_noise) * e.d;
+        const int32_t ce = e.t / e.d, cl = l.t / l.d;
+        if (cl > ce && (diff > err || -diff > err)) {
+            const int32_t re = (int32_t)(((int64_t)e.q << 8) / e.d), rl = (int32_t)(((int64_t)l.q << 8) / l.d);
+            bg->slope = (int32_t)(((int64_t)(rl - re) << 16) / (cl - ce));
+        }
     }
     return true;
 }
@@ -751,6 +779,7 @@ static inline int32_t background_at(const Background *bg, int32_t t)
  * by their middles (from the sweep's origin) sum to dt. */
 static inline int32_t background_over(const Background *bg, int32_t d, int32_t dt)
 {
+    if (!bg->slope) return ir_mul_shr8(bg->rate, d);
     int64_t c = (int64_t)bg->rate * d + (((int64_t)bg->slope * ((int64_t)dt - (int64_t)bg->at * d)) >> 16);
     return (int32_t)(c >> 8);
 }
@@ -956,10 +985,12 @@ static void flank_brightest(InfraredDecoder *decoder, const Lattice *l, int f, u
 PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hint, Judgement *j)
 {
     Sweep s;
-    sweep(decoder, l, &s, hint);
+    const bool sparse = decoder->quiet_d != 0u && 2u * decoder->quiet_d < INFRARED_MIN_SAMPLE_CYCLES;
+    /* A sparse byte's background takes no slope (dark_flank_line()): its
+     * flanks' times and counts go unused. */
+    sweep(decoder, l, &s, hint, !sparse);
     Background line = {decoder->r_bg, 0, 0};
     int32_t flank_excess[SLOTS + 1];
-    const bool sparse = decoder->quiet_d != 0u && 2u * decoder->quiet_d < INFRARED_MIN_SAMPLE_CYCLES;
     excess_of(&s, &line, l, j, flank_excess);
     int32_t xfloor = ir_mul_shr8(decoder->r_bg, POLL_CYCLES);
     if (xfloor < decoder->q_v_allow) xfloor = decoder->q_v_allow;
@@ -969,7 +1000,8 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
      * once more from those. */
     for (int round = 0; round < 2 && j->lit; ++round) {
         Background b;
-        if (!dark_flank_line(&s, j->lit, j->a >= 2 * IR_Q_SCALE, decoder->q_v_allow / 2, &b)) break;
+        if (!dark_flank_line(&s, j->lit, j->a >= 2 * IR_Q_SCALE, sparse, decoder->r_pd, decoder->q_v_allow / 2, &b))
+            break;
         const uint32_t was = j->lit;
         line = b;
         /* The scan carries on from the flanks' own rate: a ripple's slope

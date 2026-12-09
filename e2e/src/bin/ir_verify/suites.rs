@@ -474,12 +474,36 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
             let ts_u32 = (ts.round() as i64) as u32;
             let end = ts + 32.0 * 10.0 * c.bit + 2_000.0 * 240.0;
             let mut rx = 0usize;
+            // IR_SETTLE_DUMP=dir/ writes each turn as an IR_DUMP file (e2e/ir_replay.py).
+            let mut dump = std::env::var("IR_SETTLE_DUMP").ok().map(|p| {
+                use std::io::Write as _;
+                let mut log = std::io::BufWriter::new(std::fs::File::create(format!("{p}{name}-{turn:02}.txt")).unwrap());
+                for p in &c.pulses { let _ = writeln!(log, "P {} {} {}", p.on, p.off, p.peak_ua); }
+                let _ = writeln!(log, "C blocks={} probe_dur={} probe_flt={}", cal.floating_blocks, cal.probe_median_dur, cal.probe_median_flt);
+                let _ = writeln!(log, "T {} {} {}", ts, c.bit, bytes.len());
+                for b in &bytes { let _ = write!(log, "{b:02x}"); }
+                let _ = writeln!(log);
+                let _ = writeln!(log, "V 0 0");
+                let hex: String = dec.state().iter().map(|b| format!("{b:02x}")).collect();
+                let _ = writeln!(log, "I {hex}");
+                log
+            });
             while c.now < end {
                 for slot in &mut batch {
                     *slot = c.fast_measure_silicon(cur_blocks, fw.min_sample_cycles, fw.measurement_blocks);
                 }
                 batch[0].flags |= bflag; bflag = 0;
+                if let Some(log) = dump.as_mut() {
+                    use std::io::Write as _;
+                    for o in &batch {
+                        let _ = writeln!(log, "O {} {} {} {} {} {}", o.end_cycle, o.duration, o.floating_cycles, o.sample_gap_cycles, o.flags, o.floating_blocks);
+                    }
+                }
                 drain_batch(&mut dec, &batch, &mut live_cal, &mut pending_reconfig, &mut pending_blocks, |d, b| {
+                    if let Some(log) = dump.as_mut() {
+                        use std::io::Write as _;
+                        let _ = writeln!(log, "B {} {:02x} {}", b.completed_cycle, b.value, b.errors);
+                    }
                     qv_max = qv_max.max(d.q_v_allow());
                     if (b.completed_cycle.wrapping_sub(ts_u32) as i32) >= 0 {
                         if b.errors != 0 || rx >= bytes.len() || b.value != (bytes[rx] ^ 0xaa) { rx_err += 1; }
@@ -488,6 +512,10 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
                         rx_err += 1;
                     }
                 });
+                if let Some(log) = dump.as_mut() {
+                    use std::io::Write as _;
+                    let _ = writeln!(log, "D {:016x}", dec.digest());
+                }
                 qv_max = qv_max.max(dec.q_v_allow());
             }
             if rx != bytes.len() { rx_err += 1; }
