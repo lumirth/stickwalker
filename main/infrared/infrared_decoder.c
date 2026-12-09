@@ -88,6 +88,7 @@ static inline IrReading *slot(InfraredDecoder *d, uint32_t index)
 
 static void reset_ring(InfraredDecoder *decoder)
 {
+    decoder->restarted = true;
     decoder->pushed = 0;
     decoder->scanned = 0;
     decoder->pending = false;
@@ -199,38 +200,55 @@ static inline int32_t reading_rate(int32_t q, int32_t d)
     return (int32_t)(((int64_t)q << 8) / d);
 }
 
-static inline void push(InfraredDecoder *decoder, const InfraredObservation *obs)
+static inline __attribute__((always_inline)) void
+push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
 {
-    int32_t d_hi = (int32_t)obs->duration - IR_TRAIL_CYCLES;
-    if (d_hi < 6) d_hi = 6;
+    /* Everything is read before the reading is written: the ring's stores
+     * cannot change the observation or the pad. */
+    const uint32_t end = obs->end_cycle;
+    const int32_t dur = obs->duration;
+    const uint32_t flt = obs->floating_cycles;
+    const uint32_t blocks = obs->floating_blocks;
+    const int32_t r_pd = decoder->r_pd;
+    const uint32_t k = decoder->pushed;
+    int32_t d_hi = dur - IR_TRAIL_CYCLES;
     int32_t gap = obs->sample_gap_cycles;
-    if (gap < 2) gap = 2;
-    /* infrared_measure.S reports, for a crossing inside a polling loop, the
-     * loop's minimum gap plus every stall in the loop, since it cannot know
-     * which poll a stall delayed. The crossing lies only within the last
-     * poll's interval: two cycles plus at most three of stall. A crossing at
-     * the first read or at the pull-down switch reports the true interval
-     * since the cycle before, and keeps it. */
-    uint32_t flt = obs->floating_cycles;
-    bool first_read = d_hi - gap < IN_LOOP_MIN;
-    bool at_switch = obs->floating_blocks != 0u && flt != 0u && d_hi - (int32_t)flt <= gap + 4;
-    if (!first_read && !at_switch && gap > LAST_POLL_MAX) gap = LAST_POLL_MAX;
-    if (gap > d_hi - 3) gap = d_hi - 3;
-    int32_t d = d_hi - (gap >> 1);
-    uint32_t release = obs->end_cycle - obs->duration;
+#ifndef IR_DECODER_REFERENCE
+    if (__builtin_expect(gap <= LAST_POLL_MAX && d_hi >= LAST_POLL_MAX + 3, 1)) {
+        /* An unstalled poll: none of the limits below can apply. */
+        if (gap < 2) gap = 2;
+    } else
+#endif
+    {
+        if (d_hi < 6) d_hi = 6;
+        if (gap < 2) gap = 2;
+        /* infrared_measure.S reports, for a crossing inside a polling loop, the
+         * loop's minimum gap plus every stall in the loop, since it cannot know
+         * which poll a stall delayed. The crossing lies only within the last
+         * poll's interval: two cycles plus at most three of stall. A crossing at
+         * the first read or at the pull-down switch reports the true interval
+         * since the cycle before, and keeps it. */
+        bool first_read = d_hi - gap < IN_LOOP_MIN;
+        bool at_switch = blocks != 0u && flt != 0u && d_hi - (int32_t)flt <= gap + 4;
+        if (!first_read && !at_switch && gap > LAST_POLL_MAX) gap = LAST_POLL_MAX;
+        if (gap > d_hi - 3) gap = d_hi - 3;
+    }
+    const int32_t d = d_hi - (gap >> 1);
+    const uint32_t release = end - (uint32_t)dur;
     int32_t q = IR_Q_SCALE;
-    int32_t slope = 0;
-    if (obs->floating_blocks == 0u || flt != 0u) {
+    int32_t u = 0;
+    if (blocks == 0u || flt != 0u) {
         int32_t p = d - (int32_t)flt;
         if (p < 0) p = 0;
-        q = IR_Q_SCALE - ir_mul_shr8(decoder->r_pd, p);
-        slope = decoder->r_pd;
+        q = IR_Q_SCALE - ir_mul_shr8(r_pd, p);
+        u = ir_mul_shr8(r_pd, gap) >> 1;
     }
-    IrReading *r = slot(decoder, decoder->pushed++);
+    decoder->pushed = k + 1u;
+    IrReading *r = &decoder->ring[k & RING_MASK];
     r->release = release;
     r->crossing = release + (uint32_t)d;
     r->q = q;
-    r->u = ir_mul_shr8(slope, gap) >> 1;
+    r->u = u;
     r->gap = (uint16_t)gap;
 #ifdef IR_DECODER_TRACE
     IR_DECODER_TRACE(decoder, r, decoder->r_bg, q - ir_mul_shr8(decoder->r_bg, d));

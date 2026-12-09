@@ -54,6 +54,12 @@
 // 140 us reply turnaround; only applied when the capture ring is actually empty.
 #define EMPTY_POLL_PACE_CYCLES 19200u
 #define ACTIVE_POLL_PACE_CYCLES 7200u
+/* A poll that leaves fewer readings than this waits out the pace. In bright
+ * light a reading arrives every ~240 cycles, about what one poll costs: a poll
+ * that waited only for an empty ring chased the sampler one reading at a time
+ * and paid the whole call for each. The pace lets at most ~80 readings gather,
+ * 1% of the ring. A poll that leaves more is behind and polls again at once. */
+#define PACE_BACKLOG 16u
 #define MODE_CHANGE_TIMEOUT_US 25000u
 // Cover quiet ripple over several milliseconds, not just one locally quiet
 // portion. Short windows admitted false bytes on the physical Stick. Allow
@@ -118,7 +124,7 @@ static uint64_t epoch_us;
 static uint64_t last_event_us;
 static uint64_t adapt_holdoff_until_us;
 static uint32_t last_empty_poll_cycle;
-static bool last_poll_empty;
+static bool last_poll_empty;     /* the last poll caught up: wait out the pace */
 static bool listen_failed;
 static bool guard_pin_a_active;
 static bool guard_pin_b_active;
@@ -832,6 +838,22 @@ bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us)
     return true;
 }
 
+/* Whether every reading of a batch leaves the window as it is: none too dark,
+ * none at the pull-down switch, none bright enough to narrow it. Such a batch
+ * only ends the adaptation streaks (infrared_calibration_adapt). */
+static inline bool window_holds(const InfraredObservation *o, unsigned n, uint32_t blocks,
+                                bool need_bright)
+{
+    uint32_t lo = need_bright ? INFRARED_DARK_TARGET_CYCLES - 200u : 0u;
+    uint32_t lo_floating = blocks == 0u ? lo : 0u;
+    for (unsigned i = 0; i < n; ++i) {
+        uint32_t dur = o[i].duration, flt = o[i].floating_cycles;
+        if (dur > INFRARED_DARK_TARGET_CYCLES + 240u) return false;
+        if (flt == 0u ? dur < lo_floating : (dur <= flt + 10u || dur < lo)) return false;
+    }
+    return true;
+}
+
 static inline __attribute__((always_inline)) bool infrared_receive_impl(InfraredEvent *event)
 {
     if (!opened || !event) {
@@ -881,7 +903,12 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
         ir_trace_maybe_checkpoint(read_count, cycle_count(), &decoder,
                                   (uint8_t)live_calibration.floating_blocks);
         uint32_t decode_start = cycle_count();
+        /* With the window unchanged and no reading restarting the decoder, no
+         * reading in the batch is a rearm or a timeout. */
+        bool steady = live_calibration.floating_blocks == decoder.floating_blocks;
+        decoder.restarted = false;
         bool received = infrared_decoder_consume(&decoder, observations, count, &consumed, &decoded);
+        steady = steady && !decoder.restarted;
         session_decode_cycles += cycle_count() - decode_start;
         session_decoded_observations += consumed;
         if (consumed > 0u) {
@@ -892,6 +919,20 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             bool idle = infrared_decoder_is_idle(&decoder) &&
                         (epoch_us + elapsed_us >= adapt_holdoff_until_us);
             bool need_bright = live_calibration.floating_blocks < INFRARED_INITIAL_FLOAT_BLOCKS;
+            /* The loop below, for the batches where it can change nothing but
+             * the streaks: exactly what it would do, once per batch. */
+            if (__builtin_expect(steady, 1)) {
+                if (!live_calibration.ready || !adapt_allowed) goto adapted;
+                if (!idle || window_holds(observations, consumed, live_calibration.floating_blocks,
+                                          need_bright)) {
+                    live_calibration.dark_streak = 0;
+                    live_calibration.dark_longest = 0;
+                    live_calibration.deadzone_streak = 0;
+                    live_calibration.bright_streak = 0;
+                    live_calibration.bright_longest = 0;
+                    goto adapted;
+                }
+            }
             for (unsigned i = 0; i < consumed; ++i) {
                 uint8_t flg = observations[i].flags;
                 uint32_t obs_blocks = observations[i].floating_blocks;
@@ -947,8 +988,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                     }
                 }
             }
-            
-
+        adapted:;
         }
         if (received) {
             if ((decoded.errors & INFRARED_ERROR_FRAMING) && session_framing_errors < UINT16_MAX) {
@@ -985,9 +1025,9 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             uint64_t quiet_us = elapsed_us_minus(pending_cycles);
             if (quiet_us > last_event_us) {
                 ir_trace_flush_rx();
-                bool ring_empty = acquire_word(&receiver.write_count) == read_count;
+                bool caught_up = acquire_word(&receiver.write_count) - read_count < PACE_BACKLOG;
                 last_empty_poll_cycle = cycle_count();
-                last_poll_empty = ring_empty;
+                last_poll_empty = caught_up;
                 *event = (InfraredEvent){.time_us = quiet_us, .kind = INFRARED_EVENT_QUIET};
                 last_event_us = quiet_us;
                 return true;
@@ -995,7 +1035,7 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
         }
     }
     last_empty_poll_cycle = cycle_count();
-    last_poll_empty = acquire_word(&receiver.write_count) == read_count;
+    last_poll_empty = acquire_word(&receiver.write_count) - read_count < PACE_BACKLOG;
     return false;
 }
 

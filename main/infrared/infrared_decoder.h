@@ -54,6 +54,7 @@ typedef struct {
     uint16_t probe_flt;
     uint16_t floating_blocks;  /* window of the last reading */
     bool direct_pulled;
+    bool restarted;            /* a rearm, window change or rejected reading since cleared */
 
     /* The light, as the scan follows it between bytes. */
     int32_t r_bg;              /* background rate, IR_R_SCALE per cycle */
