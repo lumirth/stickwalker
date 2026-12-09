@@ -59,7 +59,7 @@ def scenario(work, path, story):
         out = work / (path + '-' + story + '-' + direction)
         out.mkdir()
         environment = {k: v for k, v in os.environ.items()
-                       if not k.startswith('STICK_') or k in ('STICK_OBS_LOG', 'STICK_PULSE_LOG')}
+                       if not k.startswith('STICK_') or k in ('STICK_OBS_LOG', 'STICK_PULSE_LOG', 'STICK_PRICE_CPU0')}
         environment.update(STICK_CONNECTION=story, STICK_SEED=str(args.seed),
             STICK_TIMING='maximum', STICK_KEEP_FLASH='1',
             STICK_SELF_ECHO='1', STICK_CACHE_TIMING='1',

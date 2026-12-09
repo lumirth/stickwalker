@@ -200,4 +200,62 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=ir_firmware");
+
+    build_upstream_walker(&cc, &root, &manifest_dir, &out_dir);
+}
+
+/// The retail Pokéwalker peer: the unmodified upstream protocol, EEPROM driver,
+/// support library, friend records and globals, built for the host with the
+/// H8 data model and a block-counting clock (c_shim/upstream_walker).
+fn build_upstream_walker(cc: &str, root: &Path, manifest_dir: &Path, out_dir: &Path) {
+    let upstream = root.join("pokewalker/upstream");
+    let shim = manifest_dir.join("c_shim/upstream_walker");
+    if !upstream.join("src/support/ir.c").exists() {
+        return;
+    }
+    let sources = [
+        "src/support/ir.c",
+        "src/support/lib_common.c",
+        "src/application/pw_friend.c",
+        "src/globals.c",
+        "src/application/pw_eeprom_m95512_io.c",
+        "src/application/pw_eeprom_m95512_bus.c",
+    ];
+    let common = |cmd: &mut Command| {
+        cmd.args(["-std=c11", "-O1", "-fno-unroll-loops", "-fno-vectorize", "-fno-slp-vectorize", "-include"])
+            .arg(shim.join("prelude.h"))
+            .arg("-I")
+            .arg(&shim)
+            .arg("-I")
+            .arg(upstream.join("include"));
+    };
+    let mut objs = Vec::new();
+    for (index, source) in sources.iter().enumerate() {
+        let src = upstream.join(source);
+        let obj = out_dir.join(format!("uw{index}_{}.o", src.file_stem().unwrap().to_string_lossy()));
+        let mut cmd = Command::new(cc);
+        common(&mut cmd);
+        // The walker's own sources: their warnings are upstream's. Every basic
+        // block calls the walker's clock.
+        cmd.args(["-w", "-fsanitize-coverage=bb,no-prune,trace-pc-guard", "-c"]).arg(&src).arg("-o").arg(&obj);
+        assert!(cmd.status().expect("Failed to spawn cc").success(), "cc failed on {}", src.display());
+        objs.push(obj);
+        println!("cargo:rerun-if-changed={}", src.display());
+    }
+    let host = shim.join("upstream_walker.c");
+    let obj = out_dir.join("uw_host.o");
+    let mut cmd = Command::new(cc);
+    common(&mut cmd);
+    cmd.args(["-Wall", "-Wextra", "-Werror", "-Wno-unknown-pragmas", "-Wno-pragma-pack", "-c"]).arg(&host).arg("-o").arg(&obj);
+    assert!(cmd.status().expect("Failed to spawn cc").success(), "cc failed on {}", host.display());
+    objs.push(obj);
+    for watched in ["upstream_walker.c", "prelude.h", "machine.h", "startup/iodefine.h"] {
+        println!("cargo:rerun-if-changed={}", shim.join(watched).display());
+    }
+    println!("cargo:rerun-if-changed={}", upstream.join("include").display());
+    let lib = out_dir.join("libupstream_walker.a");
+    let _ = fs::remove_file(&lib);
+    let status = Command::new("ar").arg("rcs").arg(&lib).args(&objs).status().expect("Failed to run ar");
+    assert!(status.success(), "ar rcs failed with {status}");
+    println!("cargo:rustc-link-lib=static=upstream_walker");
 }

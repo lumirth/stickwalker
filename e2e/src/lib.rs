@@ -9,6 +9,7 @@ pub mod peer;
 pub mod recovery;
 pub mod rig;
 pub mod speaker;
+pub mod upstream_walker;
 pub mod walkers;
 
 pub use board::{Motion, Panel, Pm};

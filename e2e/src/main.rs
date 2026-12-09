@@ -1,6 +1,6 @@
 use stickwalker_e2e::{
     clock, energy, gameplay, management, optics::{DiodeFault, PathModel, TornWrite}, peer,
-    recovery, speaker, walkers, Rig, CYCLES_PER_MS, SAVE,
+    recovery, speaker, upstream_walker, walkers, Rig, CYCLES_PER_MS, SAVE,
 };
 
 use emu_core::bus::Bus;
@@ -991,6 +991,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .set_watch_sram_range(receiver_addr, receiver_addr + 98_432);
                 rig.optics.borrow_mut().timed = true;
             }
+            if journey == "retail-peer" && env::var_os("STICK_UPSTREAM_PEER").is_some() {
+                // The walker's owner opens its connect screen as the Stick's presses Connect.
+                let image = fs::read(env::var("STICK_PEER_EEPROM")?)?;
+                let options = upstream_walker::Options {
+                    ppm: f64::from(rig.optics.borrow().clock_skew_ppm),
+                    random_state: 0x5eed_0000 ^ env::var("STICK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1u32),
+                    daily_steps: 4321,
+                    hour_steps: 321,
+                    begin: rig.machine.bus.cycles(),
+                    slow_eeprom: env::var_os("STICK_SLOW_PEER_EEPROM").is_some(),
+                    states_per_block: env::var("STICK_UPSTREAM_STATES").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                };
+                let walker = upstream_walker::UpstreamWalker::open(&image, &options)?;
+                let mut o = rig.optics.borrow_mut();
+                o.peer = None;
+                o.upstream = Some(walker);
+                drop(o);
+                rig.machine.bus.periph.rmt.stream_symbols = true;
+            }
             rig.center()?;
             rig.run(1000)?;
             if let Some(ua) = startup_ambient_ua {
@@ -1104,6 +1123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .peer
                         .as_ref()
                         .is_some_and(|peer| peer.result > 1 && !peer.connected)
+                    || optics.upstream.as_ref().is_some_and(|walker| walker.result().is_some())
                 {
                     break;
                 }
@@ -1338,6 +1358,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if optics.cut.is_some() {
                 return Err("The requested power cut was never reached".into());
+            }
+            if let Some(walker) = &optics.upstream {
+                // The walker ends a friend exchange with IR_RESULT_NONE and PEER_START.
+                let result = walker.result();
+                if result != Some((0, upstream_walker::IR_CMD_PEER_START)) || optics.missed.is_some() {
+                    return Err(format!(
+                        "Upstream walker ended with {result:?} (want Some((0, 22))), {} Stick frames, {} walker frames, {} collided bytes, {} SCI3 overruns, missed {:?}",
+                        optics.sent.len(),
+                        optics.replies.len(),
+                        optics.upstream_collisions,
+                        walker.overruns(),
+                        optics.missed
+                    ).into());
+                }
             }
             if let Some(peer) = &optics.peer {
                 if peer.result != 15 || optics.missed.is_some() {

@@ -2,6 +2,7 @@ use crate::pad_physics::{
     self, PadParams, CYCLES_PER_BIT, CYCLES_PER_US,
 };
 use crate::peer::Peer;
+use crate::upstream_walker::UpstreamWalker;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
@@ -10,6 +11,11 @@ use std::rc::Weak;
 
 /// Cycles between a transmitting Stick's RMT edge and the light reaching the other Stick.
 pub const OPTICAL_CHANNEL_LATENCY: u64 = 480;
+
+/// The rig's step with an upstream walker attached, and how far the walker runs
+/// ahead of the Stick: under the 82 us from a character's start to its stop bit,
+/// so the walker never passes a byte the Stick has begun to send.
+pub const UPSTREAM_STEP: u64 = 48 * 240;
 
 // The fitted nominal model uses 19 pF and 45 kΩ. The weak cases vary
 // received current, pad trip level, and timing independently of the decoder.
@@ -249,6 +255,14 @@ pub struct Optics {
     last_pulse_ua: f64,
     last_pulse_is_940nm: bool,
     safe_high_until: u64,
+    /// A retail walker running the upstream protocol, in place of `peer`.
+    pub upstream: Option<UpstreamWalker>,
+    /// Start of the Stick frame in flight; the walker waits there until it ends.
+    upstream_frame_start: Option<u64>,
+    upstream_frame: Vec<u8>,
+    upstream_frame_at: u64,
+    /// Walker bytes begun while the Stick was sending, which it cannot see.
+    pub upstream_collisions: u32,
 }
 
 impl Optics {
@@ -333,6 +347,11 @@ impl Optics {
             last_pulse_ua: 0.0,
             last_pulse_is_940nm: false,
             safe_high_until: 0,
+            upstream: None,
+            upstream_frame_start: None,
+            upstream_frame: Vec::new(),
+            upstream_frame_at: 0,
+            upstream_collisions: 0,
         }
     }
 
@@ -383,6 +402,17 @@ impl Optics {
     }
 
     pub fn advance_peer(&mut self, cycle: u64) -> Result<(), String> {
+        if let Some(walker) = &mut self.upstream {
+            // While a Stick frame is in flight the walker waits at its start.
+            if self.upstream_frame_start.is_some() {
+                return Ok(());
+            }
+            walker.run(cycle + UPSTREAM_STEP);
+            for (at, byte) in walker.take() {
+                self.upstream_emit(at, byte, cycle);
+            }
+            return Ok(());
+        }
         if cycle < self.aligned_after {
             return Ok(());
         }
@@ -1000,6 +1030,48 @@ impl Optics {
         }
     }
 
+    /// One byte the upstream walker began sending at `at`, as the rig reaches `now`.
+    /// Bytes that follow one another back to back make one frame in `replies`.
+    fn upstream_emit(&mut self, at: u64, byte: u8, now: u64) {
+        let bit_cycles = self.effective_bit_cycles();
+        let byte_cycles = (10.0 * bit_cycles).round() as u64;
+        if at + OPTICAL_CHANNEL_LATENCY < now {
+            // Begun while the walker waited out a Stick frame: it collided with it.
+            self.upstream_collisions += 1;
+            if std::env::var_os("STICK_UPSTREAM_LOG").is_some() {
+                eprintln!("UW lost {at} {byte:02x} now {now}");
+            }
+            return;
+        }
+        let at = at + OPTICAL_CHANNEL_LATENCY;
+        if std::env::var_os("STICK_UPSTREAM_LOG").is_some() {
+            eprintln!("UW tx {at} {byte:02x}");
+        }
+        let follows = self.last_reply_end.is_some_and(|end| at.abs_diff(end) < byte_cycles / 10)
+            && !self.upstream_frame.is_empty();
+        if !follows && !self.upstream_frame.is_empty() {
+            let frame = std::mem::take(&mut self.upstream_frame);
+            self.replies.push((self.upstream_frame_at, frame));
+        }
+        if self.upstream_frame.is_empty() {
+            self.upstream_frame_at = at;
+        }
+        self.upstream_frame.push(byte);
+        let serial = 0x200u16 | (u16::from(byte) << 1);
+        for bit in 0..10 {
+            if serial & (1 << bit) == 0 {
+                self.rng ^= self.rng << 13;
+                self.rng ^= self.rng >> 17;
+                self.rng ^= self.rng << 5;
+                let offset = (f64::from(bit) * bit_cycles).round() as i64;
+                let jitter = i64::from(self.rng % 49) - 24;
+                let start = at.saturating_add_signed(offset + jitter);
+                self.push_pulse_full(start, start + self.path.pulse_cycles(), 1.0, false, false);
+            }
+        }
+        self.last_reply_end = Some(at + byte_cycles);
+    }
+
     pub fn illuminate(&mut self, frame: &[u8], at: u64) {
         if self.lose_shutdown && frame.first() == Some(&(0xf4 ^ 0xaa)) {
             self.lost_shutdown = true;
@@ -1048,6 +1120,9 @@ impl Optics {
     }
 
     pub fn forward_symbol(&mut self, mut start: u64, word: u32, tick: u32) {
+        if self.upstream.is_some() && self.upstream_frame_start.is_none() {
+            self.upstream_frame_start = Some(start);
+        }
         let stretch = self.tx_stretch_cycles;
         if self.self_echo {
             let mut local_start = start;
@@ -1244,13 +1319,15 @@ impl Optics {
     }
 
     pub fn transmit(&mut self, ended: u64, words: &[u32], tick: u32) {
+        let upstream_frame_start = self.upstream_frame_start.take();
         let (characters, tail) = words.as_chunks::<10>();
         if characters.is_empty() || !tail.is_empty() {
             self.missed = Some(format!("RMT emitted {} symbols", words.len()));
             return;
         }
-        let is_retail_walker = self.peer.as_ref().is_some_and(|p| p.is_retail_walker());
-        let has_external_peer = self.peer.is_some();
+        let is_retail_walker =
+            self.peer.as_ref().is_some_and(|p| p.is_retail_walker()) || self.upstream.is_some();
+        let has_external_peer = self.peer.is_some() || self.upstream.is_some();
         let mut wire = Vec::new();
         let mut observed_width_ticks: Option<u16> = None;
         for char_bits in characters {
@@ -1333,7 +1410,7 @@ impl Optics {
         if self.remote.is_some() {
             return;
         }
-        if wire.len() >= 8 {
+        if wire.len() >= 8 && self.upstream.is_none() {
             if let Some((started, request)) = self.replies.last() {
                 if request.len() >= 8 && ended.saturating_sub(*started) > 100_000 * CYCLES_PER_US {
                     self.missed = Some("Reply exceeded the cartridge's 100 ms timeout".into());
@@ -1358,6 +1435,29 @@ impl Optics {
             // Simulate a weak-link loss of the Stick's 8-byte IR_ACK (cmd 0xF8) so the
             // retail peer times out and exercises IR_ACK retry recovery.
             self.dropped_ir_ack = true;
+            return;
+        }
+        if let Some(walker) = &mut self.upstream {
+            // Each character reaches the walker's SCI3 at its stop bit's centre,
+            // timed from the Stick's own symbols.
+            let tx_duration: u64 = words.iter().map(|w| u64::from(((w & 0x7fff) + ((w >> 16) & 0x7fff)) * tick)).sum();
+            let mut cursor = upstream_frame_start.unwrap_or(ended.saturating_sub(tx_duration)) + OPTICAL_CHANNEL_LATENCY;
+            for (character, &byte) in characters.iter().zip(&wire) {
+                let mut stop = cursor;
+                for (bit, &word) in character.iter().enumerate() {
+                    let period = u64::from(((word & 0x7fff) + ((word >> 16) & 0x7fff)) * tick);
+                    if bit == 9 {
+                        stop = cursor + period / 2;
+                    }
+                    cursor += period;
+                }
+                if std::env::var_os("STICK_UPSTREAM_LOG").is_some() {
+                    eprintln!("UW rx {stop} {byte:02x}");
+                }
+                if let Err(error) = walker.receive(stop, byte) {
+                    self.missed = Some(error);
+                }
+            }
             return;
         }
         let bit_cycles = self.effective_bit_cycles();

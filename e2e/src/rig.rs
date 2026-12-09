@@ -105,6 +105,11 @@ impl Rig {
         // E2E journeys so infrared_measure.S runs with realistic branch/loop timing instead
         // of unpriced 1-cycle loops.
         machine.cores[1].price_control = true;
+        // STICK_PRICE_CPU0=1 prices CPU0 too, so the decoder and the protocol run at
+        // their real cost against the sampler's readings.
+        if env::var_os("STICK_PRICE_CPU0").is_some() {
+            machine.cores[0].price_control = true;
+        }
         machine.dbg.stop_on_unimplemented = true;
         machine.load_rom(rom)?;
         machine.console.capture = true;
@@ -204,13 +209,17 @@ impl Rig {
         // where a run began.
         let grid = esp_soc::machine::HORIZON_GRID;
         let end = (self.machine.bus.cycles() + ms * CYCLES_PER_MS).next_multiple_of(grid);
-        let clocked = env::var_os("STICK_CONNECTION").is_some() || {
+        let upstream = self.optics.borrow().upstream.is_some();
+        let clocked = upstream || env::var_os("STICK_CONNECTION").is_some() || {
             let o = self.optics.borrow();
             o.timed && o.peer.as_ref().is_some_and(|p| p.is_retail_walker())
         };
         // Logging stops every millisecond too; stops on the grid don't change the run.
         let logged = env::var_os("STICK_OBS_LOG").is_some() || env::var_os("SIM_STOP_US").is_some();
-        let stride = env::var("SIM_STOP_US").ok().and_then(|v| v.parse::<u64>().ok()).map_or(CYCLES_PER_MS, |us| us * 240);
+        let stride = env::var("SIM_STOP_US").ok().and_then(|v| v.parse::<u64>().ok()).map_or(
+            if upstream { crate::optics::UPSTREAM_STEP } else { CYCLES_PER_MS },
+            |us| us * 240,
+        );
         self.machine.max_cycles = if clocked || logged {
             end.min((self.machine.bus.cycles() + stride).next_multiple_of(grid))
         } else {
@@ -238,7 +247,7 @@ impl Rig {
                     if self.machine.bus.cycles() >= end {
                         break;
                     }
-                    self.machine.max_cycles = end.min((self.machine.bus.cycles() + if clocked { CYCLES_PER_MS } else { stride }).next_multiple_of(grid));
+                    self.machine.max_cycles = end.min((self.machine.bus.cycles() + if clocked && !upstream { CYCLES_PER_MS } else { stride }).next_multiple_of(grid));
                 }
                 Stop::SwReset => {
                     if self.pm.borrow().power_cut {

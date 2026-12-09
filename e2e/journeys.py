@@ -72,7 +72,7 @@ def run(args, output: Path) -> None:
         if trace:
             command.append(trace)
         environment = {key: value for key, value in os.environ.items()
-                       if not key.startswith("STICK_") or key in ("STICK_OBS_LOG", "STICK_PULSE_LOG")}
+                       if not key.startswith("STICK_") or key in ("STICK_OBS_LOG", "STICK_PULSE_LOG", "STICK_PRICE_CPU0")}
         if carry:
             options["STICK_KEEP_FLASH"] = "1"
         invoke(command, f"{name} simulator", cwd=ROOT,
@@ -288,7 +288,7 @@ def run(args, output: Path) -> None:
                        random_state=0x12345678 if same_seed else 0x71654321,
                        identity=peer_identity, midnight=True, **clock)
             environment = {key: value for key, value in os.environ.items()
-                           if not key.startswith("STICK_") or key in ("STICK_OBS_LOG", "STICK_PULSE_LOG")}
+                           if not key.startswith("STICK_") or key in ("STICK_OBS_LOG", "STICK_PULSE_LOG", "STICK_PRICE_CPU0")}
             compact_env = {"STICK_PEER_COMPACT": "1"} if compact else {}
             invoke([e2e_bin, args.rom, args.firmware, first, "walkers", output / name, second],
                    f"{name} simulator", cwd=ROOT,
@@ -302,6 +302,10 @@ def run(args, output: Path) -> None:
             retail_eep = bytearray(retail)
             for off in (0x83, 0x183, STATUS + 16, STATUS + 0x100 + 16, 0xCC00 + 8):
                 retail_eep[off + 39] ^= 0x55
+            # Keep each mirrored record's checksum (1 + byte sum, after the
+            # record) valid, as the walker's own EepromMirrorWrite would.
+            for base, length in ((0x83, 40), (0x183, 40), (STATUS, 104), (STATUS + 0x100, 104)):
+                retail_eep[base + length] = (1 + sum(retail_eep[base:base + length])) & 0xff
             retail_path = output / f"{name}.eeprom"
             retail_path.write_bytes(retail_eep)
             # Peer clocks stay inside IrDA's +-0.87% (8,700 ppm), the bit-rate
@@ -426,6 +430,8 @@ def run(args, output: Path) -> None:
 
     # Retail Pokewalker peer journeys.
     add("retail-peer", retail_peer(), deps=("send",), priority=84)
+    # A walker running the unmodified upstream protocol and EEPROM driver.
+    add("upstream-peer", retail_peer("upstream-peer", STICK_UPSTREAM_PEER="1"), deps=("send",), priority=84)
     add("retail-peer-droop-ack-drop", retail_peer("retail-peer-droop-ack-drop", path="slow-pad",
                                                   STICK_DROP_IR_ACK="1", STICK_CR2032_DROOP="0.35",
                                                   STICK_CLOCK_SKEW_PPM="8700", STICK_RETAIL_RESPONDER="1",
