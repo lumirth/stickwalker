@@ -78,6 +78,13 @@ extern unsigned long long IR_DECODER_COST[6];
 #else
 #define COST(kind, n) ((void)0)
 #endif
+/* A measurement build keeps the decision's steps apart, so the census can
+ * price each. */
+#ifdef IR_DECODER_COST
+#define PRICED __attribute__((noinline))
+#else
+#define PRICED
+#endif
 enum { COST_READINGS, COST_DECIDES, COST_FITS, COST_VISITS, COST_TRACKED, COST_TRACKED_FITS };
 
 static inline IrReading *slot(InfraredDecoder *d, uint32_t index)
@@ -364,7 +371,7 @@ static int32_t least(const int32_t *rates, uint32_t lo, uint32_t hi)
     return m;
 }
 
-static void reading_excess(InfraredDecoder *decoder, uint32_t first, uint32_t end, int32_t noise,
+PRICED static void reading_excess(InfraredDecoder *decoder, uint32_t first, uint32_t end, int32_t noise,
                            float *x, float *w)
 {
     float s2 = (float)noise * (float)noise;
@@ -511,7 +518,7 @@ static inline bool lit_at(const float *table, float xh, float hh, float a, float
     return xh > 0 && xh > z_threshold(table, a2_s2 * hh) * a * hh;
 }
 
-static uint32_t classify(const SlotFit *f, int32_t noise, float rho, float *num, float *den)
+PRICED static uint32_t classify(const SlotFit *f, int32_t noise, float rho, float *num, float *den)
 {
     *num = 0;
     *den = 1;
@@ -619,7 +626,7 @@ static inline float decay(int32_t t)
     return decay_coarse[t / EXP_FINE] * decay_fine[t % EXP_FINE];
 }
 
-static void span_build(InfraredDecoder *decoder, uint32_t first, uint32_t end, const float *w, const float *xs)
+PRICED static void span_build(InfraredDecoder *decoder, uint32_t first, uint32_t end, const float *w, const float *xs)
 {
     span.ring = decoder->ring;
     span.first = first;
@@ -762,7 +769,7 @@ static void try_lattice(InfraredDecoder *decoder, uint32_t first, uint32_t end, 
 /* The onsets the start reading allows: its pulse reached it, so it began at
  * most a pulse before the reading's release (before the reading before's, if
  * that one holds part of it), and no later than the next reading's crossing. */
-static void onset_range(InfraredDecoder *decoder, uint32_t *lo, uint32_t *hi)
+PRICED static void onset_range(InfraredDecoder *decoder, uint32_t *lo, uint32_t *hi)
 {
     if (decoder->predicted) {
         *lo = decoder->predicted_onset - (uint32_t)decoder->predicted_reach;
@@ -781,7 +788,7 @@ static void onset_range(InfraredDecoder *decoder, uint32_t *lo, uint32_t *hi)
 }
 
 /* Index of the first reading crossing after cycle, searching back from the trigger. */
-static uint32_t first_after(InfraredDecoder *decoder, uint32_t cycle)
+PRICED static uint32_t first_after(InfraredDecoder *decoder, uint32_t cycle)
 {
     uint32_t i = decoder->trigger;
     uint32_t oldest = decoder->pushed > INFRARED_READING_RING ? decoder->pushed - INFRARED_READING_RING : 0u;
@@ -806,7 +813,7 @@ static bool lattice_ready(InfraredDecoder *decoder)
  * the length either way. The width is the mean of the bytes' fits. */
 static uint32_t track_next(const InfraredDecoder *decoder, int32_t *reach);
 
-static void follow_track(InfraredDecoder *decoder, const Lattice *best, bool tracked, float sigma)
+PRICED static void follow_track(InfraredDecoder *decoder, const Lattice *best, bool tracked, float sigma)
 {
     if (!tracked) {
         decoder->track_anchor = best->t0;
@@ -840,7 +847,7 @@ static void follow_track(InfraredDecoder *decoder, const Lattice *best, bool tra
 }
 
 /* A byte's onset error: 0.3 of its readings' mean length. */
-static float onset_error(InfraredDecoder *decoder, uint32_t first, uint32_t end)
+PRICED static float onset_error(InfraredDecoder *decoder, uint32_t first, uint32_t end)
 {
     if (end - first < 2u) return 64.0f;
     int32_t span = (int32_t)(slot(decoder, end - 1u)->crossing - slot(decoder, first)->release);
@@ -849,7 +856,7 @@ static float onset_error(InfraredDecoder *decoder, uint32_t first, uint32_t end)
 }
 
 /* Where the packet's next byte starts, and how far off that may be. */
-static uint32_t track_next(const InfraredDecoder *decoder, int32_t *reach)
+PRICED static uint32_t track_next(const InfraredDecoder *decoder, int32_t *reach)
 {
     int64_t k = decoder->track_bytes, n = k + 1;
     float mk = (float)k * 0.5f;
@@ -868,7 +875,7 @@ static uint32_t track_next(const InfraredDecoder *decoder, int32_t *reach)
  * stands still while the light moves (a dimmer's lamp, a cloud). The lattice
  * measured the background under every reading from both sides of it; the scan
  * goes on from that at reading k. */
-static void rebase_background(InfraredDecoder *decoder, uint32_t first, const float *xs, uint32_t k)
+PRICED static void rebase_background(InfraredDecoder *decoder, uint32_t first, const float *xs, uint32_t k)
 {
     const IrReading *r = slot(decoder, k);
     int32_t d = (int32_t)(r->crossing - r->release);
@@ -876,7 +883,7 @@ static void rebase_background(InfraredDecoder *decoder, uint32_t first, const fl
 }
 
 /* The light a set of lit slots explains for a lattice: (sum x h)^2 / sum h h. */
-static float lit_score(uint32_t t0, int32_t period, int32_t width, uint32_t lit, float rho)
+PRICED static float lit_score(uint32_t t0, int32_t period, int32_t width, uint32_t lit, float rho)
 {
     SlotFit f;
     pulse_sums(t0, period, width, lit, &f);
@@ -892,7 +899,7 @@ static float lit_score(uint32_t t0, int32_t period, int32_t width, uint32_t lit,
 }
 
 /* Onset, period and width each finer in turn, the steps halving each round. */
-static void refine(InfraredDecoder *decoder, uint32_t first, uint32_t end, const float *w, const float *xs,
+PRICED static void refine(InfraredDecoder *decoder, uint32_t first, uint32_t end, const float *w, const float *xs,
                    Lattice *best, int32_t dt, int32_t dp, int32_t dw, int rounds)
 {
     for (int round = 0; round < rounds; ++round, dt >>= 1, dp >>= 1, dw >>= 1) {
