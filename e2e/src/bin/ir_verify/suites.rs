@@ -868,14 +868,16 @@ pub fn run_core_fleet_contract(
         }
     }
 
-    // Debugging aid: IR_PROBE=ambient,signal[,seeds] adds cases at that light (run it
-    // alone with IR_ONLY=probe, dump it with IR_DUMP).
+    // Debugging aid: IR_PROBE=ambient,signal[,seeds[,flicker_pp_ua]] adds cases at
+    // that light, the flicker at 120 Hz (run it alone with IR_ONLY=probe, dump it
+    // with IR_DUMP).
     if let Some(v) = std::env::var("IR_PROBE").ok() {
         let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
         let seeds = p.get(2).map_or(1, |&n| n as u32);
         for k in 0..if p.len() >= 2 { seeds } else { 0 } {
             let mut d = base.clone();
             d.ambient = p[0]; d.signal = p[1]; d.poll_noise_rms = 0.002;
+            if let Some(&f) = p.get(3) { d.flicker_pp_ua = f; }
             if p[1] >= 160.0 { d.tail1 = 0.17; d.tau1 = 300.0; }
             d.bit = if k & 1 == 0 { BIT_LO } else { BIT_HI };
             d.seed = 0x7f00 + k * 13;
