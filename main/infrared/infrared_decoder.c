@@ -1210,6 +1210,20 @@ static int32_t start_quantization(InfraredDecoder *decoder, const Lattice *l, ui
     return ir_mul_shr8(decoder->r_bg, polls);
 }
 
+/* What the start window's readings may show from their polls alone, each up
+ * to its poll's step. */
+static int32_t start_steps(InfraredDecoder *decoder, const Lattice *l, uint32_t hint)
+{
+    const uint32_t open = l->t0 - (uint32_t)LEAD;
+    int32_t steps = 0;
+    for (uint32_t i = first_after(decoder, hint, open); i < decoder->pushed; ++i) {
+        const IrReading *r = slot(decoder, i);
+        if ((int32_t)(r->release - open) >= l->window) break;
+        steps += poll_step(decoder, r);
+    }
+    return steps;
+}
+
 /* Lay the lattice and say what it holds. */
 /* A slot in doubt, by the reading that saw most of it. A slot's charge sums
  * two or three readings, and a reading the pull-down ends is quantized by its
@@ -2040,6 +2054,14 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         }
     }
     if (verdict == 1 && !bj.by_reading && bj.a < start_quantization(decoder, &best, hint)) verdict = 2;
+    /* A packet's first byte whose only light is its start rests on one
+     * window: that light must clear what the window's polls alone show. A
+     * PFM spike (32 mV) moved one reading by six cycles, 1.5 steps of the
+     * pull-down's poll, and the rail's ripple moves a run of readings by a
+     * step each: either laid a lone start over the slot floor, read 0x55.
+     * Not every slot of a first byte: at 4 uA under a 20 uA lamp a split
+     * pulse holds less than its window's steps. */
+    if (verdict == 1 && !in_packet && bj.lit == 2u && bj.e[1] <= start_steps(decoder, &best, hint)) verdict = 2;
     if (verdict == 1 && !in_packet && decoder->foreign_seen &&
         (int32_t)(tr->crossing - decoder->foreign_until) < 0 && bj.lit == 2u) {
         verdict = 8;
