@@ -397,11 +397,11 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
  * bit of a lit one, whose edges hold light: inside a packet each byte's dark
  * flanks hand it on. */
 static inline __attribute__((always_inline)) void follow_background(InfraredDecoder *decoder, int32_t bg,
-                                                                    int32_t rate)
+                                                                    int32_t rate, int32_t hw)
 {
     const int32_t predicted = bg + (decoder->r_trend >> 4);
     int32_t e = rate - predicted;
-    const int32_t clip = decoder->bg_clip;
+    const int32_t clip = decoder->bg_clip > hw ? decoder->bg_clip : hw;
     if (e > clip) e = clip;
     if (e < -clip) e = -clip;
     decoder->r_bg = predicted + (e >> 3);
@@ -416,7 +416,7 @@ static inline void set_background(InfraredDecoder *decoder, int32_t rate)
 
 static inline void follow_quiet(InfraredDecoder *decoder)
 {
-    follow_background(decoder, decoder->r_bg, decoder->quiet_rate);
+    follow_background(decoder, decoder->r_bg, decoder->quiet_rate, decoder->quiet_hw);
 }
 
 /* x is the least light the poll gap allows, the crossing at the gap's end: a
@@ -491,6 +491,7 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
         follow_quiet(decoder);
     }
     decoder->quiet_rate = reading_rate(r->q, d);
+    decoder->quiet_hw = (most_light_slack(r, decoder->r_bg) * 128) / d;
     decoder->prev_s = s;
     if (__builtin_expect(!decoder->background_ready, 0)) {
         if (!decoder->measuring && ++decoder->noise_count >= UNCALIBRATED_SAMPLES) {
@@ -533,8 +534,9 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
         const int32_t ps = decoder->prev_s;
         bool start = s > thresh && ps <= thresh;
         if (!start && ps != NO_PREVIOUS && xp <= thresh && decoder->noise_pending_valid)
-            follow_background(decoder, bg, decoder->quiet_rate);
+            follow_background(decoder, bg, decoder->quiet_rate, decoder->quiet_hw);
         decoder->quiet_rate = reading_rate(q, d);
+        decoder->quiet_hw = (slack * 128) / d;
         decoder->prev_s = s;
         return start;
     }
@@ -1397,9 +1399,23 @@ static void refine(InfraredDecoder *decoder, uint32_t hint, Lattice *best, Judge
         l.nudged = false;
         /* The charge ties across the family, within the background's noise:
          * a move that reads the same byte is kept for where it puts the
-         * light; one that reads another byte must hold it better. */
+         * light; one that reads another byte must hold it better. But a
+         * lattice whose light sits over a quarter window off its windows'
+         * middle holds its pulses only in part: a window that opens inside a
+         * pulse leaves the readings before to the flank, and a slot whose
+         * pulse's readings fall either side of the opening reads dark. Where
+         * the light's own lattice reads a byte only ambiguously, that is the
+         * byte: inside a packet it goes on to the checksum, outside it is
+         * dropped, never read off windows the light lies outside. */
         l.score = score_of(&j);
-        if (j.verdict != 1 || (j.lit != bj->lit && l.score <= best->score)) break;
+        if (j.verdict != 1 || (j.lit != bj->lit && l.score <= best->score)) {
+            const int32_t room = best->window / 4;
+            if (j.verdict == 6 && (dt0 < -room || dt0 > room)) {
+                *best = l;
+                *bj = j;
+            }
+            break;
+        }
         *best = l;
         *bj = j;
     }

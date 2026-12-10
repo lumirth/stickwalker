@@ -95,6 +95,7 @@ typedef struct {
     int32_t r_trend;           /* its change per quiet reading, 1/16 of r_bg's unit */
     int32_t bg_clip;           /* the most one quiet reading moves it, r_bg's unit */
     int32_t quiet_rate;        /* light rate of the last scanned reading, followed once the next shows no start */
+    int32_t quiet_hw;          /* half the range of rates its poll gap allows */
     int32_t q_v_allow;         /* noise floor of one reading's excess: twice noise_q999, plus 512 */
     int32_t scan_thresh;       /* a start's threshold: one and a half q_v_allow */
     int32_t noise_q999;        /* 99.9th percentile of quiet shortfall, the dark side (1/64 charge) */
