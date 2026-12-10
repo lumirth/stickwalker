@@ -245,6 +245,19 @@ static inline __attribute__((always_inline)) void arm_noise(InfraredDecoder *dec
     if (decoder->lit_seen && (uint32_t)(release - decoder->last_lit_crossing) <= QUIET_AFTER_LIT) return;
     decoder->prev_quiet = true;
     if ((uint32_t)(release - decoder->noise_fed) < NOISE_SPACING) return;
+    /* A byte's flanks hand on a level that holds its pulses' tails; after
+     * the packet the light falls back to the room's, and the background,
+     * whose step the clip holds to the noise, takes thousands of cycles to
+     * follow. Its relaxation is not noise: fed, it raised the slot floor
+     * turn by turn (2600 to 12400 over eight turns of hand-wobble) until
+     * it reached the signal. The noise learns again from the first reading
+     * back within the floors' own 99.9th percentiles, the first one of
+     * steady light. */
+    if (__builtin_expect(decoder->bg_settling, 0)) {
+        if (-(x + slack) > (decoder->noise_q999 >> NOISE_FRAC_BITS) || x > (decoder->noise_b999 >> NOISE_FRAC_BITS))
+            return;
+        decoder->bg_settling = false;
+    }
     decoder->noise_fed = release;
     decoder->noise_x = x;
     decoder->noise_sx = sx;
@@ -626,8 +639,9 @@ typedef struct {
      * they fell: the light's centroid is the first less the background's
      * share of the second. */
     int32_t tq[SLOTS], td[SLOTS];
-    /* Each pulse window's brightest reading of those that lie in it, as its
-     * charge and length: the most light it saw. Length zero if none. */
+    /* Each pulse window's brightest reading of those whose charge goes to
+     * it alone, as its charge and length: the most light it saw. Length zero
+     * if none. */
     int32_t bq[SLOTS], bd[SLOTS];
     /* Each pulse window's largest excess charge in one reading wholly inside
      * it, over the scan's background: the light of the trips that reading
@@ -769,7 +783,14 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
         if (p0 <= p1) {
             if (p0 == p1) {
                 int32_t at = ((rs + re) >> 1) - edge[p0];
-                /* All its charge goes to that window: so does its excess. */
+                /* All its charge goes to that window: so does its excess,
+                 * and its brightness. A saturated pulse's merged trips can
+                 * begin a few cycles before the window opens (30 mA in
+                 * bright light: three trips in 89 cycles, 8 before it), and
+                 * left out, the slot's brightest reading was its tail's,
+                 * an eighth of the pulse before's, and it read as that
+                 * pulse's tail. Time from the flank only dims it. */
+                brighter(&s->bq[p0 >> 1], &s->bd[p0 >> 1], q, re - rs);
                 const int32_t x = q - ir_mul_shr8(sbg, re - rs);
                 if (x > s->xq[p0 >> 1]) {
                     s->xq[p0 >> 1] = x;
@@ -1082,8 +1103,17 @@ static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t xfloor)
         bool after_lit = false;
         for (int k = 1; k < SLOTS - 1; ++k) {
             bool lit_here = j->e[k] > line;
+            /* A tail is fainter by its brightest reading, and holds less
+             * light in it too. A merged reading's length counts the dark
+             * before its first trip: a pulse caught late merged three trips
+             * in 441 cycles after the start's three in 53, 8.3 times
+             * fainter by length, while its excess, the light of the trips it
+             * spent in the pulse, matched the start's. A tail's best reading
+             * holds about a trip against its pulse's two or more (30 mA: 0.51
+             * to 0.55 of it; pulses caught late: 0.96 and more). */
             if (lit_here && after_lit && saturated) {
-                lit_here = !fainter(s->bq[k], s->bd[k], s->bq[k - 1], s->bd[k - 1], true, false, 0);
+                lit_here = !(fainter(s->bq[k], s->bd[k], s->bq[k - 1], s->bd[k - 1], true, false, 0) &&
+                             4 * (int64_t)s->xq[k] < 3 * (int64_t)s->xq[k - 1]);
             }
             after_lit = lit_here;
             if (after_lit) {
@@ -1978,6 +2008,7 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
     if (bj.flank_rate >= 0 && (bj.a < 2 * IR_Q_SCALE || bj.flank_rate > decoder->r_bg)) {
         set_background(decoder, bj.flank_rate);
         decoder->r_trend = (int32_t)(((int64_t)bj.flank_slope * decoder->quiet_d) >> 12);
+        decoder->bg_settling = true;
     }
     decoder->prev_s = NO_PREVIOUS;
     decoder->x1 = decoder->x2 = 0;
