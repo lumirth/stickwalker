@@ -145,6 +145,11 @@ typedef struct {
     int32_t track_period16;    /* the packet's bit period, 1/16 cycle */
     int32_t track_window;
     IrReading ring[INFRARED_READING_RING];
+    /* Each sampler path's quiet readings' mean excess (pulled, then one, two,
+     * three or more trips), the common quiet mean, and how many each learned. */
+    int32_t path_x[4];
+    int32_t quiet_x;
+    uint8_t path_n[4];
 } InfraredDecoder;
 
 /* The bytes that determine what the decoder does next. */

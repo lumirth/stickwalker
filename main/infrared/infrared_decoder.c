@@ -573,6 +573,24 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
  * of light or dark open and the background settled. For those the scan only
  * follows the background and the noise and tests for a start; scan_slow()
  * does the rest. */
+/* A reading's path through the sampler: pulled, or how many trips it merged.
+ * In steady light each path's polls sit at their own phase: at 150 uA a trip
+ * lasts ~24 cycles against a 2-3 cycle poll, and one-, two- and three-trip
+ * readings read 25, 24.5 and 23 cycles a trip. The background follows the
+ * common path, so a run of another path reads as light, 9,000-15,000 of it at
+ * 150 uA with none there, and framed first bytes (joint #890, #632, #816).
+ * Each path's quiet readings teach its own offset from the common quiet mean,
+ * taken off a merged path's readings once learned. Not yet the pulled and
+ * lone paths: the common mean mixes the pulled readings' poll allowance in,
+ * and corrected by it the dark journeys lost packets (pair-synthetic 374 to
+ * 298 replies). The reference should be the path the background follows. */
+static inline int path_of(int32_t q)
+{
+    return q < IR_Q_SCALE ? 0 : (q >= 3 * IR_Q_SCALE ? 3 : q / IR_Q_SCALE);
+}
+
+enum { PATH_LEARNED = 4 };
+
 static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *restrict decoder, uint32_t k)
 {
     IrReading *r = slot(decoder, k);
@@ -580,7 +598,9 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
     const int32_t d = (int32_t)(crossing - release);
     const int32_t q = r->q;
     const int32_t bg = decoder->r_bg;
-    const int32_t x = q - r->u - background_charge(bg, d, r->gap);
+    const int32_t x_raw = q - r->u - background_charge(bg, d, r->gap);
+    const int p = path_of(q);
+    const int32_t x = p >= 2 && decoder->path_n[p] >= PATH_LEARNED ? x_raw - (decoder->path_x[p] - decoder->quiet_x) : x_raw;
     const int32_t thresh = decoder->scan_thresh;
     decoder->settled_cycle = crossing;
     const int32_t slack = most_light_slack(r, bg);
@@ -589,6 +609,10 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
         const int32_t xp = decoder->x1;
         decoder->quiet_d = (uint16_t)d;
         r->x = x;
+        if (decoder->path_n[p] == 0) decoder->path_x[p] = x_raw;
+        else decoder->path_x[p] += (x_raw - decoder->path_x[p]) >> 3;
+        if (decoder->path_n[p] < 255) decoder->path_n[p]++;
+        decoder->quiet_x += (x_raw - decoder->quiet_x) >> 3;
         const bool quiet_before = decoder->prev_quiet;
         if (decoder->noise_pending_valid) {
             feed_noise(decoder);
