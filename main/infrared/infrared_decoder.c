@@ -1532,7 +1532,14 @@ static int64_t score_of(const Judgement *j)
         int32_t e = j->e[k];
         score += e > half ? e : -(e > 0 ? e : -e);
     }
-    return j->verdict == 1 ? score : score - (j->verdict == 6 ? SCORE_AMBIGUOUS : SCORE_REJECT);
+    if (j->verdict == 1) return score;
+    if (j->verdict != 6) return score - SCORE_REJECT;
+    /* A byte begins with a start: one whose start is in doubt holds less of
+     * a byte than one in doubt elsewhere. A 100 Hz lamp's swing lit slot -1
+     * of a 5 uA byte's lattice in doubt, and a lattice a slot earlier took
+     * the swing for its start and half the start pulse for d0, outscoring
+     * it by the half pulse it counted lit. */
+    return score - ((j->near & 2u) ? SCORE_AMBIGUOUS + ((int64_t)1 << 37) : SCORE_AMBIGUOUS);
 }
 
 static void try_lattice(InfraredDecoder *decoder, Lattice *l, uint32_t hint, Lattice *best,
