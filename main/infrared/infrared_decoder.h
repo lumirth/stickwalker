@@ -151,6 +151,7 @@ typedef struct {
     uint8_t path_n[4];
     uint16_t path_w[4];        /* each path's share of recent quiet readings, of 65535 */
     uint8_t path_ref;          /* the path with the largest share */
+    uint16_t quiet_period;     /* releases apart: the last unlit reading's and the one before */
 } InfraredDecoder;
 
 /* The bytes that determine what the decoder does next. */

@@ -623,6 +623,10 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
                          decoder->background_ready && !decoder->resync, 1)) {
         const int32_t xp = decoder->x1;
         decoder->quiet_d = (uint16_t)d;
+        if (k > 0u) {
+            const uint32_t apart = release - slot(decoder, k - 1u)->release;
+            decoder->quiet_period = (uint16_t)(apart > 65535u ? 65535u : apart);
+        }
         r->x = x;
         if (decoder->path_n[p] == 0) decoder->path_x[p] = x_raw;
         else decoder->path_x[p] += (x_raw - decoder->path_x[p]) >> 3;
@@ -1456,7 +1460,13 @@ static int settle_by_reading(Judgement *j, const Sweep *s, const Background *lin
 PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hint, Judgement *j)
 {
     Sweep s;
-    const bool sparse = decoder->quiet_d != 0u && 2u * decoder->quiet_d < INFRARED_MIN_SAMPLE_CYCLES;
+    /* Sparse: a quiet reading covers under half the time between readings,
+     * so a pulse can fall mostly in the blind time and show in one reading.
+     * Measured against the sampler's minimum period, merged readings (127
+     * cycles, 370 apart at 150 uA) were not, and a 35 uA pulse's slot summed
+     * its one lit reading with two dark ones and read dark (joint #584). */
+    const uint32_t period = decoder->quiet_period > INFRARED_MIN_SAMPLE_CYCLES ? decoder->quiet_period : INFRARED_MIN_SAMPLE_CYCLES;
+    const bool sparse = decoder->quiet_d != 0u && 2u * decoder->quiet_d < period;
     /* A sparse byte's background takes no slope (dark_flank_line()): its
      * flanks' times and counts go unused. */
     sweep(decoder, l, &s, hint, !sparse);
