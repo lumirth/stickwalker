@@ -1120,6 +1120,32 @@ static void flank_brightest(InfraredDecoder *decoder, const Lattice *l, int f, u
     }
 }
 
+/* What a start window's charge may be off by from its polls alone. A
+ * floating trip crosses somewhere in its last poll, and the background sits
+ * on the polls of the readings that set it: under steady light neither
+ * dithers, so where a window's readings poll at another phase than those, its
+ * error does not cancel over its trips but adds, up to a poll of background a
+ * trip. Lone trips all take one path through the sampler, and move with the
+ * background as the light moves them across their polls; a merged trip takes
+ * another, and polls at another phase: on a fast pad (10 pF at a 2.475 V
+ * trip, 20 uA) it measures 108 cycles where a lone one measures 110, and a
+ * start window of three merged readings shows 7300 over the lone ones'
+ * background, a poll a trip. A start must stand above its merged trips'
+ * polls. (Judged by reading, each reading clears its own:
+ * classify_by_reading().) */
+static int32_t start_quantization(InfraredDecoder *decoder, const Lattice *l, uint32_t hint)
+{
+    const uint32_t open = l->t0 - (uint32_t)LEAD;
+    const uint32_t pushed = decoder->pushed;
+    int32_t polls = 0;
+    for (uint32_t i = first_after(decoder, hint, open); i < pushed; ++i) {
+        const IrReading *r = slot(decoder, i);
+        if ((int32_t)(r->release - open) >= l->window) break;
+        if (r->q >= 2 * IR_Q_SCALE) polls += r->gap * (r->q / IR_Q_SCALE);
+    }
+    return ir_mul_shr8(decoder->r_bg, polls);
+}
+
 /* Lay the lattice and say what it holds. */
 /* A slot near the line, by the reading that saw most of it. A slot's charge
  * sums two or three readings, and a reading the pull-down ends is quantized
@@ -1833,6 +1859,7 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         verdict = 1;
         bj.lit = bj.settled;
     }
+    if (verdict == 1 && !bj.by_reading && bj.a < start_quantization(decoder, &best, hint)) verdict = 2;
     if (verdict == 1 && !in_packet && decoder->foreign_seen &&
         (int32_t)(tr->crossing - decoder->foreign_until) < 0 && bj.lit == 2u) {
         verdict = 8;
