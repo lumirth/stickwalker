@@ -467,6 +467,17 @@ static inline void set_background(InfraredDecoder *decoder, int32_t rate)
     decoder->r_trend = 0;
 }
 
+/* A path's offset belongs to the light it was learned in: a trip's length
+ * against the poll sets its class. New light (a level, a capture after a
+ * gap) learns them afresh: kept, a remote's carrier taught offsets that cost
+ * the packet after it. */
+static inline void forget_paths(InfraredDecoder *decoder)
+{
+    memset(decoder->path_n, 0, sizeof(decoder->path_n));
+    memset(decoder->path_w, 0, sizeof(decoder->path_w));
+    decoder->path_ref = 0;
+}
+
 static inline void follow_quiet(InfraredDecoder *decoder)
 {
     follow_background(decoder, decoder->r_bg, decoder->quiet_rate, decoder->quiet_hw);
@@ -534,6 +545,7 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
             decoder->bright_valid = false;
         }
         set_background(decoder, rate);
+        forget_paths(decoder);
         decoder->run_sign = 0;
         x = r->q - r->u - background_charge(rate, d, r->gap);
         lit = false;
@@ -1226,9 +1238,14 @@ static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t xfloor)
              * 441 cycles against the start's three in 53 (8.3 times
              * fainter, the same excess); a 480-cycle pulse's three over
              * 491 (27 times fainter, 0.65 by excess, the background taken
-             * over the dark between its trips). */
+             * over the dark between its trips). And a tail is its pulse's
+             * own carriers decaying, so its window holds less charge than
+             * the pulse's: a pulse whose edge jitter (128 cycles) left its
+             * best reading short and partial held 311,891 after one of
+             * 300,628 and was read as its tail (joint #1878, fresh draws). */
             if (lit_here && after_lit && saturated)
-                lit_here = !(4 * (int64_t)s->xq[k] < 3 * (int64_t)s->xq[k - 1] && s->xn[k] < s->xn[k - 1] &&
+                lit_here = !(j->e[k] < j->e[k - 1] &&
+                             4 * (int64_t)s->xq[k] < 3 * (int64_t)s->xq[k - 1] && s->xn[k] < s->xn[k - 1] &&
                              fainter(s->bq[k], s->bd[k], s->bq[k - 1], s->bd[k - 1], true, false, 0));
             after_lit = lit_here;
             if (after_lit) {
@@ -2368,6 +2385,7 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     if (n) {
         ir_sort_i32(rates, n);
         set_background(decoder, rates[n / 2u]);
+        forget_paths(decoder);
     }
     for (unsigned i = 0; i < count; ++i) {
         const InfraredObservation *o = &observations[i];
@@ -2428,6 +2446,7 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
             const IrReading *r = slot(decoder, decoder->pushed - 1u);
             if (decoder->background_ready && (int32_t)(r->release - decoder->settled_cycle) > 10 * BIT_MAX) {
                 set_background(decoder, reading_rate(r->q, (int32_t)(r->crossing - r->release)));
+                forget_paths(decoder);
             }
         }
 #ifdef IR_INGEST_ONLY
