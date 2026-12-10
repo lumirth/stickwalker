@@ -631,6 +631,9 @@ enum {
     /* A slot after a lit one of a saturating byte is that pulse's tail if
      * its shortest reading lasts this many times the pulse's. */
     TAIL_READING = 8,
+    /* Or if it is this many times fainter: past what a merged reading's
+     * span dilutes a pulse's trips. */
+    TAIL_RATE = 24,
     /* Under sparse sampling, a slot after a lit one is that pulse's tail if
      * its brightest light over the background is under the pulse's over
      * this. */
@@ -1143,10 +1146,17 @@ static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t xfloor)
              * spent in the pulse, matched the start's. A tail's best reading
              * holds about a trip against its pulse's two or more (30 mA: 0.51
              * to 0.55 of it); a pulse caught late, its best reading merged
-             * with the dark before, 0.685 at 1.2 mA. Five eighths between. */
+             * with the dark before, 0.685 at 1.2 mA. Five eighths between.
+             * Or it is far fainter by rate: a merged reading spans at most
+             * the merge window over its trips (320 against three of ~6
+             * cycles, 18 times), while a 19 mA pulse's saturated tail lit
+             * the next slot's window with two trips in 459 cycles, 38 times
+             * fainter than the start's three in 18, and 0.663 of it by
+             * excess. */
             if (lit_here && after_lit && saturated) {
                 lit_here = !(fainter(s->bq[k], s->bd[k], s->bq[k - 1], s->bd[k - 1], true, false, 0) &&
-                             8 * (int64_t)s->xq[k] < 5 * (int64_t)s->xq[k - 1]);
+                             (8 * (int64_t)s->xq[k] < 5 * (int64_t)s->xq[k - 1] ||
+                              (int64_t)TAIL_RATE * s->bq[k] * s->bd[k - 1] < (int64_t)s->bq[k - 1] * s->bd[k]));
             }
             after_lit = lit_here;
             if (after_lit) {
