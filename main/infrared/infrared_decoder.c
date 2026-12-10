@@ -341,8 +341,13 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
          * trip's last poll and every stall in its loop. A stall is rare and
          * leaves each crossing within its own last poll, so at most one trip's
          * poll exceeds the stall-free three cycles, by at most LAST_POLL_MAX's
-         * two. The trips cross independently in their own gaps, so their
-         * errors largely cancel: the reading keeps one trip's gap. */
+         * two. In steady light the trips cross at one phase of their polls,
+         * so their errors add, not cancel: the reading keeps the sum. Kept
+         * as one trip's, two merged trips on a fast pad at 8 uA stepped
+         * between 73 and 77 cycles, 6,900 apart, against a reading floor of
+         * two cycles' light, and inside a packet the common class read lit:
+         * it taught neither the background nor the floors, and two such
+         * readings made a start. */
         const int32_t n = (int32_t)more + 1;
         if (gap > (n - 1) * (LAST_POLL_MAX - 2) + LAST_POLL_MAX) gap = (n - 1) * (LAST_POLL_MAX - 2) + LAST_POLL_MAX;
         int32_t span = dur - IR_TRAIL_CYCLES - gap / (2 * n);
@@ -351,7 +356,6 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
         if (span < d) span = d;
         release += (uint32_t)((span - d) >> 1);
         q = n * IR_Q_SCALE;
-        gap /= n;
         if (gap < 2) gap = 2;
     } else {
         int32_t d_hi = dur - IR_TRAIL_CYCLES;
@@ -1254,7 +1258,7 @@ static int32_t start_quantization(InfraredDecoder *decoder, const Lattice *l, ui
     for (uint32_t i = first_after(decoder, hint, open); i < pushed; ++i) {
         const IrReading *r = slot(decoder, i);
         if ((int32_t)(r->release - open) >= l->window) break;
-        if (r->q >= 2 * IR_Q_SCALE) polls += r->gap * (r->q / IR_Q_SCALE);
+        if (r->q >= 2 * IR_Q_SCALE) polls += r->gap;
     }
     return ir_mul_shr8(decoder->r_bg, polls);
 }
@@ -2052,7 +2056,7 @@ static void frame(InfraredDecoder *decoder, uint32_t lo, uint32_t hi, uint32_t h
 static inline bool clipped(const IrReading *r)
 {
     const int32_t n = r->q > IR_Q_SCALE ? r->q / IR_Q_SCALE : 1;
-    return (int32_t)(r->crossing - r->release) / n - (r->gap >> 1) < IN_LOOP_MIN;
+    return (int32_t)(r->crossing - r->release) / n - (r->gap / n >> 1) < IN_LOOP_MIN;
 }
 
 static bool held_level(InfraredDecoder *decoder)
