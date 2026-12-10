@@ -933,7 +933,8 @@ static inline int32_t trend_slope(int32_t r_trend, uint32_t quiet_d)
 }
 
 static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool sparse, int32_t r_pd,
-                            int32_t reading_noise, int32_t r_trend, uint32_t quiet_d, bool lean, Background *bg)
+                            int32_t reading_noise, int32_t r_trend, uint32_t quiet_d, bool lean, int32_t scan_rate,
+                            int32_t scan_at, Background *bg)
 {
     uint32_t dark = ~(lit | (lit << 1));
     bg->slope = 0;
@@ -949,7 +950,17 @@ static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool s
         return least >= 0;
     }
     FlankPool all, e, l;
-    if (!flank_pool(s, dark, 0, SLOTS, &all)) return false;
+    if (!flank_pool(s, dark, 0, SLOTS, &all)) {
+        /* No dark flank holds enough: the flat line lit nearly every slot.
+         * The scan's background at the start (scan_rate, at scan_at), on its
+         * trend: a 9.3 uA packet's first byte, rising with a ramp and a
+         * 100 Hz swing, lit all but slot 2 and read as noise. */
+        if (sparse || !r_trend) return false;
+        bg->rate = scan_rate;
+        bg->at = scan_at;
+        bg->slope = trend_slope(r_trend, quiet_d);
+        return true;
+    }
     bg->rate = (int32_t)(((int64_t)all.q << 8) / all.d);
     bg->at = all.t / all.d;
     /* Under sparse sampling slots are judged by their best reading against
@@ -1410,7 +1421,8 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
     for (int round = 0; round < 2 && j->lit; ++round) {
         Background b;
         if (!dark_flank_line(&s, j->lit, j->a >= 2 * IR_Q_SCALE, sparse, decoder->r_pd, decoder->q_v_allow / 2, decoder->r_trend, decoder->quiet_d,
-                             decoder->track_valid && (int32_t)(l->t0 - decoder->track_end) < PACKET_GAP, &b))
+                             decoder->track_valid && (int32_t)(l->t0 - decoder->track_end) < PACKET_GAP, decoder->r_bg,
+                             2 * l->period - l->window, &b))
             break;
         const uint32_t was = j->lit;
         line = b;
