@@ -1249,15 +1249,26 @@ static int32_t start_quantization(InfraredDecoder *decoder, const Lattice *l, ui
 }
 
 /* What the start window's readings may show from their polls alone, each up
- * to its poll's step. */
+ * to its poll's step. And where the quiet readings before were pulled and a
+ * reading in the window crossed floating, the background the pulled ones
+ * taught is itself off by up to their poll's range (quiet_hw): light that
+ * sits at the pull-down's switch crosses just before it or is pulled just
+ * after, and a lamp's swing moved a run of readings from pulled (60,740 in
+ * 457 cycles) to floating (65,536 in 450), 5,700 apart, which laid a first
+ * byte in doubt with no signal at all. */
 static int32_t start_steps(InfraredDecoder *decoder, const Lattice *l, uint32_t hint)
 {
     const uint32_t open = l->t0 - (uint32_t)LEAD;
+    const uint32_t oldest = decoder->pushed > INFRARED_READING_RING ? decoder->pushed - INFRARED_READING_RING : 0u;
+    const uint32_t first = first_after(decoder, hint, open);
+    const bool pulled_before = first > oldest && slot(decoder, first - 1u)->q < IR_Q_SCALE;
     int32_t steps = 0;
-    for (uint32_t i = first_after(decoder, hint, open); i < decoder->pushed; ++i) {
+    for (uint32_t i = first; i < decoder->pushed; ++i) {
         const IrReading *r = slot(decoder, i);
         if ((int32_t)(r->release - open) >= l->window) break;
         steps += poll_step(decoder, r);
+        if (pulled_before && r->q >= IR_Q_SCALE)
+            steps += ir_mul_shr8(2 * decoder->quiet_hw, (int32_t)(r->crossing - r->release));
     }
     return steps;
 }
