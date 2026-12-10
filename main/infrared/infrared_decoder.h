@@ -93,13 +93,16 @@ typedef struct {
     /* The light, as the scan follows it between bytes. */
     int32_t r_bg;              /* background rate, IR_R_SCALE per cycle */
     int32_t r_trend;           /* its change per quiet reading, 1/16 of r_bg's unit */
+    int32_t bg_clip;           /* the most one quiet reading moves it, r_bg's unit */
     int32_t quiet_rate;        /* light rate of the last scanned reading, followed once the next shows no start */
     int32_t q_v_allow;         /* noise floor of one reading's excess: twice noise_q999, plus 512 */
     int32_t scan_thresh;       /* a start's threshold: one and a half q_v_allow */
-    int32_t noise_q999;        /* 99.9th percentile of quiet excess (1/64 charge) */
+    int32_t noise_q999;        /* 99.9th percentile of quiet shortfall, the dark side (1/64 charge) */
     int32_t slot_allow;        /* noise floor of a slot's charge: twice noise_s999, plus 512 */
-    int32_t noise_s999;        /* 99.9th percentile of three readings' quiet excess (1/64 charge) */
-    int32_t noise_pending, slot_pending;
+    int32_t noise_s999;        /* the same of three readings' quiet shortfall (1/64 charge) */
+    int32_t noise_b999;        /* 99.9th percentile of quiet excess, the bright side (1/64 charge) */
+    int32_t noise_sb999;       /* the same of three readings' quiet excess (1/64 charge) */
+    int32_t noise_pending, slot_pending, bright_pending, slot_bright_pending;
     int32_t byte_amplitude;    /* charge of one pulse in the last byte */
     int32_t prev_s;            /* start evidence of the last scanned reading */
     int32_t x1, x2;            /* excess of the last two scanned readings */

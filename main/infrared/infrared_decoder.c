@@ -160,12 +160,12 @@ void infrared_decoder_rearm(InfraredDecoder *decoder)
  * Each follower (in 1/64 charge) steps up 4000 on a value above it and down 4
  * on one below, so it settles where 0.1% of values exceed it.
  * Only the quiet line feeds them: an unlit reading more than a bit after the
- * last lit one, fed once the reading after it is unlit too. Readings at a
+ * last lit one (QUIET_AFTER_LIT), fed once the reading after it is unlit too. Readings at a
  * pulse's edges hold sub-threshold signal; fed, they ratchet the floor up
  * until it swallows the signal.
  */
 
-enum { NOISE_FRAC_BITS = 6, NOISE_STEP_UP = 4000 };
+enum { NOISE_FRAC_BITS = 6, NOISE_STEP_UP = 4000, BG_CLIP_MIN = 256, QUIET_AFTER_LIT = BIT_MAX };
 
 static inline int32_t floor_of(int32_t q999)
 {
@@ -175,10 +175,25 @@ static inline int32_t floor_of(int32_t q999)
     return floor;
 }
 
+/* The bright side's quantile, as far as the dark side vouches for it. */
+static inline int32_t vouched(int32_t bright, int32_t dark)
+{
+    const int32_t cap = 2 * dark + (IR_MIN_CHARGE_THRESHOLD << NOISE_FRAC_BITS);
+    if (bright > cap) bright = cap;
+    return bright > dark ? bright : dark;
+}
+
 static inline void set_floor(InfraredDecoder *decoder)
 {
-    decoder->q_v_allow = floor_of(decoder->noise_q999);
-    decoder->slot_allow = floor_of(decoder->noise_s999);
+    if (decoder->quiet_d) {
+        int32_t c = decoder->noise_q999 >> NOISE_FRAC_BITS;
+        if (c < BG_CLIP_MIN) c = BG_CLIP_MIN;
+        decoder->bg_clip = (c << 8) / (int32_t)decoder->quiet_d;
+    } else {
+        decoder->bg_clip = INT32_MAX / 2;
+    }
+    decoder->q_v_allow = floor_of(vouched(decoder->noise_b999, decoder->noise_q999));
+    decoder->slot_allow = floor_of(vouched(decoder->noise_sb999, decoder->noise_s999));
     decoder->scan_thresh = decoder->q_v_allow + (decoder->q_v_allow >> 1);
     decoder->floor_age = 0;
 }
@@ -195,15 +210,30 @@ static inline int32_t follow_quantile(int32_t q, int32_t value)
 static inline void feed_noise(InfraredDecoder *decoder)
 {
     int32_t q = decoder->noise_q999, sq = decoder->noise_s999;
+    int32_t b = decoder->noise_b999, sb = decoder->noise_sb999;
     int32_t nq = follow_quantile(q, decoder->noise_pending);
     int32_t ns = follow_quantile(sq, decoder->slot_pending);
+    int32_t nb = follow_quantile(b, decoder->bright_pending);
+    int32_t nsb = follow_quantile(sb, decoder->slot_bright_pending);
     decoder->noise_q999 = nq;
     decoder->noise_s999 = ns;
-    if (nq > q || ns > sq || ++decoder->floor_age >= 16u) set_floor(decoder);
+    decoder->noise_b999 = nb;
+    decoder->noise_sb999 = nsb;
+    if (nq > q || ns > sq || nb > b || nsb > sb || ++decoder->floor_age >= 16u) set_floor(decoder);
 }
 
+/* What the most light a reading's poll gap allows adds to its excess x, the
+ * least (darker() below). */
+static inline int32_t most_light_slack(const IrReading *r, int32_t bg)
+{
+    return 2 * r->u + (bg > 0 ? ir_mul_shr8(bg, r->gap) : 0);
+}
+
+/* A reading darker than the band is the light stepping down (a lamp off, a
+ * burst's end under a background that still holds it), not noise: like a lit
+ * one, it feeds neither side. */
 static inline void observe_noise(InfraredDecoder *decoder, const IrReading *r, int32_t excess,
-                                 int32_t slot_excess, bool lit)
+                                 int32_t slot_excess, bool lit, bool darker_level)
 {
     if (lit) {
         decoder->noise_pending_valid = false;
@@ -211,11 +241,19 @@ static inline void observe_noise(InfraredDecoder *decoder, const IrReading *r, i
         decoder->last_lit_crossing = r->crossing;
         return;
     }
+    if (darker_level) {
+        if (decoder->noise_pending_valid) feed_noise(decoder);
+        decoder->noise_pending_valid = false;
+        return;
+    }
     if (decoder->noise_pending_valid) feed_noise(decoder);
-    decoder->noise_pending = excess;
-    decoder->slot_pending = slot_excess;
+    const int32_t slack = most_light_slack(r, decoder->r_bg);
+    decoder->noise_pending = -(excess + slack);
+    decoder->slot_pending = -(slot_excess + 3 * slack);
+    decoder->bright_pending = excess;
+    decoder->slot_bright_pending = slot_excess;
     decoder->noise_pending_valid =
-        !decoder->lit_seen || (uint32_t)(r->release - decoder->last_lit_crossing) > BIT_MAX;
+        !decoder->lit_seen || (uint32_t)(r->release - decoder->last_lit_crossing) > QUIET_AFTER_LIT;
 }
 
 /* ---- Photometry ------------------------------------------------------------
@@ -345,12 +383,27 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
  * follower lagging ~16 readings then misreads every quiet reading by ~2000,
  * enough to hide a 5 uA pulse. Following the trend as well (an alpha-beta
  * tracker, alpha 1/8 and beta 1/256: overdamped, so the trend adds little
- * noise of its own) leaves no lag on a ramp. */
+ * noise of its own) leaves no lag on a ramp.
+ * A pulse under the threshold is quiet too, and a packet's pulses lifted a
+ * follower of the mean eightfold over a 0.1 uA room as a peer approached, so
+ * every quiet reading fell short of it and taught the floors the shortfall.
+ * Light never darkens: the background is the dark readings' level. A reading
+ * moves it at most the dark side's 99.9th percentile of rate either way
+ * (bg_clip, at least BG_CLIP_MIN of charge), which leaves noise unbiased and
+ * gives a pulse no more weight than noise: pulses in a third of the readings
+ * then hold it ~0.4 of a clip high, and that shortfall in the dark side feeds
+ * the clip back at that gain. Ramps ride on the trend, and steps on the level
+ * rule in scan_slow(). Like the noise floors, it skips the readings within a
+ * bit of a lit one, whose edges hold light: inside a packet each byte's dark
+ * flanks hand it on. */
 static inline __attribute__((always_inline)) void follow_background(InfraredDecoder *decoder, int32_t bg,
                                                                     int32_t rate)
 {
     const int32_t predicted = bg + (decoder->r_trend >> 4);
-    const int32_t e = rate - predicted;
+    int32_t e = rate - predicted;
+    const int32_t clip = decoder->bg_clip;
+    if (e > clip) e = clip;
+    if (e < -clip) e = -clip;
     decoder->r_bg = predicted + (e >> 3);
     decoder->r_trend += e >> 4;
 }
@@ -369,11 +422,12 @@ static inline void follow_quiet(InfraredDecoder *decoder)
 /* x is the least light the poll gap allows, the crossing at the gap's end: a
  * reading is lit only if even that clears the threshold. It is darker than
  * the background only if the most light the gap allows, the crossing at the
- * gap's start, a gap's background charge more, is darker too. Where a reading
- * lasts a few dozen cycles, half a poll gap is more than the noise. */
-static inline bool darker(int32_t x, int32_t bg, int32_t gap, int32_t thresh)
+ * gap's start, is darker too: a gap's background charge more, and on a pulled
+ * pad a gap's pull-down less (2u). Where a reading lasts a few dozen cycles,
+ * half a poll gap is more than the noise; on a pulled pad a poll is ~500. */
+static inline bool darker(int32_t x, int32_t slack, int32_t thresh)
 {
-    return x < -thresh && x + ir_mul_shr8(bg, gap) < -thresh;
+    return x + slack < -thresh;
 }
 
 static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrReading *r, int32_t x)
@@ -387,7 +441,7 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
     /* A level held longer than any pulse's light, or darker than the
      * background twice running, is background: take it as the background
      * from here. */
-    int8_t sign = lit ? 1 : (darker(x, decoder->r_bg, r->gap, thresh) ? -1 : 0);
+    int8_t sign = lit ? 1 : (darker(x, most_light_slack(r, decoder->r_bg), thresh) ? -1 : 0);
     bool level = false;
     if (__builtin_expect(sign != decoder->run_sign, 0)) {
         decoder->run_sign = sign;
@@ -421,8 +475,11 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
     }
     r->x = x;
     decoder->x2 = xp;
-    decoder->x1 = x;
-    observe_noise(decoder, r, x, s3, lit);
+    /* A reading darker than the band carries no shortfall into its
+     * neighbours' slot sums: starts look only at light, and the noise
+     * learns from the band. */
+    decoder->x1 = (!level && sign < 0) ? 0 : x;
+    observe_noise(decoder, r, x, s3, lit, !level && sign < 0);
     if (__builtin_expect(decoder->resync, 0)) {
         if (lit) decoder->resync_until = r->crossing + 10u * BIT_MAX;
         if ((int32_t)(r->release - decoder->resync_until) > 0) decoder->resync = false;
@@ -430,7 +487,7 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
     bool start = decoder->background_ready && !decoder->resync && s > thresh &&
                  (decoder->prev_s == NO_PREVIOUS || decoder->prev_s <= thresh);
     if (!level && !(s > thresh && decoder->prev_s <= thresh) && decoder->prev_s != NO_PREVIOUS &&
-        xp <= thresh) {
+        xp <= thresh && decoder->noise_pending_valid) {
         follow_quiet(decoder);
     }
     decoder->quiet_rate = reading_rate(r->q, d);
@@ -457,22 +514,26 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
     const int32_t x = q - r->u - background_charge(bg, d, r->gap);
     const int32_t thresh = decoder->scan_thresh;
     decoder->settled_cycle = crossing;
-    if (__builtin_expect(x <= thresh && !darker(x, bg, r->gap, thresh) && decoder->run_sign == 0 &&
+    const int32_t slack = most_light_slack(r, bg);
+    if (__builtin_expect(x <= thresh && !darker(x, slack, thresh) && decoder->run_sign == 0 &&
                          decoder->background_ready && !decoder->resync, 1)) {
         const int32_t xp = decoder->x1;
         decoder->quiet_d = (uint16_t)d;
         r->x = x;
         if (decoder->noise_pending_valid) feed_noise(decoder);
-        decoder->noise_pending = x;
-        decoder->slot_pending = x + xp + decoder->x2;
+        decoder->noise_pending = -(x + slack);
+        decoder->slot_pending = -(x + xp + decoder->x2 + 3 * slack);
+        decoder->bright_pending = x;
+        decoder->slot_bright_pending = x + xp + decoder->x2;
         decoder->noise_pending_valid =
-            !decoder->lit_seen || (uint32_t)(release - decoder->last_lit_crossing) > BIT_MAX;
+            !decoder->lit_seen || (uint32_t)(release - decoder->last_lit_crossing) > QUIET_AFTER_LIT;
         decoder->x2 = xp;
         decoder->x1 = x;
         int32_t s = (xp > 0 && x > 0) ? x + xp : x;
         const int32_t ps = decoder->prev_s;
         bool start = s > thresh && ps <= thresh;
-        if (!start && ps != NO_PREVIOUS && xp <= thresh) follow_background(decoder, bg, decoder->quiet_rate);
+        if (!start && ps != NO_PREVIOUS && xp <= thresh && decoder->noise_pending_valid)
+            follow_background(decoder, bg, decoder->quiet_rate);
         decoder->quiet_rate = reading_rate(q, d);
         decoder->prev_s = s;
         return start;
@@ -1732,6 +1793,8 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
     decoder->measuring = true;
     decoder->noise_q999 = 0;
     decoder->noise_s999 = 0;
+    decoder->noise_b999 = 0;
+    decoder->noise_sb999 = 0;
     set_floor(decoder);
     decoder->lit_seen = false;
     reset_ring(decoder);

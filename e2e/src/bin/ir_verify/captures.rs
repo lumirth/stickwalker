@@ -322,24 +322,6 @@ pub fn run_causal_bootstrap(fixtures_dir: &Path) -> (usize, usize) {
                             });
                             cur_rel = (r + 224.0).max(new_end + f64::from(overhead));
                         }
-                        // BOOT_DUMP=DIR keeps trial 0's cases, in FAR_DUMP's format
-                        // (no pad probe: header window and probe are zero).
-                        if trial == 0 {
-                            if let Ok(dir) = std::env::var("BOOT_DUMP") {
-                                use std::io::Write;
-                                let path = format!("{dir}/{name}-{sig_ua}-{noise_scale}-{mode}.far");
-                                let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-                                for v in [0u32, 0, 0, 4096] { f.write_all(&v.to_le_bytes()).unwrap(); }
-                                for o in cal_src.iter().chain(mod_obs.iter()) {
-                                    f.write_all(&o.end_cycle.to_le_bytes()).unwrap();
-                                    f.write_all(&o.duration.to_le_bytes()).unwrap();
-                                    f.write_all(&[o.flags, o.sample_gap_cycles]).unwrap();
-                                    f.write_all(&o.floating_blocks.to_le_bytes()).unwrap();
-                                    f.write_all(&o.floating_cycles.to_le_bytes()).unwrap();
-                                }
-                                println!("BOOT_DUMP t0={} msg^aa={:02x?}", t0 as u32, msg.iter().map(|b| b ^ 0xaa).collect::<Vec<u8>>());
-                            }
-                        }
                         let (mut rx, mut err, mut at) = (0usize, 0usize, 0usize);
                         while at < mod_obs.len() {
                             let (c, got) = dec.consume(&mod_obs[at..]);
@@ -351,6 +333,26 @@ pub fn run_causal_bootstrap(fixtures_dir: &Path) -> (usize, usize) {
                             }
                             if c == 0 && got.is_none() { break; }
                             at += c;
+                        }
+                        // BOOT_DUMP=DIR keeps trial 0's cases and every failing one,
+                        // in FAR_DUMP's format (no pad probe: header window and
+                        // probe are zero).
+                        let failed = rx != msg.len() || err != 0;
+                        if trial == 0 || failed {
+                            if let Ok(dir) = std::env::var("BOOT_DUMP") {
+                                use std::io::Write;
+                                let path = format!("{dir}/{name}-{sig_ua}-{noise_scale}-{mode}-t{trial}.far");
+                                let mut f = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+                                for v in [0u32, 0, 0, 4096] { f.write_all(&v.to_le_bytes()).unwrap(); }
+                                for o in cal_src.iter().chain(mod_obs.iter()) {
+                                    f.write_all(&o.end_cycle.to_le_bytes()).unwrap();
+                                    f.write_all(&o.duration.to_le_bytes()).unwrap();
+                                    f.write_all(&[o.flags, o.sample_gap_cycles]).unwrap();
+                                    f.write_all(&o.floating_blocks.to_le_bytes()).unwrap();
+                                    f.write_all(&o.floating_cycles.to_le_bytes()).unwrap();
+                                }
+                                println!("BOOT_DUMP {path} failed={failed} t0={} msg^aa={:02x?}", t0 as u32, msg.iter().map(|b| b ^ 0xaa).collect::<Vec<u8>>());
+                            }
                         }
                         if rx != msg.len() || err != 0 { failures += 1; }
                     }
