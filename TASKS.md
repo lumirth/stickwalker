@@ -109,7 +109,15 @@ Goal: every gate in docs/infrared-requirements.md passing on noise streams 0–3
   - a lattice laid where the last byte ended must hold the packet's light (after a byte gap one held noise and shifted every byte after)
   - a byte's amplitude leaves out its slots in doubt; under sparse sampling a slot in doubt by reading settles by its charge, in a packet only
   - saturated light: a tail is under 5/8 of its pulse's best excess (30 mA tails 0.51–0.55, a late 1.2 mA pulse 0.685); a pulse the sampler half saw (0.32 of the mean) is lit by its brightest reading; saturation is decided once, by the start
-  - left: #631 (a ripple step framed a byte five bits early on a fast pad), and weak signals near the floor under deep flicker (#786, #910, #945, #1223, #1476)
+  - left after `e8e828f`: #631 (a ripple step framed a byte five bits early on a fast pad), and weak signals near the floor under deep flicker (#786, #910, #945, #1223, #1476)
+- [x] Tails and weak bytes (2026-12-10), each traced and fixed in the decoder:
+  - saturated tails: one rule, a tail holds under 3/4 of its pulse's best excess, fewer trips, and is 8x fainter by rate (`c0ea174`). 5/8 lost 30 mA tails holding two trips of three (fleet "strong sig=30000 amb=0.1", all 20 streams); a rate band of 13 lost tails at 12.2 (streams 1, 5); a late-caught pulse merges as many trips as the one before (#805, #887, and #1388: a 480-cycle 30 mA pulse's three trips over 491 cycles, 27x by length)
+  - inside a packet a lit reading does not teach the noise (#1223: partial pulses raised the scan threshold 5,400 → 15,000)
+  - lattices in doubt rank: decisive first, a doubtful start last (#910: a lamp's swing taken for a start; #1476: an indecisive lattice counted d0 lit); frame() keeps seek_from()'s decisive verdict-6 lattices as acquire() does
+  - after a byte that followed on and ended before the trigger, the scan takes the trigger again (#945: a byte turned down at its trigger was read at the next, losing that one)
+  - the scan's trend is the line's slope where the byte can't measure it: no dark halves (#786's first bytes read as noise), or in a packet where the halves lean its way by half their error (#945: the staircase's coherent readings left a 1.5 µA swing at 0.85 of the error)
+  - a first byte's start clears the pulled background's poll range where its readings cross floating (#857: a lamp's swing moved readings across the pull-down's switch, 5,700 apart, with no signal)
+  - joint on `c0ea174`: 4 (#631, #786, #857, #945); #945 and #857 fixed since; Tier 1 passes on all 20 streams; the flicker floor 4.25 and 4.02 on two streams
 - [ ] Docs: dark/bright floors, trend tracker, clip, root-n poll errors, ripple band (2·936+512 settle), darker() bound
 
 ## Review (2026-12-08), still open
