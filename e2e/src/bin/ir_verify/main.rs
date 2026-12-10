@@ -98,6 +98,11 @@ fn main() {
     let joint_seed: u32 = env::var("IR_JOINT_SEED").ok()
         .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
         .unwrap_or(0x51ed_270b);
+    let dumping = env::var_os("IR_DUMP").is_some() || env::var_os("FAR_DUMP").is_some();
+    if let Err(why) = stickwalker_e2e::heldout::check_dump(&root, dumping, stream, joint_seed) {
+        eprintln!("ir_verify: {why}");
+        std::process::exit(2);
+    }
     if env::var_os("JOINT_ONLY").is_some() {
         // The joint falsifier alone (IR_ONLY=text narrows it to matching draws).
         let fails = suites::run_joint_falsifier(&base, fw, joint_draws, joint_seed);

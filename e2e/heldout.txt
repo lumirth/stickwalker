@@ -1,0 +1,20 @@
+# Held-out draws: score a decoder on these, never debug it on them.
+#
+# A fix traced against a draw is no evidence on that draw. Draws fixed one by
+# one overfit: on 2026-12-10 a tuned joint seed failed 1 of 2,000 where fresh
+# seeds failed 9 and 12, and seeds held out one round were debugged the next.
+# ir_verify refuses IR_DUMP / FAR_DUMP for a seed or stream listed here
+# (e2e/src/heldout.rs). To debug one anyway, move it out of this file in the
+# same change, with the reason, and add a fresh draw: it no longer measures.
+#
+# Already debugged, so not held out: joint seeds 0x51ed270b, 0x9e3779b9,
+# 0xc2b2ae35, 0x85ebca6b, 0x27d4eb2f, 0x165667b1, 0xd3a2646c; streams 0-31.
+
+[joint_seeds]
+0x2545f491
+0x4f1bbcdd
+0x6c078965
+0xb5297a4d
+
+[streams]
+32 33 34 35 36 37 38 39

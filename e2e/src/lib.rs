@@ -3,6 +3,7 @@ pub mod clock;
 pub mod energy;
 pub mod freshness;
 pub mod gameplay;
+pub mod heldout;
 pub mod management;
 pub mod optics;
 pub mod pad_physics;
