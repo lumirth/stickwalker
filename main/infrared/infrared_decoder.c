@@ -1113,15 +1113,28 @@ static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t xfloor)
         return;
     }
     int32_t line = share_of(a);
+    /* The start's light says whether the pulses saturate: a mean that the
+     * partly seen ones pull under two trips does not unsaturate them. */
+    const bool saturated = a >= 2 * IR_Q_SCALE;
     j->lit = 0;
     for (int pass = 0; pass < 3 && a > 0; ++pass) {
         int32_t sum = 0;
         int n = 0;
         uint32_t lit = 0;
-        const bool saturated = a >= 2 * IR_Q_SCALE;
         bool after_lit = false;
         for (int k = 1; k < SLOTS - 1; ++k) {
             bool lit_here = j->e[k] > line;
+            /* Saturated light is clipped by the polls, and a pulse is seen
+             * only as far as the sampler is not blind: on a fast pad the
+             * sampler saw one pulse in a 15-cycle reading and a 63-cycle one
+             * between gaps of 193 and 275 cycles, 0.32 of the lit mean. Its
+             * brightest reading is the pulse's brightness: a slot that holds
+             * a quarter of the mean or more is lit if that reading is no
+             * fainter than a quarter of the start's (a tail is under an
+             * eighth, below). */
+            if (!lit_here && saturated && 4 * j->e[k] > a && s->bd[k] > 0 && s->bd[1] > 0 &&
+                4 * (int64_t)s->bq[k] * s->bd[1] >= (int64_t)s->bq[1] * s->bd[k])
+                lit_here = true;
             /* A tail is fainter by its brightest reading, and holds less
              * light in it too. A merged reading's length counts the dark
              * before its first trip: a pulse caught late merged three trips
@@ -1943,16 +1956,11 @@ static bool held_level(InfraredDecoder *decoder)
         int32_t d = (int32_t)(r->crossing - r->release);
         int32_t x = r->q - r->u - background_charge(bg, d, r->gap);
         if (x <= thresh) return false;
-        /* A clipped reading's rate says nothing of a level, nor does one
-         * within its poll's step: the staircase moves every reading by a
-         * step whatever its length (a lone trip of 21 cycles and merged
-         * readings of 66 each 5,700 over, 2.6 times apart by rate). */
+        /* A clipped reading's rate says nothing of a level. */
         if (clipped(r)) continue;
-        if (x - poll_step(decoder, r) > thresh) {
-            int32_t rate = reading_rate(x, d);
-            if (rate < least) least = rate;
-            if (rate > most) most = rate;
-        }
+        int32_t rate = reading_rate(x, d);
+        if (rate < least) least = rate;
+        if (rate > most) most = rate;
         if (++n >= 3u && (int32_t)(r->release - tr->crossing) > LONGEST_LIGHT) break;
     }
     return n >= 3u && 2 * least >= most;
