@@ -72,7 +72,7 @@ Goal: every gate in docs/infrared-requirements.md passing on noise streams 0–3
 - [x] Merge costs counted, not fitted: `infrared_sampler_released/crossed/decided` marks (no code) and `LOCKSTEP_PATHS=1 ir_verify --lockstep-only` time each trip from crossing to next release by path. Counted: plain close 82, into a merge 95, merged then merging 127, merged then closing 136 → decision 22, fold 32, a merge skips the close's 9; the base was 5 short (`SAMPLER_OVERHEAD` 67). First-read crossings (glare): branch 7 shorter, gap = duration + 3 (was from the recharge start, 9 too long a trip)
 - [x] Reading-by-reading: the sampler never merges in a batch's last slot (an interrupted merge needs a slot after), so one reading in eight is a single trip that waits out the minimum period; the model had no batches. Now `batch_slot`, and the lockstep compares trips per batch slot. Lockstep cases at 600 and 5000 µA (3 trips). All seven pass. Not done: a packet through both, observation by observation (the emulator's optics and the host channel would need one pulse timeline)
 - [x] Floors re-measured with the counted model (16 seeds): daylight 160 µA fails at 8/10/12/16 µA: 16,16,8,3 (W 256–384), 16,16,11,10 (448); dark 1.5 µA at 2/3 µA: 1,0. Window **320**: ring peak 21–23% daylight (448: 4–7%, unmerged ~40%); 448's 3-trip readings span ~330 and blur slots
-- [x] Stale binaries: `e2e/freshness.py`; journeys, infrared.py and report_card refuse firmware (and report_card an ir_verify) older than its sources (`STICK_ALLOW_STALE=1` overrides)
+- [x] Stale binaries: the journeys (`e2e/freshness.py`) and ir_verify itself (`e2e/src/freshness.rs`, since `debb1b1`) refuse binaries older than their sources, listed once in `e2e/sources.txt` (`STICK_ALLOW_STALE=1` overrides)
 - [ ] Telemetry mode for out-of-contract journeys (slow pads, LED room, sub-floor approach)
 - Decoder, found by replaying daylight-send and the daylight trip corners (each in a trace):
   - lit slots differ 1:3 under sparse sampling (one reading caught against three; a batch's single trip and its min-period wait can leave one trip in a pulse): the first pass's line is a quarter of the start, and the dimmest lit slot sets it from the first redraw (0.42 of the mean dropped a one-trip pulse)
@@ -175,8 +175,4 @@ Notes: `~/Desktop/stickwalker-hardware-notes/NOTES.md`, sources beside it. Read 
 
 ## Notes
 
-- Report card: `python3 e2e/ir_tools/report_card.py --name NAME` (all 4 streams, ~3 min).
-- Cost census: `e2e/ir_tools/cost.sh` (builds the cost firmware, runs dark/room/daylight, rebuilds the normal firmware).
-- Budget per reading after the receive path: ~280 dark, ~215 room, ~85 daylight instructions.
-- Replay a journey: `SIM_STOP_US=100 STICK_OBS_LOG=X.obs python3 e2e/journeys.py ... --filter NAME --output OUT`, then `python3 e2e/ir_tools/obs_replay.py --continuous X.obs OUT/NAME/reply.txt --dump DIR` (names the first reply the current decoder misses; trace the dump with `e2e/ir_replay.py --trace`).
-- Replay a case: `IR_DUMP=DIR/ IR_ONLY="name" ir_verify > DIR/index.log; python3 e2e/ir_replay.py --trace DIR/000123.txt`.
+- Budget per reading after the receive path: ~280 dark, ~215 room, ~85 daylight instructions. Commands for the report card, cost census and replays: `e2e/README.md`.
