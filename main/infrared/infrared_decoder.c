@@ -601,8 +601,7 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
     const int32_t bg = decoder->r_bg;
     const int32_t x_raw = q - r->u - background_charge(bg, d, r->gap);
     const int p = path_of(q);
-    int ref = 0;
-    for (int i = 1; i < 4; ++i) if (decoder->path_w[i] > decoder->path_w[ref]) ref = i;
+    const int ref = decoder->path_ref;
     const int32_t x = p != ref && decoder->path_n[p] >= PATH_LEARNED && decoder->path_n[ref] >= PATH_LEARNED
                       ? x_raw - (decoder->path_x[p] - decoder->path_x[ref]) : x_raw;
     const int32_t thresh = decoder->scan_thresh;
@@ -618,6 +617,7 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
         if (decoder->path_n[p] < 255) decoder->path_n[p]++;
         for (int i = 0; i < 4; ++i) decoder->path_w[i] -= decoder->path_w[i] >> 4;
         decoder->path_w[p] += 4095;
+        if (decoder->path_w[p] > decoder->path_w[decoder->path_ref]) decoder->path_ref = (uint8_t)p;
         const bool quiet_before = decoder->prev_quiet;
         if (decoder->noise_pending_valid) {
             feed_noise(decoder);
