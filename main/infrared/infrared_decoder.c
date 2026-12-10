@@ -1367,10 +1367,11 @@ static int settle_by_reading(Judgement *j, const Sweep *s, const Background *lin
             lit_n++;
         }
     }
+    /* And within the background's poll classes where they show (class_hw:
+     * judge()). */
     for (int k = 2; k < SLOTS - 1; ++k) {
         if ((j->lit & (1u << k)) && !((blind >> k) & 1u) &&
             (4 * lit_n * (int64_t)ex[k] < lit_sum || ex[k] < 2 * s->xu[k] + ir_mul_shr8(2 * class_hw, s->xd[k])))
-            /* class_hw: judge(). */
             near |= 1u << k;
     }
     j->near = near;
