@@ -9,6 +9,8 @@
 #include "esp_heap_caps.h"
 #include "esp_rom_crc.h"
 
+enum { IR_TRACE_CKPTS = 3 };
+
 typedef struct {
     uint32_t obs_idx;
     uint32_t cycle;
@@ -20,7 +22,11 @@ typedef struct {
 typedef struct {
     IrTraceHeader header;
     IrTraceEvent events[IR_TRACE_MAX_EVENTS];
-    TraceCheckpoint ckpt[2];
+    /* Two for the live cadence and one an RX snapshot may freeze: with two,
+     * a snapshot early in a session froze one for good, the cadence rewrote
+     * the other every half capacity, and an error snapshot held whatever lay
+     * since it (56 readings, no byte to replay, in one corrupted-send). */
+    TraceCheckpoint ckpt[IR_TRACE_CKPTS];
     uint32_t crc32;
     bool ready;
 } IrTraceMeta;
@@ -248,8 +254,7 @@ void ir_trace_begin(uint64_t now_us)
     if (!trace_buf) return;
 
     trace_buf->ready = false;
-    trace_buf->ckpt[0].valid = false;
-    trace_buf->ckpt[1].valid = false;
+    for (unsigned i = 0u; i < IR_TRACE_CKPTS; ++i) trace_buf->ckpt[i].valid = false;
     trace_ckpt_head = 0u;
     trace_ckpt_frozen = -1;
     memset(&trace_buf->header, 0, sizeof(trace_buf->header));
@@ -283,9 +288,10 @@ void ir_trace_begin_turn(uint32_t start_idx, uint32_t now_cycle,
         trace_buf->ckpt[slot].floating_blocks = floating_blocks;
         trace_buf->ckpt[slot].valid = true;
         trace_buf->ckpt[slot].state = *decoder;
-        uint8_t other = slot ^ 1u;
-        if (trace_ckpt_frozen != (int8_t)other) {
-            trace_buf->ckpt[other].valid = false;
+        for (unsigned other = 0u; other < IR_TRACE_CKPTS; ++other) {
+            if (other != slot && trace_ckpt_frozen != (int8_t)other) {
+                trace_buf->ckpt[other].valid = false;
+            }
         }
     }
 }
@@ -298,13 +304,13 @@ void ir_trace_maybe_checkpoint(uint32_t read_idx, uint32_t now_cycle,
     const TraceCheckpoint *cur = &trace_buf->ckpt[trace_ckpt_head];
     /* Checkpoint every trace_obs_cap / 2 observations (1024 obs at 2048 cap)
      * into heap-allocated IrTraceMeta (different 64 KiB SRAM bank from
-     * receiver.observations) so alternating slots retain [cap/2 .. cap] pre-error
+     * receiver.observations) so the live slots retain [cap/2 .. cap] pre-error
      * observations from an exact decoder state. */
     uint32_t step = (uint32_t)trace_obs_cap >> 1;
     if (!cur->valid || (uint32_t)(read_idx - cur->obs_idx) >= step) {
-        uint8_t next = trace_ckpt_head ^ 1u;
+        uint8_t next = (uint8_t)((trace_ckpt_head + 1u) % IR_TRACE_CKPTS);
         if (trace_ckpt_frozen == (int8_t)next) {
-            next = trace_ckpt_head;
+            next = (uint8_t)((next + 1u) % IR_TRACE_CKPTS);
         }
         trace_ckpt_head = next;
         TraceCheckpoint *dst = &trace_buf->ckpt[next];
@@ -405,19 +411,14 @@ void ir_trace_on_damaged(uint64_t abs_us, uint32_t read_idx, uint32_t cycle,
 static int8_t select_checkpoint(uint32_t floor_idx, uint32_t end_idx, uint32_t cap)
 {
     if (!trace_buf) return -1;
-    uint8_t older_idx = trace_ckpt_head ^ 1u;
-    uint8_t newer_idx = trace_ckpt_head;
-    const TraceCheckpoint *older = &trace_buf->ckpt[older_idx];
-    const TraceCheckpoint *newer = &trace_buf->ckpt[newer_idx];
-    if (older->valid && older->obs_idx >= floor_idx && older->obs_idx < end_idx &&
-        (end_idx - older->obs_idx) <= cap) {
-        return (int8_t)older_idx;
+    /* The oldest that fits: the most readings before the error. */
+    int8_t best = -1;
+    for (unsigned i = 0u; i < IR_TRACE_CKPTS; ++i) {
+        const TraceCheckpoint *c = &trace_buf->ckpt[i];
+        if (!c->valid || c->obs_idx < floor_idx || c->obs_idx >= end_idx || end_idx - c->obs_idx > cap) continue;
+        if (best < 0 || c->obs_idx < trace_buf->ckpt[best].obs_idx) best = (int8_t)i;
     }
-    if (newer->valid && newer->obs_idx >= floor_idx && newer->obs_idx < end_idx &&
-        (end_idx - newer->obs_idx) <= cap) {
-        return (int8_t)newer_idx;
-    }
-    return -1;
+    return best;
 }
 
 /* Freeze the GPIO5 waveform snapshot immediately on the first receive error
