@@ -1437,6 +1437,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .bus
                 .read32(receiver_addr + 32)
                 .map_err(|e| format!("{e:?}"))?;
+            // The ring's high-water mark: a pass says nothing of how near CPU0 came.
+            if let Ok(addr) = rig.symbol("session_ring_peak") {
+                if let Ok(peak) = rig.machine.bus.read32(addr) {
+                    println!("IR ring peak {peak} of {} ({:.0}%)", 1u32 << 13, f64::from(peak) * 100.0 / 8192.0);
+                }
+            }
             if overflow_turn != 0 {
                 return Err(format!("IR ring overflowed during {journey} (turn {overflow_turn})").into());
             }

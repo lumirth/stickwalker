@@ -547,7 +547,11 @@ static void measure_receiver_noise(void)
         // No records can be overwritten until read_count advances. Measure
         // only after the last capture-window change, not a fixed skip count.
         for (; scanned < published; ++scanned) {
-            if (receiver.observations[scanned].flags) clean_start = scanned + 1;
+            /* A merged reading's trip count is not a flag: counted as one, every
+             * daylight reading restarted the clean run, and the fallback below
+             * measured all ~4096 readings while the free half filled (turn-1
+             * overflows in retail-peer-daylight). */
+            if (receiver.observations[scanned].flags & ~INFRARED_OBSERVATION_TRIPS_MASK) clean_start = scanned + 1;
         }
         if (published - clean_start >= NOISE_CALIBRATION_SAMPLES ||
             published >= NOISE_CALIBRATION_WAIT_LIMIT) {

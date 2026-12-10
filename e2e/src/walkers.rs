@@ -441,6 +441,11 @@ pub fn run(
             .bus
             .read32(receiver_addr + 32)
             .map_err(|e| format!("{e:?}"))?;
+        if let Ok(addr) = rig.symbol("session_ring_peak") {
+            if let Ok(peak) = rig.machine.bus.read32(addr) {
+                println!("Walker {index} IR ring peak {peak} of 8192 ({:.0}%)", f64::from(peak) * 100.0 / 8192.0);
+            }
+        }
         if overflow_turn != 0 {
             if let Ok(Some(raw)) = { rig.optics.borrow_mut().remote = None; crate::management::read_trace(rig) } {
                 let _ = fs::write(output.join(format!("failed-overflow-{index}.swtrace")), raw);

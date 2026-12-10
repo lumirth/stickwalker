@@ -34,7 +34,12 @@ def default_jobs() -> int:
 
 def invoke(command, label: str, **kwargs) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(command, check=True, capture_output=True, text=True, **kwargs)
+        done = subprocess.run(command, check=True, capture_output=True, text=True, **kwargs)
+        # A pass says nothing of how near CPU0 came to overflowing the ring.
+        for line in done.stdout.splitlines():
+            if "IR ring peak" in line:
+                print(f"  {label}: {line.strip()}", flush=True)
+        return done
     except subprocess.CalledProcessError as error:
         lines = []
         for stream, text in (("stderr", error.stderr), ("stdout", error.stdout)):
