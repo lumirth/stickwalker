@@ -1355,6 +1355,132 @@ pub fn run_falsifier_mode(
 }
 
 /* =========================================================================
+ * Suite 5b: Joint random falsifier (gating)
+ * ========================================================================= */
+
+/// The weakest signal the requirements ask for at an ambient and trip
+/// (docs/infrared-requirements.md, Range): 4 uA up to room light (60 uA),
+/// 30 uA at the 160 uA daylight gate and on a line between, scaled for the
+/// trip corners as the page scales them (4.5 at 0.825 V, 6.0 at 2.475 V,
+/// from 4 at mid-rail).
+pub fn weakest_signal(ambient: f64, trip_v: f64) -> f64 {
+    let room = if ambient <= 60.0 { 4.0 } else { 4.0 + 26.0 * ((ambient - 60.0) / 100.0).min(1.0) };
+    let mid = 1.65;
+    let corner = if trip_v < mid { 1.0 + 0.125 * (mid - trip_v) / 0.825 } else { 1.0 + 0.5 * (trip_v - mid) / 0.825 };
+    room * corner
+}
+
+/// One draw from everything the requirements ask the receiver to handle, all
+/// of it at once: the fleet holds one or two quantities at their limits, and
+/// a defect that needs three at once is found only by drawing them together.
+/// Uniform within each range (log-uniform for light), never steered by
+/// failures: the rate of failures it finds is the rate in the contract.
+pub fn joint_draw(base: &SiliconChannel, seed: &mut u32, id: u32) -> SiliconChannel {
+    let mut u = || frand_u(seed);
+    let mut c = base.clone();
+    c.pad.capacitance_pf = 9.0 + u() * 21.0;
+    c.pad.trip_v = 0.825 + u() * 1.65;
+    c.pad.r_pd_kohm = 25.0 + u() * 65.0;
+    c.pad.nmos_pulldown = u() < 0.5;
+    c.bit = BIT_LO + u() * (BIT_HI - BIT_LO);
+    c.width = 338.0 + u() * 197.0;
+    c.edge_jitter_cycles = u() * 135.0;
+    c.inter_byte_gap_us = if u() < 0.5 { 0.0 } else { u() * 160.0 };
+    c.payload_mode = match (u() * 4.0) as u32 {
+        1 => PayloadMode::Byte0x55, 2 => PayloadMode::Byte0xAA, 3 => PayloadMode::Alt, _ => PayloadMode::Prng,
+    };
+    // Light from a dark room (0.1 uA) to the daylight gate, a third of the
+    // draws carried from another level at the fastest change allowed.
+    let log_amb = |x: f64| 0.1 * 1600.0_f64.powf(x);
+    c.ambient = log_amb(u());
+    c.ambient_grace_ms = 0.25 + u() * 7.75;
+    if u() < 0.33 {
+        c.use_startup_ambient = true;
+        c.startup_ambient = log_amb(u());
+        c.ramp_cycles = slow_ramp_cycles(c.startup_ambient, c.ambient);
+    }
+    let brightest = if c.use_startup_ambient { c.ambient.max(c.startup_ambient) } else { c.ambient };
+    // A filament lamp: 15% modulation at 60 uA, deeper at a lower mean, to
+    // 100% at 20 uA, at 100 or 120 Hz; half the draws in sunlight or the dark.
+    if u() < 0.5 && c.ambient <= 60.0 {
+        let deepest = if c.ambient <= 20.0 { 1.0 } else { 1.0 - 0.85 * (c.ambient - 20.0) / 40.0 };
+        c.flicker_hz = if u() < 0.5 { 100.0 } else { 120.0 };
+        c.flicker_pp_ua = 2.0 * c.ambient * deepest * u();
+    }
+    // The board's measured noise (fleet levels), the ripple at its measured
+    // 95 mV only where the fleet gates it, with a signal of 120 uA or more.
+    c.poll_noise_rms = u() * 0.003;
+    c.pfm_spike_v = u() * 0.035;
+    c.post_tx_pfm_v = u() * 0.025;
+    let floor = weakest_signal(brightest, c.pad.trip_v);
+    c.signal = floor * (30_000.0 / floor).powf(u());
+    c.ripple_v = u() * if c.signal >= 120.0 { 0.095 } else { 0.025 };
+    if c.signal >= 60.0 && u() < 0.7 {
+        c.tail1 = u() * 0.17;
+        c.tau1 = 50.0 + u() * 250.0;
+    }
+    c.seed = 0x7_0000 + id * 389;
+    // Attribution while debugging: IR_JOINT_ZERO=ripple,jitter,... draws the
+    // same channel without those components.
+    if let Ok(zero) = std::env::var("IR_JOINT_ZERO") {
+        for z in zero.split(',') {
+            match z {
+                "ripple" => c.ripple_v = 0.0,
+                "jitter" => c.edge_jitter_cycles = 0.0,
+                "gap" => c.inter_byte_gap_us = 0.0,
+                "noise" => c.poll_noise_rms = 0.0,
+                "pfm" => { c.pfm_spike_v = 0.0; c.post_tx_pfm_v = 0.0; }
+                "flicker" => { c.flicker_pp_ua = 0.0; c.flicker_hz = 0.0; }
+                "ramp" => { c.use_startup_ambient = false; c.startup_ambient = c.ambient; c.ramp_cycles = 0.0; }
+                "tail" => { c.tail1 = 0.0; c.tau1 = 0.0; }
+                _ => {}
+            }
+        }
+    }
+    c
+}
+
+/// Draws jointly from the requirements and runs each; every error gates.
+pub fn run_joint_falsifier(base: &SiliconChannel, fw: FwConsts, draws: usize, mut seed: u32) -> usize {
+    let mut jobs = Vec::with_capacity(draws);
+    for i in 0..draws {
+        let c = joint_draw(base, &mut seed, i as u32);
+        debug_assert!(in_requirements(&c));
+        let label = format!(
+            "joint #{i} C={:.1} R={:.0} trip={:.3} amb={:.2}{} flk={:.1}@{:.0} sig={:.1} bit={:.0} w={:.0} jit={:.0} gap={:.0} nv={:.1}mV pfm={:.0}mV rip={:.0}mV tail={:.2}/{:.0}",
+            c.pad.capacitance_pf, c.pad.r_pd_kohm, c.pad.trip_v, c.ambient,
+            if c.use_startup_ambient { format!("(from {:.2})", c.startup_ambient) } else { String::new() },
+            c.flicker_pp_ua, c.flicker_hz, c.signal, c.bit, c.width, c.edge_jitter_cycles, c.inter_byte_gap_us,
+            c.poll_noise_rms * 1e3, c.pfm_spike_v * 1e3, c.ripple_v * 1e3, c.tail1, c.tau1,
+        );
+        let mut j = SweepJob::new(label, c, 48);
+        j.check_cliff = true;
+        jobs.push(j);
+    }
+    let outside = jobs.iter().filter(|j| !in_requirements(&j.ch)).count();
+    run_pool(&mut jobs, fw, None);
+    let mut fails = 0usize;
+    let mut silent = 0usize;
+    for j in &jobs {
+        if j.err != 0 {
+            fails += 1;
+            silent += usize::from(j.cliff_kind != 0 || j.wrong_silent != 0);
+            if fails <= 200 {
+                println!("  JOINT FAIL {} (cliff={} silent={}) err={}", j.label, j.cliff_kind, j.wrong_silent, j.err);
+            }
+        }
+    }
+    println!("REPORT joint.draws={draws}");
+    println!("REPORT joint.fails={fails}");
+    println!("REPORT joint.silent={silent}");
+    println!(
+        "=== 5b. Joint Random Falsifier ({draws} draws from the requirements{}): {fails} failed ({silent} with a wrong byte) ===",
+        if outside > 0 { format!(", {outside} OUTSIDE THEM") } else { String::new() }
+    );
+    fails + outside
+}
+
+/* =========================================================================
  * Suite 6: Profile B — Sealed Unseen-Waveform Holdout & 10 s Quiet FAR
  * ========================================================================= */
 

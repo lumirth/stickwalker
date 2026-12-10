@@ -67,6 +67,13 @@ fn main() {
     );
 
     let base = SiliconChannel::default();
+    let joint_draws: usize = env::var("IR_JOINT_DRAWS").ok().and_then(|v| v.parse().ok())
+        .unwrap_or(if quick { 300 } else { 2000 });
+    if env::var_os("JOINT_ONLY").is_some() {
+        // The joint falsifier alone (IR_ONLY=text narrows it to matching draws).
+        let fails = suites::run_joint_falsifier(&base, fw, joint_draws, 0x51ed_270b);
+        std::process::exit(i32::from(fails != 0));
+    }
     if env::var_os("IR_ONLY").is_some() {
         // Debugging one Tier 1 case: run only the fleet, where IR_ONLY selects it.
         let (fails, _, _) = suites::run_core_fleet_contract(&base, fw, &fixtures_dir, quick);
@@ -114,6 +121,7 @@ fn main() {
         falsifier_cliff_false += gcf + wcf;
     }
 
+    let joint_fails = suites::run_joint_falsifier(&base, fw, joint_draws, 0x51ed_270b);
     let (holdout_fails, _) = suites::run_profile_b_holdout(&base, fw);
     let (far_fails, far_outside) = if skip_far { (0, 0) } else { suites::run_quiet_far(&base, fw, if quick { 1.0 } else { 10.0 }) };
     let diode_fails = suites::run_diode_monte_carlo(adc_err_mv, adc_clip_mv, fw);
@@ -130,7 +138,7 @@ fn main() {
     //   Tier 1 (Physical Contract): hard 0-fail gate across CI (--quick) and full mode.
     //   Tier 2 (Laboratory Telemetry): strictly non-gating diagnostic map & out-of-distribution thermometer.
     let tier1_fails = hw_fails + boot_t1_fails + struct_fails + mech_fails + cliff_fails + fleet_t1_fails
-        + enclosure_fails + diode_fails + lockstep_fails + far_fails;
+        + enclosure_fails + diode_fails + lockstep_fails + far_fails + joint_fails;
     let tier2_telemetry = boot_t2_fails + edge_t2_fails + falsifier_hits + holdout_fails + far_outside;
 
     for (k, v) in [("captures.fails", hw_fails), ("bootstrap.tier1_fails", boot_t1_fails), ("bootstrap.edge_fails", boot_t2_fails),
@@ -141,7 +149,7 @@ fn main() {
         println!("REPORT {k}={v}");
     }
     println!(
-        "\nTIER 1 CONTRACT ({elapsed:.2}s): fails={tier1_fails} [hw={hw_fails} boot1x={boot_t1_fails} struct={struct_fails} mech={mech_fails} cliff={cliff_fails} fleet={fleet_t1_fails} enc={enclosure_fails} far={far_fails} diode={diode_fails} lockstep={lockstep_fails}]"
+        "\nTIER 1 CONTRACT ({elapsed:.2}s): fails={tier1_fails} [hw={hw_fails} boot1x={boot_t1_fails} struct={struct_fails} mech={mech_fails} cliff={cliff_fails} fleet={fleet_t1_fails} joint={joint_fails} enc={enclosure_fails} far={far_fails} diode={diode_fails} lockstep={lockstep_fails}]"
     );
     println!(
         "TIER 2 TELEMETRY (non-gating): total={tier2_telemetry} [boot_edge={boot_t2_fails} weak_edge={edge_t2_fails} falsifier={falsifier_hits}(cliff_false={falsifier_cliff_false}) holdout={holdout_fails} far_outside={far_outside}]"

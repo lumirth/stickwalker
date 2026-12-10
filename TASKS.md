@@ -52,17 +52,76 @@ Goal: every gate in docs/infrared-requirements.md passing on noise streams 0–3
 ## Structural (2026-12-09; before the review list)
 
 - [x] Sampler trip merging, host model first (`IR_MERGE_WINDOW`), then `infrared_measure.S` (`INFRARED_MERGE_WINDOW_CYCLES`, default 0). Stream 0, stable decoder: readings 991/ms (W=0) → 878 (224) → 499 (448); daylight CPU peak 59–64% → 7.2–9.9% (W=448); daylight floor worse: 16-seed failure rate at 160 µA ambient, 12/16/20 µA: 3,4,1 of 16 unmerged vs 10,10,4 merged. Amplitude 4.3x, quiet sd 3.7x: the decoder does not yet use a merged reading's extra charge.
-- [ ] Decide the daylight CPU fix from that: merge, an exact repeat count at the sampler, or the parked decoder lane (79.5 insns/obs, peak 32.1%, exact)
+- [x] Decided: merging, default 448 (`59b8957`). Three defects, not the rules, made merged readings fail, each found in a trace:
+  - the sampler still waited the minimum period after a merged reading's last trip, blind ~190 cycles; the period now runs from its first release
+  - a merged reading's poll-gap sum (stalls included) read as light: up to 4%, half a pulse at the daylight floor; now one stalled trip at most, kept as one trip's gap
+  - charge stretched over the blind recharges invented light under strong pulses (lit slots 1.4M–9M at 30 mA); a merged reading is now the n trip charges it collected over its released time
+  With those, 16-seed failures at 160 µA ambient, 10/12/16 µA: 8, 0, 0 merged against 16, 3, 4 unmerged. Forcing the sparse rules on merged readings: 12/16 failing, so they have no job with merging (length-as-brightness hypothesis: the tail/flank tests now compare charge over time).
+- [x] Sampler cost: +12 cycles a reading over main (stack flag, pulled-crossing test, branch); merge decision moved into the recharge wait; fence only when the pin was already high. Host model prices it (lockstep: all five corners pass)
 - [x] `STICK_PRICE_CPU0=1` prices CPU0 in the journeys (rig.rs)
-- [ ] Report priced journey failures, branch and main, before fixing any
-- [ ] Upstream walker peer: `pokewalker/upstream/src/support/ir.c` and the M95512 driver unmodified, host-built with the H8 data model (`e2e/c_shim/upstream_walker`); journey `upstream-peer`
-- [ ] Reuse path parked (`e2e/local/parked/`) until the merge result is weighed
+- [x] Priced journey failures, before fixing any (r7-era firmware, merging off; main from `e2e/local/trees/main`):
+  - totals: main plain 78/4, main priced 68/14, branch plain 77/6, branch priced 74/8
+  - ring overflow when priced: daylight-send, retail-peer-daylight, slow-pad-daylight-to-dark, sun-contact-high-trip (both), aim-delay-nominal-tx, peers-asym-skew-trip, retail-peer-initiator (main only); peers-bright-daylight (main priced, branch both)
+  - main only: pair-pwm-room (unfenced recharge write, then result 0 priced), peers-stagger-asym, corrupted-send (replay 0 bytes), retail-peer-responder-overload (plain), peers-hard/peers-pwm-room/pwm-room-send (priced)
+  - branch only: precheck-infrared (lockstep: the sampler edit; fixed), retail-peer-collision, retail-peer-weak-droop (result 2), upstream-peer (mirror checksums; fixed)
+- [ ] Re-run the journeys priced with merging on (running, firmware `3f89d9d`; daylight subset at window 320: merging off fails 5 on ring overflow, on fails 4 — 3 decode, 1 slow-pad overflow — then decode fixed below)
+
+## Review of the merge change (2026-12-09, second message)
+
+- [x] Observation fields: accessors in `infrared_decoder.h` (`infrared_observation_trips`, `infrared_trip_cycles`, `infrared_pulled_after`, `infrared_observation_marks`); the window adaptation on both cores, `ir_physics.c`, `e2e/trace.py` and the host crate's `IrObservation` read merged readings through them
+- [x] Merge costs counted, not fitted: `infrared_sampler_released/crossed/decided` marks (no code) and `LOCKSTEP_PATHS=1 ir_verify --lockstep-only` time each trip from crossing to next release by path. Counted: plain close 82, into a merge 95, merged then merging 127, merged then closing 136 → decision 22, fold 32, a merge skips the close's 9; the base was 5 short (`SAMPLER_OVERHEAD` 67). First-read crossings (glare): branch 7 shorter, gap = duration + 3 (was from the recharge start, 9 too long a trip)
+- [x] Reading-by-reading: the sampler never merges in a batch's last slot (an interrupted merge needs a slot after), so one reading in eight is a single trip that waits out the minimum period; the model had no batches. Now `batch_slot`, and the lockstep compares trips per batch slot. Lockstep cases at 600 and 5000 µA (3 trips). All seven pass. Not done: a packet through both, observation by observation (the emulator's optics and the host channel would need one pulse timeline)
+- [x] Floors re-measured with the counted model (16 seeds): daylight 160 µA fails at 8/10/12/16 µA: 16,16,8,3 (W 256–384), 16,16,11,10 (448); dark 1.5 µA at 2/3 µA: 1,0. Window **320**: ring peak 21–23% daylight (448: 4–7%, unmerged ~40%); 448's 3-trip readings span ~330 and blur slots
+- [x] Stale binaries: `e2e/freshness.py`; journeys, infrared.py and report_card refuse firmware (and report_card an ir_verify) older than its sources (`STICK_ALLOW_STALE=1` overrides)
+- [ ] Telemetry mode for out-of-contract journeys (slow pads, LED room, sub-floor approach)
+- Decoder, found by replaying daylight-send and the daylight trip corners (each in a trace):
+  - lit slots differ 1:3 under sparse sampling (one reading caught against three; a batch's single trip and its min-period wait can leave one trip in a pulse): the first pass's line is a quarter of the start, and the dimmest lit slot sets it from the first redraw (0.42 of the mean dropped a one-trip pulse)
+  - sparse tails by excess charge, not rate: a merged reading's rate dilutes over trips the pulse missed, its excess charge does not. A slot is a tail if its best reading holds under a quarter of the previous slot's (a pulse's is at least a third). Tried and dropped: flank-before as reference (the onset runs late after a merged start, so the flank holds the pulse's own leading light); one poll step per trip (at the 2.475 V trip a pulse is only ~1.4 steps)
+  - a byte's dark flanks give its background once they hold six trips, not only 320 released cycles (merging leaves ~147 per flank)
+  - obs_replay matched the wrong packet once (same two-byte header): a first byte wrong reads as a later packet; worth matching by turn time
+- [ ] Daylight 30 µA on a 9 pF pad fails one byte on 2 of 4 streams: a one-trip lit slot (~10,000) against dark slots at bias plus a poll step (up to ~8,900). Slot sums cannot part them; per-reading bounds lose split starts at the 2.475 V trip (tried: decoding stopped at byte 31); an a priori poll-noise floor (3σ of the window's trips) made 6 ambiguous. The quiet line between packets is deterministic in the simulator in steady light, so the noise floors learn ~0 (`NOISE q999=0`); a packet's pulses move the trips against the poll. Sampler-side: the batch-end blind gap (~295 cycles) is the one that leaves a 390-cycle pulse a single trip
+- [ ] Merged onset: a merged start reading is placed mid-span, so the onset can run up to half a span late (~160 cycles); windows open 48 before. Placing a merged reading's light at its first release keeps any pulse in a ≤322-cycle span inside its window (`IrReading` has padding for the offset)
+- [x] Upstream walker peer (`e2e/c_shim/upstream_walker`, journey `upstream-peer`): links on the weak path at 8700 ppm. Still to do: paths, skew, slow EEPROM, states-per-block sensitivity, a peer timing row (byte gaps, reply delays)
+- [x] Reuse path parked on `parked/quiet-lane`
+
+## Noise floors and background (2026-12-09, third pass)
+
+- [x] Approach from 0.8 µA: pulses under the threshold ratcheted the bright floor and lifted the background 8x. Floors now learn the dark side (from the most light a reading's poll gap allows: x + 2u + background over the gap); the bright side counts as far as the dark side vouches (2·dark + 1344). Background: alpha-beta tracker (trend), innovation clipped at the dark q999
+- [x] Slope test: poll errors add as roots (sums of 16 readings measured 1075 dark / 1679 floating against 1214 / 1481 independent); sparse bytes take no slope; division-free. CPU peak 39% (gate 50%)
+- [x] Pull-switch readings: a crossing at the switch was pulled a cycle, u limited to the pulled time
+- [x] Bootstrap trial 9 (real StickS3 quiet line, 1/64 at 7–28.5 µA): `BOOT_DUMP` keeps failing trials; `far2dump.py` (scratch) replays them. One pulled reading's poll (q −5564 against a mode of 1237) read as darker than the band and reset the background to −2500; darker() now judges by the most-light bound too
+- [x] Remaining on streams 0–3 after `85a9494`, all fixed: shift C=10 R=45 / C=19 R=25 sig 500, strong 30 mA, slow-change 1.5→160 (noise spacing at 512 cycles kept on an unsigned distance; the background's pull allowance from 2u only; a previous byte's 30 mA tail in flank 0 is skipped)
+- [x] Flicker floor, each case in a trace (`0845c78`): a pulled reading's charge steps by a poll of the pull-down (r_pd x 4 cycles, ~2000 at 20 µA), so as a lamp moves, dark readings sit in two classes, a staircase; a dark window of two upper readings reaches a split 4 µA pulse's line. Slots near the line (slot -1 and the stop too) settle by their best reading over the byte's own background; the flanks' line hands on at the byte's end with its slope as the trend. Tried and dropped: no start inside the last frame (lost real starts), curvature (a byte is 0.07 rad of 120 Hz at 240 MHz: 0.01 µA), the window's summed poll uncertainty as an ambiguity band (~1500 a pulled reading: every byte ambiguous)
+- [x] Stream 6 false byte (`73afdd5`): a merged trip polls at another phase than a lone one (108 vs 110 cycles, 10 pF at 2.475 V, 20 µA); under steady light three merged readings read a poll a trip over the lone ones' background. A start on the charge path must clear its window's merged trips' polls. Not as a per-reading floor under sparse sampling (day160 11.3 → 18.7 µA) nor counting lone trips (lost 4 µA at 48 µA)
+- [ ] Streams 0–7 on `73afdd5`: all pass but stream 4's flicker floor (4.02; fails at 3.8–3.9, passes 3.4–3.6 and 3.95–4.0). Flicker floors 3.44 3.56 3.91 3.09 4.02 3.56 3.32 3.32. The limit is the pulled quantization; the sampler's floating window (12 blocks, switch at ~453 cycles) sits at the 20 µA mean's crossing, so the quantization is worst exactly there
+- [x] Journeys on `27ddd03`: 73/8; on `0845c78`: 74/9 (new: pair-slow-pad-low-trip, retail-peer-initiator, pair-synthetic; fixed: peers-battery-bright, retail-peer-daylight)
+- [x] Streams 0–7 on `5bbe9e2` (a decoder's slots near the line settle by their best reading; a decisive first byte goes on): all pass, flicker floors 3.21 3.56 3.91 3.09 3.21 3.32 3.32 3.21. Streams 8–11: 9–11 pass; stream 8 flicker 4.25 and a 30 mA silent byte
+- [x] Stream 8 30 mA byte (`bcce445`): one byte's centroids fit 2060 in a packet at 2097; a packet's byte now keeps within a 128th of the packet's period after three bytes. Its start light was seeded from the 30 mA tail reading before the start; now from the first lit reading after a trigger the moved background no longer holds lit
+- [x] Journeys on `5bbe9e2`: 76/7 (pair-slow-pad-low-trip, pair-synthetic, hand-wobble, daylight-send, loose-header-contact, usb-insertion, corrupted-send). On `bcce445` the two pair journeys pass. Each remaining one replayed from its observation log (`turnfloors.py`/`contfloors.py` in scratch: the floor at each turn):
+  - hand-wobble: the slot floor climbed 2600 → 12400 over eight turns. A byte's flanks hand on a level holding its pulses' tails; after the packet the background (its step clipped to the noise) takes ~8000 cycles to fall back, and every quiet sample on the way fed the floor. The noise now waits for the first reading back within its own 99.9th percentiles after a hand-on (`350735d`). A slot-band test instead (three readings darker than 1.5 slot floors) only halved it: the band grows with the floor it guards
+  - usb-insertion, loose-header-contact: a 30 mA pulse's merged trips began 8 cycles before its window, so the slot's best reading was its tail's and the slot read as the pulse before's tail. A reading whose charge goes to one window alone now counts as its best. That exposed a pulse caught late (three merged trips in 441 cycles after the start's three in 53: 8.3x by length). A saturated tail must now also hold under 3/4 of its pulse's best excess (30 mA tails 0.51–0.55; late pulses 0.96+). Tried: a tail holds under half its pulse's charge (a 30 mA tail held 0.68 of a late-caught pulse), and the sparse 1/4 excess rule (30 mA tails hold half)
+  - daylight-send (ring overflow), corrupted-send (offline replay decodes 0 bytes): pending
+- [ ] Docs: dark/bright floors, trend tracker, clip, root-n poll errors, ripple band (2·936+512 settle), darker() bound
 
 ## Review (2026-12-08), still open
 
 - [ ] Gates: 4 µA under a fully flickering 20 µA lamp (7.74 now), trip/capacitance corners at 160 µA CPU, slow ambient change (fleet cases in), weak approach (dark and room fail: the light-side floor ratchets on sub-floor pulses)
 - [ ] Recover or justify: clock tolerance, flicker, holdouts, out-of-contract fleet vs main
 - [ ] Finished-means list: fresh streams, joint falsifier, margins, tails to 30 mA, CPU above 160 µA, 2.5 µA floor, peer timing row, trip corners at 30 µA, speaker silent during receive, transmit requirements, diode and capacitance upper bounds
+
+## Hardware review and additions (2026-12-09)
+
+Notes: `~/Desktop/stickwalker-hardware-notes/NOTES.md`, sources beside it. Read before the peer front end, the tail rules or the transmit rows.
+
+- [ ] Peer front end in optics.rs: the transceiver is likely a Vishay TFBS4650 (not ROHM RPM841): overload is an irradiance limit (≥200 mW/cm²), RXD is edge-triggered with a fixed 1.7–2.9 µs output, echoes TXD, 50/200 µs latency. Replace the pulse-width overload model; re-examine the width probing (114/130/144 ticks)
+- [ ] Tail as a bounded family, not one curve (0.17, τ 300 from one 500 µA enclosure measurement): absorption depth at 880 vs 940 nm, diffusion from below the depletion layer at 1.6–3.3 V, the emitter's fall time (GaAs vs GaAlAs unknown; peers 10–300 ns). Gate the family; one decoder idea: light after a pulse that only decays is a tail
+- [ ] Transmit rows on the requirements page: Stick emitter ~125–150 mW/sr typ (90–210 over rank 6-1), ±10°, ~330 mA; width as emitted, turnaround after receive
+- [ ] Geometry in the simulator: emitter strength, distance and angle produce signal and ambient together; approach and wobble as paths
+- [ ] Model check the other way: not harsher than hardware (a too-harsh model grows defences)
+- [ ] Shadow during an approach: ~75% dimming in 12.5 ms; the requirements allow 25%
+- [ ] Trace readings as differences (2–4 bytes, not 12): a whole packet in the same memory; a per-byte log (~2 KB a packet)
+- [ ] Peer pulse edges (10–300 ns, up to 72 cycles) are excluded from gating (`pulse_edge_cycles != 0`); diode sensitivity upper bound +43%, capacitance ceiling ~32 pF (BPW34 1.6×), 45–80 pF cases have no realistic cause
+- [x] Sound during a link: `audio_off()` before the link; sound and infrared are exclusive tasks (reviewer read it; confirm)
 
 ## Notes
 

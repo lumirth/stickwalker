@@ -75,6 +75,10 @@ The weakest signal is a peer at the edge of its own promise: a low-power IrDA em
 
 Two corners are relaxed, and the reasons are physical. A pad that trips at the edge of the S3's input thresholds collects a different charge per reading, which changes its quantization: 4.5 µA at 0.825 V and 6.0 µA at 2.475 V. In daylight, 160 µA of background makes each reading short. The sampler times each reading to within a poll of a few cycles, so the uncertainty in each reading's charge grows with the background. A 4 µA pulse then stands about one quantization step above the quiet readings, which no detector can separate reliably. The sampler also waits at least 224 cycles between releases, which caps CPU0's readings, and at 160 µA the pad trips in about 51 of them: it sees a pulse only through the one or two readings that land in it. The daylight gate is 30 µA: the same link at about 1.8 cm, or a typical-sensitivity diode at 2.6 cm.
 
+Between room light and daylight the floor rises on a line, from 4.0 µA at 60 µA of background to 30 µA at 160 µA, because each reading's uncertainty grows with the background; the trip corners scale it as they scale the room's floor.
+
+Every gate above is also drawn at once. The fleet holds one or two quantities at their limits, and a defect that needs three together shows only when they are drawn together. `ir_verify`'s joint falsifier draws 2,000 channels uniformly from these tables (light log-uniformly, a third of them ramping from another level at the fastest change allowed, a filament lamp's flicker at the depth its mean allows, the board's measured noise, the measured tail) and every error in any of them fails the contract. It is never steered toward failures, so what it finds is the rate inside the contract. `JOINT_ONLY=1` runs it alone; `IR_JOINT_DRAWS` changes the count.
+
 IrDA's own minimum irradiance, 4 µW/cm² (0.24 µA here), assumes an amplified receiver. The Stick reads its diode straight into a GPIO, so it does not try.
 
 ## Telemetry
