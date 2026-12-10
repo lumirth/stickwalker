@@ -1534,12 +1534,18 @@ static int64_t score_of(const Judgement *j)
     }
     if (j->verdict == 1) return score;
     if (j->verdict != 6) return score - SCORE_REJECT;
-    /* A byte begins with a start: one whose start is in doubt holds less of
-     * a byte than one in doubt elsewhere. A 100 Hz lamp's swing lit slot -1
-     * of a 5 uA byte's lattice in doubt, and a lattice a slot earlier took
-     * the swing for its start and half the start pulse for d0, outscoring
-     * it by the half pulse it counted lit. */
-    return score - ((j->near & 2u) ? SCORE_AMBIGUOUS + ((int64_t)1 << 37) : SCORE_AMBIGUOUS);
+    /* Of lattices in doubt, one whose readings settle its slots in doubt
+     * clearly reads one byte; the charge counts only among the rest. A byte
+     * begins with a start: one whose start is in doubt holds less of a byte
+     * than one in doubt elsewhere. A 100 Hz lamp's swing lit slot -1 of a
+     * 5 uA byte's lattice in doubt, and a lattice a slot earlier took the
+     * swing for its start and half the start pulse for d0, outscoring it by
+     * the half pulse it counted lit. And at 5.8 uA under a 27 uA swing the
+     * readings after a start stepped a poll darker together (the staircase),
+     * the flank line tilted, and an indecisive lattice counted d0 lit by
+     * charge, outscoring one whose readings settled it dark. */
+    if (j->decisive) return score - SCORE_AMBIGUOUS;
+    return score - SCORE_AMBIGUOUS - ((int64_t)1 << ((j->near & 2u) ? 37 : 36));
 }
 
 static void try_lattice(InfraredDecoder *decoder, Lattice *l, uint32_t hint, Lattice *best,
@@ -1963,7 +1969,8 @@ static void frame(InfraredDecoder *decoder, uint32_t lo, uint32_t hi, uint32_t h
         Lattice l = top[c];
         Judgement j;
         bool seen;
-        if (seek_from(decoder, hint, &l, &j, &seen) && l.score > best->score) {
+        const bool ok = seek_from(decoder, hint, &l, &j, &seen);
+        if ((ok || (j.verdict == 6 && j.decisive)) && l.score > best->score) {
             *best = l;
             *bj = j;
         } else {
