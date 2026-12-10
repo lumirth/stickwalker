@@ -33,6 +33,9 @@ jobs:
       - name: Test the flash journal with ASan and UBSan
         if: runner.os == 'Linux'
         run: python3 e2e/storage.py
+      - name: Check the harnesses measure the code under test
+        if: runner.os == 'Linux'
+        run: python3 e2e/harness_test.py
       - name: Run IR physics and decoder verification
         if: runner.os == 'Linux'
         run: python3 e2e/infrared.py --quick

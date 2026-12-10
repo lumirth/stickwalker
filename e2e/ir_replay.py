@@ -25,6 +25,7 @@ requires the same bytes and, reading by reading, the same rate, background,
 excess and threshold: a check that a rewrite changes no decision.
 """
 import argparse
+import hashlib
 import os
 import subprocess
 import sys
@@ -54,20 +55,32 @@ def export_revision(rev):
 
 
 def build(ir=IR, name="ir_replay"):
+    """Build the replay shim against the decoder in ir; return the binary.
+
+    The binary is named by a hash of everything that builds it (sources,
+    headers, compiler and flags), so a decoder variant can never run another
+    variant's binary: two variant directories replayed under one name each
+    get their own. name is only a readable prefix.
+    """
     sources = [SRC] + [os.path.join(ir, n) for n in ("infrared_decoder.c", "ir_physics.c", "ir_framer.c")
                if os.path.exists(os.path.join(ir, n))]
-    headers = [os.path.join(ir, n) for n in os.listdir(ir) if n.endswith(".h")]
-    binary = os.path.join(OUT, name)
-    if os.path.exists(binary):
-        built = os.path.getmtime(binary)
-        if all(os.path.getmtime(p) <= built for p in sources + headers):
-            return binary
-    os.makedirs(OUT, exist_ok=True)
+    headers = sorted(os.path.join(ir, n) for n in os.listdir(ir) if n.endswith(".h"))
     cc = os.environ.get("CC", "cc")
-    cmd = [cc, "-O2", "-g", "-w", "-I", ir, "-I", os.path.join(ROOT, "pokewalker", "include"),
-           "-DCALIBRATION_SAMPLES=4096u", "-DIR_DECODER_TRACE=ir_replay_trace", "-DIR_LATTICE_TRACE=ir_replay_lattice", "-DIR_DECODER_COST=ir_replay_cost",
-           "-o", binary] + sources
-    subprocess.run(cmd, check=True)
+    flags = ["-O2", "-g", "-w", "-I", ir, "-I", os.path.join(ROOT, "pokewalker", "include"),
+             "-DCALIBRATION_SAMPLES=4096u", "-DIR_DECODER_TRACE=ir_replay_trace",
+             "-DIR_LATTICE_TRACE=ir_replay_lattice", "-DIR_DECODER_COST=ir_replay_cost"]
+    digest = hashlib.sha256("\0".join([cc] + flags[4:]).encode())
+    for path in sources + headers:
+        digest.update(os.path.basename(path).encode() + b"\0")
+        with open(path, "rb") as fh:
+            digest.update(fh.read())
+    binary = os.path.join(OUT, f"{name}-{digest.hexdigest()[:16]}")
+    if os.path.exists(binary):
+        return binary
+    os.makedirs(OUT, exist_ok=True)
+    partial = f"{binary}.{os.getpid()}.partial"
+    subprocess.run([cc, *flags, "-o", partial] + sources, check=True)
+    os.replace(partial, binary)
     return binary
 
 
