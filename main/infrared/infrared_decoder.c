@@ -2145,7 +2145,13 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
     uint32_t stop_end = best.t0 + 9u * (uint32_t)best.period - LEAD + (uint32_t)best.window;
     uint32_t i = decoder->trigger + 1u;
     while (i < decoder->pushed && (int32_t)(slot(decoder, i)->crossing - stop_end) <= 0) i++;
-    decoder->scanned = i;
+    /* A byte that followed on and ended before the trigger (frame(): the
+     * scan missed its start, or turned it down) leaves the trigger's own
+     * start still to read: the scan takes it again, against the background
+     * that byte hands on. Under a 100 Hz lamp's swing a 5.4 uA byte was
+     * turned down with its stop lit, read at the next trigger as the byte
+     * that followed on, and the trigger's own byte was lost. */
+    decoder->scanned = (int32_t)(tr->crossing - stop_end) > 0 ? decoder->trigger : i;
     /* The pooled flanks carry on as the scan's background. The dimmest flank
      * of a saturating byte carries on only above the scan's own: a tail adds
      * light the scan must not take for a start, but the least of a few flanks
