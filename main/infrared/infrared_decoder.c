@@ -171,6 +171,8 @@ void infrared_decoder_rearm(InfraredDecoder *decoder)
  */
 
 enum { NOISE_FRAC_BITS = 6, NOISE_STEP_UP = 4000, BG_CLIP_MIN = 256, QUIET_AFTER_LIT = BIT_MAX, NOISE_SPACING = 512 };
+/* A start this long after a packet's last byte begins another packet. */
+enum { PACKET_GAP = 20 * BIT_MAX };
 
 static inline int32_t floor_of(int32_t q999)
 {
@@ -245,6 +247,13 @@ static inline __attribute__((always_inline)) void arm_noise(InfraredDecoder *dec
     if (decoder->lit_seen && (uint32_t)(release - decoder->last_lit_crossing) <= QUIET_AFTER_LIT) return;
     decoder->prev_quiet = true;
     if ((uint32_t)(release - decoder->noise_fed) < NOISE_SPACING) return;
+    /* Inside a packet a reading with light in it may hold part of a pulse:
+     * the edge of one the sampler's dead time split, or a byte the decoder
+     * lost. Fed, a 5.5 uA packet's partial pulses raised the scan's
+     * threshold from 5,400 to 15,000 over the packet, until the two halves
+     * of a split start summed 25 under it. Its dark readings still teach the
+     * floors (a ramp, the staircase's lower class). */
+    if (x > 0 && decoder->track_valid && (int32_t)(release - decoder->track_end) < PACKET_GAP) return;
     /* A byte's flanks hand on a level that holds its pulses' tails; after
      * the packet the light falls back to the room's, and the background,
      * whose step the clip holds to the noise, takes thousands of cycles to
@@ -1605,8 +1614,6 @@ static bool centroid_fit(const Judgement *j, int32_t window, int32_t *dT, int32_
  * the bytes before. A byte ends where its stop slot does. */
 
 enum {
-    /* A start this long after a packet's last byte begins another packet. */
-    PACKET_GAP = 20 * BIT_MAX,
     /* The period follows the packet's bytes over this many. */
     TRACK_BYTES = 8
 };
