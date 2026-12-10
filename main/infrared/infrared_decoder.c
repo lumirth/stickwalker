@@ -300,10 +300,18 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
         gap /= n;
         if (gap < 2) gap = 2;
     } else if (blocks == 0u || flt != 0u) {
+        /* Pulled for p cycles at the crossing placed mid-gap; at the gap's
+         * end, half a gap more, but never more than the pad was pulled by
+         * then: a crossing just after the pull-down switch (a stalled poll
+         * straddling it, 29 cycles) was pulled a cycle at most, and charging
+         * it half the gap of pull-down took 7000 off a lit reading. */
         int32_t p = d - (int32_t)flt;
-        if (p < 0) p = 0;
-        q = IR_Q_SCALE - ir_mul_shr8(r_pd, p);
-        u = ir_mul_shr8(r_pd, gap) >> 1;
+        if (p > 0) {
+            q = IR_Q_SCALE - ir_mul_shr8(r_pd, p);
+            u = ir_mul_shr8(r_pd, gap) >> 1;
+        } else if (p + (gap >> 1) > 0) {
+            u = ir_mul_shr8(r_pd, p + (gap >> 1));
+        }
     }
     decoder->pushed = k + 1u;
     IrReading *r = &decoder->ring[k & RING_MASK];
@@ -743,15 +751,24 @@ static bool flank_pool(const Sweep *s, uint32_t dark, int f0, int f1, FlankPool 
     return p->d >= 2 * FLANK_MIN || (p->d > 0 && p->q >= FLANK_TRIPS * IR_Q_SCALE);
 }
 
+static inline int32_t isqrt_small(int32_t n)
+{
+    int32_t r = 0;
+    while ((r + 1) * (r + 1) <= n) r++;
+    return r;
+}
+
 /* What a half's charge may be off by: twice its readings' half polls, and
- * one reading's noise over the root of its readings. */
+ * one reading's noise over the root of its readings. Floating trips' polls
+ * add up: under sparse sampling the readings' period locks to the poll's. A
+ * pulled reading's poll moves it by r_pd a cycle, and those do not: on a
+ * dark slow pad sums of 4, 8 and 16 readings spread as the root of the count
+ * (1075 over sixteen, against 1214 independent and 4856 locked). */
 static int64_t half_error(const FlankPool *p, int32_t rate, int32_t r_pd, int32_t reading_noise)
 {
-    const int32_t n = p->trips + p->pulled;
-    int32_t r = 1;
-    while ((r + 1) * (r + 1) <= n) r++;
-    const int64_t poll = ((int64_t)rate * p->trips + (int64_t)r_pd * p->pulled) * (POLL_CYCLES / 2);
-    return 2 * (poll >> 8) + (int64_t)reading_noise * r;
+    const int64_t poll =
+        ((int64_t)rate * p->trips + (int64_t)r_pd * isqrt_small(p->pulled)) * (POLL_CYCLES / 2);
+    return 2 * (poll >> 8) + (int64_t)reading_noise * isqrt_small(p->trips + p->pulled);
 }
 
 static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool sparse, int32_t r_pd,

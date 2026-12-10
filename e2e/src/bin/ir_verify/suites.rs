@@ -901,16 +901,24 @@ pub fn run_core_fleet_contract(
         }
     }
 
-    // Debugging aid: IR_PROBE=ambient,signal[,seeds[,flicker_pp_ua]] adds cases at
-    // that light, the flicker at 120 Hz (run it alone with IR_ONLY=probe, dump it
-    // with IR_DUMP).
+    // Debugging aid: IR_PROBE=ambient,signal[,seeds[,flicker_pp_ua[,floor]]] adds
+    // cases at that light, the flicker at 120 Hz (run it alone with IR_ONLY=probe,
+    // dump it with IR_DUMP). floor=1 runs the floor search's own cases instead
+    // (passes_4phase(): its seeds, 48 bytes, the base channel's bit and noise).
     if let Some(v) = std::env::var("IR_PROBE").ok() {
         let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
         let seeds = p.get(2).map_or(1, |&n| n as u32);
+        let as_floor = p.get(4).is_some_and(|&f| f != 0.0);
         for k in 0..if p.len() >= 2 { seeds } else { 0 } {
             let mut d = base.clone();
-            d.ambient = p[0]; d.signal = p[1]; d.poll_noise_rms = 0.002;
+            d.ambient = p[0]; d.signal = p[1];
             if let Some(&f) = p.get(3) { d.flicker_pp_ua = f; }
+            if as_floor {
+                d.seed = 0x7711_2233u32.wrapping_add(k * 997);
+                t1_jobs.push(SweepJob::new(format!("probe amb={} sig={} floor seed={k}", p[0], p[1]), d, 48));
+                continue;
+            }
+            d.poll_noise_rms = 0.002;
             if p[1] >= 160.0 { d.tail1 = 0.17; d.tau1 = 300.0; }
             d.bit = if k & 1 == 0 { BIT_LO } else { BIT_HI };
             d.seed = 0x7f00 + k * 13;
