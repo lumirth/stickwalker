@@ -1406,7 +1406,56 @@ static int32_t start_steps(InfraredDecoder *decoder, const Lattice *l, uint32_t 
  * at ~90 uA a dark slot's lone reading of noise sat 128 over the line by
  * reading and held 0.15 of the start's charge. That settles a byte inside a
  * packet only. */
-static int settle_by_reading(Judgement *j, const Sweep *s, const Background *line, const Lattice *l, int32_t sbg,
+/* Each pulse window's best two adjacent readings that touch it, by their
+ * excess over the byte's background: a pulse no longer than a reading lies
+ * wholly in two (a slow pad's readings, 565 cycles, outlast the longest
+ * pulse), where one reading may hold only half of it, as near the line as a
+ * dark reading's poll step; a dark window's two hold two steps at most. */
+static void pair_excess(InfraredDecoder *decoder, const Lattice *l, uint32_t hint, const Background *line,
+                        int32_t *px)
+{
+    const int32_t T = l->period, W = l->window;
+    const uint32_t origin = l->t0 - (uint32_t)(2 * T - W + LEAD);
+    for (int k = 0; k < SLOTS; ++k) px[k] = INT32_MIN;
+    uint32_t i = first_after(decoder, hint, origin);
+    int32_t prev = INT32_MIN, prev_k = -1;
+    for (; i < decoder->pushed; ++i) {
+        const IrReading *r = slot(decoder, i);
+        const int32_t rs = (int32_t)(r->release - origin), re = (int32_t)(r->crossing - origin);
+        if (rs >= (SLOTS + 1) * T - W) break;
+        /* The window it touches, if any: [(k+1)T - W, (k+1)T). A flank
+         * outlasts a reading, so it touches one at most. */
+        int k = -1;
+        for (int c = (re + W) / T - 1; c >= rs / T - 1 && c >= 0; --c) {
+            if (c < SLOTS && rs < (c + 1) * T && re > (c + 1) * T - W) {
+                k = c;
+                break;
+            }
+        }
+        if (k < 0) {
+            prev = INT32_MIN;
+            prev_k = -1;
+            continue;
+        }
+        const int32_t local = background_at(line, (k + 1) * T - W / 2);
+        const int32_t x = re - rs >= LONGEST_PULSE ? r->q - ir_mul_shr8(local, re - rs) : INT32_MIN;
+        if (x == INT32_MIN) {
+            prev = INT32_MIN;
+            prev_k = -1;
+            continue;
+        }
+        if (prev_k == k && prev != INT32_MIN) {
+            const int32_t sum = (prev > 0 ? prev : 0) + (x > 0 ? x : 0);
+            if (sum > px[k]) px[k] = sum;
+        } else if (x > px[k]) {
+            px[k] = x;
+        }
+        prev = x;
+        prev_k = k;
+    }
+}
+
+static int settle_by_reading(InfraredDecoder *decoder, uint32_t hint, Judgement *j, const Sweep *s, const Background *line, const Lattice *l, int32_t sbg,
                              int32_t margin, bool saturated, uint32_t ambiguous, int32_t class_hw)
 {
     j->settled = j->lit;
@@ -1462,6 +1511,10 @@ static int settle_by_reading(Judgement *j, const Sweep *s, const Background *lin
     j->near = near;
     if (!near) return 1;
     if ((near & blind) || (near & 2u)) return 6;
+    int32_t px[SLOTS];
+    pair_excess(decoder, l, hint, line, px);
+    for (int k = 2; k < SLOTS - 1; ++k)
+        if (((near >> k) & 1u) && px[k] != INT32_MIN && px[k] > ex[k]) ex[k] = px[k];
     int32_t lit_ref = INT32_MAX, dark_ref = INT32_MIN;
     for (int k = 1; k < SLOTS - 1; ++k) {
         if (((near | blind) >> k) & 1u) continue;
@@ -1667,7 +1720,7 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
             }
         }
     }
-    j->verdict = settle_by_reading(j, &s, &line, l, decoder->r_bg, margin, saturated, ambiguous, class_hw);
+    j->verdict = settle_by_reading(decoder, hint, j, &s, &line, l, decoder->r_bg, margin, saturated, ambiguous, class_hw);
 }
 
 /* How well a lattice holds a byte: the charge it puts into lit pulse windows,
