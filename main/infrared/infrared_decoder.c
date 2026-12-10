@@ -631,9 +631,9 @@ enum {
     /* A slot after a lit one of a saturating byte is that pulse's tail if
      * its shortest reading lasts this many times the pulse's. */
     TAIL_READING = 8,
-    /* Or if it is this many times fainter: past what a merged reading's
-     * span dilutes a pulse's trips. */
-    TAIL_RATE = 24,
+    /* Or this many, where the tail holds two trips of its pulse's three
+     * (classify()). */
+    TAIL_RATE = 13,
     /* Under sparse sampling, a slot after a lit one is that pulse's tail if
      * its brightest light over the background is under the pulse's over
      * this. */
@@ -1145,18 +1145,20 @@ static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t xfloor)
              * fainter by length, while its excess, the light of the trips it
              * spent in the pulse, matched the start's. A tail's best reading
              * holds about a trip against its pulse's two or more (30 mA: 0.51
-             * to 0.55 of it); a pulse caught late, its best reading merged
-             * with the dark before, 0.685 at 1.2 mA. Five eighths between.
-             * Or it is far fainter by rate: a merged reading spans at most
-             * the merge window over its trips (320 against three of ~6
-             * cycles, 18 times), while a 19 mA pulse's saturated tail lit
-             * the next slot's window with two trips in 459 cycles, 38 times
-             * fainter than the start's three in 18, and 0.663 of it by
-             * excess. */
+             * to 0.75 of it: half its trips, or two of three), and so does
+             * a pulse the sampler saw late or in part (0.67-0.74: two merged
+             * trips against the start's three). Under five eighths a tail is
+             * plain. At two of three only the rate parts them: a merged
+             * reading's span takes in the dark before its first trip, and
+             * pulses caught so measured 8.3 to 11.9 times fainter than the
+             * slot before; tails holding two of three trips, at 19 and
+             * 30 mA, 14.7 to 38 (those holding half, 12.6 and more). */
             if (lit_here && after_lit && saturated) {
-                lit_here = !(fainter(s->bq[k], s->bd[k], s->bq[k - 1], s->bd[k - 1], true, false, 0) &&
-                             (8 * (int64_t)s->xq[k] < 5 * (int64_t)s->xq[k - 1] ||
-                              (int64_t)TAIL_RATE * s->bq[k] * s->bd[k - 1] < (int64_t)s->bq[k - 1] * s->bd[k]));
+                const bool half = 8 * (int64_t)s->xq[k] < 5 * (int64_t)s->xq[k - 1];
+                const bool two_of_three = 4 * (int64_t)s->xq[k] < 3 * (int64_t)s->xq[k - 1];
+                const int32_t rate = half ? TAIL_READING : TAIL_RATE;
+                lit_here = !(two_of_three &&
+                             (int64_t)rate * s->bq[k] * s->bd[k - 1] < (int64_t)s->bq[k - 1] * s->bd[k]);
             }
             after_lit = lit_here;
             if (after_lit) {
