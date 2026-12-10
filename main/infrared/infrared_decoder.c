@@ -647,6 +647,8 @@ typedef struct {
      * it, over the scan's background: the light of the trips that reading
      * spent in the pulse, however many it merged; and that reading's length. */
     int32_t xq[SLOTS], xd[SLOTS];
+    /* That reading's poll uncertainty (u: half its poll's step of charge). */
+    int32_t xu[SLOTS];
     /* Each flank's readings' lengths weighted by their middles, from the
      * sweep's origin: their centroid in time is this over the flank's d. */
     int32_t tf[SLOTS + 1];
@@ -761,6 +763,7 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
                 if (x > s->xq[w >> 1]) {
                     s->xq[w >> 1] = x;
                     s->xd[w >> 1] = re - rs;
+                    s->xu[w >> 1] = r->u;
                 }
                 s->q[w] += q;
                 s->d[w] += re - rs;
@@ -795,6 +798,7 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
                 if (x > s->xq[p0 >> 1]) {
                     s->xq[p0 >> 1] = x;
                     s->xd[p0 >> 1] = re - rs;
+                    s->xu[p0 >> 1] = r->u;
                 }
                 s->q[p0] += q;
                 s->d[p0] += re - rs;
@@ -1191,7 +1195,13 @@ static int32_t start_quantization(InfraredDecoder *decoder, const Lattice *l, ui
  * third of itself or more into one reading, a dark slot's best reading only
  * a step. So a slot is in doubt if its charge is within the margin of the
  * line, or if it is lit by its charge while its best reading, over the
- * byte's own background, holds under a quarter of the lit slots' mean; each
+ * byte's own background, holds under a quarter of the lit slots' mean or
+ * within its own poll's step (2u), as far as the poll alone moves a dark
+ * reading: on a strongly pulled pad a step is a sixth of a pulse (C=19 R=25:
+ * 3617), and three readings of the upper class in a window summed a dark
+ * slot 860 over the line while its best reading held 0.254 of the lit mean.
+ * Not a step and half a floor: a weak pulse split across two readings put
+ * 2078 in each against a step of 1504. Each
  * goes to the side whose best reading it is nearer, between the dimmest
  * undoubted lit data slot's and the brightest undoubted dark one's. Slot -1
  * and the stop must be dark: one that settles lit frames the byte wrongly.
@@ -1226,7 +1236,9 @@ static int settle_by_reading(Judgement *j, const Sweep *s, const Background *lin
         }
     }
     for (int k = 2; k < SLOTS - 1; ++k) {
-        if ((j->lit & (1u << k)) && !((blind >> k) & 1u) && 4 * lit_n * (int64_t)ex[k] < lit_sum) near |= 1u << k;
+        if ((j->lit & (1u << k)) && !((blind >> k) & 1u) &&
+            (4 * lit_n * (int64_t)ex[k] < lit_sum || ex[k] < 2 * s->xu[k]))
+            near |= 1u << k;
     }
     if (!near) return 1;
     if ((near & blind) || (near & 2u)) return 6;
