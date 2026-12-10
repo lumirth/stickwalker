@@ -955,8 +955,8 @@ static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool s
     /* Under sparse sampling slots are judged by their best reading against
      * the scan's background (or, saturated, by the dimmest flank): a slope
      * would move no lit slot, and daylight moves under half a percent a byte. */
-    /* The scan's trend followed the
-     * light up to the start. A byte's own flanks cannot always measure it:
+    /* The scan's trend followed the light up to the start. A byte's own
+     * flanks cannot always measure it:
      * where the flat line lit nearly every slot (a 100 Hz swing and a ramp
      * moved a 9.3 uA packet's first byte 1.5 uA, ~5000 in a 1100-cycle
      * window, and it was read as noise), too few flanks are dark to split
