@@ -1322,7 +1322,7 @@ static int32_t start_steps(InfraredDecoder *decoder, const Lattice *l, uint32_t 
  * reading and held 0.15 of the start's charge. That settles a byte inside a
  * packet only. */
 static int settle_by_reading(Judgement *j, const Sweep *s, const Background *line, const Lattice *l, int32_t sbg,
-                             int32_t margin, bool saturated, uint32_t ambiguous)
+                             int32_t margin, bool saturated, uint32_t ambiguous, int32_t class_hw)
 {
     j->settled = j->lit;
     j->near = 0;
@@ -1369,7 +1369,8 @@ static int settle_by_reading(Judgement *j, const Sweep *s, const Background *lin
     }
     for (int k = 2; k < SLOTS - 1; ++k) {
         if ((j->lit & (1u << k)) && !((blind >> k) & 1u) &&
-            (4 * lit_n * (int64_t)ex[k] < lit_sum || ex[k] < 2 * s->xu[k]))
+            (4 * lit_n * (int64_t)ex[k] < lit_sum || ex[k] < 2 * s->xu[k] + ir_mul_shr8(2 * class_hw, s->xd[k])))
+            /* class_hw: judge(). */
             near |= 1u << k;
     }
     j->near = near;
@@ -1549,7 +1550,24 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
             return;
         }
     }
-    j->verdict = settle_by_reading(j, &s, &line, l, decoder->r_bg, margin, saturated, ambiguous);
+    /* Inside a packet, where the byte's own flanks show the staircase (a
+     * flank over half the pulled readings' poll range, quiet_hw), a lit
+     * slot's best reading must also clear that range: at 4 uA under a
+     * 40 uA-pp lamp a run of dark readings stepped up a class mid-byte
+     * (63,544 in 484 cycles to 63,544 in 457, ~3500 each), its flanks to
+     * 3,520, and a dark slot of three such readings summed 5,345 by a
+     * line of 3,646. Not where the flanks are quiet: there a pulse split
+     * across two readings holds no more in its best (a peer's 5,539). */
+    int32_t class_hw = 0;
+    if (decoder->track_valid && (int32_t)(l->t0 - decoder->track_end) < PACKET_GAP) {
+        for (int f = 0; f <= SLOTS; ++f) {
+            if (flank_excess[f] > ir_mul_shr8(decoder->quiet_hw, s.d[2 * f])) {
+                class_hw = decoder->quiet_hw;
+                break;
+            }
+        }
+    }
+    j->verdict = settle_by_reading(j, &s, &line, l, decoder->r_bg, margin, saturated, ambiguous, class_hw);
 }
 
 /* How well a lattice holds a byte: the charge it puts into lit pulse windows,
