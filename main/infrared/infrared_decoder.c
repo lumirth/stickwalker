@@ -1502,7 +1502,12 @@ static void pair_excess(InfraredDecoder *decoder, const Lattice *l, uint32_t hin
             const int32_t local = background_at(line, (pk + 1) * T - W / 2);
             const int32_t x = r->q - ir_mul_shr8(local, d);
             if (k >= 0 && x > px[pk]) px[pk] = x;
-            if (adjacent && (prev_k == pk || prev_k == -1 || k == -1)) {
+            /* Across a flank only for a data slot: slot -1 and the stop are
+             * the framing's dark reference, and the start's light coming
+             * early into the flank after slot -1 (0xaa at 7.9 uA) put
+             * a lit 0xaa's bit 1 under it. */
+            const bool across = prev_k == -1 || k == -1;
+            if (adjacent && (prev_k == pk || (across && pk >= 2 && pk < SLOTS - 1))) {
                 const int32_t xp = prev_q - ir_mul_shr8(local, prev_d);
                 const int32_t sum = (xp > 0 ? xp : 0) + (x > 0 ? x : 0);
                 if (sum > px[pk]) px[pk] = sum;
@@ -1721,10 +1726,20 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
      * reading's own poll step: at 60 uA the quiet readings stepped 2,900 by
      * the poll, a weak 6.6 uA byte's dimmest lit reading set the line at
      * 2,670, and slot -1's step read lit and lost the packet's framing. */
+    /* But a framing slot as bright as a lit data slot is lit: where the
+     * sampler sees a pulse as one or two steps (45 uA at 160 uA, trip
+     * 2.475 V), slot -1 at 23,417 stood under its step while data slots at
+     * 22,353 read lit, and a lattice a slot late held the byte. */
     const int32_t step_bg = ir_mul_shr8(bg, LAST_POLL_MAX);
-    const int32_t first_line = j->xline > 2 * s.xu[0] + step_bg ? j->xline : 2 * s.xu[0] + step_bg;
-    const int32_t stop_line =
-        j->xline > 2 * s.xu[SLOTS - 1] + step_bg ? j->xline : 2 * s.xu[SLOTS - 1] + step_bg;
+    int32_t dimmest = INT32_MAX;
+    if (j->by_reading)
+        for (int k = 1; k < SLOTS - 1; ++k)
+            if ((j->lit & (1u << k)) && s.xq[k] < dimmest) dimmest = s.xq[k];
+    int32_t first_step = 2 * s.xu[0] + step_bg, stop_step = 2 * s.xu[SLOTS - 1] + step_bg;
+    if (first_step >= dimmest) first_step = dimmest - 1;
+    if (stop_step >= dimmest) stop_step = dimmest - 1;
+    const int32_t first_line = j->xline > first_step ? j->xline : first_step;
+    const int32_t stop_line = j->xline > stop_step ? j->xline : stop_step;
     if (j->by_reading ? s.xq[0] > first_line
                       : j->e[0] > half && !fainter(s.bq[0], s.bd[0], s.bq[1], s.bd[1], saturated, sparse, bg)) {
         j->verdict = 3;
@@ -1764,7 +1779,16 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
      * and the sampler then counts a trip charge for every poll the tail keeps
      * above it, as many as half the pulse's: the flank after a lit slot of
      * such a byte is the tail's. */
-    int32_t bump_max = share_of(a) > floor ? share_of(a) : floor;
+    /* Inside a packet a flank holding half the packet's pulse is a pulse,
+     * whatever the floor: under a 47% 120 Hz flicker a slow pad's floor
+     * reached 10,830 against pulses of 10,000-16,000, and a lattice half a
+     * bit late held the start's whole reading, 9,965, in its first flank,
+     * with the dark readings either side within 300 of the line. */
+    int32_t flank_floor = floor;
+    if (decoder->track_valid && (int32_t)(l->t0 - decoder->track_end) < PACKET_GAP &&
+        decoder->byte_amplitude > 0 && decoder->byte_amplitude / 2 < flank_floor)
+        flank_floor = decoder->byte_amplitude / 2;
+    int32_t bump_max = share_of(a) > flank_floor ? share_of(a) : flank_floor;
     uint32_t after_lit = saturated ? j->lit << 1 : 0u;
     /* A tail can outlast a slot, and lights the flanks after a tail slot too.
      * A pulse in a flank is as bright as the lit slots: when saturated, its
