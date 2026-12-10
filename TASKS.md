@@ -123,12 +123,23 @@ Goal: every gate in docs/infrared-requirements.md passing on noise streams 0–3
   - joint on `851df37`: 1 (#631, fixed by `a433cce`); Tier 1 0 on streams 0–9; flicker floor 4.02 on streams 0 and 4, a cliff right under the gate (3.9 fails, 3.6 passes: not monotone)
   - journeys on `6e1a44e`: 76/81; ring overflow in daylight-send, peers-bright-daylight, retail-peer-daylight (CPU, as before); aim-delay-nominal-tx fixed by `851df37`; retail-peer-weak-droop passes alone
 - [ ] Side review (2026-12-10), folded in:
-  - [ ] The poll-phase staircase is the shared cause of the lean branch, the class range (start_steps and doubt test) and today's lattice ranks; rules scoped by what passes (class range in packets only) say the model is off. Test a sampler that dithers each trip's poll phase (model: `IR_DITHER`), then strip the staircase rules and keep only what still has a job
-  - [ ] Streams 0–19 and joint seed 0x51ed270b were fixed draw by draw: the verdict comes from fresh streams (20–39) and a fresh joint seed (`IR_JOINT_SEED`)
+  - [x] The poll-phase staircase is the shared cause of the lean branch, the class range (start_steps and doubt test) and today's lattice ranks. Dither tested (`IR_DITHER`, model only, reverted): joint 1 → 5, Tier 1 2–3 a stream, all daylight (C9/C30 at 30 µA, trip 2.475 at 45 µA): daylight lives on the phase being *fixed*, since the background absorbs it; dithered, every reading carries it as noise. Stripped decoder (lean branch, start_steps class term, doubt-test class range off): fresh joints 9+13 against 9+12 for the full one; the patches buy one draw in 4,000 and the five corpus cases they were made for (fp8, g8, jd857, jd945, fpp_4_3.9). Not stripped yet: the structural replacement (below) should take their cases first
+  - [x] Streams 0–19 and joint seed 0x51ed270b were fixed draw by draw. Confirmed: fresh seeds 0x9e3779b9 / 0xc2b2ae35 failed 9 / 12 of 2,000 where the tuned seed failed 1; streams 20–23 fail 2–5 joint draws each (#786, #945, #1476, #1184, #1662 among them, "fixed" on streams 0–19) and Tier 1 twice (below). See "Fresh verdict"
   - [ ] Flicker floor at 4.02: a cliff one-byte fixes cannot move; with the bisection's 0.116 µA step, measure the cliff directly
   - [x] Sparse path in daylight: every judgement takes it (8,771 of 8,771 replaying daylight-send); forced off, a byte misreads. The "no job with merging" line below was stale, corrected
   - [ ] Tail rule still fitted to one exponential: derive the family (see Hardware review)
 - [ ] Docs: dark/bright floors, trend tracker, clip, root-n poll errors, ripple band (2·936+512 settle), darker() bound
+
+## Fresh verdict (2026-12-10)
+
+Fresh seeds 0x9e3779b9 + 0xc2b2ae35, 4,000 draws: 21 failures on `9d1f578`, 16 on `993b986`. Streams 20–23: Tier 1 fails shift C=19 R=25 (stream 22) and daylight 160 µA sig 45 trip 2.475 (stream 23), both on head before today's changes too. Dumps: scratch `fj_<seed>_<n>`, `d23`.
+
+- [x] `3f8cc9d` daylight ring overflow: the open's noise measurement counted a merged reading's trip count as a flag, so every daylight reading restarted the clean run and the fallback measured ~4096 readings while the free half filled. Journeys now print each walker's ring peak: daylight 7–10%, the dark `send` 42% (gate 50%)
+- [x] `993b986` a settled lattice move is judged where it lands (edge jitter ±135 a pulse left a pulse at its window's edge: #109, #1200, #688, #1559, #48)
+- [ ] The fixed poll allowance is the wrong shape. Each trial trades draws: the summed gap (`a433cce`) hides a 45 µA daylight start under bg·Σgap/2 ≈ 10,000 (stream 23; three-trip readings at 160 µA) but holds #631's 73/77 step; per-trip gaps the other way (#632, #816 worse). start_quantization counting only paths the background did not share fixes #1588 (a 28 µA in-packet byte at 140 µA, 22,847 under 23,657) and #816, breaks jd786 and #1663. What tells a step from light: a step holds, readings of one path take exactly the same d, and the background readings carry the same phase. Candidate: a background per path (trip count), each with its own learned level and floor, so a step is never light and no reading needs a worst-case allowance
+- [ ] Lone-start first bytes: the start must clear its window's summed poll steps (#198: 9,261 under 5 × 2,852 = 14,260, a real 8.4 µA 0x55), set against ripple laying a false 0x55. What separates them is the packet: a real first byte's next byte follows on time. Packet-level lockstep: hold a doubtful first byte until the next byte decides it
+- [ ] Weak split starts under raised thresholds: #1344 (8.5 µA split 2,540 + 3,340 under 6,318, 5.3 µA flicker on 5.9), #792 (4.8 µA under a 20.7 µA lamp, the corner)
+- [ ] Strong one-bit errors left: #1878, #584. Wrong first bytes: #1239, #890, #632, #816, #928
 
 ## Review (2026-12-08), still open
 
