@@ -411,7 +411,16 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
  * gives a pulse no more weight than noise: pulses in a third of the readings
  * then hold it ~0.4 of a clip high, and that shortfall in the dark side feeds
  * the clip back at that gain. Ramps ride on the trend, and steps on the level
- * rule in scan_slow(). Like the noise floors, it skips the readings within a
+ * rule in scan_slow().
+ * A pulled reading may also disagree by half the range its poll allows: the
+ * polls after the pull-down switch sit at fixed times from it, and the pull
+ * is several times the light, so at one light every pulled reading crosses
+ * at the same poll. Where the light sits at a poll's edge, readings either
+ * side alternate, 3000 apart in charge (a slow pad in a 1.5 uA room turning
+ * to daylight), and the dark side, which never sees the shortfall, would
+ * clip the minority as if it were light. A floating crossing's poll moves
+ * against the release from reading to reading, so its quantization averages
+ * out and takes no allowance. Like the noise floors, it skips the readings within a
  * bit of a lit one, whose edges hold light: inside a packet each byte's dark
  * flanks hand it on. */
 static inline __attribute__((always_inline)) void follow_background(InfraredDecoder *decoder, int32_t bg,
@@ -510,7 +519,7 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
         follow_quiet(decoder);
     }
     decoder->quiet_rate = reading_rate(r->q, d);
-    decoder->quiet_hw = (most_light_slack(r, decoder->r_bg) * decoder->hw_inv) >> 8;
+    decoder->quiet_hw = (2 * r->u * decoder->hw_inv) >> 8;
     decoder->prev_s = s;
     if (__builtin_expect(!decoder->background_ready, 0)) {
         if (!decoder->measuring && ++decoder->noise_count >= UNCALIBRATED_SAMPLES) {
@@ -555,7 +564,7 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
         if (!start && ps != NO_PREVIOUS && xp <= thresh && quiet_before)
             follow_background(decoder, bg, decoder->quiet_rate, decoder->quiet_hw);
         decoder->quiet_rate = reading_rate(q, d);
-        decoder->quiet_hw = (slack * decoder->hw_inv) >> 8;
+        decoder->quiet_hw = (2 * r->u * decoder->hw_inv) >> 8;
         decoder->prev_s = s;
         return start;
     }
