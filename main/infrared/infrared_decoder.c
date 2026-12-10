@@ -171,8 +171,12 @@ void infrared_decoder_rearm(InfraredDecoder *decoder)
  */
 
 enum { NOISE_FRAC_BITS = 6, NOISE_STEP_UP = 4000, BG_CLIP_MIN = 256, QUIET_AFTER_LIT = BIT_MAX, NOISE_SPACING = 512 };
-/* A start this long after a packet's last byte begins another packet. */
-enum { PACKET_GAP = 20 * BIT_MAX };
+/* A sender may idle up to 160 us between bytes (the falsifier's draw). A
+ * start later than two idles and a byte after a packet's last byte begins
+ * another packet: a byte whose start the scan missed can lie between (joint
+ * #792: bytes 38,000 apart, the one after the missed byte 45,500 after the
+ * last, past 20 bits, and taken as a new packet's first). */
+enum { IDLE_MAX = 160 * (INFRARED_CPU_HZ / 1000000), PACKET_GAP = 2 * IDLE_MAX + 10 * BIT_MAX };
 
 static inline int32_t floor_of(int32_t q999)
 {
@@ -1513,8 +1517,12 @@ static int settle_by_reading(InfraredDecoder *decoder, uint32_t hint, Judgement 
     if ((near & blind) || (near & 2u)) return 6;
     int32_t px[SLOTS];
     pair_excess(decoder, l, hint, line, px);
-    for (int k = 2; k < SLOTS - 1; ++k)
-        if (((near >> k) & 1u) && px[k] != INT32_MIN && px[k] > ex[k]) ex[k] = px[k];
+    /* Every slot by the same measure: a doubt measured by its pair against
+     * lit slots measured by one reading put the line at 1,931, and a dark
+     * slot's 1,031 in each of two readings read lit, against pulses whose
+     * pairs held 5,915 and 6,179. */
+    for (int k = 0; k < SLOTS; ++k)
+        if (!((blind >> k) & 1u) && px[k] != INT32_MIN && px[k] > ex[k]) ex[k] = px[k];
     int32_t lit_ref = INT32_MAX, dark_ref = INT32_MIN;
     for (int k = 1; k < SLOTS - 1; ++k) {
         if (((near | blind) >> k) & 1u) continue;
@@ -2081,6 +2089,43 @@ static uint32_t start_light(InfraredDecoder *decoder)
     return base + (uint32_t)(sxt / sx);
 }
 
+/* The onset that centres the most light between from and to in a start
+ * window: two adjacent readings (a pulse split by the dead time lies in two)
+ * whose charge most exceeds the line through the readings either side, as a
+ * rate. A lamp's flicker is a straight line over four readings (a 100 Hz
+ * half cycle is 2.4 million cycles), where the background the scan followed
+ * may sit 1,200 off it. False if no pair holds half the packet's pulse. */
+static bool gap_start(InfraredDecoder *decoder, uint32_t hint, uint32_t from, uint32_t to, uint32_t *t0)
+{
+    int32_t best = decoder->byte_amplitude / 2;
+    bool found = false;
+    const uint32_t oldest = decoder->pushed > INFRARED_READING_RING ? decoder->pushed - INFRARED_READING_RING : 0u;
+    uint32_t first = first_after(decoder, hint, from);
+    if (first <= oldest) first = oldest + 1u;
+    for (uint32_t i = first; i + 2u < decoder->pushed; ++i) {
+        const IrReading *a = slot(decoder, i - 1u), *b = slot(decoder, i), *c = slot(decoder, i + 1u),
+                        *e = slot(decoder, i + 2u);
+        if ((int32_t)(c->release - to) > 0) break;
+        /* Rates of the outer two (charge a cycle, 8 fraction bits). */
+        const int32_t da = (int32_t)(a->crossing - a->release), de = (int32_t)(e->crossing - e->release);
+        const int32_t db = (int32_t)(b->crossing - b->release), dc = (int32_t)(c->crossing - c->release);
+        if (da <= 0 || de <= 0 || db <= 0 || dc <= 0) continue;
+        const int32_t ra = (int32_t)(((int64_t)(a->q - a->u) << 8) / da);
+        const int32_t re = (int32_t)(((int64_t)(e->q - e->u) << 8) / de);
+        const int32_t rate = (ra + re) / 2;
+        const int32_t xb = b->q - b->u - ir_mul_shr8(rate, db), xc = c->q - c->u - ir_mul_shr8(rate, dc);
+        const int32_t sum = (xb > 0 ? xb : 0) + (xc > 0 ? xc : 0);
+        if (sum > best) {
+            best = sum;
+            found = true;
+            const uint32_t mb = b->release + (uint32_t)db / 2u, mc = c->release + (uint32_t)dc / 2u;
+            const int32_t w0 = xb > 0 ? xb : 0, w1 = xc > 0 ? xc : 0;
+            *t0 = mb + (uint32_t)(((int64_t)(mc - mb) * w1) / (w0 + w1)) + (uint32_t)(LEAD - decoder->track_window / 2);
+        }
+    }
+    return found;
+}
+
 static bool seek(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judgement *j, bool *start_seen)
 {
     l->t0 = start_light(decoder) + (uint32_t)(LEAD - l->window / 2);
@@ -2298,6 +2343,34 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         if ((int32_t)(lo - earliest) < 0) lo = earliest;
         if ((int32_t)(hi - lo) < 0) hi = lo;
         frame(decoder, lo, hi, hint, &best, &bj);
+        /* A packet skips no byte: where the byte found starts a whole byte or
+         * more past the one that would follow on, a byte may have come between
+         * whose start the scan missed. One with no pulse but its start has
+         * nothing else to trigger on, and the dead time can take a third of a
+         * weak start's charge (4.8 uA under a 21% flicker: halves of 2,459 and
+         * 1,742 against a threshold of 4,464). Its start is the most light in
+         * the gap. */
+        const int32_t T = (decoder->track_period16 + 8) >> 4;
+        const uint32_t next0 = decoder->track_end + LEAD;
+        if ((best.score >= SCORE_VALID || bj.verdict == 6) && (int32_t)(best.t0 - next0) >= 10 * T - T / 2) {
+            Lattice g = {0, T, decoder->track_window, 0, false};
+            Judgement gj;
+            bool seen;
+            /* The byte holds its start alone: the slot floor, learned while
+             * the background lags the lamp, may stand above the start the
+             * line through its neighbours shows plainly (90% flicker: a start
+             * of 5,063 under a floor of 5,208, its neighbours a poll step from
+             * the line). */
+            if (gap_start(decoder, hint, next0 - LEAD, best.t0 - 9u * (uint32_t)T, &g.t0) &&
+                (int32_t)(g.t0 - earliest) >= 0 && (int32_t)(g.t0 + 10u * (uint32_t)T - best.t0) <= T / 2) {
+                const bool ok = seek_from(decoder, hint, &g, &gj, &seen);
+                if ((ok || gj.verdict == 6 || gj.verdict == 2) && gj.lit == 2u && 2 * gj.e[1] >= decoder->byte_amplitude) {
+                    gj.verdict = 1;
+                    best = g;
+                    bj = gj;
+                }
+            }
+        }
     } else {
         decoder->track_valid = false;
         acquire(decoder, lo, hi, hint, &best, &bj);
