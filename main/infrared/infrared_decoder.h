@@ -154,13 +154,14 @@ typedef struct {
     uint8_t path_ref;          /* the path with the largest share */
     int32_t path_off[4];       /* each path's offset from path_ref's, 0 until both learned */
     uint8_t noise_path;        /* the path of the reading the noise takes next */
-    /* The last lone start turned down as a packet's first byte, kept until a
-     * byte opening a packet vouches for it (infrared_decoder.c: decide()). */
+    /* The last first byte turned down, kept until a byte opening a packet
+     * vouches for it (infrared_decoder.c: decide()): its slots' charge. */
     uint32_t lone_t0;
-    int32_t lone_e1;
+    int32_t lone_e[11];
     int32_t lone_period;
     int32_t lone_window;
     bool lone_valid;
+    bool beyond;               /* a start past 20 bits may still go on in the packet */
 } InfraredDecoder;
 
 /* The bytes that determine what the decoder does next. */
