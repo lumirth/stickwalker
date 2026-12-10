@@ -1219,9 +1219,18 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
      * stalled readings elsewhere set the background low enough for a flank of
      * plain readings to sum past the bump; the readings themselves say no
      * pulse is there. */
+    /* Flanks before the start that end inside the last byte's frame hold
+     * its light, judged with it: a byte that follows on at once has the last
+     * one's tail in its first flank (30 mA, the last byte's d7 lit). */
+    int prior = 0;
+    if (decoder->track_valid) {
+        const uint32_t origin = l->t0 - (uint32_t)(2 * l->period - l->window + LEAD);
+        while (prior < 2 && (int32_t)(origin + (uint32_t)((prior + 1) * l->period - l->window) - decoder->track_end) <= 0)
+            prior++;
+    }
     bool ranked = false;
     int32_t bq = 0, bd = 0, dq = 0, dd = 0;
-    for (int f = 0; f <= SLOTS; ++f) {
+    for (int f = prior; f <= SLOTS; ++f) {
         if (((after_lit >> f) & 1u) || flank_excess[f] <= bump_max) continue;
         if (!ranked) {
             ranked = true;
