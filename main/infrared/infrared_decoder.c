@@ -925,8 +925,15 @@ static int64_t half_error(const FlankPool *p, int32_t rate, int32_t r_pd, int32_
     return 2 * (poll >> 8) + (int64_t)reading_noise * isqrt_small(p->trips + p->pulled);
 }
 
+/* The scan's trend (per quiet reading, 1/16 of r_bg's unit) as a
+ * background slope (r_bg's unit a cycle, x 65536). */
+static inline int32_t trend_slope(int32_t r_trend, uint32_t quiet_d)
+{
+    return quiet_d ? (int32_t)(((int64_t)r_trend << 12) / (int32_t)quiet_d) : 0;
+}
+
 static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool sparse, int32_t r_pd,
-                            int32_t reading_noise, int32_t trend, bool lean, Background *bg)
+                            int32_t reading_noise, int32_t r_trend, uint32_t quiet_d, bool lean, Background *bg)
 {
     uint32_t dark = ~(lit | (lit << 1));
     bg->slope = 0;
@@ -948,7 +955,7 @@ static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool s
     /* Under sparse sampling slots are judged by their best reading against
      * the scan's background (or, saturated, by the dimmest flank): a slope
      * would move no lit slot, and daylight moves under half a percent a byte. */
-    /* The scan's trend (trend: the same units as the slope) followed the
+    /* The scan's trend followed the
      * light up to the start. A byte's own flanks cannot always measure it:
      * where the flat line lit nearly every slot (a 100 Hz swing and a ramp
      * moved a 9.3 uA packet's first byte 1.5 uA, ~5000 in a 1100-cycle
@@ -961,7 +968,7 @@ static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool s
      * halves: over a slow change from 1.5 to 160 uA the trend let a lone
      * noise start stand. */
     const bool halves = !sparse && flank_pool(s, dark, 0, SLOTS / 2, &e) && flank_pool(s, dark, SLOTS / 2 + 1, SLOTS, &l);
-    if (!sparse && !halves) bg->slope = trend;
+    if (!sparse && !halves) bg->slope = trend_slope(r_trend, quiet_d);
     if (halves) {
         /* The halves' rates differ by more than their errors, multiplied
          * through by both lengths: no division unless they do. */
@@ -973,8 +980,8 @@ static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool s
             const int32_t re = (int32_t)(((int64_t)e.q << 8) / e.d), rl = (int32_t)(((int64_t)l.q << 8) / l.d);
             bg->slope = (int32_t)(((int64_t)(rl - re) << 16) / (cl - ce));
         } else if (lean && cl > ce && 2 * (diff > 0 ? diff : -diff) > err &&
-                   ((diff > 0 && trend > 0) || (diff < 0 && trend < 0))) {
-            bg->slope = trend;
+                   ((diff > 0 && r_trend > 0) || (diff < 0 && r_trend < 0))) {
+            bg->slope = trend_slope(r_trend, quiet_d);
         }
     }
     return true;
@@ -1385,15 +1392,13 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
     int32_t xfloor = ir_mul_shr8(decoder->r_bg, POLL_CYCLES);
     if (xfloor < decoder->q_v_allow) xfloor = decoder->q_v_allow;
     classify(j, sparse, &s, xfloor);
-    /* The scan's trend, per quiet reading, as a slope a cycle. */
-    const int32_t trend = decoder->quiet_d ? (int32_t)(((int64_t)decoder->r_trend << 12) / (int32_t)decoder->quiet_d) : 0;
     j->flank_rate = -1;
     j->flank_slope = 0;
     /* A sloped background can move the lit slots, and the flanks with them:
      * once more from those. */
     for (int round = 0; round < 2 && j->lit; ++round) {
         Background b;
-        if (!dark_flank_line(&s, j->lit, j->a >= 2 * IR_Q_SCALE, sparse, decoder->r_pd, decoder->q_v_allow / 2, trend,
+        if (!dark_flank_line(&s, j->lit, j->a >= 2 * IR_Q_SCALE, sparse, decoder->r_pd, decoder->q_v_allow / 2, decoder->r_trend, decoder->quiet_d,
                              decoder->track_valid && (int32_t)(l->t0 - decoder->track_end) < PACKET_GAP, &b))
             break;
         const uint32_t was = j->lit;
