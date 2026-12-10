@@ -146,10 +146,10 @@ typedef struct {
     int32_t track_window;
     IrReading ring[INFRARED_READING_RING];
     /* Each sampler path's quiet readings' mean excess (pulled, then one, two,
-     * three or more trips), the common quiet mean, and how many each learned. */
+     * three or more trips), and how many each learned. */
     int32_t path_x[4];
-    int32_t quiet_x;
     uint8_t path_n[4];
+    uint16_t path_w[4];        /* each path's share of recent quiet readings, of 65535 */
 } InfraredDecoder;
 
 /* The bytes that determine what the decoder does next. */

@@ -1,3 +1,4 @@
+#include <stddef.h>
 /* Replay one IR_DUMP file through the production decoder (see e2e/ir_replay.py).
  *
  * With the dump's I line (the decoder state as ir_verify's traffic phase found
@@ -143,9 +144,14 @@ int main(int argc, char **argv)
             sscanf(line + 2, "%u %u", &no_false_only, &min_recovery_rx);
             break;
         case 'I':
-            if (!ignore_state && (size_t)(len - 2) == 2 * INFRARED_DECODER_STATE_BYTES) {
+            /* A state from a decoder whose struct has since grown at its end
+             * loads, the new fields zero: they start as a fresh decoder's. */
+            if (!ignore_state && (size_t)(len - 2) <= 2 * INFRARED_DECODER_STATE_BYTES &&
+                (size_t)(len - 2) >= 2 * offsetof(InfraredDecoder, ring) && (len - 2) % 2 == 0) {
                 uint8_t *p = (uint8_t *)&dec;
-                for (size_t i = 0; i < INFRARED_DECODER_STATE_BYTES; ++i) {
+                const size_t n = (size_t)(len - 2) / 2;
+                memset(p, 0, INFRARED_DECODER_STATE_BYTES);
+                for (size_t i = 0; i < n; ++i) {
                     p[i] = (uint8_t)(hexval(line[2 + 2 * i]) << 4 | hexval(line[3 + 2 * i]));
                 }
                 have_state = 1;

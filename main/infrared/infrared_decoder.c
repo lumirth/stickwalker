@@ -579,11 +579,12 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
  * readings read 25, 24.5 and 23 cycles a trip. The background follows the
  * common path, so a run of another path reads as light, 9,000-15,000 of it at
  * 150 uA with none there, and framed first bytes (joint #890, #632, #816).
- * Each path's quiet readings teach its own offset from the common quiet mean,
- * taken off a merged path's readings once learned. Not yet the pulled and
- * lone paths: the common mean mixes the pulled readings' poll allowance in,
- * and corrected by it the dark journeys lost packets (pair-synthetic 374 to
- * 298 replies). The reference should be the path the background follows. */
+ * Each path's quiet readings teach its own mean; once it and the path most
+ * quiet readings take (the one the background follows) have learned, a
+ * reading is measured by its path's offset from that one. Measured from the
+ * mean of all paths instead, the pulled readings' poll allowance moved the
+ * lone ones, and the dark journeys lost packets (pair-synthetic 374 to 298
+ * replies). */
 static inline int path_of(int32_t q)
 {
     return q < IR_Q_SCALE ? 0 : (q >= 3 * IR_Q_SCALE ? 3 : q / IR_Q_SCALE);
@@ -600,7 +601,10 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
     const int32_t bg = decoder->r_bg;
     const int32_t x_raw = q - r->u - background_charge(bg, d, r->gap);
     const int p = path_of(q);
-    const int32_t x = p >= 2 && decoder->path_n[p] >= PATH_LEARNED ? x_raw - (decoder->path_x[p] - decoder->quiet_x) : x_raw;
+    int ref = 0;
+    for (int i = 1; i < 4; ++i) if (decoder->path_w[i] > decoder->path_w[ref]) ref = i;
+    const int32_t x = p != ref && decoder->path_n[p] >= PATH_LEARNED && decoder->path_n[ref] >= PATH_LEARNED
+                      ? x_raw - (decoder->path_x[p] - decoder->path_x[ref]) : x_raw;
     const int32_t thresh = decoder->scan_thresh;
     decoder->settled_cycle = crossing;
     const int32_t slack = most_light_slack(r, bg);
@@ -612,7 +616,8 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
         if (decoder->path_n[p] == 0) decoder->path_x[p] = x_raw;
         else decoder->path_x[p] += (x_raw - decoder->path_x[p]) >> 3;
         if (decoder->path_n[p] < 255) decoder->path_n[p]++;
-        decoder->quiet_x += (x_raw - decoder->quiet_x) >> 3;
+        for (int i = 0; i < 4; ++i) decoder->path_w[i] -= decoder->path_w[i] >> 4;
+        decoder->path_w[p] += 4095;
         const bool quiet_before = decoder->prev_quiet;
         if (decoder->noise_pending_valid) {
             feed_noise(decoder);
