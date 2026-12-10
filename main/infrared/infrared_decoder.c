@@ -676,7 +676,8 @@ typedef struct {
     int32_t flank_rate;    /* the byte's background at its end, from its dark flanks; < 0 if unmeasured */
     int32_t flank_slope;   /* and its slope, Background's unit */
     uint32_t lit;          /* bit k + 1 for slot k */
-    uint32_t settled;      /* verdict 6: lit, with each data slot near the line settled by its best reading */
+    uint32_t settled;      /* verdict 6: lit, with each data slot in doubt settled by its best reading */
+    bool decisive;         /* verdict 6: each settled slot's best reading a quarter of the gap clear of the middle */
     int verdict;           /* 1 byte; 2 no start; 3 slot -1 lit; 4 stop lit;
                               5 light in a flank; 6 a slot neither lit nor dark;
                               7 a slot darker than the background;
@@ -1147,63 +1148,80 @@ static int32_t start_quantization(InfraredDecoder *decoder, const Lattice *l, ui
 }
 
 /* Lay the lattice and say what it holds. */
-/* A slot near the line, by the reading that saw most of it. A slot's charge
- * sums two or three readings, and a reading the pull-down ends is quantized
- * by its poll: readings of one length take one of two charges a poll of the
+/* A slot in doubt, by the reading that saw most of it. A slot's charge sums
+ * two or three readings, and a reading the pull-down ends is quantized by its
+ * poll: readings of one length take one of two charges a poll of the
  * pull-down apart (r_pd x 4 cycles, ~2000 at 20 uA), and as the light moves
  * they step from one to the other, so the background they show is a
  * staircase that holds for many readings. A dark window of two high readings
  * against a line through few reaches the line that a pulse split by the
- * sampler's dead time pulls down (4 uA under a flickering lamp). A pulse
- * puts most of itself into one reading, a dark slot's best reading only a
- * step: each slot near the line goes to the side whose best reading, over the
- * byte's own background, it is nearer, between the dimmest clearly lit
- * data slot's and the brightest clearly dark one's. Slot -1 and the stop
- * must be dark: one that settles lit frames the byte wrongly (verdict 3 or
- * 4). Returns 1 if every slot near the line settled and no data slot was
- * among them, 6 if a data slot was (j->settled holds them settled), 3 or 4,
- * or 0 if they could not settle: under saturation (a trip a poll) or sparse
- * sampling (classify_by_reading() already judges by reading), with no clear
- * slot of either side to measure from, or a near slot with no reading
- * wholly inside it. */
+ * sampler's dead time pulls down, or crosses it (4 uA under a flickering
+ * lamp: a dark slot summed 5000 over a line of 3700, its best reading 1700,
+ * the dark slots' 300 to 1200, the lit slots' 6000 to 11000). A pulse puts a
+ * third of itself or more into one reading, a dark slot's best reading only
+ * a step. So a slot is in doubt if its charge is within the margin of the
+ * line, or if it is lit by its charge while its best reading, over the
+ * byte's own background, holds under a quarter of the lit slots' mean; each
+ * goes to the side whose best reading it is nearer, between the dimmest
+ * undoubted lit data slot's and the brightest undoubted dark one's. Slot -1
+ * and the stop must be dark: one that settles lit frames the byte wrongly.
+ * Returns the verdict: 1 if no slot is in doubt or only slot -1 and the stop
+ * were and settled dark; 3 or 4 if one of those settled lit; 6 if a data slot
+ * was in doubt (j->settled holds the slots settled), or if the doubt could
+ * not settle (no undoubted slot of either side to measure from, or a slot in
+ * doubt with no reading wholly inside it). Under saturation (a trip a poll)
+ * or sparse sampling (classify_by_reading() already judges by reading), only
+ * the margin. */
 static int settle_by_reading(Judgement *j, const Sweep *s, const Background *line, const Lattice *l, int32_t sbg,
-                             int32_t margin, bool saturated)
+                             int32_t margin, bool saturated, bool ambiguous)
 {
     j->settled = j->lit;
-    if (saturated || j->by_reading) return 0;
+    j->decisive = false;
+    if (saturated || j->by_reading) return ambiguous ? 6 : 1;
     int32_t ex[SLOTS];
-    int32_t lit_ref = INT32_MAX, dark_ref = INT32_MIN;
-    uint32_t near = 0;
+    int32_t lit_sum = 0, lit_n = 0;
+    uint32_t near = 0, blind = 0;
     for (int k = 0; k < SLOTS; ++k) {
         const int32_t off = j->e[k] - j->line;
-        const bool is_near = off < margin && off > -margin;
+        if (off < margin && off > -margin) near |= 1u << k;
         if (s->xd[k] <= 0) {
-            if (is_near) return 0;
+            blind |= 1u << k;
             continue;
         }
         const int32_t local = background_at(line, (k + 1) * l->period - l->window / 2);
         ex[k] = s->xq[k] - ir_mul_shr8(local - sbg, s->xd[k]);
-        if (is_near) {
-            if (k == 1) return 0;
-            near |= 1u << k;
-        } else if (k == 0 || k == SLOTS - 1) {
-            continue;
-        } else if (j->lit & (1u << k)) {
+        if (k >= 1 && k < SLOTS - 1 && (j->lit & (1u << k))) {
+            lit_sum += ex[k];
+            lit_n++;
+        }
+    }
+    for (int k = 2; k < SLOTS - 1; ++k) {
+        if ((j->lit & (1u << k)) && !((blind >> k) & 1u) && 4 * lit_n * (int64_t)ex[k] < lit_sum) near |= 1u << k;
+    }
+    if (!near) return 1;
+    if ((near & blind) || (near & 2u)) return 6;
+    int32_t lit_ref = INT32_MAX, dark_ref = INT32_MIN;
+    for (int k = 1; k < SLOTS - 1; ++k) {
+        if (((near | blind) >> k) & 1u) continue;
+        if (j->lit & (1u << k)) {
             if (ex[k] < lit_ref) lit_ref = ex[k];
         } else if (ex[k] > dark_ref) {
             dark_ref = ex[k];
         }
     }
-    if (!near || lit_ref == INT32_MAX || dark_ref == INT32_MIN || lit_ref <= dark_ref) return 0;
+    if (lit_ref == INT32_MAX || dark_ref == INT32_MIN || lit_ref <= dark_ref) return 6;
     const int32_t mid = dark_ref + ((lit_ref - dark_ref) >> 1);
     if ((near & 1u) && ex[0] > mid) return 3;
     if ((near >> (SLOTS - 1) & 1u) && ex[SLOTS - 1] > mid) return 4;
     int verdict = 1;
+    const int32_t clear = (lit_ref - dark_ref) >> 2;
+    j->decisive = true;
     for (int k = 2; k < SLOTS - 1; ++k) {
         if (!((near >> k) & 1u)) continue;
         verdict = 6;
         if (ex[k] > mid) j->settled |= 1u << k;
         else j->settled &= ~(1u << k);
+        if (ex[k] - mid < clear && mid - ex[k] < clear) j->decisive = false;
     }
     return verdict;
 }
@@ -1354,11 +1372,7 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
             return;
         }
     }
-    j->verdict = 1;
-    if (ambiguous) {
-        const int settled = settle_by_reading(j, &s, &line, l, decoder->r_bg, margin, saturated);
-        j->verdict = settled ? settled : 6;
-    }
+    j->verdict = settle_by_reading(j, &s, &line, l, decoder->r_bg, margin, saturated, ambiguous);
 }
 
 /* How well a lattice holds a byte: the charge it puts into lit pulse windows,
@@ -1582,14 +1596,16 @@ static void refine(InfraredDecoder *decoder, uint32_t hint, Lattice *best, Judge
  * of the start's window, each pass fits the lit slots' light centroids and
  * moves the lattice to put the light mid-window; the light's drift over the
  * slots corrects the period. A few passes settle where a grid of onsets
- * would take dozens of judgements. False if no pass holds a byte. */
+ * would take dozens of judgements. False if no pass holds a byte; then the
+ * best pass whose slots in doubt its readings settle clearly, if any, with
+ * verdict 6 (a packet's first byte may be it: decide_byte()). */
 static bool seek_from(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judgement *j,
                       bool *start_seen)
 {
     *start_seen = false;
     Lattice found = *l;
     Judgement fj;
-    bool ok = false;
+    bool ok = false, doubt = false;
     for (int pass = 0; pass < SEEK_PASSES; ++pass) {
         judge(decoder, l, hint, j);
         l->nudged = false;
@@ -1598,6 +1614,10 @@ static bool seek_from(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judge
             found = *l;
             fj = *j;
             ok = true;
+        } else if (!ok && j->verdict == 6 && j->decisive && (!doubt || l->score > found.score)) {
+            found = *l;
+            fj = *j;
+            doubt = true;
         }
         if (!(j->lit & 2u) || j->a < decoder->slot_allow) break;
         *start_seen = true;
@@ -1609,7 +1629,7 @@ static bool seek_from(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judge
         }
         nudge(l, dT, dt0);
     }
-    if (ok) {
+    if (ok || doubt) {
         *l = found;
         *j = fj;
     }
@@ -1671,6 +1691,10 @@ static void acquire(InfraredDecoder *decoder, uint32_t lo, uint32_t hi, uint32_t
         *best = seeded;
         *bj = sj;
     } else if (start_seen || decoder->prev_s > 3 * decoder->q_v_allow) {
+        if (sj.verdict == 6 && sj.decisive) {
+            *best = seeded;
+            *bj = sj;
+        }
         /* A start the light's centroids could not place, or a trigger well
          * clear of the noise: search for it. */
         COST(COST_TRACKED_FITS, 1);
@@ -1685,7 +1709,8 @@ static void acquire(InfraredDecoder *decoder, uint32_t lo, uint32_t hi, uint32_t
         Lattice l = top[c];
         Judgement j;
         bool seen;
-        if (seek_from(decoder, hint, &l, &j, &seen) && l.score > best->score) {
+        const bool ok = seek_from(decoder, hint, &l, &j, &seen);
+        if ((ok || (j.verdict == 6 && j.decisive)) && l.score > best->score) {
             *best = l;
             *bj = j;
         }
@@ -1854,8 +1879,12 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
     /* Inside a packet a byte goes on to the checksum: the line is the likelier
      * reading of a slot near it, where dropping the byte loses the packet for
      * certain. Its pulses must be the packet's (half the last byte's charge or
-     * more), which a start the noise makes seldom is. */
-    if (verdict == 6 && in_packet && 2 * bj.a >= decoder->byte_amplitude) {
+     * more), which a start the noise makes seldom is. A packet's first byte
+     * has no packet to measure by: it goes on only where the readings settle
+     * every slot in doubt clearly (4 uA under a flickering lamp: a pulse the
+     * dead time split summed 3600 by a line of 3500, its best reading with
+     * the lit slots'). */
+    if (verdict == 6 && (in_packet ? 2 * bj.a >= decoder->byte_amplitude : bj.decisive)) {
         verdict = 1;
         bj.lit = bj.settled;
     }
