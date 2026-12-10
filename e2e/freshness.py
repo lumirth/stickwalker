@@ -2,18 +2,36 @@
 
 build/, e2e/target and build/esp32sim hold whatever was built last, from any
 tree. A run on a stale binary reports on code that is not the code under test,
-so the harnesses check before they start. STICK_ALLOW_STALE=1 runs anyway.
+so the harnesses check before they start. What builds each binary is listed
+once, in e2e/sources.txt, which ir_verify reads too. STICK_ALLOW_STALE=1 runs
+anyway.
 """
 
 import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FIRMWARE_SOURCES = ("main", "components", "CMakeLists.txt", "sdkconfig.defaults", "partitions.csv")
-SOURCE_SUFFIXES = {".c", ".h", ".S", ".s", ".cpp", ".txt", ".cmake", ".defaults", ".csv", ".rs", ".toml"}
+LIST = Path(__file__).resolve().parent / "sources.txt"
 
 
-def _newest(paths) -> tuple[float, Path | None]:
+def sources(group: str) -> tuple[list[str], set[str]]:
+    """The paths in group, and the suffixes that count, from e2e/sources.txt."""
+    groups: dict[str, list[str]] = {}
+    current = None
+    for line in LIST.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = groups.setdefault(line[1:-1], [])
+        elif current is not None:
+            current.extend(line.split())
+    if group not in groups:
+        raise SystemExit(f"e2e/sources.txt has no [{group}] group")
+    return groups[group], set(groups["suffixes"])
+
+
+def _newest(paths, suffixes) -> tuple[float, Path | None]:
     newest, which = 0.0, None
     for path in paths:
         path = Path(path)
@@ -21,7 +39,7 @@ def _newest(paths) -> tuple[float, Path | None]:
             continue
         files = [path] if path.is_file() else (p for p in path.rglob("*") if p.is_file())
         for f in files:
-            if f.suffix not in SOURCE_SUFFIXES and f.name not in ("CMakeLists.txt",):
+            if f.suffix not in suffixes:
                 continue
             m = f.stat().st_mtime
             if m > newest:
@@ -29,14 +47,15 @@ def _newest(paths) -> tuple[float, Path | None]:
     return newest, which
 
 
-def require_fresh(binary: Path, sources, what: str, root: Path = ROOT) -> None:
-    """Exit if binary is missing or older than the newest of sources (relative to root)."""
+def require_fresh(binary: Path, group: str, what: str, root: Path = ROOT) -> None:
+    """Exit if binary is missing or older than the newest source of group (relative to root)."""
     if os.environ.get("STICK_ALLOW_STALE") == "1":
         return
     binary = Path(binary)
     if not binary.exists():
         raise SystemExit(f"{what}: {binary} is missing; build it first")
-    newest, which = _newest(root / s for s in sources)
+    paths, suffixes = sources(group)
+    newest, which = _newest((root / s for s in paths), suffixes)
     if which is not None and newest > binary.stat().st_mtime:
         raise SystemExit(
             f"{what}: {binary} is older than {which.relative_to(root)}; rebuild it "
@@ -44,4 +63,4 @@ def require_fresh(binary: Path, sources, what: str, root: Path = ROOT) -> None:
 
 
 def require_fresh_firmware(firmware_dir: Path, root: Path = ROOT) -> None:
-    require_fresh(Path(firmware_dir) / "stickwalker.elf", FIRMWARE_SOURCES, "firmware", root)
+    require_fresh(Path(firmware_dir) / "stickwalker.elf", "firmware", "firmware", root)

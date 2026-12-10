@@ -1,6 +1,7 @@
 pub mod board;
 pub mod clock;
 pub mod energy;
+pub mod freshness;
 pub mod gameplay;
 pub mod management;
 pub mod optics;

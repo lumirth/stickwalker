@@ -1,0 +1,22 @@
+# What each harness binary is built from. e2e/freshness.py and ir_verify
+# (e2e/src/freshness.rs) both read this file: a binary older than any file
+# below its group (with one of the suffixes) is stale, and the harnesses
+# refuse to measure it. STICK_ALLOW_STALE=1 runs anyway.
+
+[suffixes]
+.c .h .S .s .cpp .txt .cmake .defaults .csv .rs .toml
+
+# build/firmware/stickwalker.elf
+[firmware]
+main
+components
+CMakeLists.txt
+sdkconfig.defaults
+partitions.csv
+
+# e2e/target/release/ir_verify: its host sections compile the decoder in.
+[ir_verify]
+main/infrared
+e2e/src
+e2e/c_shim
+e2e/build.rs

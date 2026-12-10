@@ -36,8 +36,31 @@ fn main() {
     let fw_dir = root.join("build/firmware");
     let fw = FwConsts::load();
     let t0 = Instant::now();
+    // A stale ir_verify measures an older decoder; stale firmware prices
+    // another decoder's CPU (e2e/src/freshness.rs).
+    if let Ok(exe) = std::env::current_exe() {
+        if let Err(why) = stickwalker_e2e::freshness::check(&root, &exe, "ir_verify") {
+            eprintln!("ir_verify: {why}");
+            std::process::exit(2);
+        }
+    }
+    let firmware = || {
+        let elf = fw_dir.join("stickwalker.elf");
+        if !rom_path.is_file() || !elf.is_file() {
+            return false;
+        }
+        if let Err(why) = stickwalker_e2e::freshness::check(&root, &elf, "firmware") {
+            eprintln!("ir_verify: firmware {why}");
+            std::process::exit(2);
+        }
+        true
+    };
 
     if lockstep_only {
+        if !firmware() {
+            eprintln!("ir_verify: the lockstep needs the ROM and build/firmware/stickwalker.elf");
+            std::process::exit(1);
+        }
         if suites::run_assembly_lockstep(&rom_path, &fw_dir, fw) != 0 {
             std::process::exit(1);
         }
@@ -46,8 +69,9 @@ fn main() {
 
     if sweeps_only {
         let base = SiliconChannel::default();
+        let has_firmware = firmware();
         let m_fails = suites::run_mechanism_sweeps(&base, fw);
-        let h_fails = if rom_path.is_file() && fw_dir.join("stickwalker.elf").is_file() {
+        let h_fails = if has_firmware {
             suites::run_cpu0_priced_daylight_headroom(&rom_path, &fw_dir)
         } else {
             0
@@ -97,6 +121,7 @@ fn main() {
         println!("HOST ({:.1}s): hw={hw} boot1x={b1} boot_edge={b2} far={far} far_outside={far_outside}", t0.elapsed().as_secs_f64());
         std::process::exit(i32::from(hw + b1 + far != 0));
     }
+    let has_firmware = firmware();
     let hw_fails = captures::run_hardware_captures(&fixtures_dir, fw);
     let (boot_t1_fails, boot_t2_fails) = captures::run_causal_bootstrap(&fixtures_dir);
     let struct_fails = suites::run_structural_invariants(&base, fw);
@@ -130,7 +155,7 @@ fn main() {
     let (holdout_fails, _) = suites::run_profile_b_holdout(&base, fw);
     let (far_fails, far_outside) = if skip_far { (0, 0) } else { suites::run_quiet_far(&base, fw, if quick { 1.0 } else { 10.0 }) };
     let diode_fails = suites::run_diode_monte_carlo(adc_err_mv, adc_clip_mv, fw);
-    let lockstep_fails = if rom_path.is_file() && fw_dir.join("stickwalker.elf").is_file() {
+    let lockstep_fails = if has_firmware {
         suites::run_assembly_lockstep(&rom_path, &fw_dir, fw)
             + suites::run_cpu0_priced_daylight_headroom(&rom_path, &fw_dir)
     } else {

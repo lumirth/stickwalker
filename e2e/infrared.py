@@ -59,11 +59,7 @@ def main() -> int:
     subprocess.run(["cargo", "build", "--quiet", "--release", "--locked", "--manifest-path",
                     str(root / "e2e/Cargo.toml"), "--bin", "ir_verify"], cwd=root, check=True)
     binary = root / "e2e/target/release/ir_verify"
-    # The lockstep section runs build/firmware's sampler.
-    if (root / "build/firmware/stickwalker.elf").exists():
-        sys.path.insert(0, str(root / "e2e"))
-        from freshness import require_fresh_firmware
-        require_fresh_firmware(root / "build/firmware", root)
+    # ir_verify refuses a stale build/firmware itself (e2e/src/freshness.rs).
 
     def run(stream: int) -> str:
         result = subprocess.run([str(binary), *args, "--stream", str(stream), "--baseline"],
