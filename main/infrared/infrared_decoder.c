@@ -673,8 +673,10 @@ typedef struct {
      * it, over the scan's background: the light of the trips that reading
      * spent in the pulse, however many it merged; and that reading's length. */
     int32_t xq[SLOTS], xd[SLOTS];
-    /* That reading's poll uncertainty (u: half its poll's step of charge). */
+    /* That reading's poll uncertainty (u: half its poll's step of charge),
+     * and its trips (0 if pulled). */
     int32_t xu[SLOTS];
+    uint8_t xn[SLOTS];
     /* Each flank's readings' lengths weighted by their middles, from the
      * sweep's origin: their centroid in time is this over the flank's d. */
     int32_t tf[SLOTS + 1];
@@ -791,6 +793,7 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
                     s->xq[w >> 1] = x;
                     s->xd[w >> 1] = re - rs;
                     s->xu[w >> 1] = r->u;
+                    s->xn[w >> 1] = (uint8_t)(q / IR_Q_SCALE);
                 }
                 s->q[w] += q;
                 s->d[w] += re - rs;
@@ -826,6 +829,7 @@ PRICED static void sweep(InfraredDecoder *decoder, const Lattice *l, Sweep *s, u
                     s->xq[p0 >> 1] = x;
                     s->xd[p0 >> 1] = re - rs;
                     s->xu[p0 >> 1] = r->u;
+                    s->xn[p0 >> 1] = (uint8_t)(q / IR_Q_SCALE);
                 }
                 s->q[p0] += q;
                 s->d[p0] += re - rs;
@@ -1161,12 +1165,17 @@ static void classify(Judgement *j, bool sparse, const Sweep *s, int32_t xfloor)
              * reading's span takes in the dark before its first trip, and
              * pulses caught so measured 8.3 to 11.9 times fainter than the
              * slot before; tails holding two of three trips, at 19 and
-             * 30 mA, 14.7 to 38 (those holding half, 12.6 and more). */
+             * 30 mA, 14.7 to 38 (those holding half, 12.6 and more). A
+             * reading that merged as many trips as the slot before's best
+             * is no tail, however long: a 480-cycle 30 mA pulse's three
+             * trips merged over 491 cycles, 27 times fainter by length and
+             * 0.65 by excess, the background taken over the dark between
+             * its trips. */
             if (lit_here && after_lit && saturated) {
                 const bool half = 8 * (int64_t)s->xq[k] < 5 * (int64_t)s->xq[k - 1];
                 const bool two_of_three = 4 * (int64_t)s->xq[k] < 3 * (int64_t)s->xq[k - 1];
                 const int32_t rate = half ? TAIL_READING : TAIL_RATE;
-                lit_here = !(two_of_three &&
+                lit_here = !(two_of_three && s->xn[k] < s->xn[k - 1] &&
                              (int64_t)rate * s->bq[k] * s->bd[k - 1] < (int64_t)s->bq[k - 1] * s->bd[k]);
             }
             after_lit = lit_here;
