@@ -1641,6 +1641,32 @@ static inline void nudge(const InfraredDecoder *decoder, Lattice *l, int32_t dT,
     l->nudged = true;
 }
 
+static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hint, Judgement *j);
+
+/* The last small move that puts the light mid-window, judged where it lands.
+ * A move under an eighth of the window was taken not to change a slot, but
+ * edge jitter (±135 cycles a pulse) can leave a pulse at its window's edge:
+ * a start 160 late and a pulse 120 early, the pulse's three-trip reading
+ * ended at the window's opening and the slot read dark; the move of -90 the
+ * other slots asked for held it (joint #109, fresh draws). A move that reads
+ * no byte where it lands is taken only for where it puts the next byte. */
+static void settle(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judgement *j, int32_t dT, int32_t dt0)
+{
+    Lattice m = *l;
+    nudge(decoder, &m, dT, dt0);
+    if (m.t0 != l->t0 || m.period != l->period) {
+        Judgement mj;
+        judge(decoder, &m, hint, &mj);
+        if (mj.verdict == 1) {
+            m.score = score_of(&mj);
+            *l = m;
+            *j = mj;
+            return;
+        }
+    }
+    nudge(decoder, l, dT, dt0);
+}
+
 /* The lit slots' light centroids fit as c + s k: s is how far the period is
  * off, c - W/2 how far the onset is from putting the light mid-window. False
  * if no lit slot past the start. */
@@ -1773,7 +1799,7 @@ static void refine(InfraredDecoder *decoder, uint32_t hint, Lattice *best, Judge
         int32_t dT, dt0;
         if (!centroid_fit(bj, best->window, &dT, &dt0)) break;
         if (settled(dT, dt0, best->window)) {
-            nudge(decoder, best, dT, dt0);
+            settle(decoder, hint, best, bj, dT, dt0);
             break;
         }
         Lattice l = *best;
@@ -1838,7 +1864,7 @@ static bool seek_from(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judge
         int32_t dT, dt0;
         if (!centroid_fit(j, l->window, &dT, &dt0)) break;
         if (settled(dT, dt0, l->window)) {
-            if (j->verdict == 1) nudge(decoder, &found, dT, dt0);
+            if (j->verdict == 1) settle(decoder, hint, &found, &fj, dT, dt0);
             break;
         }
         nudge(decoder, l, dT, dt0);
