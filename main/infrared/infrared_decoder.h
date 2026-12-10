@@ -103,7 +103,9 @@ typedef struct {
     int32_t noise_s999;        /* the same of three readings' quiet shortfall (1/64 charge) */
     int32_t noise_b999;        /* 99.9th percentile of quiet excess, the bright side (1/64 charge) */
     int32_t noise_sb999;       /* the same of three readings' quiet excess (1/64 charge) */
-    int32_t noise_pending, slot_pending, bright_pending, slot_bright_pending;
+    int32_t noise_x, noise_sx, noise_slack; /* the quiet reading awaiting the next: its excess, three readings', its poll's range */
+    uint32_t noise_fed;        /* release of the reading the noise last took: it takes one NOISE_SPACING later */
+    int32_t hw_inv;            /* 128 * 256 / quiet_d: a poll's range in charge to half of it in rate */
     int32_t byte_amplitude;    /* charge of one pulse in the last byte */
     int32_t prev_s;            /* start evidence of the last scanned reading */
     int32_t x1, x2;            /* excess of the last two scanned readings */
@@ -116,6 +118,7 @@ typedef struct {
     uint16_t quiet_d;          /* duration of the last unlit reading */
     uint16_t noise_count;
     bool noise_pending_valid;
+    bool prev_quiet;           /* the last reading scanned lies on the quiet line: the background follows it */
     bool lit_seen;
     int8_t run_sign;           /* +1 brighter than the background, -1 darker, 0 neither */
     bool background_ready;

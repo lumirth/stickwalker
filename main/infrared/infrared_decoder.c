@@ -115,6 +115,7 @@ static void reset_ring(InfraredDecoder *decoder)
     decoder->x1 = decoder->x2 = 0;
     decoder->run_sign = 0;
     decoder->noise_pending_valid = false;
+    decoder->prev_quiet = false;
     decoder->track_valid = false;
     decoder->resync = false;
 }
@@ -163,9 +164,13 @@ void infrared_decoder_rearm(InfraredDecoder *decoder)
  * last lit one (QUIET_AFTER_LIT), fed once the reading after it is unlit too. Readings at a
  * pulse's edges hold sub-threshold signal; fed, they ratchet the floor up
  * until it swallows the signal.
+ * They take a reading at most every NOISE_SPACING cycles: the noise is a
+ * matter of time, not of how fast the light trips the pad, and in daylight,
+ * where readings come every ~250 cycles, the decoder has ~85 instructions a
+ * reading and four followers cost ~50. A dark reading is longer than that.
  */
 
-enum { NOISE_FRAC_BITS = 6, NOISE_STEP_UP = 4000, BG_CLIP_MIN = 256, QUIET_AFTER_LIT = BIT_MAX };
+enum { NOISE_FRAC_BITS = 6, NOISE_STEP_UP = 4000, BG_CLIP_MIN = 256, QUIET_AFTER_LIT = BIT_MAX, NOISE_SPACING = 512 };
 
 static inline int32_t floor_of(int32_t q999)
 {
@@ -189,8 +194,10 @@ static inline void set_floor(InfraredDecoder *decoder)
         int32_t c = decoder->noise_q999 >> NOISE_FRAC_BITS;
         if (c < BG_CLIP_MIN) c = BG_CLIP_MIN;
         decoder->bg_clip = (c << 8) / (int32_t)decoder->quiet_d;
+        decoder->hw_inv = (128 << 8) / (int32_t)decoder->quiet_d;
     } else {
         decoder->bg_clip = INT32_MAX / 2;
+        decoder->hw_inv = 0;
     }
     decoder->q_v_allow = floor_of(vouched(decoder->noise_b999, decoder->noise_q999));
     decoder->slot_allow = floor_of(vouched(decoder->noise_sb999, decoder->noise_s999));
@@ -211,10 +218,11 @@ static inline void feed_noise(InfraredDecoder *decoder)
 {
     int32_t q = decoder->noise_q999, sq = decoder->noise_s999;
     int32_t b = decoder->noise_b999, sb = decoder->noise_sb999;
-    int32_t nq = follow_quantile(q, decoder->noise_pending);
-    int32_t ns = follow_quantile(sq, decoder->slot_pending);
-    int32_t nb = follow_quantile(b, decoder->bright_pending);
-    int32_t nsb = follow_quantile(sb, decoder->slot_bright_pending);
+    const int32_t x = decoder->noise_x, sx = decoder->noise_sx, slack = decoder->noise_slack;
+    int32_t nq = follow_quantile(q, -(x + slack));
+    int32_t ns = follow_quantile(sq, -(sx + 3 * slack));
+    int32_t nb = follow_quantile(b, x);
+    int32_t nsb = follow_quantile(sb, sx);
     decoder->noise_q999 = nq;
     decoder->noise_s999 = ns;
     decoder->noise_b999 = nb;
@@ -229,6 +237,21 @@ static inline int32_t most_light_slack(const IrReading *r, int32_t bg)
     return 2 * r->u + (bg > 0 ? ir_mul_shr8(bg, r->gap) : 0);
 }
 
+/* A quiet reading after the reading before it was fed: the background may
+ * follow it, and the noise takes it once the next shows no start. */
+static inline __attribute__((always_inline)) void arm_noise(InfraredDecoder *decoder, uint32_t release,
+                                                            int32_t x, int32_t sx, int32_t slack)
+{
+    if (decoder->lit_seen && (uint32_t)(release - decoder->last_lit_crossing) <= QUIET_AFTER_LIT) return;
+    decoder->prev_quiet = true;
+    if ((uint32_t)(release - decoder->noise_fed) < NOISE_SPACING) return;
+    decoder->noise_fed = release;
+    decoder->noise_x = x;
+    decoder->noise_sx = sx;
+    decoder->noise_slack = slack;
+    decoder->noise_pending_valid = true;
+}
+
 /* A reading darker than the band is the light stepping down (a lamp off, a
  * burst's end under a background that still holds it), not noise: like a lit
  * one, it feeds neither side. */
@@ -237,23 +260,16 @@ static inline void observe_noise(InfraredDecoder *decoder, const IrReading *r, i
 {
     if (lit) {
         decoder->noise_pending_valid = false;
+        decoder->prev_quiet = false;
         decoder->lit_seen = true;
         decoder->last_lit_crossing = r->crossing;
         return;
     }
-    if (darker_level) {
-        if (decoder->noise_pending_valid) feed_noise(decoder);
-        decoder->noise_pending_valid = false;
-        return;
-    }
     if (decoder->noise_pending_valid) feed_noise(decoder);
-    const int32_t slack = most_light_slack(r, decoder->r_bg);
-    decoder->noise_pending = -(excess + slack);
-    decoder->slot_pending = -(slot_excess + 3 * slack);
-    decoder->bright_pending = excess;
-    decoder->slot_bright_pending = slot_excess;
-    decoder->noise_pending_valid =
-        !decoder->lit_seen || (uint32_t)(r->release - decoder->last_lit_crossing) > QUIET_AFTER_LIT;
+    decoder->noise_pending_valid = false;
+    decoder->prev_quiet = false;
+    if (darker_level) return;
+    arm_noise(decoder, r->release, excess, slot_excess, most_light_slack(r, decoder->r_bg));
 }
 
 /* ---- Photometry ------------------------------------------------------------
@@ -288,34 +304,13 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
     const uint32_t blocks = obs->floating_blocks;
     const int32_t r_pd = decoder->r_pd;
     const uint32_t k = decoder->pushed;
-    int32_t d_hi = dur - IR_TRAIL_CYCLES;
-    int32_t gap = obs->sample_gap_cycles;
-#ifndef IR_DECODER_REFERENCE
-    if (__builtin_expect(gap <= LAST_POLL_MAX && d_hi >= LAST_POLL_MAX + 3, 1)) {
-        /* An unstalled poll: none of the limits below can apply. */
-        if (gap < 2) gap = 2;
-    } else
-#endif
-    {
-        if (d_hi < 6) d_hi = 6;
-        if (gap < 2) gap = 2;
-        /* infrared_measure.S reports, for a crossing inside a polling loop, the
-         * loop's minimum gap plus every stall in the loop, since it cannot know
-         * which poll a stall delayed. The crossing lies only within the last
-         * poll's interval: two cycles plus at most three of stall. A crossing at
-         * the first read or at the pull-down switch reports the true interval
-         * since the cycle before, and keeps it. */
-        bool first_read = d_hi - gap < IN_LOOP_MIN;
-        bool at_switch = blocks != 0u && flt != 0u && d_hi - (int32_t)flt <= gap + 4;
-        if (!first_read && !at_switch && gap > LAST_POLL_MAX) gap = LAST_POLL_MAX;
-        if (gap > d_hi - 3) gap = d_hi - 3;
-    }
-    int32_t d = d_hi - (gap >> 1);
     uint32_t release = end - (uint32_t)dur;
     int32_t q = IR_Q_SCALE;
     int32_t u = 0;
+    int32_t d;
+    int32_t gap = obs->sample_gap_cycles;
     const uint32_t more = ((uint32_t)obs->flags & INFRARED_OBSERVATION_TRIPS_MASK) >> INFRARED_OBSERVATION_TRIPS_SHIFT;
-    if (__builtin_expect(more != 0u, 0)) {
+    if (more != 0u) {
         /* Merged trips, every one crossing while floating: n trip charges,
          * collected while the pad was released, each trip's crossing mid its
          * own poll gap. Between trips the pad recharges blind; light then is
@@ -327,7 +322,6 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
          * two. The trips cross independently in their own gaps, so their
          * errors largely cancel: the reading keeps one trip's gap. */
         const int32_t n = (int32_t)more + 1;
-        gap = obs->sample_gap_cycles;
         if (gap > (n - 1) * (LAST_POLL_MAX - 2) + LAST_POLL_MAX) gap = (n - 1) * (LAST_POLL_MAX - 2) + LAST_POLL_MAX;
         int32_t span = dur - IR_TRAIL_CYCLES - gap / (2 * n);
         d = (int32_t)flt - n * IR_TRAIL_CYCLES - (gap >> 1);
@@ -337,18 +331,42 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
         q = n * IR_Q_SCALE;
         gap /= n;
         if (gap < 2) gap = 2;
-    } else if (blocks == 0u || flt != 0u) {
-        /* Pulled for p cycles at the crossing placed mid-gap; at the gap's
-         * end, half a gap more, but never more than the pad was pulled by
-         * then: a crossing just after the pull-down switch (a stalled poll
-         * straddling it, 29 cycles) was pulled a cycle at most, and charging
-         * it half the gap of pull-down took 7000 off a lit reading. */
-        int32_t p = d - (int32_t)flt;
-        if (p > 0) {
-            q = IR_Q_SCALE - ir_mul_shr8(r_pd, p);
-            u = ir_mul_shr8(r_pd, gap) >> 1;
-        } else if (p + (gap >> 1) > 0) {
-            u = ir_mul_shr8(r_pd, p + (gap >> 1));
+    } else {
+        int32_t d_hi = dur - IR_TRAIL_CYCLES;
+#ifndef IR_DECODER_REFERENCE
+        if (__builtin_expect(gap <= LAST_POLL_MAX && d_hi >= LAST_POLL_MAX + 3, 1)) {
+            /* An unstalled poll: none of the limits below can apply. */
+            if (gap < 2) gap = 2;
+        } else
+#endif
+        {
+            if (d_hi < 6) d_hi = 6;
+            if (gap < 2) gap = 2;
+            /* infrared_measure.S reports, for a crossing inside a polling loop, the
+             * loop's minimum gap plus every stall in the loop, since it cannot know
+             * which poll a stall delayed. The crossing lies only within the last
+             * poll's interval: two cycles plus at most three of stall. A crossing at
+             * the first read or at the pull-down switch reports the true interval
+             * since the cycle before, and keeps it. */
+            bool first_read = d_hi - gap < IN_LOOP_MIN;
+            bool at_switch = blocks != 0u && flt != 0u && d_hi - (int32_t)flt <= gap + 4;
+            if (!first_read && !at_switch && gap > LAST_POLL_MAX) gap = LAST_POLL_MAX;
+            if (gap > d_hi - 3) gap = d_hi - 3;
+        }
+        d = d_hi - (gap >> 1);
+        if (blocks == 0u || flt != 0u) {
+            /* Pulled for p cycles at the crossing placed mid-gap; at the gap's
+             * end, half a gap more, but never more than the pad was pulled by
+             * then: a crossing just after the pull-down switch (a stalled poll
+             * straddling it, 29 cycles) was pulled a cycle at most, and charging
+             * it half the gap of pull-down took 7000 off a lit reading. */
+            int32_t p = d - (int32_t)flt;
+            if (p > 0) {
+                q = IR_Q_SCALE - ir_mul_shr8(r_pd, p);
+                u = ir_mul_shr8(r_pd, gap) >> 1;
+            } else if (p + (gap >> 1) > 0) {
+                u = ir_mul_shr8(r_pd, p + (gap >> 1));
+            }
         }
     }
     decoder->pushed = k + 1u;
@@ -432,6 +450,7 @@ static inline bool darker(int32_t x, int32_t slack, int32_t thresh)
 
 static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrReading *r, int32_t x)
 {
+    const bool quiet_before = decoder->prev_quiet;
     int32_t d = (int32_t)(r->crossing - r->release);
     int32_t thresh = decoder->scan_thresh;
     bool lit = x > thresh;
@@ -487,11 +506,11 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
     bool start = decoder->background_ready && !decoder->resync && s > thresh &&
                  (decoder->prev_s == NO_PREVIOUS || decoder->prev_s <= thresh);
     if (!level && !(s > thresh && decoder->prev_s <= thresh) && decoder->prev_s != NO_PREVIOUS &&
-        xp <= thresh && decoder->noise_pending_valid) {
+        xp <= thresh && quiet_before) {
         follow_quiet(decoder);
     }
     decoder->quiet_rate = reading_rate(r->q, d);
-    decoder->quiet_hw = (most_light_slack(r, decoder->r_bg) * 128) / d;
+    decoder->quiet_hw = (most_light_slack(r, decoder->r_bg) * decoder->hw_inv) >> 8;
     decoder->prev_s = s;
     if (__builtin_expect(!decoder->background_ready, 0)) {
         if (!decoder->measuring && ++decoder->noise_count >= UNCALIBRATED_SAMPLES) {
@@ -521,22 +540,22 @@ static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *rest
         const int32_t xp = decoder->x1;
         decoder->quiet_d = (uint16_t)d;
         r->x = x;
-        if (decoder->noise_pending_valid) feed_noise(decoder);
-        decoder->noise_pending = -(x + slack);
-        decoder->slot_pending = -(x + xp + decoder->x2 + 3 * slack);
-        decoder->bright_pending = x;
-        decoder->slot_bright_pending = x + xp + decoder->x2;
-        decoder->noise_pending_valid =
-            !decoder->lit_seen || (uint32_t)(release - decoder->last_lit_crossing) > QUIET_AFTER_LIT;
+        const bool quiet_before = decoder->prev_quiet;
+        if (decoder->noise_pending_valid) {
+            feed_noise(decoder);
+            decoder->noise_pending_valid = false;
+        }
+        decoder->prev_quiet = false;
+        arm_noise(decoder, release, x, x + xp + decoder->x2, slack);
         decoder->x2 = xp;
         decoder->x1 = x;
         int32_t s = (xp > 0 && x > 0) ? x + xp : x;
         const int32_t ps = decoder->prev_s;
         bool start = s > thresh && ps <= thresh;
-        if (!start && ps != NO_PREVIOUS && xp <= thresh && decoder->noise_pending_valid)
+        if (!start && ps != NO_PREVIOUS && xp <= thresh && quiet_before)
             follow_background(decoder, bg, decoder->quiet_rate, decoder->quiet_hw);
         decoder->quiet_rate = reading_rate(q, d);
-        decoder->quiet_hw = (slack * 128) / d;
+        decoder->quiet_hw = (slack * decoder->hw_inv) >> 8;
         decoder->prev_s = s;
         return start;
     }
