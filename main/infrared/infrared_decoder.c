@@ -118,6 +118,7 @@ static void reset_ring(InfraredDecoder *decoder)
     decoder->prev_quiet = false;
     decoder->track_valid = false;
     decoder->resync = false;
+    decoder->lone_valid = false;
 }
 
 void infrared_decoder_init(InfraredDecoder *decoder)
@@ -175,8 +176,11 @@ enum { NOISE_FRAC_BITS = 6, NOISE_STEP_UP = 4000, BG_CLIP_MIN = 256, QUIET_AFTER
  * start later than two idles and a byte after a packet's last byte begins
  * another packet: a byte whose start the scan missed can lie between (joint
  * #792: bytes 38,000 apart, the one after the missed byte 45,500 after the
- * last, past 20 bits, and taken as a new packet's first). */
-enum { IDLE_MAX = 160 * (INFRARED_CPU_HZ / 1000000), PACKET_GAP = 2 * IDLE_MAX + 10 * BIT_MAX };
+ * last, past 20 bits, and taken as a new packet's first). Past 20 bits only
+ * a start with the packet's light goes on in it (decide()): each start in
+ * the packet takes tracked fits, and the noise's after every packet stalled
+ * CPU0 8 ms in daylight. */
+enum { IDLE_MAX = 160 * (INFRARED_CPU_HZ / 1000000), PACKET_GAP = 2 * IDLE_MAX + 10 * BIT_MAX, PACKET_QUIET = 20 * BIT_MAX };
 
 static inline int32_t floor_of(int32_t q999)
 {
@@ -268,7 +272,7 @@ static inline __attribute__((always_inline)) void arm_noise(InfraredDecoder *dec
      * threshold from 5,400 to 15,000 over the packet, until the two halves
      * of a split start summed 25 under it. Its dark readings still teach the
      * floors (a ramp, the staircase's lower class). */
-    if (x > 0 && decoder->track_valid && (int32_t)(release - decoder->track_end) < PACKET_GAP) return;
+    if (x > 0 && decoder->track_valid && (int32_t)(release - decoder->track_end) < PACKET_QUIET) return;
     /* A byte's flanks hand on a level that holds its pulses' tails; after
      * the packet the light falls back to the room's, and the background,
      * whose step the clip holds to the noise, takes thousands of cycles to
@@ -1613,6 +1617,19 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
     }
     int32_t floor = decoder->slot_allow;
     int32_t a = j->a;
+    /* Inside a packet a byte is measured by the packet's light: its lit slots
+     * together, not one slot against the noise (8 uA at 32 uA: nine slots at
+     * 9,450-10,631 under a floor of 10,334, the packet's bytes at ~11,000).
+ * Three lit slots at least, each with half the packet's light: one or two
+ * can be a start split across its window and the next, framed half a bit
+ * off, and slots of noise a third of the packet's can sit beside a pulse. */
+    if (decoder->track_valid && (int32_t)(l->t0 - decoder->track_end) < PACKET_GAP && 2 * a >= floor &&
+        __builtin_popcount(j->lit & 0x3feu) >= 3) {
+        bool packets = true;
+        for (int k = 1; k < SLOTS - 1; ++k)
+            if ((j->lit & (1u << k)) && 2 * j->e[k] < decoder->byte_amplitude) packets = false;
+        if (packets) floor = 0;
+    }
     if (a < floor || !(j->lit & 2u)) {
         j->verdict = 2;
         return;
@@ -2314,7 +2331,12 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
     Judgement bj;
     memset(&bj, 0, sizeof(bj));
     const IrReading *tr = slot(decoder, decoder->trigger);
-    bool in_packet = decoder->track_valid && (int32_t)(tr->crossing - decoder->track_end) < PACKET_GAP;
+    bool in_packet = decoder->track_valid && (int32_t)(tr->crossing - decoder->track_end) < PACKET_QUIET;
+    if (!in_packet && decoder->track_valid && (int32_t)(tr->crossing - decoder->track_end) < PACKET_GAP) {
+        /* A pulse lies in two readings. */
+        const int32_t before = decoder->trigger > 0u ? slot(decoder, decoder->trigger - 1u)->x : 0;
+        in_packet = 2 * (tr->x + (before > 0 ? before : 0)) >= decoder->byte_amplitude;
+    }
     if (!in_packet && held_level(decoder)) {
         /* Not a start: the scan takes the level from the reading after. */
         decoder->pending = false;
@@ -2352,7 +2374,11 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
          * the gap. */
         const int32_t T = (decoder->track_period16 + 8) >> 4;
         const uint32_t next0 = decoder->track_end + LEAD;
-        if ((best.score >= SCORE_VALID || bj.verdict == 6) && (int32_t)(best.t0 - next0) >= 10 * T - T / 2) {
+        /* Only for a byte of the packet's light: after a packet every trigger
+         * of the noise is in it, and the search reads the whole gap (in
+         * daylight a thousand readings a trigger stalled CPU0 8 ms). */
+        if ((bj.verdict == 1 || bj.verdict == 6) && 2 * bj.a >= decoder->byte_amplitude &&
+            (int32_t)(best.t0 - next0) >= 9 * T) {
             Lattice g = {0, T, decoder->track_window, 0, false};
             Judgement gj;
             bool seen;
@@ -2423,7 +2449,14 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
      * step each: either laid a lone start over the slot floor, read 0x55.
      * Not every slot of a first byte: at 4 uA under a 20 uA lamp a split
      * pulse holds less than its window's steps. */
-    if (verdict == 1 && !in_packet && bj.lit == 2u && bj.e[1] <= start_steps(decoder, &best, hint)) verdict = 2;
+    if (verdict == 1 && !in_packet && bj.lit == 2u && bj.e[1] <= start_steps(decoder, &best, hint)) {
+        verdict = 2;
+        decoder->lone_valid = true;
+        decoder->lone_t0 = best.t0;
+        decoder->lone_e1 = bj.e[1];
+        decoder->lone_period = best.period;
+        decoder->lone_window = best.window;
+    }
     if (verdict == 1 && !in_packet && decoder->foreign_seen &&
         (int32_t)(tr->crossing - decoder->foreign_until) < 0 && bj.lit == 2u) {
         verdict = 8;
@@ -2447,6 +2480,25 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         decoder->scanned = decoder->trigger + 1u;
         return false;
     }
+    /* A byte opening a packet vouches for the lone start turned down one
+     * byte and up to two idles before it, holding half its light: that was
+     * the packet's first byte (#198: a real 8.4 uA 0x55 held 9,261 under its
+     * window's polls, 14,260, and the packet was read from its second byte).
+     * It goes first; the scan takes this byte's trigger again. */
+    if (!in_packet && decoder->lone_valid && bj.lit != 2u) {
+        const int32_t T = decoder->lone_period;
+        const int32_t after = (int32_t)(best.t0 - decoder->lone_t0);
+        if (after >= 10 * T - T / 2 && after <= 10 * T + 2 * IDLE_MAX + T / 2 && 2 * decoder->lone_e1 >= bj.a &&
+            best.period - T <= T / 64 && T - best.period <= T / 64) {
+            best.t0 = decoder->lone_t0;
+            best.period = T;
+            best.window = decoder->lone_window;
+            bj.lit = 2u;
+            bj.a = decoder->lone_e1;
+            bj.flank_rate = -1;
+        }
+    }
+    decoder->lone_valid = false;
     uint8_t dark = 0;
     for (int i = 0; i < 8; ++i) {
         if (!(bj.lit & (1u << (2 + i)))) dark |= (uint8_t)(1u << i);
