@@ -973,9 +973,11 @@ static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool s
      * window, and it was read as noise), too few flanks are dark to split
      * in halves; and inside a packet the staircase's readings, which move
      * together, sum to less than the halves' error allows (a 5.4 uA byte's
-     * swing at 0.85 of it, its stop read lit). Then the trend is the slope:
-     * where no halves can be had, and inside a packet where the halves lean
-     * its way by half their error at least. Not for a first byte that has
+     * swing at 0.85 of it, its stop read lit). Where no halves can be had
+     * the trend is the slope. Inside a packet the halves' own slope stands
+     * where they lean the trend's way by half their error at least; not the
+     * trend's, which a peer's approach lifts with its pulses under the
+     * floor (a 4.5 uA byte's stop read lit). Not for a first byte that has
      * halves: over a slow change from 1.5 to 160 uA the trend let a lone
      * noise start stand. */
     const bool halves = !sparse && flank_pool(s, dark, 0, SLOTS / 2, &e) && flank_pool(s, dark, SLOTS / 2 + 1, SLOTS, &l);
@@ -987,12 +989,10 @@ static bool dark_flank_line(const Sweep *s, uint32_t lit, bool saturated, bool s
         const int64_t err = half_error(&e, bg->rate, r_pd, reading_noise) * l.d +
                             half_error(&l, bg->rate, r_pd, reading_noise) * e.d;
         const int32_t ce = e.t / e.d, cl = l.t / l.d;
-        if (cl > ce && (diff > err || -diff > err)) {
+        const int64_t size = diff > 0 ? diff : -diff;
+        if (cl > ce && (size > err || (lean && 2 * size > err && (diff > 0 ? r_trend > 0 : r_trend < 0)))) {
             const int32_t re = (int32_t)(((int64_t)e.q << 8) / e.d), rl = (int32_t)(((int64_t)l.q << 8) / l.d);
             bg->slope = (int32_t)(((int64_t)(rl - re) << 16) / (cl - ce));
-        } else if (lean && cl > ce && 2 * (diff > 0 ? diff : -diff) > err &&
-                   ((diff > 0 && r_trend > 0) || (diff < 0 && r_trend < 0))) {
-            bg->slope = trend_slope(r_trend, quiet_d);
         }
     }
     return true;
@@ -1551,17 +1551,20 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
             return;
         }
     }
-    /* Inside a packet, where the byte's own flanks show the staircase (a
-     * flank over half the pulled readings' poll range, quiet_hw), a lit
+    /* Inside a packet, where the byte's own flanks show the staircase (an
+     * inner flank over half the pulled readings' poll range, quiet_hw), a lit
      * slot's best reading must also clear that range: at 4 uA under a
      * 40 uA-pp lamp a run of dark readings stepped up a class mid-byte
      * (63,544 in 484 cycles to 63,544 in 457, ~3500 each), its flanks to
      * 3,520, and a dark slot of three such readings summed 5,345 by a
      * line of 3,646. Not where the flanks are quiet: there a pulse split
-     * across two readings holds no more in its best (a peer's 5,539). */
+     * across two readings holds no more in its best (a peer's 5,539, and
+     * 2,968 of 5,935). The outer flanks border the bytes either side: the
+     * next start's edge can come early into the last (848 by a range of
+     * 763 put that 2,968 in doubt, and it settled dark). */
     int32_t class_hw = 0;
     if (decoder->track_valid && (int32_t)(l->t0 - decoder->track_end) < PACKET_GAP) {
-        for (int f = 0; f <= SLOTS; ++f) {
+        for (int f = 1; f < SLOTS; ++f) {
             if (flank_excess[f] > ir_mul_shr8(decoder->quiet_hw, s.d[2 * f])) {
                 class_hw = decoder->quiet_hw;
                 break;
