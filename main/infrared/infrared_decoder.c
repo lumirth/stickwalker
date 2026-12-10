@@ -759,15 +759,16 @@ static inline int32_t isqrt_small(int32_t n)
 }
 
 /* What a half's charge may be off by: twice its readings' half polls, and
- * one reading's noise over the root of its readings. Floating trips' polls
- * add up: under sparse sampling the readings' period locks to the poll's. A
- * pulled reading's poll moves it by r_pd a cycle, and those do not: on a
- * dark slow pad sums of 4, 8 and 16 readings spread as the root of the count
- * (1075 over sixteen, against 1214 independent and 4856 locked). */
+ * one reading's noise over the root of its readings. A floating trip's poll
+ * moves it by the background a cycle, a pulled reading's by r_pd a cycle, and
+ * these add as the root of their count: sums of 16 readings spread 1075 on a
+ * dark slow pad and 1679 floating at 40 uA, against 1214 and 1481
+ * independent, 4856 and 5923 locked. (Under sparse sampling the readings'
+ * period locks to the poll's; those bytes take no slope.) */
 static int64_t half_error(const FlankPool *p, int32_t rate, int32_t r_pd, int32_t reading_noise)
 {
     const int64_t poll =
-        ((int64_t)rate * p->trips + (int64_t)r_pd * isqrt_small(p->pulled)) * (POLL_CYCLES / 2);
+        ((int64_t)rate * isqrt_small(p->trips) + (int64_t)r_pd * isqrt_small(p->pulled)) * (POLL_CYCLES / 2);
     return 2 * (poll >> 8) + (int64_t)reading_noise * isqrt_small(p->trips + p->pulled);
 }
 
