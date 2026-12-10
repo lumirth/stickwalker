@@ -2048,7 +2048,18 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
             }
         }
         if (n) bj.a = sum / n;
-        if (n && (in_packet ? 2 * bj.a >= decoder->byte_amplitude : bj.decisive)) {
+        /* And a first byte in doubt only if every pulse clears what its
+         * window's polls alone show: the ripple (1 mV, its period four bits)
+         * moved a start's readings and a data slot's a step each, 4,567 in
+         * both, and the readings settled the doubt clearly, read 0x5d. */
+        bool clears = true;
+        if (!in_packet) {
+            const int32_t steps = start_steps(decoder, &best, hint);
+            for (int k = 1; k < SLOTS - 1; ++k) {
+                if ((bj.settled & (1u << k)) && bj.e[k] <= steps) clears = false;
+            }
+        }
+        if (n && (in_packet ? 2 * bj.a >= decoder->byte_amplitude : bj.decisive && clears)) {
             verdict = 1;
             bj.lit = bj.settled;
         }
