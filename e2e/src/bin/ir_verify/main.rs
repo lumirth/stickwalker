@@ -69,9 +69,14 @@ fn main() {
     let base = SiliconChannel::default();
     let joint_draws: usize = env::var("IR_JOINT_DRAWS").ok().and_then(|v| v.parse().ok())
         .unwrap_or(if quick { 300 } else { 2000 });
+    // IR_JOINT_SEED draws another set: fixes traced against one set are no
+    // evidence on it, so a verdict needs draws nobody tuned against.
+    let joint_seed: u32 = env::var("IR_JOINT_SEED").ok()
+        .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+        .unwrap_or(0x51ed_270b);
     if env::var_os("JOINT_ONLY").is_some() {
         // The joint falsifier alone (IR_ONLY=text narrows it to matching draws).
-        let fails = suites::run_joint_falsifier(&base, fw, joint_draws, 0x51ed_270b);
+        let fails = suites::run_joint_falsifier(&base, fw, joint_draws, joint_seed);
         std::process::exit(i32::from(fails != 0));
     }
     if env::var_os("IR_ONLY").is_some() {
@@ -121,7 +126,7 @@ fn main() {
         falsifier_cliff_false += gcf + wcf;
     }
 
-    let joint_fails = suites::run_joint_falsifier(&base, fw, joint_draws, 0x51ed_270b);
+    let joint_fails = suites::run_joint_falsifier(&base, fw, joint_draws, joint_seed);
     let (holdout_fails, _) = suites::run_profile_b_holdout(&base, fw);
     let (far_fails, far_outside) = if skip_far { (0, 0) } else { suites::run_quiet_far(&base, fw, if quick { 1.0 } else { 10.0 }) };
     let diode_fails = suites::run_diode_monte_carlo(adc_err_mv, adc_clip_mv, fw);

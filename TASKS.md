@@ -56,7 +56,7 @@ Goal: every gate in docs/infrared-requirements.md passing on noise streams 0–3
   - the sampler still waited the minimum period after a merged reading's last trip, blind ~190 cycles; the period now runs from its first release
   - a merged reading's poll-gap sum (stalls included) read as light: up to 4%, half a pulse at the daylight floor; now one stalled trip at most, kept as one trip's gap
   - charge stretched over the blind recharges invented light under strong pulses (lit slots 1.4M–9M at 30 mA); a merged reading is now the n trip charges it collected over its released time
-  With those, 16-seed failures at 160 µA ambient, 10/12/16 µA: 8, 0, 0 merged against 16, 3, 4 unmerged. Forcing the sparse rules on merged readings: 12/16 failing, so they have no job with merging (length-as-brightness hypothesis: the tail/flank tests now compare charge over time).
+  With those, 16-seed failures at 160 µA ambient, 10/12/16 µA: 8, 0, 0 merged against 16, 3, 4 unmerged. Forcing the sparse rules on merged readings then: 12/16 failing. Superseded (2026-12-10): the sparse rules were reworked for merged readings (by excess charge, below), and every daylight judgement takes them: 8,771 of 8,771 replaying daylight-send's log. Forced off, a daylight-send byte misreads, so they keep a job.
 - [x] Sampler cost: +12 cycles a reading over main (stack flag, pulled-crossing test, branch); merge decision moved into the recharge wait; fence only when the pin was already high. Host model prices it (lockstep: all five corners pass)
 - [x] `STICK_PRICE_CPU0=1` prices CPU0 in the journeys (rig.rs)
 - [x] Priced journey failures, before fixing any (r7-era firmware, merging off; main from `e2e/local/trees/main`):
@@ -118,6 +118,16 @@ Goal: every gate in docs/infrared-requirements.md passing on noise streams 0–3
   - the scan's trend is the line's slope where the byte can't measure it: no dark halves (#786's first bytes read as noise), or in a packet where the halves lean its way by half their error (#945: the staircase's coherent readings left a 1.5 µA swing at 0.85 of the error)
   - a first byte's start clears the pulled background's poll range where its readings cross floating (#857: a lamp's swing moved readings across the pull-down's switch, 5,700 apart, with no signal)
   - joint on `c0ea174`: 4 (#631, #786, #857, #945); #945 and #857 fixed since; Tier 1 passes on all 20 streams; the flicker floor 4.25 and 4.02 on two streams
+  - `851df37`: the halves' own slope inside a packet, not the trend's (the trend broke a required 4.5 µA byte of the stream 17 approach: sub-floor pulses lift it); the staircase test on inner flanks only (the next start's early edge put a split pulse in doubt, aim-delay-nominal-tx)
+  - `a433cce`: a merged reading keeps its trips' summed poll gap (joint #631: two merged trips stepped 73/77 cycles together, froze the background and floors in a packet, and two readings made a start)
+  - joint on `851df37`: 1 (#631, fixed by `a433cce`); Tier 1 0 on streams 0–9; flicker floor 4.02 on streams 0 and 4, a cliff right under the gate (3.9 fails, 3.6 passes: not monotone)
+  - journeys on `6e1a44e`: 76/81; ring overflow in daylight-send, peers-bright-daylight, retail-peer-daylight (CPU, as before); aim-delay-nominal-tx fixed by `851df37`; retail-peer-weak-droop passes alone
+- [ ] Side review (2026-12-10), folded in:
+  - [ ] The poll-phase staircase is the shared cause of the lean branch, the class range (start_steps and doubt test) and today's lattice ranks; rules scoped by what passes (class range in packets only) say the model is off. Test a sampler that dithers each trip's poll phase (model: `IR_DITHER`), then strip the staircase rules and keep only what still has a job
+  - [ ] Streams 0–19 and joint seed 0x51ed270b were fixed draw by draw: the verdict comes from fresh streams (20–39) and a fresh joint seed (`IR_JOINT_SEED`)
+  - [ ] Flicker floor at 4.02: a cliff one-byte fixes cannot move; with the bisection's 0.116 µA step, measure the cliff directly
+  - [x] Sparse path in daylight: every judgement takes it (8,771 of 8,771 replaying daylight-send); forced off, a byte misreads. The "no job with merging" line below was stale, corrected
+  - [ ] Tail rule still fitted to one exponential: derive the family (see Hardware review)
 - [ ] Docs: dark/bright floors, trend tracker, clip, root-n poll errors, ripple band (2·936+512 settle), darker() bound
 
 ## Review (2026-12-08), still open
