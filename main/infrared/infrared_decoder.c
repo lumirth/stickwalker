@@ -1710,7 +1710,14 @@ static void settle(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judgemen
 {
     Lattice m = *l;
     nudge(decoder, &m, dT, dt0);
-    if (m.t0 != l->t0 || m.period != l->period) {
+    /* Only a slot that holds part of a pulse can change: the edge cuts it.
+     * Judged again only then, a clean byte costs no second sweep (judged
+     * every time, the sweeps doubled and daylight's CPU went past its gate). */
+    bool partial = false;
+    for (int k = 0; k < SLOTS; ++k) {
+        if (8 * j->e[k] > j->a && 4 * j->e[k] < 3 * j->a) partial = true;
+    }
+    if (partial && (m.t0 != l->t0 || m.period != l->period)) {
         Judgement mj;
         judge(decoder, &m, hint, &mj);
         if (mj.verdict == 1) {
