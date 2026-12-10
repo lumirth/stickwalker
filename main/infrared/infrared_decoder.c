@@ -216,6 +216,8 @@ static inline int32_t follow_quantile(int32_t q, int32_t value)
 /* The quantiles move up by a large step and down by a small one. The floors
  * follow an upward step at once; downward they fall 2 charge units per 16
  * readings, so recomputing them every 16 readings loses nothing. */
+static void learn_path(InfraredDecoder *decoder, int p, int32_t x_raw);
+
 static inline void feed_noise(InfraredDecoder *decoder)
 {
     int32_t q = decoder->noise_q999, sq = decoder->noise_s999;
@@ -229,20 +231,29 @@ static inline void feed_noise(InfraredDecoder *decoder)
     decoder->noise_s999 = ns;
     decoder->noise_b999 = nb;
     decoder->noise_sb999 = nsb;
-    if (nq > q || ns > sq || nb > b || nsb > sb || ++decoder->floor_age >= 16u) set_floor(decoder);
+    if (nq > q || ns > sq || nb > b || nsb > sb || ++decoder->floor_age >= 16u) {
+        /* The paths learn from the reading the floors took when they are
+         * recomputed, and halfway between, every eighth feed in steady light: the staircase
+         * holds for many packets, and learned more often the paths cost
+         * daylight's scan more than CPU0 has left. */
+        learn_path(decoder, decoder->noise_path, x + decoder->path_off[decoder->noise_path]);
+        set_floor(decoder);
+    } else if (decoder->floor_age == 8u) {
+        learn_path(decoder, decoder->noise_path, x + decoder->path_off[decoder->noise_path]);
+    }
 }
 
 /* What the most light a reading's poll gap allows adds to its excess x, the
  * least (darker() below). */
 static inline int32_t most_light_slack(const IrReading *r, int32_t bg)
 {
-    return 2 * r->u + (bg > 0 ? ir_mul_shr8(bg, r->gap) : 0);
+    return 2 * r->u + (bg > 0 ? (int32_t)(((int64_t)bg * r->gap) >> 8) : 0);
 }
 
 /* A quiet reading after the reading before it was fed: the background may
  * follow it, and the noise takes it once the next shows no start. */
 static inline __attribute__((always_inline)) void arm_noise(InfraredDecoder *decoder, uint32_t release,
-                                                            int32_t x, int32_t sx, int32_t slack)
+                                                            int32_t x, int32_t sx, int32_t slack, uint8_t path)
 {
     if (decoder->lit_seen && (uint32_t)(release - decoder->last_lit_crossing) <= QUIET_AFTER_LIT) return;
     decoder->prev_quiet = true;
@@ -271,6 +282,7 @@ static inline __attribute__((always_inline)) void arm_noise(InfraredDecoder *dec
     decoder->noise_x = x;
     decoder->noise_sx = sx;
     decoder->noise_slack = slack;
+    decoder->noise_path = path;
     decoder->noise_pending_valid = true;
 }
 
@@ -291,7 +303,7 @@ static inline void observe_noise(InfraredDecoder *decoder, const IrReading *r, i
     decoder->noise_pending_valid = false;
     decoder->prev_quiet = false;
     if (darker_level) return;
-    arm_noise(decoder, r->release, excess, slot_excess, most_light_slack(r, decoder->r_bg));
+    arm_noise(decoder, r->release, excess, slot_excess, most_light_slack(r, decoder->r_bg), r->path);
 }
 
 /* ---- Photometry ------------------------------------------------------------
@@ -315,7 +327,7 @@ static inline int32_t background_charge(int32_t bg, int32_t d, int32_t gap)
     return ir_mul_shr8(bg, d);
 }
 
-static inline __attribute__((always_inline)) void
+static inline __attribute__((always_inline)) IrReading *
 push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
 {
     /* Everything is read before the reading is written: the ring's stores
@@ -331,6 +343,7 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
     int32_t u = 0;
     int32_t d;
     int32_t gap = obs->sample_gap_cycles;
+    uint32_t path = 1u;
     const uint32_t more = ((uint32_t)obs->flags & INFRARED_OBSERVATION_TRIPS_MASK) >> INFRARED_OBSERVATION_TRIPS_SHIFT;
     if (more != 0u) {
         /* Merged trips, every one crossing while floating: n trip charges,
@@ -356,6 +369,7 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
         if (span < d) span = d;
         release += (uint32_t)((span - d) >> 1);
         q = n * IR_Q_SCALE;
+        path = more >= 2u ? 3u : 2u;
         if (gap < 2) gap = 2;
     } else {
         int32_t d_hi = dur - IR_TRAIL_CYCLES;
@@ -388,6 +402,7 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
              * it half the gap of pull-down took 7000 off a lit reading. */
             int32_t p = d - (int32_t)flt;
             if (p > 0) {
+                path = 0u;
                 q = IR_Q_SCALE - ir_mul_shr8(r_pd, p);
                 u = ir_mul_shr8(r_pd, gap) >> 1;
             } else if (p + (gap >> 1) > 0) {
@@ -402,9 +417,11 @@ push(InfraredDecoder *restrict decoder, const InfraredObservation *restrict obs)
     r->q = q;
     r->u = u;
     r->gap = (uint16_t)gap;
+    r->path = (uint8_t)path;
 #ifdef IR_DECODER_TRACE
     IR_DECODER_TRACE(decoder, r, decoder->r_bg, q - ir_mul_shr8(decoder->r_bg, d));
 #endif
+    return r;
 }
 
 /* ---- The scan ----------------------------------------------------------------
@@ -475,6 +492,7 @@ static inline void forget_paths(InfraredDecoder *decoder)
 {
     memset(decoder->path_n, 0, sizeof(decoder->path_n));
     memset(decoder->path_w, 0, sizeof(decoder->path_w));
+    memset(decoder->path_off, 0, sizeof(decoder->path_off));
     decoder->path_ref = 0;
 }
 
@@ -597,50 +615,63 @@ static bool __attribute__((noinline)) scan_slow(InfraredDecoder *decoder, IrRead
  * mean of all paths instead, the pulled readings' poll allowance moved the
  * lone ones, and the dark journeys lost packets (pair-synthetic 374 to 298
  * replies). */
-static inline int path_of(int32_t q)
-{
-    return q < IR_Q_SCALE ? 0 : (q >= 3 * IR_Q_SCALE ? 3 : q / IR_Q_SCALE);
-}
-
 enum { PATH_LEARNED = 4 };
 
-static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *restrict decoder, uint32_t k)
+/* One quiet reading of path p, its excess x_raw: its mean, its share, which
+ * path holds the most, and every path's offset from that one. */
+static void learn_path(InfraredDecoder *decoder, int p, int32_t x_raw)
 {
-    IrReading *r = slot(decoder, k);
+    if (decoder->path_n[p] == 0) decoder->path_x[p] = x_raw;
+    else decoder->path_x[p] += (x_raw - decoder->path_x[p]) >> 3;
+    if (decoder->path_n[p] < 255) decoder->path_n[p]++;
+    for (int i = 0; i < 4; ++i) decoder->path_w[i] -= decoder->path_w[i] >> 4;
+    decoder->path_w[p] += 4095;
+    if (decoder->path_w[p] > decoder->path_w[decoder->path_ref]) decoder->path_ref = (uint8_t)p;
+    /* A path's offset is its polls' class: at most a poll of background a
+     * trip. More is light, which the path follows: under a lamp's 120 Hz
+     * swing the dim phase takes fewer trips a reading, and offsets learned
+     * across the swing (6.5 uA, a 10% flicker) took the swing for classes
+     * and lost a packet. */
+    const int ref = decoder->path_ref;
+    const int32_t poll = decoder->r_bg > 0 ? (int32_t)(((int64_t)decoder->r_bg * LAST_POLL_MAX) >> 8) : 0;
+    for (int i = 0; i < 4; ++i) {
+        int32_t off = 0;
+        if (i != ref && decoder->path_n[i] >= PATH_LEARNED && decoder->path_n[ref] >= PATH_LEARNED) {
+            const int32_t bound = (i > ref ? (i > 1 ? i : 1) : (ref > 1 ? ref : 1)) * poll;
+            off = decoder->path_x[i] - decoder->path_x[ref];
+            if (off > bound) off = bound;
+            if (off < -bound) off = -bound;
+        }
+        decoder->path_off[i] = off;
+    }
+}
+
+static inline __attribute__((always_inline)) bool scan_one(InfraredDecoder *restrict decoder, IrReading *r)
+{
     const uint32_t release = r->release, crossing = r->crossing;
     const int32_t d = (int32_t)(crossing - release);
     const int32_t q = r->q;
     const int32_t bg = decoder->r_bg;
-    const int32_t x_raw = q - r->u - background_charge(bg, d, r->gap);
-    const int p = path_of(q);
-    const int ref = decoder->path_ref;
-    const int32_t x = p != ref && decoder->path_n[p] >= PATH_LEARNED && decoder->path_n[ref] >= PATH_LEARNED
-                      ? x_raw - (decoder->path_x[p] - decoder->path_x[ref]) : x_raw;
+    const int32_t off = decoder->path_off[r->path];
     const int32_t thresh = decoder->scan_thresh;
     decoder->settled_cycle = crossing;
     const int32_t slack = most_light_slack(r, bg);
+    /* A reading quiet as it stands needs no path's offset; one that is not
+     * may be only its path's class. Taken only then, the offsets cost the
+     * common reading nothing: in daylight the scan has little to spare. */
+    const int32_t x = q - r->u - off - background_charge(bg, d, r->gap);
     if (__builtin_expect(x <= thresh && !darker(x, slack, thresh) && decoder->run_sign == 0 &&
                          decoder->background_ready && !decoder->resync, 1)) {
         const int32_t xp = decoder->x1;
         decoder->quiet_d = (uint16_t)d;
-        if (k > 0u) {
-            const uint32_t apart = release - slot(decoder, k - 1u)->release;
-            decoder->quiet_period = (uint16_t)(apart > 65535u ? 65535u : apart);
-        }
         r->x = x;
-        if (decoder->path_n[p] == 0) decoder->path_x[p] = x_raw;
-        else decoder->path_x[p] += (x_raw - decoder->path_x[p]) >> 3;
-        if (decoder->path_n[p] < 255) decoder->path_n[p]++;
-        for (int i = 0; i < 4; ++i) decoder->path_w[i] -= decoder->path_w[i] >> 4;
-        decoder->path_w[p] += 4095;
-        if (decoder->path_w[p] > decoder->path_w[decoder->path_ref]) decoder->path_ref = (uint8_t)p;
         const bool quiet_before = decoder->prev_quiet;
         if (decoder->noise_pending_valid) {
             feed_noise(decoder);
             decoder->noise_pending_valid = false;
         }
         decoder->prev_quiet = false;
-        arm_noise(decoder, release, x, x + xp + decoder->x2, slack);
+        arm_noise(decoder, release, x, x + xp + decoder->x2, slack, r->path);
         decoder->x2 = xp;
         decoder->x1 = x;
         int32_t s = (xp > 0 && x > 0) ? x + xp : x;
@@ -1465,7 +1496,12 @@ PRICED static void judge(InfraredDecoder *decoder, const Lattice *l, uint32_t hi
      * Measured against the sampler's minimum period, merged readings (127
      * cycles, 370 apart at 150 uA) were not, and a 35 uA pulse's slot summed
      * its one lit reading with two dark ones and read dark (joint #584). */
-    const uint32_t period = decoder->quiet_period > INFRARED_MIN_SAMPLE_CYCLES ? decoder->quiet_period : INFRARED_MIN_SAMPLE_CYCLES;
+    uint32_t period = INFRARED_MIN_SAMPLE_CYCLES;
+    if (decoder->trigger >= 2u) {
+        /* The readings just before the start are the line's own. */
+        const uint32_t apart = slot(decoder, decoder->trigger - 1u)->release - slot(decoder, decoder->trigger - 2u)->release;
+        if (apart > period) period = apart;
+    }
     const bool sparse = decoder->quiet_d != 0u && 2u * decoder->quiet_d < period;
     /* A sparse byte's background takes no slope (dark_flank_line()): its
      * flanks' times and counts go unused. */
@@ -1717,7 +1753,7 @@ static void settle(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judgemen
     for (int k = 0; k < SLOTS; ++k) {
         if (8 * j->e[k] > j->a && 4 * j->e[k] < 3 * j->a) partial = true;
     }
-    if (partial && (m.t0 != l->t0 || m.period != l->period)) {
+    if (partial && !j->by_reading && (m.t0 != l->t0 || m.period != l->period)) {
         Judgement mj;
         judge(decoder, &m, hint, &mj);
         if (mj.verdict == 1) {
@@ -2092,7 +2128,7 @@ static void frame(InfraredDecoder *decoder, uint32_t lo, uint32_t hi, uint32_t h
          * byte went in as 0x55, every byte after it shifted. */
         if ((int32_t)(seeded.t0 - next.t0) >= T / 2 && (int32_t)(next.t0 - hi) < 0 &&
             seek_from(decoder, hint, &next, &nj, &start_seen) && (int32_t)(next.t0 - earliest) >= 0 &&
-            2 * nj.a >= decoder->byte_amplitude) {
+            2 * nj.a >= decoder->byte_amplitude && 4 * nj.e[1] >= 3 * decoder->byte_amplitude) {
             *best = next;
             *bj = nj;
             return;
@@ -2354,7 +2390,7 @@ static bool advance(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         }
         if (decoder->scanned == decoder->pushed) return false;
         uint32_t k = decoder->scanned++;
-        if (!scan_one(decoder, k)) continue;
+        if (!scan_one(decoder, slot(decoder, k))) continue;
         if (inside_last_frame(decoder, slot(decoder, k)->crossing)) decoder->prev_s = NO_PREVIOUS;
         else start_pending(decoder, k);
     }
@@ -2412,7 +2448,8 @@ void infrared_decoder_measure_noise(InfraredDecoder *decoder,
             continue;
         }
         push(decoder, o);
-        scan_one(decoder, decoder->scanned++);
+        scan_one(decoder, slot(decoder, decoder->scanned));
+        decoder->scanned++;
     }
     decoder->background_ready = true;
     decoder->measuring = false;
@@ -2456,7 +2493,7 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
             *consumed = index;
             return reject(decoder, obs->end_cycle, INFRARED_ERROR_ACQUISITION_GAP, byte);
         }
-        push(decoder, obs);
+        IrReading *pushed = push(decoder, obs);
         COST(COST_READINGS, 1);
         if (__builtin_expect(seed, 0)) {
             seed = false;
@@ -2480,7 +2517,7 @@ bool INFRARED_FAST_CODE infrared_decoder_consume(InfraredDecoder *decoder,
         if (__builtin_expect(!decoder->pending, 1)) {
             if (__builtin_expect(decoder->scanned + 1u == decoder->pushed, 1)) {
                 uint32_t k = decoder->scanned++;
-                if (!scan_one(decoder, k)) continue;
+                if (!scan_one(decoder, pushed)) continue;
                 start_pending(decoder, k);
             }
         } else if (!lattice_ready(decoder) &&

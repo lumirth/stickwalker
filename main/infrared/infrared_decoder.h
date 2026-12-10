@@ -79,6 +79,7 @@ typedef struct {
     int32_t u;
     int32_t x;     /* excess over the scan's background, the least the poll gap allows */
     uint16_t gap;
+    uint8_t path;  /* the sampler's path: 0 pulled, 1, 2 or 3+ trips floating */
 } IrReading;
 
 typedef struct {
@@ -151,7 +152,8 @@ typedef struct {
     uint8_t path_n[4];
     uint16_t path_w[4];        /* each path's share of recent quiet readings, of 65535 */
     uint8_t path_ref;          /* the path with the largest share */
-    uint16_t quiet_period;     /* releases apart: the last unlit reading's and the one before */
+    int32_t path_off[4];       /* each path's offset from path_ref's, 0 until both learned */
+    uint8_t noise_path;        /* the path of the reading the noise takes next */
 } InfraredDecoder;
 
 /* The bytes that determine what the decoder does next. */

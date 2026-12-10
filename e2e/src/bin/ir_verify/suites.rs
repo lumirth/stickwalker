@@ -2129,7 +2129,19 @@ fn daylight_headroom_one(
     }
     // Wait for initial probe TX + noise measurement to settle, then inject a full
     // 136-byte packet with 50% zero bits and sample ring backlog every 1 ms.
-    rig.run(20).expect("settle");
+    if std::env::var_os("HEADROOM_SETTLE_CURVE").is_some() {
+        // Debugging aid: the ring backlog each ms while the receiver settles.
+        let mut c = String::new();
+        for _ in 0..20 {
+            rig.run(1).expect("settle");
+            let w = rig.machine.bus.read32(rx_addr + 12).unwrap_or(0);
+            let r = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
+            c += &format!(" {}", w.wrapping_sub(r));
+        }
+        println!("    settle curve:{c}");
+    } else {
+        rig.run(20).expect("settle");
+    }
     // Debugging aid: the firmware decoder's background and noise state (offsets of
     // InfraredDecoder's r_bg ... noise_m999, the same on both targets).
     if std::env::var_os("HEADROOM_NOISE").is_some() {
