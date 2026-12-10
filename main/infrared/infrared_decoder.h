@@ -139,6 +139,7 @@ typedef struct {
      * last byte's stop slot ended. */
     bool track_valid;
     uint32_t track_bytes;
+    int32_t period_lo, period_hi;  /* the bounds a byte's lattice period moves within */
     uint32_t track_end;
     int32_t track_period16;    /* the packet's bit period, 1/16 cycle */
     int32_t track_window;

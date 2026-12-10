@@ -1415,11 +1415,11 @@ static inline bool settled(int32_t dT, int32_t dt0, int32_t window)
     return dt0 > -room && dt0 < room && far > -room && far < room;
 }
 
-static inline void nudge(Lattice *l, int32_t dT, int32_t dt0)
+static inline void nudge(const InfraredDecoder *decoder, Lattice *l, int32_t dT, int32_t dt0)
 {
     int32_t T = l->period + dT;
-    if (T < BIT_MIN) T = BIT_MIN;
-    if (T > BIT_MAX) T = BIT_MAX;
+    if (T < decoder->period_lo) T = decoder->period_lo;
+    if (T > decoder->period_hi) T = decoder->period_hi;
     l->period = T;
     l->t0 += (uint32_t)dt0;
     l->nudged = true;
@@ -1559,11 +1559,11 @@ static void refine(InfraredDecoder *decoder, uint32_t hint, Lattice *best, Judge
         int32_t dT, dt0;
         if (!centroid_fit(bj, best->window, &dT, &dt0)) break;
         if (settled(dT, dt0, best->window)) {
-            nudge(best, dT, dt0);
+            nudge(decoder, best, dT, dt0);
             break;
         }
         Lattice l = *best;
-        nudge(&l, dT, dt0);
+        nudge(decoder, &l, dT, dt0);
         Judgement j;
         judge(decoder, &l, hint, &j);
         l.nudged = false;
@@ -1624,10 +1624,10 @@ static bool seek_from(InfraredDecoder *decoder, uint32_t hint, Lattice *l, Judge
         int32_t dT, dt0;
         if (!centroid_fit(j, l->window, &dT, &dt0)) break;
         if (settled(dT, dt0, l->window)) {
-            if (j->verdict == 1) nudge(&found, dT, dt0);
+            if (j->verdict == 1) nudge(decoder, &found, dT, dt0);
             break;
         }
-        nudge(l, dT, dt0);
+        nudge(decoder, l, dT, dt0);
     }
     if (ok || doubt) {
         *l = found;
@@ -1650,19 +1650,37 @@ static uint32_t start_light(InfraredDecoder *decoder)
     const IrReading *tr = slot(decoder, decoder->trigger);
     uint32_t oldest = decoder->pushed > INFRARED_READING_RING ? decoder->pushed - INFRARED_READING_RING : 0u;
     const int32_t floor = decoder->q_v_allow;
-    uint32_t i = decoder->trigger;
-    if (i > oldest && slot(decoder, i - 1u)->x > floor) i--;
-    const uint32_t base = slot(decoder, i)->release;
-    const uint32_t second = i + 1u;
     const int32_t bg = decoder->r_bg;
+    uint32_t i = decoder->trigger;
+    uint32_t first = i;
+    if (tr->x > floor) {
+        if (i > oldest && slot(decoder, i - 1u)->x > floor) i--;
+    } else {
+        /* A trigger the scan's background, since moved on by the byte
+         * before, no longer holds lit: the tail of a 30 mA pulse decaying
+         * over the readings before the start. The light starts at the first
+         * reading after it that is lit. */
+        for (uint32_t k = i + 1u; k < decoder->pushed && (int32_t)(slot(decoder, k)->release - tr->crossing) <= LONGEST_LIGHT; ++k) {
+            const IrReading *r = slot(decoder, k);
+            const int32_t d = (int32_t)(r->crossing - r->release);
+            const int32_t x = k < decoder->scanned ? r->x : r->q - r->u - background_charge(bg, d, r->gap);
+            if (x > floor) {
+                i = first = k;
+                break;
+            }
+        }
+    }
+    const uint32_t base = slot(decoder, i)->release;
+    const uint32_t from = slot(decoder, first)->release;
+    const uint32_t second = i + 1u;
     int64_t sxt = 0, sx = 0;
     for (; i < decoder->pushed; ++i) {
         const IrReading *r = slot(decoder, i);
         int32_t d = (int32_t)(r->crossing - r->release);
         int32_t at = (int32_t)(r->release - base) + d / 2;
-        if (i > second && (int32_t)(r->release - tr->release) > LONGEST_LIGHT) break;
+        if (i > second && (int32_t)(r->release - from) > LONGEST_LIGHT) break;
         int32_t x = i < decoder->scanned ? r->x : r->q - r->u - background_charge(bg, d, r->gap);
-        if (i > decoder->trigger && x <= floor) break;
+        if (i > first && x <= floor) break;
         if (x <= 0) continue;
         sxt += (int64_t)x * at;
         sx += x;
@@ -1859,6 +1877,20 @@ decide_byte(InfraredDecoder *decoder, InfraredDecodedByte *byte)
         decoder->pending = false;
         decoder->scanned = decoder->trigger + 1u;
         return false;
+    }
+    /* A packet's bytes share their sender's clock. One byte's light fits its
+     * period to a few cycles a bit at best, and saturated pulses' centroids,
+     * placed by polls ~250 cycles apart and moved by their tails, can pass
+     * the fit's own test by chance (30 mA: one byte fit 2060 in a packet at
+     * 2097, its last slots' windows then 300 cycles early, over the tail of
+     * the pulse before). Once three bytes have set the packet's period a byte
+     * moves within a 128th of it, past that period's own error. */
+    decoder->period_lo = BIT_MIN;
+    decoder->period_hi = BIT_MAX;
+    if (in_packet && decoder->track_bytes >= 3u) {
+        const int32_t T = (decoder->track_period16 + 8) >> 4;
+        decoder->period_lo = T - T / 128;
+        decoder->period_hi = T + T / 128;
     }
     if (in_packet) {
         COST(COST_TRACKED, 1);
