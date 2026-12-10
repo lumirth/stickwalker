@@ -1407,14 +1407,17 @@ pub fn joint_draw(base: &SiliconChannel, seed: &mut u32, id: u32) -> SiliconChan
         c.flicker_hz = if u() < 0.5 { 100.0 } else { 120.0 };
         c.flicker_pp_ua = 2.0 * c.ambient * deepest * u();
     }
-    // The board's measured noise (fleet levels), the ripple at its measured
-    // 95 mV only where the fleet gates it, with a signal of 120 uA or more.
+    // The board's noise at fleet levels. Ripple as the real quiet captures
+    // show it: their strongest coherent component, 1 to 47 kHz, moves a
+    // reading by 0.2-0.3% (1.1 cycles of 348 at 32 kHz, 1.3 of 567 at
+    // 47 kHz after a transfer), 2-5 mV on the trip; drawn to 6 mV. The 95 mV
+    // backlight-rail case stays a fleet case.
     c.poll_noise_rms = u() * 0.003;
     c.pfm_spike_v = u() * 0.035;
     c.post_tx_pfm_v = u() * 0.025;
     let floor = weakest_signal(brightest, c.pad.trip_v);
     c.signal = floor * (30_000.0 / floor).powf(u());
-    c.ripple_v = u() * if c.signal >= 120.0 { 0.095 } else { 0.025 };
+    c.ripple_v = u() * 0.006;
     if c.signal >= 60.0 && u() < 0.7 {
         c.tail1 = u() * 0.17;
         c.tau1 = 50.0 + u() * 250.0;
