@@ -58,12 +58,13 @@ when Connect returns. Leave sampler and decoder choices open.
 
 ### A. Fork esp32sim
 
-- [ ] Fork esp32sim in a separate repository with upstream history. Review
-  each Step 2 patch change against the source, move the necessary behavior
-  into the fork and test it there. Preserve the upstream license.
-- [ ] Use Cargo dependencies pinned to a reachable commit and document an
-  explicit local override. Remove the extraction, patch and generated tree
-  checks. Verify both clean checkout and local development workflows.
+- [x] Fork [esp32sim](https://github.com/lumirth/esp32sim) with upstream
+  history and license. Review each Step 2 patch change against the source,
+  move the necessary behavior into the fork and test it there.
+- [x] Pin [Cargo dependencies](sim/Cargo.toml) to a reachable commit and
+  document an explicit [local override](sim/README.md#working-on-esp32sim).
+  Remove extraction, patching and generated tree checks. Verify both clean
+  checkout and local development workflows.
 
 ### B. Establish time and execution
 

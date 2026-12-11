@@ -100,20 +100,20 @@ fn journal() {
     let previous = stick.export();
     let mut image = stick.machine.bus.flash.clone();
     let updated = save::paired(98765);
-    stick.board.borrow_mut().writes.clear();
+    stick.machine.bus.flash_log = Some(Vec::new());
     stick.import(&updated);
-    let b = stick.board.borrow();
-    let ((at, last), prefix) = b.writes.split_last().expect("import did not program flash");
+    let writes = stick.machine.bus.flash_log.take().unwrap();
+    let (last, prefix) = writes.split_last().expect("import did not program flash");
     assert!(
-        *at >= WALKER + 0x21000 && last.len() <= 256,
+        last.offset >= WALKER + 0x21000 && last.bytes.len() <= 256,
         "expected a journal program"
     );
-    for (offset, bytes) in prefix {
-        image[*offset..*offset + bytes.len()].copy_from_slice(bytes);
+    for write in prefix {
+        image[write.offset..write.offset + write.bytes.len()].copy_from_slice(&write.bytes);
     }
     let mut reboot = Device::boot(&image, true);
     save::same_game(&previous, &reboot.export());
-    image[*at..*at + last.len()].copy_from_slice(last);
+    image[last.offset..last.offset + last.bytes.len()].copy_from_slice(&last.bytes);
     assert!(image == stick.machine.bus.flash, "unobserved SPI writes");
     let mut reboot = Device::boot(&image, true);
     save::same_game(&updated, &reboot.export());
@@ -158,6 +158,8 @@ fn power_cut() {
     // Force a real block erase of uncommitted media before first publication.
     image[bank..bank + 65536].fill(0);
     let mut stick = Device::boot(&image, true);
+    image.clone_from(&stick.machine.bus.flash);
+    stick.machine.bus.flash_log = Some(Vec::new());
     stick.start_walking();
     stick.run(12100);
     stick.request(wire::PREPARE, &[]);
@@ -166,8 +168,9 @@ fn power_cut() {
     let mut pre = None;
     let mut post = None;
     let mut erased = None;
-    for (at, data) in &stick.board.borrow().writes {
-        let at = *at;
+    for write in stick.machine.bus.flash_log.take().unwrap() {
+        let at = write.offset;
+        let data = &write.bytes;
         if at == bank + 68 {
             pre = Some(image.clone());
         }
@@ -213,9 +216,20 @@ fn sleep_wake() {
         stick.run(58100);
         assert!(stick.board.borrow().display_on());
         stick.run(3000);
-        assert!(!stick.board.borrow().display_on() && stick.machine.bus.suspended());
+        assert!(
+            !stick.machine.bus.periph.usb.connected,
+            "USB host appeared while running on battery"
+        );
+        assert!(
+            !stick.board.borrow().display_on(),
+            "panel stayed on after timeout"
+        );
+        assert!(
+            stick.machine.bus.periph.rtc.light_sleep_requested(),
+            "RTC never entered light sleep"
+        );
         stick.run(2100);
-        assert!(stick.sleep.timer > 0 && stick.machine.bus.suspended());
+        assert!(stick.sleep.timer > 0 && stick.machine.bus.periph.rtc.light_sleep_requested());
         stick.press(FRONT);
         assert_eq!(stick.sleep.gpio, 1);
         assert!(stick.board.borrow().imu.drained > 0);

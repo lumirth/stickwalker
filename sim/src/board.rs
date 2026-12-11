@@ -16,7 +16,6 @@ pub struct Board {
     pub power: bool,
     now: u64,
     pub imu: Imu,
-    pub writes: Vec<(usize, Vec<u8>)>,
 }
 
 impl Default for Board {
@@ -29,7 +28,6 @@ impl Default for Board {
             usb: true,
             power: false,
             now: 0,
-            writes: Vec::new(),
             imu: Imu::default(),
         }
     }
@@ -228,9 +226,6 @@ pub struct Stick(pub Shared);
 impl BoardModel for Stick {
     fn name(&self) -> &'static str {
         "StickS3"
-    }
-    fn flash_changed(&mut self, at: usize, bytes: &[u8]) {
-        self.0.borrow_mut().writes.push((at, bytes.to_vec()));
     }
     fn input_levels(&self) -> Vec<(u8, bool)> {
         vec![(0, true), (11, true), (12, true)]

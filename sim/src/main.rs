@@ -49,7 +49,7 @@ impl Device {
         machine.bus.set_strap(15);
         let board = board::Shared::default();
         board.borrow_mut().usb = usb;
-        machine.bus.periph.usb.connected = usb;
+        machine.bus.set_usb_serial_host(usb);
         machine.bus.board = Box::new(board::Stick(board.clone()));
         machine.bus.attach_board_devices();
         machine.boot_rom();
@@ -72,14 +72,15 @@ impl Device {
         let machine = &mut self.machine;
         machine.max_cycles = machine.bus.cycles + ms * MS;
         while machine.bus.cycles < machine.max_cycles {
-            if machine.bus.suspended() {
+            if machine.bus.periph.rtc.light_sleep_requested() {
                 self.sleep.advance(machine, machine.max_cycles);
                 continue;
             }
-            let stop = machine.run(u64::MAX);
+            let stop = machine.run_until(u64::MAX, |bus| bus.periph.rtc.light_sleep_requested());
             assert!(
                 matches!(stop, Stop::Halted)
-                    && (machine.bus.cycles >= machine.max_cycles || machine.bus.suspended()),
+                    && (machine.bus.cycles >= machine.max_cycles
+                        || machine.bus.periph.rtc.light_sleep_requested()),
                 "stop {stop:?} pc {:x} {}",
                 machine.cores[0].pc,
                 String::from_utf8_lossy(&machine.console.uart0)
@@ -94,7 +95,7 @@ impl Device {
         frame
     }
     fn cable(&mut self, on: bool) {
-        self.machine.bus.periph.usb.connected = on;
+        self.machine.bus.set_usb_serial_host(on);
         self.board.borrow_mut().usb = on;
     }
     fn status(&mut self, mode: u8) -> Vec<u8> {

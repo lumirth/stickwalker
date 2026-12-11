@@ -1,55 +1,53 @@
 #!/usr/bin/env python3
 """Boot the current development firmware on esp32sim and run selected scenarios."""
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
-import tempfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build/sim"
-UPSTREAM = "https://github.com/mikroverk/esp32sim.git"
-REVISION = "088308a5b7723eebfb3381d1888e0e920d1a44b9"
 ROM_SHA256 = "c0ce0f338d1de1bdc6efbef1591779a2a42c1ab7d759d3c6ae8ae63a7dd34cfd"
 
 
-def prepare():
-    repo = BUILD / "esp32sim.git"
-    if not repo.exists():
-        subprocess.run(["git", "init", "--bare", "-q", repo], check=True)
-    git = ["git", "--no-replace-objects", "-C", repo]
-    if subprocess.run([*git, "cat-file", "-e", REVISION], stderr=subprocess.DEVNULL).returncode:
-        subprocess.run([*git, "fetch", "--depth=1", UPSTREAM, REVISION], check=True)
-    archive = subprocess.check_output([*git, "archive", REVISION, "Cargo.toml", "LICENSE",
-                                       "emu-core", "esp-periph", "esp-soc", "esp32s3", "xtensa-lx7"])
-    with tempfile.TemporaryDirectory() as temp:
-        tree = Path(temp).resolve()
-        subprocess.run(["tar", "-xf", "-"], input=archive, cwd=tree, check=True)
-        subprocess.run(["git", "apply", "--no-index", ROOT / "sim/esp32sim.patch"],
-                       cwd=tree, check=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tree.parent)})
-        # Keep timestamps for Cargo. Refuse to mix in stale or locally edited sources.
-        core = BUILD / "core"
-        if not core.exists():
-            shutil.copytree(tree, core)
-
-        def contents(base):
-            return {p.relative_to(base): p.read_bytes() for p in base.rglob("*") if p.is_file()}
-
-        if contents(core) != contents(tree):
-            sys.exit("Unexpected simulator sources. Move build/sim/core aside and rerun sim/run.")
+def cargo_options(checkout):
+    if checkout is None:
+        return ["--locked"]
+    checkout = checkout.resolve()
+    lock = BUILD / "local/Cargo.lock"
+    options = ["--config", f"resolver.lockfile-path={json.dumps(str(lock))}"]
+    with (ROOT / "sim/Cargo.toml").open("rb") as manifest:
+        dependencies = tomllib.load(manifest)["dependencies"]
+    for crate, dep in dependencies.items():
+        if not isinstance(dep, dict) or "git" not in dep:
+            continue
+        path = checkout / crate
+        if not (path / "Cargo.toml").is_file():
+            sys.exit(f"Missing {path}/Cargo.toml. Pass the esp32sim repo root to --esp32sim.")
+        options.extend(["--config", f'patch."{dep["git"]}".{crate}.path={json.dumps(str(path))}'])
+    # Start from the same versions for dependencies outside the emulator.
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_bytes((ROOT / "sim/Cargo.lock").read_bytes())
+    print(f"Using local esp32sim at {checkout}", flush=True)
+    return options
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--esp32sim", type=Path, metavar="DIR", help="use a local esp32sim checkout")
+    parser.add_argument("cases", nargs="*")
+    args = parser.parse_args()
+    options = cargo_options(args.esp32sim)
     BUILD.mkdir(parents=True, exist_ok=True)
     rom = Path(os.getenv("IDF_TOOLS_PATH", ROOT / ".deps/idf-tools")).resolve() / (
         "tools/esp-rom-elfs/20241011/esp32s3_rev0_rom.elf")
     if not rom.is_file() or hashlib.sha256(rom.read_bytes()).hexdigest() != ROM_SHA256:
         sys.exit(f"Expected the ESP-IDF 20241011 S3 ROM at {rom}. See docs/building.md.")
-    print("Preparing esp32sim and building Stickwalker…", flush=True)
-    prepare()
+    print("Building Stickwalker…", flush=True)
     # Let IDF track firmware inputs, including local edits. Never flash or package.
     with (BUILD / "firmware.log").open("w") as log:
         result = subprocess.run(["tools/build.sh", "--no-package", "build"], cwd=ROOT,
@@ -67,7 +65,7 @@ def main():
     (BUILD / "firmware.bin").write_bytes(image)
     os.environ["STICK_SIM_ROM"] = str(rom)
     os.chdir(ROOT / "sim")
-    os.execvp("cargo", ["cargo", "run", "--release", "--locked", "--", *sys.argv[1:]])
+    os.execvp("cargo", ["cargo", "run", "--release", *options, "--", *args.cases])
 
 
 if __name__ == "__main__":

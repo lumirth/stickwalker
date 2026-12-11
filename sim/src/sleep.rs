@@ -61,10 +61,7 @@ impl Sleep {
         let timer = armed && rtc.slow_ticks >= alarm;
         self.timer += timer as u32;
         self.gpio += button as u32;
-        rtc.ram
-            .write(0x130, (timer as u32) << 3 | (button as u32) << 2);
-        rtc.ram.write(0x18, rtc.ram.read(0x18) & !(1 << 31));
-        rtc.ram.write(0x44, rtc.ram.read(0x44) | 1);
+        assert!(rtc.wake_light_sleep((timer as u32) << 3 | (button as u32) << 2));
         self.since = None;
     }
 }

@@ -94,7 +94,7 @@ is available. Neither the exact die nor the distribution is known.
 
 Separate command transfer, internal busy time, polling, cache availability
 and persistence. Exercise typical and slow parts consistently within one
-run. Do not make a typical time a lower bound. The [current patch](../../sim/esp32sim.patch)
+run. Do not make a typical time a lower bound. The [S3 flash log](https://github.com/lumirth/esp32sim/blob/93cad73794f01e361b987ccf9475d8337e869450/esp32s3/src/bus.rs)
 observes immediate changes. The [power-cut scenarios](../../sim/README.md)
 check completed operations. They cannot tell which bits survive loss of
 power while busy. Keep [storage fault tests](../../tests/storage.c) for assumed
@@ -103,7 +103,8 @@ on both cores during writes before relying on timing across save operations.
 
 ## Where to audit the emulator
 
-Paths below are in the [Step 2 checkout](https://github.com/mikroverk/esp32sim/tree/088308a5b7723eebfb3381d1888e0e920d1a44b9).
+The original audit used the [Step 2 checkout](https://github.com/mikroverk/esp32sim/tree/088308a5b7723eebfb3381d1888e0e920d1a44b9).
+Recheck against [the current fork pin](../../sim/Cargo.toml) when changing a model.
 Chapter numbers refer to TRM v1.8. Begin with the documented register or
 waveform, then check what the program wrote and what the model did.
 

@@ -19,18 +19,21 @@ dependencies = [
 
 [[package]]
 name = "emu-core"
-version = "0.3.0"
+version = "0.4.0"
+source = "git+https://github.com/lumirth/esp32sim.git?rev=642d895324482266945ba033b13e56268c4d6597#642d895324482266945ba033b13e56268c4d6597"
 
 [[package]]
 name = "esp-periph"
-version = "0.3.0"
+version = "0.4.0"
+source = "git+https://github.com/lumirth/esp32sim.git?rev=642d895324482266945ba033b13e56268c4d6597#642d895324482266945ba033b13e56268c4d6597"
 dependencies = [
  "emu-core",
 ]
 
 [[package]]
 name = "esp-soc"
-version = "0.3.0"
+version = "0.4.0"
+source = "git+https://github.com/lumirth/esp32sim.git?rev=642d895324482266945ba033b13e56268c4d6597#642d895324482266945ba033b13e56268c4d6597"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -38,7 +41,8 @@ dependencies = [
 
 [[package]]
 name = "esp32s3"
-version = "0.3.0"
+version = "0.4.0"
+source = "git+https://github.com/lumirth/esp32sim.git?rev=642d895324482266945ba033b13e56268c4d6597#642d895324482266945ba033b13e56268c4d6597"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -58,7 +62,8 @@ dependencies = [
 
 [[package]]
 name = "xtensa-lx7"
-version = "0.3.0"
+version = "0.4.0"
+source = "git+https://github.com/lumirth/esp32sim.git?rev=642d895324482266945ba033b13e56268c4d6597#642d895324482266945ba033b13e56268c4d6597"
 dependencies = [
  "emu-core",
 ]

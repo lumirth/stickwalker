@@ -1,7 +1,7 @@
 # Booting the StickS3 firmware
 
 Run from the repo root with the [firmware SDK](../docs/building.md#firmware),
-Rust, Python 3, Git and tar. The first run fetches the pinned esp32sim commit.
+Rust from rustup and Python 3.11 or newer. Cargo fetches the pinned esp32sim commit.
 No serial port, cartridge, game ROM, personal save or previous run is needed.
 
 ```sh
@@ -39,6 +39,27 @@ uses [Desktop's frame encoder and decoder](../crates/sw-host/src/protocol/wire.r
 through the emulated USB Serial/JTAG peripheral. Image comparisons allow the
 two RTC counters and their checksums to advance, and validate both mirrors.
 
+## Working on esp32sim
+
+[Cargo.toml](Cargo.toml) pins all three direct emulator dependencies to one
+commit of [the fork](https://github.com/lumirth/esp32sim). The normal run
+uses [Cargo.lock](Cargo.lock) with `--locked`. The [upstream license](ESP32SIM-LICENSE)
+applies. No emulator checkout is required.
+
+To edit the emulator alongside Stickwalker, use a separate clone.
+
+```sh
+git clone https://github.com/lumirth/esp32sim.git ../esp32sim
+sim/run --esp32sim ../esp32sim sleep journal power-cut
+```
+
+The option applies Cargo path patches for this invocation, including uncommitted
+edits. Cargo keeps the development lockfile under `build/sim/local/`. Omit the
+option to return to the pin. To adopt a change, run the [fork tests](https://github.com/lumirth/esp32sim#esp32sim),
+push the emulator commit, update the three `rev` values together and run
+`cargo check --manifest-path sim/Cargo.toml`. Review the lockfile and run
+`sim/run` before committing both files.
+
 ## Simulator boundary
 
 Read the [S3 timing audit](../docs/hardware/esp32s3.md) and
@@ -46,18 +67,15 @@ Read the [S3 timing audit](../docs/hardware/esp32s3.md) and
 The firmware selects RC_FAST/256 for the RTC. The current model uses a
 fixed 150 kHz for calibration and sleep. Both runs below share that assumption.
 
-[The runner](run) extracts five crates from
-[esp32sim](https://github.com/mikroverk/esp32sim/tree/088308a5b7723eebfb3381d1888e0e920d1a44b9)
-and applies [one patch](esp32sim.patch). The generated tree must match the
-result byte for byte. If the pin or patch changes, move `build/sim/core`
-aside and rerun. The [upstream license](ESP32SIM-LICENSE) applies.
-
-- The CPU yields when the S3 writes RTC sleep enable. Upstream otherwise
-  leaves IDF polling for a wake interrupt. The patch also implements clearing
-  the RTC raw interrupt bits on a write to INT_CLR.
-- The SPI controller reports the bytes made durable by each program or erase.
-  The tests replay prefixes of this operation list onto the starting flash
-  and cold boot those bytes. They check the complete replay against the live
+- The native scheduler yields at a round boundary when the RTC requests
+  light sleep. The host advances the sleeping device. The RTC latches enabled
+  wake sources and handles interrupt status and write-one-to-clear bits.
+- A simulated USB serial host can be unplugged. Changing the USB PHY owner
+  or resetting the chip must preserve that choice. The sleep case checks
+  the host stays absent on battery before testing a button wake.
+- The journal and bank tests enable SPI1 logging to capture the resulting
+  bytes of each completed program or erase. They replay prefixes onto the
+  starting flash and cold boot those bytes. The full replay must match live
   flash. Cuts inside a program belong to [the component tests](../tests/storage.c).
 - [Board code](src/board.rs) supplies the PM1 registers used by the firmware,
   codec register readback, routed I²C and SPI devices, and the ST7789 glass

@@ -7,7 +7,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-esp32s3 = { path = "../build/sim/core/esp32s3" }
-esp-soc = { path = "../build/sim/core/esp-soc" }
-esp-periph = { path = "../build/sim/core/esp-periph" }
+esp32s3 = { git = "https://github.com/lumirth/esp32sim.git", rev = "642d895324482266945ba033b13e56268c4d6597" }
+esp-soc = { git = "https://github.com/lumirth/esp32sim.git", rev = "642d895324482266945ba033b13e56268c4d6597" }
+esp-periph = { git = "https://github.com/lumirth/esp32sim.git", rev = "642d895324482266945ba033b13e56268c4d6597" }
 crc32fast = "1"

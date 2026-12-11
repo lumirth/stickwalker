@@ -50,11 +50,12 @@ conclusion, report both outcomes and the assumption that separates them.
 - [ESP-IDF 5.5.1](https://github.com/espressif/esp-idf/tree/fcae32885b0296b32044cb99ecbdc50d98dddb83)
   per [build instructions](docs/building.md), [firmware configuration](sdkconfig.defaults)
   and [ROM check](sim/run). The SDK and mask ROM are build inputs.
-- [esp32sim](https://github.com/mikroverk/esp32sim/tree/088308a5b7723eebfb3381d1888e0e920d1a44b9)
-  at the Step 2 pin. Its [experiment history](https://github.com/mikroverk/esp32sim/blob/088308a5b7723eebfb3381d1888e0e920d1a44b9/docs/experiments.md)
-  and [evidence](https://github.com/mikroverk/esp32sim/tree/088308a5b7723eebfb3381d1888e0e920d1a44b9/docs/evidence)
-  include experiments outside the five crates used by [our simulator](sim/README.md).
-  Check which changes reached the pinned code.
+- [esp32sim fork](https://github.com/lumirth/esp32sim), pinned by the
+  [simulator manifest](sim/Cargo.toml). See [local development](sim/README.md#working-on-esp32sim).
+  The [experiment history](https://github.com/lumirth/esp32sim/blob/codex/connect/docs/experiments.md)
+  and [evidence](https://github.com/lumirth/esp32sim/tree/codex/connect/docs/evidence)
+  cover multiple chips and execution modes. Check which changes reached
+  the pinned S3 code and which options the runner enables.
 
 ## Original equipment and software
 
