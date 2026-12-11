@@ -62,5 +62,36 @@ def require_fresh(binary: Path, group: str, what: str, root: Path = ROOT) -> Non
             f"(or STICK_ALLOW_STALE=1 to run anyway)")
 
 
+def unlisted_firmware_inputs(firmware_dir: Path, root: Path = ROOT) -> list[str]:
+    """Repo files and include folders the firmware build compiled that no
+    [firmware] path covers, from the build's own compile_commands.json."""
+    import json
+    import shlex
+    commands = Path(firmware_dir) / "compile_commands.json"
+    if not commands.exists():
+        return []
+    root = root.resolve()
+    used = set()
+    for entry in json.loads(commands.read_text()):
+        args = shlex.split(entry["command"])
+        used.add(entry["file"])
+        used.update(a[2:] for a in args if a.startswith("-I") and len(a) > 2)
+    listed = [(root / p).resolve() for p in sources("firmware")[0]]
+    unlisted = set()
+    for path in used:
+        path = Path(path).resolve()
+        if not path.is_relative_to(root) or path.is_relative_to(root / "build") \
+                or path.is_relative_to(root / ".deps"):
+            continue
+        if not any(path == p or path.is_relative_to(p) for p in listed):
+            unlisted.add(str(path.relative_to(root)))
+    return sorted(unlisted)
+
+
 def require_fresh_firmware(firmware_dir: Path, root: Path = ROOT) -> None:
+    unlisted = unlisted_firmware_inputs(firmware_dir, root)
+    if unlisted:
+        raise SystemExit(
+            f"firmware: the build compiles {', '.join(unlisted[:3])} but no [firmware] path in "
+            f"e2e/sources.txt covers it; add it there, or edits to it never make the firmware stale")
     require_fresh(Path(firmware_dir) / "stickwalker.elf", "firmware", "firmware", root)

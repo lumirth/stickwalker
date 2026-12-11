@@ -95,6 +95,19 @@ mod tests {
     }
 
     #[test]
+    fn everything_the_build_script_reads_is_listed() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let (paths, _) = sources(&root, "ir_verify").unwrap();
+        for watched in include_str!(concat!(env!("OUT_DIR"), "/watched.txt")).lines() {
+            assert!(
+                paths.iter().any(|p| Path::new(watched).starts_with(p)),
+                "e2e/build.rs reads {watched}, which no [ir_verify] path in e2e/sources.txt covers: \
+                 add it there, or ir_verify runs stale after it changes"
+            );
+        }
+    }
+
+    #[test]
     fn every_group_ir_verify_checks_is_listed() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
         for group in ["firmware", "ir_verify"] {

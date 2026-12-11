@@ -9,6 +9,7 @@
 # build/firmware/stickwalker.elf
 [firmware]
 main
+pokewalker
 components
 CMakeLists.txt
 sdkconfig.defaults
@@ -17,6 +18,8 @@ partitions.csv
 # e2e/target/release/ir_verify: its host sections compile the decoder in.
 [ir_verify]
 main/infrared
+pokewalker/include
+pokewalker/upstream
 e2e/src
 e2e/c_shim
 e2e/build.rs

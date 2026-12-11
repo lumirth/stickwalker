@@ -62,6 +62,15 @@ class Freshness(unittest.TestCase):
             os.utime(elf, (edited + 1, edited + 1))
             freshness.require_fresh(elf, "firmware", "firmware")
 
+    def test_a_firmware_source_outside_the_list_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "compile_commands.json").write_text(
+                '[{"file": "%s", "command": "cc -I%s -c x"}]' % (ROOT / "tools/x.c", ROOT / "main"))
+            self.assertEqual(freshness.unlisted_firmware_inputs(Path(tmp)), ["tools/x.c"])
+            with self.assertRaises(SystemExit) as refused:
+                freshness.require_fresh_firmware(Path(tmp))
+            self.assertIn("add it there", str(refused.exception))
+
     def test_groups_are_listed(self):
         for group in ("firmware", "ir_verify"):
             self.assertTrue(freshness.sources(group)[0], group)

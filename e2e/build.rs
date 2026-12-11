@@ -106,7 +106,18 @@ fn compile_c(cc: &str, src: &Path, obj: &Path, includes: &[PathBuf], defines: &[
     );
 }
 
+/// Rebuild when path changes, and record it in OUT_DIR/watched.txt so a test
+/// can check e2e/sources.txt lists everything this build reads.
+fn watch(path: &Path) {
+    use std::io::Write;
+    println!("cargo:rerun-if-changed={}", path.display());
+    let list = PathBuf::from(env::var("OUT_DIR").unwrap()).join("watched.txt");
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(list).unwrap();
+    writeln!(file, "{}", path.display()).unwrap();
+}
+
 fn main() {
+    let _ = fs::remove_file(PathBuf::from(env::var("OUT_DIR").unwrap()).join("watched.txt"));
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest_dir.parent().unwrap().to_path_buf();
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -171,7 +182,7 @@ fn main() {
         ir_dir.join("infrared_measure.S"),
         manifest_dir.join("c_shim/ir_verify_shim.c"),
     ] {
-        println!("cargo:rerun-if-changed={}", watched.display());
+        watch(&watched);
     }
 
     let cc = env::var("CC").unwrap_or_else(|_| "cc".to_string());
@@ -243,7 +254,7 @@ fn build_upstream_walker(cc: &str, root: &Path, manifest_dir: &Path, out_dir: &P
         cmd.args(["-w", "-fsanitize-coverage=bb,no-prune,trace-pc-guard", "-c"]).arg(&src).arg("-o").arg(&obj);
         assert!(cmd.status().expect("Failed to spawn cc").success(), "cc failed on {}", src.display());
         objs.push(obj);
-        println!("cargo:rerun-if-changed={}", src.display());
+        watch(&src);
     }
     let host = shim.join("upstream_walker.c");
     let obj = out_dir.join("uw_host.o");
@@ -253,9 +264,9 @@ fn build_upstream_walker(cc: &str, root: &Path, manifest_dir: &Path, out_dir: &P
     assert!(cmd.status().expect("Failed to spawn cc").success(), "cc failed on {}", host.display());
     objs.push(obj);
     for watched in ["upstream_walker.c", "prelude.h", "machine.h", "startup/iodefine.h"] {
-        println!("cargo:rerun-if-changed={}", shim.join(watched).display());
+        watch(&shim.join(watched));
     }
-    println!("cargo:rerun-if-changed={}", upstream.join("include").display());
+    watch(&upstream.join("include"));
     let lib = out_dir.join("libupstream_walker.a");
     let _ = fs::remove_file(&lib);
     let status = Command::new("ar").arg("rcs").arg(&lib).args(&objs).status().expect("Failed to run ar");
