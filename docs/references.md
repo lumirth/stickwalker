@@ -8,6 +8,6 @@ Dmitry Grinberg's [Pokéwalker research](https://dmitry.gr/?r=05.Projects&proj=2
 
 Thanks to the [Pokéwalker Hacking community](https://discord.gg/ymbTMsS), including mamba2410, zenithknight, mriankamp and porocyon.
 
-The port uses [M5Stack's Stick S3 hardware and libraries](https://docs.m5stack.com/en/core/StickS3).
+The port uses [M5Stack's StickS3 hardware and libraries](https://docs.m5stack.com/en/core/StickS3).
 
 [Third-party notices](../NOTICE.md).

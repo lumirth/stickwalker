@@ -62,5 +62,5 @@ edits. The game compiles once, with ordinary C definitions. The native
 register header leaves H8 peripherals undefined so live access fails to link.
 
 Run `python3 tests/port.py` to exercise the workflow in a temporary checkout.
-`python3 tests/storage.py` uses the same source preparation for boot, unavailable
+`python3 tests/firmware.py` uses the same source preparation for boot, unavailable
 Connect, an encounter threshold and save recovery.

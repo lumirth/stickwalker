@@ -6,6 +6,8 @@ The game runs the Pokéwalker menus, pedometer and clock. The board supplies the
 
 `pokewalker/upstream/` contains the [pinned reconstruction](https://github.com/lumirth/pw/tree/6dc7bc09950078fa3fe0dffa4dae34e9549a99da). The [port guide](../pokewalker/README.md) explains how to edit the game, review each adaptation and verify the original sources. [CMake](../pokewalker/CMakeLists.txt) lists the game and driver files that run on StickS3.
 
+[The main loop](../main/main.c) schedules game ticks, motion, display, audio and sleep. [Board drivers](../main/board/) report physical switches. [Controls](../main/controls.c) turns those into game buttons, a wake request or a Settings hold. [The UI](../main/ui.c) handles the active screen and [settings](../main/settings.c) handles persistence and Desktop updates. Only the control mapping is staged while editing it on the Stick.
+
 ## Connect during development
 
 Both the unpaired home screen and the paired menu call `TryBeginIr`. The port returns to the home screen without starting an exchange or borrowing the save buffer. See the [Connect plan](../TASKS.md).
@@ -28,11 +30,11 @@ The port initializes a blank device with a board identity, then runs the origina
 
 The 64 KiB EEPROM working image lives in internal SRAM. The save service journals changes to 128-byte ranges and checks their CRC. Two flash banks let it replace a checkpoint while retaining the last committed image. An aborted import reloads that image. A flash read error blocks normal writes until the save can be recovered. See [save storage](storage.md).
 
-`main/management.h` defines the USB commands. Protocol 1 frames requests with SLIP, a request ID, length, and CRC32. Status reads run without pausing the game. Explicit EEPROM reads and writes use bounded pages. An unfinished transfer times out after two seconds. Import and reset are also available while the game is in save recovery.
+[The USB protocol](../main/usb/management.h) is shared between the [serial transport](../main/usb/transport.c) and [command handler](../main/usb/commands.c). Protocol 1 frames requests with SLIP, a request ID, length, and CRC32. Status reads run without pausing the game. Explicit EEPROM reads and writes use bounded pages. An unfinished transfer times out after two seconds. Import and reset are also available while the game is in save recovery.
 
 The host worker owns the selected serial port. A palette edit updates the screen immediately and the Stick saves the settings after 300 ms of inactivity. Palette edits preserve the physical controls selected on the Stick.
 
-Firmware and Desktop update independently, so neither may require the other to update. Desktop changes only firmware, saves and palettes, and carries the Stick's own settings through without interpreting their values. The layout checks in `main/management.h` and status tests in `crates/sw-host/src/usb.rs` cover the shared status format. Desktop accepts older link summaries and ignores extra diagnostics fields.
+Firmware and Desktop update independently, so neither may require the other to update. Desktop changes only firmware, saves and palettes, and carries the Stick's own settings through without interpreting their values. The layout checks in `main/usb/management.h` and status tests in `crates/sw-host/src/usb.rs` cover the shared status format. Desktop accepts older link summaries and ignores extra diagnostics fields.
 
 ## Installation and updates
 

@@ -128,6 +128,8 @@ static void check_read_failures(void) {
     printf("Recovered the latest image after %u individual read failures\n", total);
 }
 
+void check_usb(const uint8_t *previous, const uint8_t *updated);
+
 int main(void) {
     memset(flash, 0xff, sizeof(flash));
     for (unsigned i = 0; i < 65536; ++i)
@@ -141,6 +143,11 @@ int main(void) {
     memcpy(expected, previous, sizeof(expected));
     memset(expected + 512, 0xab, 4096);
     memset(expected + 65000, 0x37, 536);
+    check_usb(previous, expected);
+    boot_store();
+    assert(!memcmp(eeprom, expected, sizeof(eeprom)));
+    memcpy(flash, prepared, sizeof(flash));
+    boot_store();
     programs = 0;
     import_image(expected);
     unsigned total = programs;

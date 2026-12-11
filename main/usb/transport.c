@@ -4,7 +4,7 @@
 #include "esp_timer.h"
 #include <string.h>
 
-enum { LIMIT = 4108, END = 0xc0, ESC = 0xdb };
+enum { LIMIT = MANAGE_PAYLOAD + 12, END = 0xc0, ESC = 0xdb };
 static uint8_t rx[LIMIT], tx[LIMIT * 2 + 2];
 static size_t used, pending;
 static int64_t tx_deadline, rx_deadline, retry_at;
@@ -32,7 +32,7 @@ static void dispatch(void)
         return;
     }
     size_t count = rx[6] | (size_t)rx[7] << 8;
-    if (count > 4096 || used != count + 12 ||
+    if (count > MANAGE_PAYLOAD || used != count + 12 ||
         esp_rom_crc32_le(0, rx, used - 4) != u32(rx + used - 4)) {
         return;
     }
@@ -40,7 +40,7 @@ static void dispatch(void)
     memcpy(reply, rx, 6);
     size_t length = 0;
     reply[8] = management_request(rx[3], rx + 8, count, reply + 9, &length);
-    if (length > 4095) {
+    if (length >= MANAGE_PAYLOAD) {
         reply[8] = MANAGE_FAILED;
         length = 0;
     }
@@ -92,7 +92,7 @@ static bool flush_reply(void)
     return false;
 }
 
-void management_poll(void)
+void management_receive(void)
 {
     int64_t now = esp_timer_get_time();
     if (!ready) {

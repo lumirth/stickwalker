@@ -2,7 +2,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "pokewalker_host.h"
 
 enum {
     MANAGE_STATUS = 1,
@@ -48,6 +47,8 @@ _Static_assert(sizeof(ManagementStatus) == 225,
                "Desktop reads these 225 bytes: append a new status field after them, in the reply");
 
 void management_init(void);
-void management_poll(void);
+bool management_busy(void);
+void management_poll(uint64_t now);
+void management_receive(void);
 unsigned management_request(unsigned op, const uint8_t *in, size_t count,
                             uint8_t *out, size_t *length);

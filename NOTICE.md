@@ -1,4 +1,4 @@
-StickWalker is MIT licensed. The Pokéwalker reconstruction and its placeholder
+Stickwalker is MIT licensed. The Pokéwalker reconstruction and its placeholder
 artwork come from [lumirth/pw](https://github.com/lumirth/pw/tree/6dc7bc09950078fa3fe0dffa4dae34e9549a99da)
 under CC0, included in `pokewalker/LICENSE`.
 

@@ -189,7 +189,7 @@ impl Info {
     }
 
     /// The status reply: a fixed 225-byte prefix (`ManagementStatus` in
-    /// main/management.h), then fields newer firmware appends, which Desktop ignores.
+    /// main/usb/management.h), then fields newer firmware appends, which Desktop ignores.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let base = 74 + crate::settings::SETTINGS_SIZE;
         ensure!(
@@ -282,7 +282,7 @@ mod tests {
         reply[71..73].copy_from_slice(&3900u16.to_le_bytes());
         reply[73] = 1;
         reply.extend(settings);
-        assert_eq!(reply.len(), 225, "main/management.h: ManagementStatus is 225 bytes");
+        assert_eq!(reply.len(), 225, "main/usb/management.h: ManagementStatus is 225 bytes");
         let known = Info::parse(&reply).unwrap();
         assert_eq!((known.version.as_str(), known.mac.as_str(), known.millivolts), ("1.2.3", "01:02:03:04:05:06", 3900));
         assert_eq!(known.settings.to_bytes(), settings);

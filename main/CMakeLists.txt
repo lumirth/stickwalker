@@ -1,8 +1,10 @@
 idf_component_register(
-    SRCS "main.c" "management.c" "diagnostics.c" "board.c" "display.c" "audio.c" "save.c"
-    INCLUDE_DIRS "."
+    SRCS "main.c" "controls.c" "settings.c" "ui.c" "diagnostics.c" "save.c"
+         "usb/transport.c" "usb/commands.c"
+         "board/board.c" "board/display.c" "board/audio.c"
+    PRIV_INCLUDE_DIRS "." "board" "usb"
     PRIV_REQUIRES esp_app_format pokewalker nvs_flash esp_timer esp_hw_support esp_partition esp_pm
                   esp_driver_gpio esp_driver_i2c esp_driver_i2s
                   esp_driver_spi esp_driver_ledc esp_driver_usb_serial_jtag
-    EMBED_FILES "bmi270_config.bin")
+    EMBED_FILES "board/bmi270_config.bin")
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra)

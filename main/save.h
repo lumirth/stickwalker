@@ -2,6 +2,8 @@
 
 #include <stdbool.h>
 
+enum { EEPROM_SIZE = 65536 };
+
 bool save_open(void);
 bool save_begin_import(bool recovery);
 bool save_finish_import(void);

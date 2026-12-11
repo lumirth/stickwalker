@@ -9,7 +9,6 @@
 #include "pokewalker_host.h"
 
 enum {
-    EEPROM_SIZE = 65536,
     SECTOR = 4096,
     BLOCK = 65536,
     BANK_SIZE = 14 * BLOCK,

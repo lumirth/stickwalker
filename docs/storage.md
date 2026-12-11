@@ -39,4 +39,4 @@ reloads the committed image before play resumes. A recovery import preserves
 the newest readable bank until its replacement is published. The game handles
 pending walk markers inside the EEPROM separately at [boot](architecture.md#saves-and-usb).
 
-Run `python3 tests/storage.py` to check recovery and Desktop decoding.
+Run `python3 tests/firmware.py` to check recovery and Desktop decoding.

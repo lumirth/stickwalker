@@ -38,9 +38,9 @@ jobs:
       - name: Check native pw edits and source verification
         if: runner.os == 'Linux'
         run: python3 tests/port.py
-      - name: Test save recovery with ASan and UBSan
+      - name: Test firmware components with ASan and UBSan
         if: runner.os == 'Linux'
-        run: python3 tests/storage.py
+        run: python3 tests/firmware.py
       - name: Keep commit references out of code comments
         if: runner.os == 'Linux'
         run: python3 tools/lint_text.py
