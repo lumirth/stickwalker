@@ -136,6 +136,10 @@ static bool update_pm(uint8_t reg, uint8_t mask, uint8_t value)
            ((current & mask) == value || write_reg(pm, reg, (current & ~mask) | value));
 }
 
+#ifndef CONFIG_GPIO_CTRL_FUNC_IN_IRAM
+#error "Enable CONFIG_GPIO_CTRL_FUNC_IN_IRAM in sdkconfig and rebuild. Button interrupts read GPIO during flash writes."
+#endif
+
 static void IRAM_ATTR switch_edge(void *argument)
 {
     unsigned index = (uintptr_t)argument;
