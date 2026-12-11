@@ -21,8 +21,6 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class ReplayBuild(unittest.TestCase):
     def test_variants_under_one_name_run_their_own_code(self):
-        # 2026-12-10: two decoder variants replayed under one binary name; the
-        # older variant, replayed again, ran the newer one's binary.
         with tempfile.TemporaryDirectory() as tmp:
             a, b = Path(tmp, "a"), Path(tmp, "b")
             shutil.copytree(ROOT / "main/infrared", a)
@@ -41,8 +39,6 @@ class ReplayBuild(unittest.TestCase):
 
 class Freshness(unittest.TestCase):
     def test_firmware_built_before_a_decoder_edit_is_refused(self):
-        # 2026-12-10: CPU rows priced a firmware built before the decoder they
-        # were reported for.
         decoder = ROOT / "main/infrared/infrared_decoder.c"
         with tempfile.TemporaryDirectory() as tmp:
             elf = Path(tmp, "stickwalker.elf")
@@ -58,6 +54,24 @@ class Freshness(unittest.TestCase):
     def test_groups_are_listed(self):
         for group in ("firmware", "ir_verify"):
             self.assertTrue(freshness.sources(group)[0], group)
+
+
+class TextLint(unittest.TestCase):
+    def run_lint(self, name: str, text: str) -> int:
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_text(text)
+            return subprocess.run([sys.executable, str(ROOT / "tools/lint_text.py"), str(path)],
+                                  capture_output=True).returncode
+
+    def test_a_result_in_a_comment_is_refused(self):
+        self.assertEqual(self.run_lint("a.c", "/* A start split by the dead time (#198) */\nint x;\n"), 1)
+        self.assertEqual(self.run_lint("b.rs", "// failed on stream 24\nfn f() {}\n"), 1)
+        self.assertEqual(self.run_lint("c.md", "Joint seed 0x2545f491 failed twice.\n"), 1)
+
+    def test_a_cause_passes(self):
+        self.assertEqual(self.run_lint("a.c", "#define X 1\n/* A tail only falls. */\nint a[2]; // see streams 0-3\n"), 0)
 
 
 if __name__ == "__main__":

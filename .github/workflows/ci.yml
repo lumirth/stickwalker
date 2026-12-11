@@ -36,8 +36,14 @@ jobs:
       - name: Check the harnesses measure the code under test
         if: runner.os == 'Linux'
         run: python3 e2e/harness_test.py
+      - name: Keep results out of comments and docs
+        if: runner.os == 'Linux'
+        run: python3 tools/lint_text.py
       - name: Run IR physics and decoder verification
         if: runner.os == 'Linux'
         run: python3 e2e/infrared.py --quick
+      - name: Test the e2e harness library
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release --manifest-path e2e/Cargo.toml --lib
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
