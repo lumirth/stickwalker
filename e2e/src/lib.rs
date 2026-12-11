@@ -14,7 +14,6 @@ pub mod rig;
 pub mod speaker;
 pub mod upstream_walker;
 pub mod walkers;
-pub mod warm_icache;
 
 pub use board::{Motion, Panel, Pm};
 pub use rig::Rig;

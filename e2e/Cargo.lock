@@ -1452,7 +1452,6 @@ dependencies = [
  "esp-soc",
  "esp32s3",
  "sw-host",
- "xtensa-lx7",
 ]
 
 [[package]]
