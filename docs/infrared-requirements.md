@@ -55,7 +55,7 @@ What the receiver must do, with a source for each number. A requirement here is 
 
 | Requirement | Value | Source | Margin and why |
 |---|---|---|---|
-| CPU0 keeps up | Capture-ring peak under 50% through a 136-byte packet, under the emulator's priced CPU0, in dark (1.5 µA), room (20 µA) and daylight (160 µA), at 80 µA and at a close-range signal (2,000 µA in room light; 10,000 µA in the dark) | The one field failure (Ascrex, 2026-11-30) was CPU0 falling behind on a clean, strong, close-range packet. | 50% leaves room for the rest of the firmware's preemption. The priced model is harsher than silicon, which adds margin. |
+| CPU0 keeps up | Capture-ring peak under 50% through a 136-byte packet, under the emulator's priced CPU0, in dark (1.5 µA), room (20 µA) and daylight (160 µA), at 80 µA and at a close-range signal (2,000 µA in room light; 10,000 µA in the dark) | The one field failure (Ascrex, 2026-11-30) was CPU0 falling behind on a clean, strong, close-range packet. | 50% leaves room for the rest of the firmware's preemption. |
 
 ## Range
 

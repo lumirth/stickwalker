@@ -31,7 +31,7 @@ Goal: every gate in docs/infrared-requirements.md passes on the held-out draws (
 ## CPU
 
 - [ ] The loose-header-contact journey overflows the ring.
-- [ ] Daylight's priced ring peak sits near 45% against the 50% gate.
+- [ ] Daylight's priced ring peak reaches the 50% gate on its worst draws: the climb during the packet varies between draws for a reason not yet known.
 
 ## Model and requirements
 
