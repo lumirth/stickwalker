@@ -7,17 +7,11 @@
 #include "management.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_app_desc.h"
-#include "esp_rom_crc.h"
 #include "board.h"
 #include "display.h"
 #include "esp_mac.h"
 #include "esp_pm.h"
-#include "esp_system.h"
 #include "esp_timer.h"
-#include "esp_cpu.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "infrared/infrared.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "pokewalker.h"
@@ -74,13 +68,14 @@ static struct {
     uint64_t next_page;
 } ui = {.redraw = true};
 static Input input;
-typedef enum { OWNER_GAME, OWNER_IR, OWNER_USB_READ, OWNER_USB_WRITE } EepromOwner;
+typedef enum { OWNER_GAME, OWNER_USB_READ, OWNER_USB_WRITE } EepromOwner;
 static EepromOwner eeprom_owner;
 
 static bool usb_owns_eeprom(void)
 {
-    return eeprom_owner == OWNER_USB_READ || eeprom_owner == OWNER_USB_WRITE;
+    return eeprom_owner != OWNER_GAME;
 }
+
 static struct {
     size_t position;
     uint64_t deadline;
@@ -94,56 +89,12 @@ static char hardware_id[6];
 static uint8_t button_levels;
 static unsigned brightness = 100;
 static const esp_pm_config_t normal_clock = {.max_freq_mhz = 80, .min_freq_mhz = 10};
-static const esp_pm_config_t link_clock = {.max_freq_mhz = 240, .min_freq_mhz = 240};
 static uint8_t game_frame[PW_SCREEN_PIXELS];
 static const unsigned brightness_steps[] = {2, 5, 10, 18, 28, 42, 64, 96, 155, 255};
 
-// esp_timer runs from IRAM, and CPU0 instruction fetches from IRAM delay the
-// receiver's pin writes on CPU1. The CPU clock is fixed at 240 MHz while the
-// receiver is open, so the game's clock counts cycles then.
-static bool cycle_clock;
-static uint64_t clock_us, last_us;
-static uint32_t clock_cycle, clock_remainder;
-
-void pw_host_cycle_clock(bool enabled)
-{
-    if (enabled && !cycle_clock) {
-        clock_us = pw_host_now_us();
-        clock_cycle = esp_cpu_get_cycle_count();
-        clock_remainder = 0;
-    }
-    cycle_clock = enabled;
-}
-
-void pw_host_link_report(uint8_t result, uint8_t phase, uint8_t last_command, uint16_t packets, uint16_t damaged)
-{
-    diagnostics_link(result, phase, last_command, packets, damaged);
-    infrared_trace_set_link(result, phase, last_command, packets, damaged);
-}
-
 uint64_t pw_host_now_us(void)
 {
-    uint64_t now;
-    if (!cycle_clock) {
-        now = esp_timer_get_time();
-    } else {
-        uint32_t cycle = esp_cpu_get_cycle_count();
-        uint32_t delta = cycle - clock_cycle;
-        clock_cycle = cycle;
-        if (delta <= UINT32_MAX - 240u) {
-            uint32_t total = delta + clock_remainder;
-            clock_us += total / 240u;
-            clock_remainder = total % 240u;
-        } else {
-            uint64_t elapsed = (uint64_t)delta + clock_remainder;
-            clock_us += elapsed / 240u;
-            clock_remainder = (uint32_t)(elapsed % 240u);
-        }
-        now = clock_us;
-    }
-    if (now < last_us) now = last_us;
-    last_us = now;
-    return now;
+    return esp_timer_get_time();
 }
 
 uint64_t pw_host_calendar_us(void)
@@ -395,9 +346,6 @@ static void depleted_shutdown(void)
     audio_off();
     display_power(false);
     if (game_ready) {
-        if (pw_communicating()) {
-            pw_cancel_connection();
-        }
         pw_save();
     }
     board_shutdown();
@@ -572,7 +520,7 @@ void pw_host_present(const uint8_t pixels[PW_SCREEN_PIXELS])
 
 void pw_host_display_sleep(bool asleep)
 {
-    if (ui.view == VIEW_PLAY && eeprom_owner != OWNER_IR) {
+    if (ui.view == VIEW_PLAY) {
         screen_asleep = asleep;
         if (asleep) {
             audio_off();
@@ -592,7 +540,7 @@ void pw_host_contrast(uint8_t setting)
 
 uint64_t pw_host_tone(uint32_t frequency, uint8_t volume)
 {
-    if (screen_asleep || eeprom_owner == OWNER_IR || ui.view != VIEW_PLAY) {
+    if (screen_asleep || ui.view != VIEW_PLAY) {
         return pw_host_now_us();
     }
     return audio_tone(frequency, volume);
@@ -606,38 +554,8 @@ bool pw_host_battery_low(void)
 
 bool pw_host_commit(void)
 {
-    if (infrared_is_open()) {
-        return false;
-    }
     diagnostics_mark(ACTIVITY_SAVE, pw_host_now_us());
     return save_commit();
-}
-
-bool pw_host_communication(bool active)
-{
-    if (!active) {
-        esp_pm_configure(&normal_clock);
-        save_end_transfer();
-        eeprom_owner = OWNER_GAME;
-        return true;
-    }
-    if (eeprom_owner != OWNER_GAME) return false;
-    if (!board_link_power_ready() || !pw_save_changes()) {
-        return false;
-    }
-    if (!save_begin_transfer()) {
-        return false;
-    }
-    audio_off();
-    board_motion(MOTION_OFF);
-    if (esp_pm_configure(&link_clock) != ESP_OK) {
-        save_end_transfer();
-        return false;
-    }
-    diagnostics_mark(ACTIVITY_LINK, pw_host_now_us());
-    input = (Input){.phase = INPUT_WAIT_RELEASE};
-    eeprom_owner = OWNER_IR;
-    return true;
 }
 
 void pw_host_device_id(uint8_t identity[40])
@@ -668,7 +586,6 @@ void pw_host_fault(const char *message)
     game_ready = false;
     enter_view(VIEW_RECOVERY);
     eeprom_owner = OWNER_GAME;
-    infrared_stop();
     audio_off();
     screen_asleep = false;
     ui.redraw = true;
@@ -742,7 +659,7 @@ static bool capture_save(void)
         board_motion_drain();
     }
     pw_tick();
-    return eeprom_owner != OWNER_IR && pw_save();
+    return pw_save();
 }
 
 static void transfer_clear(void)
@@ -800,7 +717,7 @@ unsigned management_request(unsigned op, const uint8_t *in, size_t count,
         memcpy(status.version, app->version, sizeof(status.version));
         memcpy(status.build, app->app_elf_sha256, sizeof(status.build));
         esp_efuse_mac_get_default(status.mac);
-        status.state = !game_ready || ui.view == VIEW_RECOVERY ? 2 : eeprom_owner == OWNER_IR ? 1 : 0;
+        status.state = !game_ready || ui.view == VIEW_RECOVERY ? 2 : 0;
         Battery battery = board_battery();
         status.battery_mv = battery.millivolts;
         status.external_power = battery.external;
@@ -809,35 +726,12 @@ unsigned management_request(unsigned op, const uint8_t *in, size_t count,
         *length = sizeof(status) + diagnostics_status(out + sizeof(status));
         return MANAGE_OK;
     }
-    if (eeprom_owner == OWNER_IR ||
-        (eeprom_owner == OWNER_USB_WRITE && op != MANAGE_WRITE) ||
+    if ((eeprom_owner == OWNER_USB_WRITE && op != MANAGE_WRITE) ||
         (eeprom_owner == OWNER_USB_READ && op != MANAGE_READ)) {
         return MANAGE_BUSY;
     }
     if (op == MANAGE_IDENTIFY && !count) {
         identify_device();
-        return MANAGE_OK;
-    }
-    if (op == MANAGE_TRACE) {
-        uint32_t total = infrared_trace_size();
-        if (!count) {
-            memcpy(out, &total, sizeof(total));
-            *length = sizeof(total);
-            return MANAGE_OK;
-        }
-        ManagementRead page;
-        if (count != sizeof(page)) {
-            return MANAGE_INVALID;
-        }
-        memcpy(&page, in, sizeof(page));
-        if (!page.length || page.length > MANAGE_PAYLOAD - 1 ||
-            page.offset > total || page.length > total - page.offset) {
-            return MANAGE_INVALID;
-        }
-        if (!infrared_trace_read(page.offset, out, page.length)) {
-            return MANAGE_FAILED;
-        }
-        *length = page.length;
         return MANAGE_OK;
     }
     if (op == MANAGE_SETTINGS && count == sizeof(ManagementSettings)) {
@@ -968,22 +862,13 @@ void app_main(void)
     }
     if (game_ready) save_prepare_transfer();
     uint64_t next_prepare = 0;
-    uint64_t next_ir_usb_poll = 0;
     ui.last_activity = pw_host_now_us();
 
     for (;;) {
         uint64_t now = pw_host_now_us();
-        if (eeprom_owner != OWNER_IR) {
-            diagnostics_mark(usb_owns_eeprom() ? ACTIVITY_USB
-                             : screen_asleep ? ACTIVITY_SLEEP : ACTIVITY_GAME, now);
-            management_poll();
-            next_ir_usb_poll = 0;
-        } else if (!pw_ir_handshake_active() && infrared_can_yield() && now >= next_ir_usb_poll) {
-            // Poll USB sparingly while CPU1 samples GPIO5: USB, IRAM and APB
-            // traffic disturbs the sampler.
-            management_poll();
-            next_ir_usb_poll = pw_host_now_us() + 250000;
-        }
+        diagnostics_mark(usb_owns_eeprom() ? ACTIVITY_USB
+                         : screen_asleep ? ACTIVITY_SLEEP : ACTIVITY_GAME, now);
+        management_poll();
         // Fresh requests extend the transfer deadline. The USB SOF monitor can
         // briefly report disconnected during flash writes, even with a live host.
         if (usb_owns_eeprom() && now >= transfer.deadline) {
@@ -994,7 +879,7 @@ void app_main(void)
         }
         if (usb_owns_eeprom()) {
             // A transfer borrows the game buffer; a lost host releases it on timeout.
-            board_power_tick(false, screen_asleep);
+            board_power_tick(screen_asleep);
             board_wait(now + 1000, false);
             continue;
         }
@@ -1002,27 +887,22 @@ void app_main(void)
             display_power(true);
         }
         uint64_t next_game = now + 1000000;
-        Switches switches = {0};
-        if (eeprom_owner != OWNER_IR) {
-            switches = board_switches(screen_asleep);
-        }
-        board_power_tick(eeprom_owner == OWNER_IR, screen_asleep);
+        Switches switches = board_switches(screen_asleep);
+        board_power_tick(screen_asleep);
         Battery battery = board_battery();
         if (battery.depleted) {
             depleted_shutdown();
         }
-        if (eeprom_owner != OWNER_IR) {
-            if (screen_asleep) board_motion_drain();
-            if (switches.pressed && ui.view == VIEW_PLAY && !screen_asleep && pw_sound_enabled()) {
-                audio_prepare();
-            }
-            button_levels = inputs(switches, now);
-            if (ui.view == VIEW_SETTINGS || ui.view == VIEW_CONTROLS) {
-                if (now - ui.last_activity >= SETTINGS_IDLE_US) {
-                    close_settings(true);
-                } else if (button_levels) {
-                    menu_action(button_levels);
-                }
+        if (screen_asleep) board_motion_drain();
+        if (switches.pressed && ui.view == VIEW_PLAY && !screen_asleep && pw_sound_enabled()) {
+            audio_prepare();
+        }
+        button_levels = inputs(switches, now);
+        if (ui.view == VIEW_SETTINGS || ui.view == VIEW_CONTROLS) {
+            if (now - ui.last_activity >= SETTINGS_IDLE_US) {
+                close_settings(true);
+            } else if (button_levels) {
+                menu_action(button_levels);
             }
         }
         if (game_ready && ui.view != VIEW_RECOVERY) {
@@ -1030,40 +910,22 @@ void app_main(void)
                 pw_keep_awake();
             }
             next_game = pw_tick();
-            if (eeprom_owner != OWNER_IR) {
-                PwMotionMode motion = pw_motion_mode();
-                board_motion(motion == PW_MOTION_PAUSED ? MOTION_OFF :
-                             motion == PW_MOTION_IDLE ? MOTION_IDLE :
-                             screen_asleep ? MOTION_FIFO : MOTION_LIVE);
-                next_game = board_motion_deadline(next_game);
-            }
-        }
-        if (eeprom_owner == OWNER_IR) {
-            uint32_t service_start = esp_cpu_get_cycle_count();
-            while (eeprom_owner == OWNER_IR && pw_communicating() &&
-                   (uint32_t)(esp_cpu_get_cycle_count() - service_start) < 20000u * 240u) {
-                pw_ir_tick();
-                infrared_pace_idle();
-            }
-            if (eeprom_owner == OWNER_IR) {
-                infrared_yield();
-            }
-            continue;
+            PwMotionMode motion = pw_motion_mode();
+            board_motion(motion == PW_MOTION_PAUSED ? MOTION_OFF :
+                         motion == PW_MOTION_IDLE ? MOTION_IDLE :
+                         screen_asleep ? MOTION_FIFO : MOTION_LIVE);
+            next_game = board_motion_deadline(next_game);
         }
         if (ui.view != VIEW_PLAY && (ui.redraw || now >= ui.next_page)) {
             draw_page();
             ui.next_page = now + 1000000;
             ui.redraw = false;
         }
-        if (game_ready && (!pw_connection_screen() || ui.view != VIEW_PLAY)) {
-            display_diode(DIODE_HIDDEN);
-        }
-        // Service the score between display strips, including outside Connect.
         uint64_t next_display = UINT64_MAX;
         if (!screen_asleep) {
             next_display = display_tick();
         }
-        if (audio_wake_pending && board_audio_ready() && eeprom_owner != OWNER_IR) {
+        if (audio_wake_pending && board_audio_ready()) {
             audio_wake_pending = false;
             if (ui.view == VIEW_PLAY && pw_sound_enabled()) audio_prepare();
         }

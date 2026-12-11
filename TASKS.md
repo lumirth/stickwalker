@@ -10,46 +10,19 @@ using the two devices to decide what belongs here. Consult Git history for
 specific unanswered questions. There is no comparison against `main`, migration
 target for its tests or requirement to reproduce its internals.
 
-Make the cleanup independently reviewable. Leave the choice of sampler,
-decoder and simulation architecture open until the later steps.
+## 1. Cleanup complete
 
-## 1. Clear out the implementation and its assumptions
+- [x] Remove the receiver, transmit policy, port-specific protocol, trace export,
+  simulator, journey orchestration and scoring. Git retains the original evidence.
+- [x] Return to the home screen when Connect is selected. Block release builds.
+- [x] Keep upstream intact, consolidate boot recovery in the game port, and test
+  blank and paired EEPROM recovery independently of the flash journal.
+- [x] Keep storage and migration tests, reset diagnostics and USB compatibility.
+  Run [build checks](docs/building.md#checks) from clean firmware outputs.
 
-- [ ] Confirm the pre-cleanup commit and tracked capture descriptions are
-  recoverable. Protect local ROMs, personal saves and ignored inputs. Make
-  changes to tracked files deliberately, especially under `e2e/`.
-- [ ] Temporarily make Connect unavailable in development builds. Trying it
-  must return safely to the game without opening the link, taking ownership
-  of the EEPROM or changing pairing. Block firmware releases with a clear
-  explanation until Connect is ready.
-- [ ] Remove `main/infrared/` as a unit, including its local instructions,
-  sampler, decoder, transmit policy, instrumentation and build options. Remove
-  the link-specific scheduling in `main/main.c` and the port's bespoke IR
-  implementation in `pokewalker/port/drivers/ir.c`. Update both
-  `main/CMakeLists.txt` and `pokewalker/sources.cmake`. Keep the original
-  `pokewalker/upstream/` intact. Preserve the game lifecycle, USB save
-  transfers, flash journal and recovery. Check shared callers before cutting.
-- [ ] Retire decoder snapshots and replay all the way through firmware,
-  management USB, `sw-host` and Desktop. Preserve useful device diagnostics
-  and compatibility with released devices. Check that an unavailable trace
-  never leaves a broken button or prevents reading a save.
-- [ ] Empty the tracked simulator and test harness except for independently
-  useful storage tests, migration fixtures, their provenance and required
-  notices. Remove the journey graph, peers, optical models, scoring,
-  held-outs, captures, replay tools, emulator patch and receiver-specific
-  tooling outside `e2e/`. Leave the historical evidence together in Git.
-  Don't keep a second implementation behind a switch.
-- [ ] Remove the superseded receiver requirements and update build scripts,
-  CI, release jobs, contributor guidance and user docs in the same pass.
-  Decouple `tools/lint_text.py` from the deleted seed list. Keep unrelated
-  checks running and state which coverage is temporarily missing.
-
-**Review point.** Build from clean outputs with `tools/build.sh build`. Run
-`python3 e2e/storage.py`, `cargo test --locked --workspace`,
-`cargo clippy --locked --workspace --all-targets -- -D warnings` and
-`python3 tools/lint_text.py`. Verify the release block. The tree should build
-without a receiver, its fixtures or a previously patched simulator. Record
-what still needs a running firmware test in step 2.
+The next step is running firmware. Host tests cover storage and Desktop, but
+we haven't exercised the controls, screen, sleep or USB on a simulated Stick.
+Leave sampler and decoder choices open.
 
 ## 2. Boot and play without infrared
 

@@ -1,16 +1,8 @@
 # Troubleshooting
 
-## The cartridge cannot find the Stick
+## Connect returns to the home screen
 
-Connect the BPV10NF anode to GND and its cathode to G5. Aim both the photodiode and the Stick's built-in emitter at the cartridge's infrared window, starting a few centimeters away.
-
-Choose **Connect** and look for the diode icon. An outline with an **×** means the socket looks empty. Check that both leads make contact. Two arrows pointing in opposite directions mean the leads are reversed. A filled diode means the wiring is ready. Waves beside it mean the Stick heard its partner.
-
-## Sends or peer links keep failing
-
-Point the photodiode and the emitter at the partner's infrared window, a few centimeters away. Bright sunlight and some dimmed or flickering lamps make reception harder, so try again in a dimmer spot. If the diagnostics say the receiver fell behind, the signal was very strong: move the devices a little farther apart or tilt one slightly.
-
-If the link still fails, connect the Stick to Stickwalker Desktop and choose **Device → Diagnostics**. Choose **Save Trace…** and attach the file to an [issue](https://github.com/lumirth/stickwalker/issues) with what you were doing. The trace records what the receiver saw around the first error.
+Connect is unavailable in this development build. To exchange data with a cartridge or another walker, choose **Device → Firmware Versions…** in Stickwalker Desktop and install a released version. You can keep your pairing and save.
 
 ## An update made things worse
 

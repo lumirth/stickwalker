@@ -31,21 +31,8 @@ static spi_device_handle_t spi;
 static PanelState state;
 static uint64_t due;
 static bool inverted;
-static DiodeIcon diode;
-static const uint16_t diode_icons[4][16] = {
-{0x0000, 0x0078, 0x0084, 0x0102, 0x0102, 0x0102, 0x0102, 0x01fe,
-     0x0048, 0x0048, 0x4448, 0x2848, 0x1048, 0x2848, 0x4400, 0x0000},
-{0x0000, 0x0078, 0x00fc, 0x01f6, 0x01f6, 0x01fe, 0x01fe, 0x01fe,
-     0x0048, 0x2048, 0x7c48, 0x2048, 0x0048, 0x0848, 0x7c00, 0x0800},
-{0x0000, 0x0078, 0x00fc, 0x01f6, 0x01f6, 0x01fe, 0x01fe, 0x01fe,
-     0x0048, 0x0048, 0x0048, 0x0048, 0x0048, 0x0048, 0x0000, 0x0000},
-{0x0000, 0x0078, 0x00fc, 0x01f6, 0x01f6, 0x01fe, 0x01fe, 0x11fe,
-     0x2048, 0x4448, 0x4848, 0x4848, 0x4848, 0x4448, 0x2000, 0x1000}
-};
-
 static bool orientation_pending;
 static bool pwm;
-static bool backlight_dc;
 static unsigned selected;
 static unsigned intensity = 100;
 static uint8_t picture[SCREEN_H][SCREEN_W];
@@ -124,10 +111,6 @@ static bool write_rows(unsigned y, unsigned count)
     for (unsigned i = 0; i < count; ++i) {
         for (unsigned x = 0; x < SCREEN_W; ++x) {
             unsigned shade = picture[y + i][x];
-            unsigned ix = inverted ? 220 : 4, iy = inverted ? 115 : 4;
-            if (diode && x >= ix && x < ix + 16 && y + i >= iy && y + i < iy + 16) {
-                shade = (diode_icons[diode - 1][y + i - iy] >> (15 - (x - ix))) & 1 ? 3 : 0;
-            }
             dma_pixels[i * SCREEN_W + x] = __builtin_bswap16(colors[selected][shade]);
         }
     }
@@ -147,30 +130,9 @@ static void backlight(void)
         pwm = ledc_timer_config(&timer) == ESP_OK && ledc_channel_config(&channel) == ESP_OK;
     }
     if (pwm) {
-        if (backlight_dc) {
-            /* StickS3 drives LCD_BL through Q6 (2N7002T) + R27 (10 ohm) on 3V3_L3B.
-             * Stop the LEDC comparator with static DC (zero 5 kHz edges), keeping
-             * a zero-brightness panel dark instead of slamming full current. */
-            ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, intensity ? 1 : 0);
-        } else {
-            ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, intensity);
-            ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
-        }
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, intensity);
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
     }
-}
-
-void display_backlight_dc(bool dc)
-{
-    if (backlight_dc == dc) return;
-    backlight_dc = dc;
-    if (state == PANEL_LIT) {
-        backlight();
-    }
-}
-
-bool display_waking(void)
-{
-    return state != PANEL_OFF && state < PANEL_LIT;
 }
 
 void display_power(bool on)
@@ -440,11 +402,4 @@ void display_text(int x, int y, const char *text, unsigned shade)
             }
         }
     }
-}
-
-void display_diode(DiodeIcon icon)
-{
-    if (diode == icon) return;
-    diode = icon;
-    for (unsigned i = 0; i < 16; ++i) rows[4 + i] = rows[115 + i] = true;
 }

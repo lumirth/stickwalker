@@ -105,7 +105,7 @@ void management_poll(void)
         escaped = false;
         discard = true;
     }
-    // One request per poll; no waiting on the desktop, including during IR.
+    // One request per poll; no waiting on the desktop.
     for (unsigned budget = 0; budget < LIMIT * 2; ++budget) {
         uint8_t byte;
         if (usb_serial_jtag_read_bytes(&byte, 1, 0) != 1) {

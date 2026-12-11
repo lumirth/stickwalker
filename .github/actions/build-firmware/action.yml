@@ -1,5 +1,9 @@
 name: Build StickS3 firmware
 description: Build the firmware package with the pinned ESP-IDF SDK
+inputs:
+  idf-commit:
+    description: Pinned ESP-IDF revision
+    default: fcae32885b0296b32044cb99ecbdc50d98dddb83
 runs:
   using: composite
   steps:
@@ -7,9 +11,11 @@ runs:
       id: sdk
       with:
         path: .deps
-        key: esp-idf-ubuntu-24.04-${{ runner.arch }}-${{ env.IDF_COMMIT }}-esp32s3
+        key: esp-idf-ubuntu-24.04-${{ runner.arch }}-${{ inputs.idf-commit }}-esp32s3
     - if: steps.sdk.outputs.cache-hit != 'true'
       shell: bash
+      env:
+        IDF_COMMIT: ${{ inputs.idf-commit }}
       run: |
         mkdir -p .deps/esp-idf
         git -C .deps/esp-idf init --quiet

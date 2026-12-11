@@ -21,7 +21,6 @@ endif()
 set(POKEWALKER_SOURCES
   ${POKEWALKER_PORT}/drivers/boot.c
   ${POKEWALKER_PORT}/overrides/pw_rtc.c
-  ${POKEWALKER_PORT}/overrides/h8_resetprg.c
   ${POKEWALKER_PORT}/overrides/pw_power.c
   ${POKEWALKER_PORT}/overrides/pw_main.c
   ${POKEWALKER_PORT}/overrides/lib_common.c
@@ -59,9 +58,7 @@ set(POKEWALKER_SOURCES
   ${POKEWALKER_UPSTREAM}/src/application/pw_storage.c
   ${POKEWALKER_UPSTREAM}/src/application/pw_trainer.c
   ${POKEWALKER_UPSTREAM}/src/globals.c
-  ${POKEWALKER_UPSTREAM}/src/startup/h8_resetprg.c
   ${POKEWALKER_UPSTREAM}/src/startup/h8_rominfo.c
-  ${POKEWALKER_PORT}/drivers/ir.c
   ${POKEWALKER_UPSTREAM}/src/support/lib_clear.c
   ${POKEWALKER_UPSTREAM}/src/support/lib_common.c
 )
@@ -78,7 +75,7 @@ function(pokewalker_configure_target target)
 
   set_property(SOURCE
     ${POKEWALKER_UPSTREAM}/src/application/pw_rtc.c
-    ${POKEWALKER_UPSTREAM}/src/startup/h8_resetprg.c
+    ${POKEWALKER_UPSTREAM}/src/application/pw_home.c
     ${POKEWALKER_UPSTREAM}/src/application/pw_main.c
     ${POKEWALKER_UPSTREAM}/src/support/lib_common.c
     ${POKEWALKER_UPSTREAM}/src/application/pw_power.c
@@ -100,15 +97,13 @@ function(pokewalker_configure_target target)
     "LINKER:--require-defined=pw_port_MotionEstimateQ9"
     "LINKER:--require-defined=pw_port_ScratchReset"
     "LINKER:--require-defined=pw_port_ScratchAlloc"
-    "LINKER:--require-defined=pw_port_BulkDecode"
+    "LINKER:--require-defined=pw_port_TryBeginIr"
     "LINKER:--require-defined=pw_port_MainTick"
     "LINKER:--require-defined=pw_port_BeepTick"
     "LINKER:--require-defined=pw_port_MotionSessionWake"
     "LINKER:--require-defined=pw_port_MotionSessionStart"
     "LINKER:--require-defined=pw_port_MotionSessionEnd"
     "LINKER:--require-defined=pw_port_IRQ0Interrupt"
-    "LINKER:--require-defined=pw_port_PowerOnReset"
-    "LINKER:--require-defined=pw_port_CommitStagedWalk"
     "LINKER:--require-defined=pw_port_RtcSetTime"
     "LINKER:--require-defined=pw_port_RtcReadStable")
 endfunction()

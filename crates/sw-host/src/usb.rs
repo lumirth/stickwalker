@@ -96,21 +96,6 @@ pub struct Diagnostics {
     pub resets: u8,
     pub recent: Vec<Reset>,
     pub link: Option<Link>,
-    pub ir: Option<IrTelemetry>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IrTelemetry {
-    pub diode: &'static str,
-    pub floating_blocks: u8,
-    pub tx_pulse_ticks: u8,
-    pub alpha_q8: u8,
-    pub rail_mv: u16,
-    pub background_cycles: u16,
-    pub allowance_q8: u16,
-    pub reconfigures: u16,
-    pub overflows: u16,
-    pub framing_errors: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,25 +159,7 @@ impl Diagnostics {
             damaged: u16::from_le_bytes([bytes[40], bytes[41]]),
             last_command: bytes[36],
         });
-        let ir = (bytes.len() >= 58 && bytes[42..58].iter().any(|b| *b != 0)).then(|| IrTelemetry {
-            diode: match bytes[42] {
-                1 => "Missing/short",
-                2 => "Reversed/5V fault",
-                3 => "Ready",
-                4 => "Active",
-                _ => "Unknown",
-            },
-            floating_blocks: bytes[43],
-            tx_pulse_ticks: bytes[44],
-            alpha_q8: bytes[45],
-            rail_mv: u16::from_le_bytes([bytes[46], bytes[47]]),
-            background_cycles: u16::from_le_bytes([bytes[48], bytes[49]]),
-            allowance_q8: u16::from_le_bytes([bytes[50], bytes[51]]),
-            reconfigures: u16::from_le_bytes([bytes[52], bytes[53]]),
-            overflows: u16::from_le_bytes([bytes[54], bytes[55]]),
-            framing_errors: u16::from_le_bytes([bytes[56], bytes[57]]),
-        });
-        Some(Self { resets, recent, link, ir })
+        Some(Self { resets, recent, link })
     }
 }
 impl Info {
@@ -267,44 +234,6 @@ impl Info {
     }
 }
 
-pub fn read_trace(session: &mut Session) -> Result<Option<Vec<u8>>> {
-    let size_reply = session
-        .request(protocol::TRACE, &[])
-        .context("Couldn’t query IR trace from the Stick.")?;
-    ensure!(
-        size_reply.len() == 4,
-        "The Stick returned an invalid IR trace size."
-    );
-    let total = u32::from_le_bytes(size_reply.try_into().unwrap()) as usize;
-    if total == 0 {
-        return Ok(None);
-    }
-    let max_size = crate::trace::HEADER_SIZE
-        + crate::trace::MAX_EVENTS * crate::trace::EVENT_SIZE
-        + crate::trace::MAX_OBS * crate::trace::OBS_SIZE
-        + 4;
-    ensure!(
-        total <= max_size,
-        "The Stick reported an oversized IR trace ({total} bytes)."
-    );
-    let mut bytes = Vec::with_capacity(total);
-    while bytes.len() < total {
-        let count = (total - bytes.len()).min(protocol::CHUNK);
-        let mut request = (bytes.len() as u32).to_le_bytes().to_vec();
-        request.extend((count as u16).to_le_bytes());
-        let page = session
-            .request(protocol::TRACE, &request)
-            .context("Couldn’t read the IR trace. Try again.")?;
-        ensure!(
-            page.len() == count,
-            "The Stick sent an incomplete IR trace. Try again."
-        );
-        bytes.extend(page);
-    }
-    crate::trace::IrTrace::parse(&bytes)?;
-    Ok(Some(bytes))
-}
-
 pub fn read_eeprom(session: &mut Session) -> Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(save::EEPROM);
     while bytes.len() < save::EEPROM {
@@ -365,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_parses_legacy_and_extended_ir_telemetry() {
+    fn diagnostics_ignores_retired_extension_and_keeps_legacy_link_results() {
         let mut legacy = vec![0u8; 42];
         legacy[0] = 1;
         legacy[34] = 0; // Succeeded
@@ -375,33 +304,16 @@ mod tests {
         let parsed = Diagnostics::parse(&legacy).expect("legacy 42B record parses");
         assert_eq!(parsed.link.as_ref().unwrap().packets, 12);
         assert_eq!(parsed.link.as_ref().unwrap().damaged, 1);
-        assert!(parsed.ir.is_none());
+        legacy.extend([0xa5; 16]);
+        assert_eq!(Diagnostics::parse(&legacy), Some(parsed));
+    }
 
-        let mut extended = legacy;
-        extended.extend_from_slice(&[
-            4,    // DIODE_ACTIVE
-            12,   // floating_blocks
-            130,  // tx_pulse_ticks
-            18,   // alpha_q8
-            0x24, 0x13, // rail_mv = 4900
-            0x26, 0x02, // background_cycles = 550
-            0x00, 0x05, // allowance_q8 = 1280
-            0x01, 0x00, // reconfigures = 1
-            0x00, 0x00, // overflows = 0
-            0x02, 0x00, // framing_errors = 2
-        ]);
-        assert_eq!(extended.len(), 58);
-        let parsed = Diagnostics::parse(&extended).expect("extended 58B record parses");
-        let ir = parsed.ir.expect("extended IR telemetry present");
-        assert_eq!(ir.diode, "Active");
-        assert_eq!(ir.floating_blocks, 12);
-        assert_eq!(ir.tx_pulse_ticks, 130);
-        assert_eq!(ir.alpha_q8, 18);
-        assert_eq!(ir.rail_mv, 4900);
-        assert_eq!(ir.background_cycles, 550);
-        assert_eq!(ir.allowance_q8, 1280);
-        assert_eq!(ir.reconfigures, 1);
-        assert_eq!(ir.overflows, 0);
-        assert_eq!(ir.framing_errors, 2);
+    #[test]
+    fn diagnostics_keeps_reset_activity_with_no_link() {
+        let mut record = [0; 42];
+        record[..4].copy_from_slice(&[1, 1, 4, 4]);
+        let parsed = Diagnostics::parse(&record).unwrap();
+        assert_eq!(parsed.recent[0].activity, "saving");
+        assert!(parsed.link.is_none());
     }
 }

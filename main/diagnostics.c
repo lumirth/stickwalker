@@ -6,7 +6,7 @@
 #include <string.h>
 
 // Change MAGIC whenever the RTC layout below changes.
-enum { RESETS = 4, MAGIC = 0x53574402 };
+enum { RESETS = 4, MAGIC = 0x53574403 };
 
 typedef struct {
     uint8_t reason;
@@ -15,21 +15,12 @@ typedef struct {
     uint32_t uptime_s;
 } Reset;
 
-typedef struct {
-    uint8_t result;
-    uint8_t phase;
-    uint8_t last_command;
-    uint8_t reserved;
-    uint16_t packets;
-    uint16_t damaged;
-} Link;
-
 #pragma pack(push, 1)
 typedef struct {
     uint8_t version;
     uint8_t resets;
     Reset recent[RESETS];
-    Link link;
+    uint8_t reserved[8]; // Keep the version 1 USB and NVS layout.
 } Record;
 #pragma pack(pop)
 
@@ -38,14 +29,10 @@ static RTC_NOINIT_ATTR struct {
     uint32_t magic;
     uint32_t uptime_s;
     uint8_t activity;
-    Link link;
-    IrTelemetry ir;
 } crumb;
 static Record record = {.version = 1};
-static IrTelemetry last_ir;
 
 _Static_assert(sizeof(Record) == 42, "Legacy diagnostics record size");
-_Static_assert(sizeof(IrTelemetry) == 16, "IR telemetry extension size");
 
 static void store(void)
 {
@@ -64,6 +51,7 @@ void diagnostics_init(void)
         size_t size = sizeof(saved);
         if (nvs_get_blob(nvs, "diagnostics", &saved, &size) == ESP_OK && size == sizeof(saved) && saved.version == 1) {
             record = saved;
+            memset(record.reserved, 0, sizeof(record.reserved));
         }
         nvs_close(nvs);
     }
@@ -78,14 +66,6 @@ void diagnostics_init(void)
         if (record.resets < UINT8_MAX) record.resets++;
         store();
     }
-    if (crumb.magic == MAGIC) {
-        record.link = crumb.link;
-        last_ir = crumb.ir;
-    } else {
-        memset(&crumb.link, 0, sizeof(crumb.link));
-        memset(&crumb.ir, 0, sizeof(crumb.ir));
-        memset(&last_ir, 0, sizeof(last_ir));
-    }
     crumb.magic = MAGIC;
     crumb.uptime_s = 0;
     crumb.activity = ACTIVITY_BOOT;
@@ -97,22 +77,8 @@ void diagnostics_mark(Activity activity, uint64_t now_us)
     crumb.uptime_s = (uint32_t)(now_us / 1000000);
 }
 
-void diagnostics_link(uint8_t result, uint8_t phase, uint8_t last_command, uint16_t packets, uint16_t damaged)
-{
-    // Kept in memory: a flash write here would delay the next connection.
-    record.link = crumb.link = (Link){.result = result, .phase = phase, .last_command = last_command,
-                                      .packets = packets, .damaged = damaged};
-}
-
-void diagnostics_ir(const IrTelemetry *telemetry)
-{
-    if (!telemetry) return;
-    last_ir = crumb.ir = *telemetry;
-}
-
 unsigned diagnostics_status(uint8_t *out)
 {
     memcpy(out, &record, sizeof(record));
-    memcpy(out + sizeof(record), &last_ir, sizeof(last_ir));
-    return sizeof(record) + sizeof(last_ir);
+    return sizeof(record);
 }

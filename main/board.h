@@ -20,13 +20,10 @@ typedef struct {
 void board_init(void);
 Switches board_switches(bool screen_asleep);
 Battery board_battery(void);
-void board_power_tick(bool linking, bool screen_asleep);
-bool board_link_power_ready(void);
+void board_power_tick(bool screen_asleep);
 bool board_lcd_power(bool on);
 bool board_audio_ready(void);
 bool board_amp_power(bool on);
-bool board_ir_power(bool on);
-uint16_t board_ir_rail_mv(void);
 bool board_codec_write(uint8_t reg, uint8_t value);
 bool board_codec_read(uint8_t reg, uint8_t *value);
 typedef enum { MOTION_OFF, MOTION_LIVE, MOTION_FIFO, MOTION_IDLE } MotionMode;

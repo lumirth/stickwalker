@@ -18,7 +18,7 @@ static u32 swap32(u32 value)
   return __builtin_bswap32(value);
 }
 
-void pw_status_swap(DeviceStatus *record)
+static void pw_status_swap(DeviceStatus *record)
 {
   record->rtcSeconds = swap32(record->rtcSeconds);
   record->totalSteps = swap32(record->totalSteps);
@@ -33,13 +33,6 @@ static void swap_save(void *bytes)
   record->days = swap16(record->days);
   record->watts = swap16(record->watts);
   record->pokemonMinutes = swap16(record->pokemonMinutes);
-}
-
-void pw_peer_swap(PeerInfo *record)
-{
-  record->dailySteps = swap32(record->dailySteps);
-  record->hourSteps = swap16(record->hourSteps);
-
 }
 
 void pw_mirror_swap(u16 primary_address, void *record, u16 length)

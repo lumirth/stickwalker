@@ -9,11 +9,12 @@
 #include "application/pw_power.h"
 #include "application/pw_main.h"
 #include "application/pw_rtc.h"
-#include "support/ir.h"
 #include <string.h>
 
 extern void PowerOnReset(void);
 extern void IRQ0Interrupt(void);
+
+Workspace g_work;
 
 static uint64_t next_sample;
 static uint64_t next_frame;
@@ -47,8 +48,7 @@ u8 pw_input_levels(void)
   return result;
 }
 
-/* A time set over IR already covers the exchange so far; re-anchor so it is
- * not added again. */
+/* Re-anchor elapsed time after setting the calendar. */
 void pw_clock_set_anchor(void)
 {
   last_second = pw_host_calendar_us();
@@ -101,23 +101,6 @@ bool pw_sound_playing(void)
 bool pw_sound_enabled(void)
 {
   return g_ui.outputMode != 0;
-}
-
-bool pw_connection_screen(void)
-{
-  return pw_communicating() || g_state.view == VIEW_IR_RESULT ||
-         g_state.view == VIEW_WALK_START || g_state.view == VIEW_WALK_END ||
-         g_state.view == VIEW_PEER || g_state.view == VIEW_EVENT_REWARD;
-}
-
-bool pw_communicating(void)
-{
-  return g_task == IrProtocolTick;
-}
-
-bool pw_ir_handshake_active(void)
-{
-  return pw_communicating() && g_work.irc.work.handshakePhase >= IR_PHASE_REPLY_SENT;
 }
 
 void pw_wake_screen(void)
@@ -202,10 +185,6 @@ void pw_init(void)
 
 uint64_t pw_tick(void)
 {
-  if (pw_communicating()) {
-    IrProtocolTick();
-    return 0;
-  }
   uint64_t now = pw_host_now_us();
   uint64_t calendar_now = pw_host_calendar_us();
   bool replay = pocket_sampling() &&
@@ -260,7 +239,6 @@ uint64_t pw_tick(void)
         !g_state.buttonWake[0];
     uint64_t period = inactive ? 1000000 : 62500;
     next_sample += period;
-    if (pw_communicating()) return pw_host_now_us();
     if (!replay || !pocket_sampling() || !acceleration_available) {
       if (next_sample <= now) next_sample += ((now - next_sample) / period + 1) * period;
       break;
@@ -270,9 +248,6 @@ uint64_t pw_tick(void)
   uint64_t next_note = g_task == BeepTick
                            ? pw_audio_tick(pw_host_now_us())
                            : UINT64_MAX;
-  if (pw_communicating()) {
-    return pw_host_now_us();
-  }
 
   /* A flash write stalls the mixer and this score clock, so autosaves wait
    * for the score to end. */
@@ -297,7 +272,7 @@ uint64_t pw_tick(void)
 
 PwMotionMode pw_motion_mode(void)
 {
-  if (pw_communicating() || g_task == BeepTick) {
+  if (g_task == BeepTick) {
     return PW_MOTION_PAUSED;
   }
   if ((g_state.flags.byte & SYSTEM_MODE_MASK) == SYSTEM_MODE_INACTIVE &&

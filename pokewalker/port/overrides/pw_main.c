@@ -12,7 +12,6 @@
 #include "application/pw_player_input.h"
 #include "application/pw_power.h"
 #include "application/pw_rtc.h"
-#include "support/ir.h"
 #include "support/lib_common.h"
 
 void ViewUpdate(void);
@@ -51,6 +50,18 @@ static bool CaptureSample(void)
   return true;
 }
 
+/* Both the unpaired home screen and the menu enter Connect here. */
+void pw_port_TryBeginIr(void)
+{
+  g_state.events.bits.irRequested = 0;
+  HomeInit();
+  SetView(VIEW_HOME);
+  g_state.events.bits.uiRefreshPending = 1;
+  if (g_state.flags.bits.registered) BeepLoadScore(SCORE_FAILURE);
+}
+extern __typeof__(pw_port_TryBeginIr) TryBeginIr
+  __attribute__((alias("pw_port_TryBeginIr")));
+
 void pw_port_MainTick(void)
 {
   bool sample_available = CaptureSample();
@@ -65,10 +76,6 @@ void pw_port_MainTick(void)
     if ((g_state.flags.byte & SYSTEM_MODE_MASK) == SYSTEM_MODE_INTERACTIVE) {
       SocialOfferCheck();
       ViewUpdate();
-      /* IR owns the motion and scratch storage once the view starts it. */
-      if (g_task == IrProtocolTick) {
-        goto tickTail;
-      }
     }
     if (sample_available && (g_state.flags.bits.registered != 0) &&
         (g_state.sampleIndex == PW_ACCEL_RING_LAST)) {
@@ -106,7 +113,6 @@ void pw_port_MainTick(void)
       BeepEnableTimer();
     }
   }
-tickTail:
   if (sample_available) {
     g_state.sampleIndex = ((g_state.sampleIndex + 1) & PW_ACCEL_RING_MASK);
   }

@@ -13,14 +13,12 @@
 #include "startup/iodefine.h"
 #pragma weak ScratchReset
 #pragma weak ScratchAlloc
-#pragma weak BulkDecode
+#pragma weak TryBeginIr
 #pragma weak MainTick
 #pragma weak BeepTick
 #pragma weak MotionSessionWake
 #pragma weak MotionSessionStart
 #pragma weak MotionSessionEnd
 #pragma weak IRQ0Interrupt
-#pragma weak PowerOnReset
-#pragma weak CommitStagedWalk
 #pragma weak RtcSetTime
 #pragma weak RtcReadStable

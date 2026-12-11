@@ -7,8 +7,6 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
-env:
-  IDF_COMMIT: fcae32885b0296b32044cb99ecbdc50d98dddb83
 jobs:
   firmware:
     if: startsWith(github.ref_name, 'firmware-v')
@@ -21,8 +19,6 @@ jobs:
       - uses: ./.github/actions/build-firmware
       - name: Check release firmware version
         run: python3 tools/package.py check-firmware --release
-      - name: Gate on the receiver requirements (docs/infrared-requirements.md)
-        run: python3 e2e/infrared.py
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
@@ -57,7 +53,7 @@ jobs:
           rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@v2
       - if: runner.os == 'Linux'
-        run: python e2e/storage.py
+        run: python tests/storage.py
       - run: cargo test --locked --workspace
       - if: runner.os == 'macOS'
         name: Import Developer ID and notarization credentials

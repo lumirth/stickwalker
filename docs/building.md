@@ -12,12 +12,9 @@ git -C .deps/esp-idf checkout fcae32885b0296b32044cb99ecbdc50d98dddb83
 git -C .deps/esp-idf submodule update --init --recursive
 IDF_TOOLS_PATH="$PWD/.deps/idf-tools" .deps/esp-idf/install.sh esp32s3
 tools/build.sh build
-python3 tools/package.py firmware
 ```
 
-A build from a clean checkout of the `firmware-v<VERSION>` tag reports `VERSION`. Other builds report `<VERSION>-dev+g<commit>`, with `.dirty` for uncommitted changes.
-
-In Stickwalker Desktop, choose **Device → Open Firmware…** and open `dist/firmware/firmware.json`. The manifest and its three binaries belong together.
+The build produces a development package in `dist/firmware/`. Open the `.swfw` file with **Device → Open Firmware…** in Stickwalker Desktop. Connect is unavailable and CMake rejects release versions until the [Connect work](../TASKS.md) is complete.
 
 ### Flash a local build over USB
 
@@ -36,7 +33,6 @@ The default build includes placeholder artwork. To use the built-in graphics fro
 ```sh
 python3 tools/extract_resident.py /path/to/pokewalker-rom.bin
 tools/build.sh -DSW_RESIDENT_ASSETS_HEADER="$PWD/assets/local/rom_assets.h" build
-python3 tools/package.py firmware
 ```
 
 ## Desktop
@@ -56,8 +52,13 @@ build/dmg-tools/bin/python tools/package.py desktop
 ```sh
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-python3 e2e/storage.py
-python3 e2e/infrared.py
+python3 tests/storage.py
+python3 tools/lint_text.py
+tools/build.sh build
 ```
 
-The infrared check fails when a receiver requirement fails on any noise stream. CI runs it with `--quick`; a release runs it in full, on draws nobody debugs against. The storage check needs a C compiler with address and undefined-behavior sanitizers and zlib. The [simulator journeys](../e2e/README.md) run the compiled firmware through game, USB, infrared, and power transitions. See [release instructions](../crates/sw-desktop/release.md) for signing and distribution.
+The storage tests need a C compiler with address and undefined-behavior sanitizers and zlib. They exercise the original boot recovery logic, cut power during flash operations and check the recovered image with the Desktop reader.
+
+The firmware build checks compilation and packaging. Full-device simulation of controls, sleep, wake, USB and gameplay is pending. There is currently no infrared implementation to qualify.
+
+See [release instructions](../crates/sw-desktop/release.md) for signing and distribution.

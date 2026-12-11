@@ -15,7 +15,6 @@ use std::{sync::atomic::Ordering, time::Duration};
 #[derive(Clone, Copy)]
 pub(super) enum FileAction {
     Export,
-    ExportTrace,
     Import,
     Package,
 }
@@ -471,7 +470,7 @@ impl StickView {
         let available = match action {
             FileAction::Package => access.can_install(),
             FileAction::Export => access == DeviceAccess::Ready,
-            FileAction::ExportTrace | FileAction::Import => access.can_write_save(),
+            FileAction::Import => access.can_write_save(),
         };
         if self.locked() || !available {
             return;
@@ -486,13 +485,9 @@ impl StickView {
         let target = self.state.connection.target();
         cx.spawn_in(window, async move |view, cx| {
             let result = match action {
-                FileAction::Export | FileAction::ExportTrace => {
-                    let default_name = match action {
-                        FileAction::ExportTrace => "stickwalker-trace.swtrace",
-                        _ => "eeprom.bin",
-                    };
+                FileAction::Export => {
                     let Ok(prompt) =
-                        cx.update(|_, cx| cx.prompt_for_new_path(&directory, Some(default_name)))
+                        cx.update(|_, cx| cx.prompt_for_new_path(&directory, Some("eeprom.bin")))
                     else {
                         return;
                     };
@@ -577,10 +572,7 @@ impl StickView {
                             cx.notify();
                         }
                         (_, Some(Ok(package))) => view.confirm_package(package, window, cx),
-                        _ => view.send(match action {
-                            FileAction::ExportTrace => Command::ExportTrace(path),
-                            _ => Command::Export(path),
-                        }),
+                        _ => view.send(Command::Export(path)),
                     }
                 });
             } else if let Ok(Err(error)) = result {
@@ -597,37 +589,19 @@ impl StickView {
         let Some(info) = self.state.connection.info() else {
             return;
         };
-        let detail = host::trace::format_diagnostics(info);
-        let has_diag = info.diagnostics.is_some();
-        let can_save_trace = info
-            .diagnostics
-            .as_ref()
-            .is_some_and(|d| d.ir.is_some())
-            && self.state.connection.access().can_write_save()
-            && !self.locked();
-        let buttons: &[&str] = if !has_diag {
-            &["OK"]
-        } else if can_save_trace {
-            &["OK", "Copy", "Save Trace…"]
-        } else {
+        let detail = format_diagnostics(info);
+        let buttons: &[&str] = if info.diagnostics.is_some() {
             &["OK", "Copy"]
+        } else {
+            &["OK"]
         };
-        let target = self.state.connection.target();
         let answer = w.prompt(PromptLevel::Info, "Diagnostics", Some(&detail), buttons, cx);
-        cx.spawn_in(w, async move |view, cx| match answer.await {
-            Ok(1) => {
+        cx.spawn_in(w, async move |_, cx| {
+            if let Ok(1) = answer.await {
                 let _ = cx.update(|_, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(detail));
                 });
             }
-            Ok(2) => {
-                let _ = view.update_in(cx, |view, window, cx| {
-                    if target == view.state.connection.target() {
-                        view.files(FileAction::ExportTrace, window, cx);
-                    }
-                });
-            }
-            _ => {}
         })
         .detach();
     }
@@ -1278,4 +1252,31 @@ impl StickView {
             "Firmware Up to Date".into()
         }
     }
+}
+
+fn format_diagnostics(info: &host::usb::Info) -> String {
+    let Some(diagnostics) = &info.diagnostics else {
+        return "This firmware doesn’t provide diagnostics.".to_string();
+    };
+    let mut lines = Vec::new();
+    if let Some(link) = &diagnostics.link {
+        lines.push(format!(
+            "Last connection: {} ({} packets received, {} damaged, last command 0x{:02X}).",
+            link.outcome, link.packets, link.damaged, link.last_command
+        ));
+    }
+    lines.push(format!("Unexpected restarts: {}", diagnostics.resets));
+    for reset in &diagnostics.recent {
+        lines.push(format!(
+            "  {} while {}, {} s after starting",
+            reset.cause, reset.activity, reset.uptime_s
+        ));
+    }
+    let power = if info.power != 0 { "External power" } else { "Battery" };
+    let build: String = info.build.chars().take(12).collect();
+    lines.push(format!(
+        "Stickwalker {} ({}) · {} {} mV",
+        info.version, build, power, info.millivolts
+    ));
+    lines.join("\n")
 }

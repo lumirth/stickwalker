@@ -24,7 +24,7 @@ enum {
     PM_MASK_GPIO = 0x43, PM_MASK_SYSTEM = 0x44,
     PM_MASK_BUTTON = 0x45, PM_POWER_KEY = 0x48, PM_KEY_ACTION = 0x49,
     PM_DOUBLE_CLICK = 0x4a,
-    PM_GPIO_MODES = 0x1f, EXT_5V_INPUT = 1 << 1,
+    PM_GPIO_MODES = 0x1f,
     AMP = 1 << 3, LCD = 1 << 2, BOOST = 1 << 3, LED = 1 << 4,
     WATCHDOG_SECONDS = 90,
     POWER_SAMPLE_US = 55000,
@@ -254,7 +254,7 @@ void board_init(void)
     codec = attach(CODEC, 400000);
     power.ready = configure_pm();
     power.next_retry = now_us() + 1000000;
-    board_power_tick(false, false);
+    board_power_tick(false);
 }
 
 Switches board_switches(bool screen_asleep)
@@ -323,11 +323,10 @@ Battery board_battery(void)
     return power.battery;
 }
 
-void board_power_tick(bool linking, bool screen_asleep)
+void board_power_tick(bool screen_asleep)
 {
-    if (linking) return;
     uint64_t now = now_us();
-    if (!linking && !power.ready && pm && now >= power.next_retry) {
+    if (!power.ready && pm && now >= power.next_retry) {
         power.ready = configure_pm();
         power.next_retry = now + 1000000;
     }
@@ -337,7 +336,7 @@ void board_power_tick(bool linking, bool screen_asleep)
     power.sleeping = screen_asleep;
     Battery *battery = &power.battery;
     bool usb_attached = usb_serial_jtag_is_connected();
-    if (!linking && (now >= power.next_source || (usb_attached && !battery->external))) {
+    if (now >= power.next_source || (usb_attached && !battery->external)) {
         uint8_t sources;
         power.source_known = read_reg(pm, PM_SOURCE, &sources, 1);
         if (power.source_known) {
@@ -351,7 +350,7 @@ void board_power_tick(bool linking, bool screen_asleep)
         // tick, or at the next FIFO drain while walking.
         power.next_source = now + (screen_asleep ? 1500000 : 1000000);
     }
-    if (!linking && now >= power.next_read) {
+    if (now >= power.next_read) {
         uint8_t voltage[2];
         battery->known = power.source_known && read_reg(pm, PM_BATTERY, voltage, sizeof(voltage));
         if (battery->known) {
@@ -367,7 +366,7 @@ void board_power_tick(bool linking, bool screen_asleep)
         }
         power.next_read = now + (screen_asleep && !battery->low ? 30000000 : 1000000);
     }
-    if (!linking && now >= power.next_watchdog && pm) {
+    if (now >= power.next_watchdog && pm) {
         if (!power.watchdog) {
             power.watchdog = write_reg(pm, PM_WATCHDOG, WATCHDOG_SECONDS);
         }
@@ -375,16 +374,6 @@ void board_power_tick(bool linking, bool screen_asleep)
             power.next_watchdog = now + (screen_asleep ? 30000000 : 15000000);
         }
     }
-}
-
-bool board_link_power_ready(void)
-{
-    power.next_read = 0;
-    power.next_source = 0;
-    power.next_watchdog = 0;
-    board_power_tick(false, false);
-    Battery battery = power.battery;
-    return battery.known && (battery.external || !battery.low);
 }
 
 bool board_lcd_power(bool on)
@@ -402,46 +391,6 @@ bool board_audio_ready(void)
 bool board_amp_power(bool on)
 {
     return update_pm(PM_LATCH, AMP, on ? AMP : 0);
-}
-
-static uint16_t ir_rail_mv;
-
-uint16_t board_ir_rail_mv(void)
-{
-    return ir_rail_mv;
-}
-
-bool board_ir_power(bool on)
-{
-    if (!on) {
-        power.next_read = 0;
-        return update_pm(PM_RAILS, BOOST, 0);
-    }
-    // The IR emitter shares the Grove/Hat 5 V input and boost output.
-    uint8_t source;
-    if (!read_reg(pm, PM_SOURCE, &source, 1)) return false;
-    bool boost = !(source & EXT_5V_INPUT);
-    if (!update_pm(PM_RAILS, BOOST, boost ? BOOST : 0)) return false;
-    /* Legal USB/Grove 5 V rails can sag to ~4.45 V under hub/cable/diode drop
-     * while still driving >300 mA through IR928-6C/F1; on battery require
-     * >= 4.50 V (well above LiPo 4.20 V) to tolerate SY7088 droop under load
-     * while still confirming boost startup. */
-    const unsigned min_mv = (source & 3u) ? 4450u : 4500u;
-    ir_rail_mv = 0;
-    uint64_t deadline = now_us() + 1200000;
-    do {
-        uint8_t voltage[2];
-        if (read_reg(pm, 0x26, voltage, sizeof(voltage))) {
-            unsigned mv = (unsigned)voltage[0] | ((unsigned)voltage[1] << 8);
-            ir_rail_mv = (uint16_t)(mv > UINT16_MAX ? UINT16_MAX : mv);
-            if (mv >= min_mv) {
-                return true;
-            }
-        }
-        delay_ms(20);
-    } while (now_us() < deadline);
-    update_pm(PM_RAILS, BOOST, 0);
-    return false;
 }
 
 bool board_codec_write(uint8_t reg, uint8_t value)
@@ -747,7 +696,7 @@ void board_wait(uint64_t deadline, bool screen_asleep)
 void board_shutdown(void)
 {
     board_motion(MOTION_OFF);
-    board_ir_power(false);
+    update_pm(PM_RAILS, BOOST, 0);
     board_amp_power(false);
     board_lcd_power(false);
 
@@ -759,7 +708,7 @@ void board_shutdown(void)
             if (sources & 3) {
                 power.next_source = 0;
                 power.next_read = 0;
-                board_power_tick(false, false);
+                board_power_tick(false);
                 return;
             }
             write_reg(pm, PM_COMMAND, 0xa1);
@@ -768,7 +717,7 @@ void board_shutdown(void)
             i2c_master_bus_reset(bus);
         }
         // A failed I2C command must not resume gameplay or repeat the save.
-        board_power_tick(false, false);
+        board_power_tick(false);
         delay_ms(1000);
     }
 }

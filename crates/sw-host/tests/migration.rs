@@ -3,7 +3,7 @@ use std::{fs, io::Read, path::PathBuf};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../e2e/fixtures")
+        .join("tests/fixtures")
         .join(name);
     let bytes = fs::read(path).unwrap();
     let mut output = Vec::new();

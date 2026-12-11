@@ -203,8 +203,8 @@ fn a_failed_or_cancelled_sparkle_restart_releases_the_window(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn diagnostics_copies_summary_and_opens_trace_save_dialog(cx: &mut TestAppContext) {
-    use host::usb::{DeviceMode, Diagnostics, Info, IrTelemetry, Link, Port};
+fn diagnostics_copies_resets_and_legacy_link_summary(cx: &mut TestAppContext) {
+    use host::usb::{DeviceMode, Diagnostics, Info, Link, Port};
     use host::worker::{ConnectionState, Presentation};
 
     let (window, view) = open_device(cx);
@@ -229,18 +229,6 @@ fn diagnostics_copies_summary_and_opens_trace_save_dialog(cx: &mut TestAppContex
                 damaged: 0,
                 last_command: 0x0e,
             }),
-            ir: Some(IrTelemetry {
-                diode: "Active",
-                floating_blocks: 12,
-                tx_pulse_ticks: 130,
-                alpha_q8: 2,
-                rail_mv: 4980,
-                background_cycles: 480,
-                allowance_q8: 4 * 256,
-                reconfigures: 0,
-                overflows: 0,
-                framing_errors: 0,
-            }),
         }),
     };
     cx.update_window(window, |_, w, cx| {
@@ -263,20 +251,9 @@ fn diagnostics_copies_summary_and_opens_trace_save_dialog(cx: &mut TestAppContex
     cx.simulate_prompt_answer("Copy");
     cx.run_until_parked();
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-    assert!(copied.contains("IR health: IR hardware and link look healthy."));
+    assert!(copied.contains("Unexpected restarts: 0"));
     assert!(copied.contains("Last connection: Succeeded"));
-
-    cx.update_window(window, |_, w, cx| {
-        w.dispatch_action(Box::new(crate::ShowDiagnostics), cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Save Trace…");
-    cx.run_until_parked();
-    let out = tempfile::NamedTempFile::new().unwrap();
-    cx.simulate_new_path_selection(|_| Some(out.path().to_owned()));
-    cx.run_until_parked();
+    assert!(copied.contains("Stickwalker 0.1.2"));
 }
 
 fn sample_swfw_bytes(version: &str, artwork: Option<&str>) -> Vec<u8> {

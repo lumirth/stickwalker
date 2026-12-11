@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Check boot recovery, flash power loss and agreement with the desktop reader."""
+from pathlib import Path
+import os
+import subprocess
+import sys
+from functools import cache
+from tempfile import TemporaryDirectory
+
+root = Path(__file__).resolve().parents[1]
+compiler = [os.environ.get('CC', 'cc'), '-O1', '-g', '-fsanitize=address,undefined',
+            '-fno-sanitize-recover=all', '-I', 'pokewalker/include']
+
+
+@cache
+def reader():
+    subprocess.run(['cargo', 'build', '--quiet', '--locked', '-p', 'sw-host',
+                    '--example', 'device'], cwd=root, check=True)
+    return root / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/examples/device'
+
+
+def decode(data):
+    result = subprocess.run([reader(), 'decode', '-'], input=data, capture_output=True)
+    if result.returncode:
+        raise ValueError(result.stderr.decode().strip())
+    return result.stdout[:65536]
+
+
+with TemporaryDirectory(prefix='stick-storage-') as temporary:
+    headers = Path(temporary)
+    # Link only the storage paths in the shared firmware sources.
+    boot = headers / 'boot'
+    subprocess.run([*compiler, '-ffunction-sections', '-fdata-sections',
+                    '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections',
+                    '-fpack-struct=2', '-fno-strict-aliasing', '-fwrapv', '-Wno-pointer-to-int-cast',
+                    '-Ipokewalker/port/include', '-Ipokewalker/upstream/include', '-Ipokewalker/port',
+                    '-include', 'pokewalker/port/target.h', 'tests/boot.c',
+                    'pokewalker/port/drivers/boot.c', 'pokewalker/port/drivers/pw_eeprom_m95512_io.c',
+                    'pokewalker/port/eeprom.c', 'pokewalker/upstream/src/globals.c',
+                    'pokewalker/upstream/src/application/pw_storage.c',
+                    'pokewalker/upstream/src/support/lib_clear.c', '-o', str(boot)],
+                   cwd=root, check=True)
+    subprocess.run([boot], cwd=headers, check=True)
+
+    (headers / 'fake_idf.h').write_text('''#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#define EXT_RAM_BSS_ATTR
+#define RTC_NOINIT_ATTR
+#define ESP_OK 0
+#define ESP_RST_POWERON 1
+#define ESP_PARTITION_TYPE_DATA 1
+typedef struct { int unused; } esp_partition_t;
+const esp_partition_t *esp_partition_find_first(int, int, const char *);
+int esp_partition_read(const esp_partition_t *, size_t, void *, size_t);
+int esp_partition_write(const esp_partition_t *, size_t, const void *, size_t);
+int esp_partition_erase_range(const esp_partition_t *, size_t, size_t);
+int esp_reset_reason(void);
+uint32_t esp_rom_crc32_le(uint32_t, const void *, size_t);
+''')
+    for name in ('esp_attr.h', 'esp_partition.h', 'esp_rom_crc.h', 'esp_system.h'):
+        (headers / name).write_text('#include "fake_idf.h"\n')
+    binary = headers / 'storage'
+    subprocess.run([*compiler, '-I', str(headers), 'tests/storage.c', '-lz', '-o', str(binary)],
+                   cwd=root, check=True)
+    subprocess.run([binary], cwd=headers, check=True)
+    flash = (headers / 'storage-flash.bin').read_bytes()
+    actual = decode(flash)
+    assert actual == (headers / 'storage-expected.bin').read_bytes()
+    damaged = bytearray(flash)
+    for base in (0x10000, 0xF0000):
+        damaged[base + 64] ^= 1
+    try:
+        decode(damaged)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Corrupt banks were exported as the original imported save')
+    print('Rust diagnostic reader matches firmware recovery and rejects corrupt banks')
+    for base in (0x10000, 0x11000, 0xF0000, 0xF1000):
+        legacy = bytearray(b'\xff' * len(flash))
+        legacy[:8] = b'nintendo'
+        legacy[base + 68:base + 72] = b'SWK3'
+        try:
+            decode(legacy)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Unsupported bank was exported as its stale import')
+    first_save = bytearray(b'\xff' * len(flash))
+    first_save[:65536] = (headers / 'storage-expected.bin').read_bytes()
+    for version in range(256):
+        if version != ord('6') and version & ord('6') == ord('6'):
+            first_save[0x10000 + 68:0x10000 + 72] = b'SWK' + bytes([version])
+            assert decode(first_save) == first_save[:65536]

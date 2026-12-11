@@ -300,7 +300,7 @@ static bool prepare(size_t bytes) {
     if (store.generation && end <= BANK_SIZE) return true;
     size_t bank = next_bank();
     if (store.prepared_bank != bank) {
-        // A checkpoint may publish this bank before Connect. Leave room
+        // A checkpoint may publish this bank before USB import. Leave room
         // for its snapshot and a full transfer record after that checkpoint.
         if (!erase_blocks(bank, 3 * BLOCK)) return false;
         store.prepared_bank = bank;
@@ -328,7 +328,7 @@ static size_t changed_bytes(void) {
 
 bool save_prepare_transfer(void) {
     if (store.in_transfer || store.failed) return false;
-    // Also leave room for the ordinary checkpoint immediately before Connect.
+    // Also leave room for the ordinary checkpoint immediately before USB import.
     return prepare(2 * (sizeof(Record) + RECORD_BYTES));
 }
 

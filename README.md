@@ -1,10 +1,12 @@
 # ![Stickwalker](crates/sw-desktop/assets/wordmark.svg)
 
-Stickwalker runs the [Pokéwalker firmware reconstruction](https://github.com/lumirth/pw) on the M5Stack StickS3. 
+Stickwalker runs the [Pokéwalker firmware reconstruction](https://github.com/lumirth/pw) on the M5Stack StickS3.
 
 For the full write-up and user guide, visit [my website](https://kukas.me/stickwalker/).
 
-## Install
+**Development status** — Connect is temporarily unavailable in builds from this branch. Choosing it returns to the home screen. Use a [released version](https://github.com/lumirth/stickwalker/releases) for cartridge and walker exchanges. [Development plan](TASKS.md)
+
+## Install a release
 
 1. Connect a BPV10NF photodiode to the StickS3 with its anode on GND and its cathode on G5.
 2. Download [Stickwalker Desktop](https://github.com/lumirth/stickwalker/releases/latest) for your computer.

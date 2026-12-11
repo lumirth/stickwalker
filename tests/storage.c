@@ -269,7 +269,7 @@ int main(void) {
            "new image recovered\n",
            total);
     // Reuse an older published bank: interrupt both erasure and programming
-    // while preparing Connect, then recover and complete a new transfer.
+    // while preparing import, then recover and complete a new transfer.
     cut_program = 0;
     cut_erase = 0;
     memset(flash, 0xff, sizeof(flash));
@@ -364,10 +364,10 @@ int main(void) {
     assert(save_commit());
     boot_store();
     assert(!memcmp(eeprom, expected, sizeof(eeprom)));
-    FILE *out = fopen("build/storage-flash.bin", "wb");
+    FILE *out = fopen("storage-flash.bin", "wb");
     assert(out && fwrite(flash, 1, sizeof(flash), out) == sizeof(flash));
     fclose(out);
-    out = fopen("build/storage-expected.bin", "wb");
+    out = fopen("storage-expected.bin", "wb");
     assert(out && fwrite(eeprom, 1, sizeof(eeprom), out) == sizeof(eeprom));
     fclose(out);
     printf("Full-image delta recovered all 65536 bytes\n");
@@ -383,7 +383,7 @@ int main(void) {
             assert(programs + erases == before_writes);
         }
     }
-    // A pre-Connect checkpoint can roll banks after idle preparation.
+    // A pre-import checkpoint can roll banks after idle preparation.
     memset(flash, 0xff, sizeof(flash));
     memcpy(flash, previous, sizeof(previous));
     boot_store();
@@ -391,11 +391,11 @@ int main(void) {
     store.tail = BANK_SIZE;
     assert(save_prepare_transfer());
     assert(save_commit());
-    unsigned before_connect = reads + programs + erases;
+    unsigned before_import = reads + programs + erases;
     assert(save_begin_transfer());
-    assert(reads + programs + erases == before_connect);
+    assert(reads + programs + erases == before_import);
     save_end_transfer();
-    printf("Checkpoint rollover retained prepared capacity for Connect without flash I/O\n");
+    printf("Checkpoint rollover retained prepared capacity for import without flash I/O\n");
     // A runtime NOR error keeps the live image, then retries into the other bank.
     memset(flash, 0xff, sizeof(flash));
     memcpy(flash, previous, sizeof(previous));

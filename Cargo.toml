@@ -1,6 +1,5 @@
 [workspace]
 members = ["crates/sw-host", "crates/sw-desktop"]
-exclude = ["e2e", "build/esp32sim", "build/esp32sim/*"]
 resolver = "2"
 
 [patch.crates-io]

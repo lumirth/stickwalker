@@ -18,7 +18,7 @@ To install firmware from a file, drag a `.swfw` package onto the window, or choo
 
 ## Diagnostics
 
-Choose **Device → Diagnostics** to see recent unexpected restarts and how the last infrared connection ended. If a send or a peer link failed, choose **Save Trace…** and attach the file to an [issue](https://github.com/lumirth/stickwalker/issues). The trace records what the receiver saw around the first error.
+Choose **Device → Diagnostics** to see unexpected restarts and, on firmware that reports it, the last connection result. Choose **Copy** to include the summary in an [issue](https://github.com/lumirth/stickwalker/issues).
 
 ## Windows
 

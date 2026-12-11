@@ -11,6 +11,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build-firmware
   rust:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -30,20 +35,11 @@ jobs:
             clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev \
             libx11-xcb-dev libssl-dev libzstd-dev libasound2-dev libudev-dev zlib1g-dev
       - uses: Swatinem/rust-cache@v2
-      - name: Test the flash journal with ASan and UBSan
+      - name: Test save recovery with ASan and UBSan
         if: runner.os == 'Linux'
-        run: python3 e2e/storage.py
-      - name: Check the harnesses measure the code under test
-        if: runner.os == 'Linux'
-        run: python3 e2e/harness_test.py
-      - name: Keep results out of comments and docs
+        run: python3 tests/storage.py
+      - name: Keep commit references out of code comments
         if: runner.os == 'Linux'
         run: python3 tools/lint_text.py
-      - name: Run IR physics and decoder verification
-        if: runner.os == 'Linux'
-        run: python3 e2e/infrared.py --quick
-      - name: Test the e2e harness library
-        if: runner.os == 'Linux'
-        run: cargo test --locked --release --manifest-path e2e/Cargo.toml --lib
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace

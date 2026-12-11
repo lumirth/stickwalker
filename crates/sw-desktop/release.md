@@ -2,11 +2,13 @@
 
 Firmware and Desktop have independent versions. Set the firmware version in `VERSION` or the Desktop version in `crates/sw-desktop/Cargo.toml`. Update Cargo.lock when the crate version changes. The release workflow creates a draft titled `Stickwalker Firmware v<version>` or `Stickwalker Desktop v<version>`. Write its notes in the draft before publishing, for players and in short paragraphs: what changed and what it means for them, anything they need (such as a data-capable USB-C cable or a supported platform), and how to install. The published 0.1.0 releases are the model. For a patch release, open with a short paragraph on what changed, then a `---` rule and the previous release's notes.
 
-Pushes to main and pull requests run Clippy and workspace tests on macOS, Windows, and Linux. Ubuntu also runs the flash journal tests with sanitizers and the quick infrared check. The release workflow runs the full infrared check before it builds the firmware.
+Pushes to main and pull requests run Clippy and workspace tests on macOS, Windows, and Linux. Ubuntu also builds development firmware and runs the storage tests with sanitizers.
 
 ## Prepare a release
 
-A `firmware-v*` tag builds firmware with the pinned ESP-IDF SDK and rejects a build that doesn't report exactly `VERSION`. A `desktop-v*` tag builds Desktop for Apple silicon, Windows x86-64, and Linux x86-64. Each desktop job runs the workspace tests before packaging. Both workflows create a draft release.
+Firmware releases are blocked while Connect is unavailable. CMake rejects a build that requests the exact release version.
+
+A `desktop-v*` tag builds Desktop for Apple silicon, Windows x86-64, and Linux x86-64. Each desktop job runs the workspace tests before packaging. The workflow creates a draft release.
 
 For the first stable launch, publish the firmware first so new installs can download it. Test the desktop installer, USB reconnection after flashing, and an app update on each supported OS. On Windows, SmartScreen can prompt when opening the unsigned executable. [Windows download instructions](README.md#windows)
 
