@@ -42,7 +42,10 @@ typedef struct {
 } ManagementRead;
 #pragma pack(pop)
 
-_Static_assert(sizeof(ManagementStatus) == 225, "Management status wire layout");
+_Static_assert(sizeof(ManagementSettings) == 151,
+               "Desktop parses these 151 bytes: give a Stick-only setting its own NVS key instead");
+_Static_assert(sizeof(ManagementStatus) == 225,
+               "Desktop reads these 225 bytes: append a new status field after them, in the reply");
 
 void management_init(void);
 void management_poll(void);

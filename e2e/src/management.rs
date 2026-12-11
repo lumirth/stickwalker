@@ -75,6 +75,11 @@ pub fn check(rig: &mut Rig, output: &Path) -> Result<()> {
         request(rig, protocol::TRACE, &bad_trace).unwrap_err().to_string(),
         format!("Management {} failed: 2", protocol::TRACE)
     );
+    // Desktop reads an error to an unknown command as "not supported" (docs/architecture.md).
+    assert_eq!(
+        request(rig, 0x7f, &[]).unwrap_err().to_string(),
+        "Management 127 failed: 2"
+    );
     request(rig, protocol::IDENTIFY, &[])?;
     let mut prefs = info[74..225].to_vec();
     prefs[0] = 5;

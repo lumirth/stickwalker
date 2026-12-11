@@ -218,14 +218,18 @@ impl Info {
     }
 
     pub fn read(session: &mut Session) -> Result<Self> {
-        let bytes = session.request(protocol::STATUS, &[])?;
-        // Newer firmware may append fields. Read the ones this Desktop knows.
+        Self::parse(&session.request(protocol::STATUS, &[])?)
+    }
+
+    /// The status reply: a fixed 225-byte prefix (`ManagementStatus` in
+    /// main/management.h), then fields newer firmware appends, which Desktop ignores.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
         let base = 74 + crate::settings::SETTINGS_SIZE;
         ensure!(
             bytes.len() >= base,
             "Couldn’t read the status of this Stick."
         );
-        let mut remaining = bytes.as_slice();
+        let mut remaining = bytes;
         let mut take = |size| {
             let (field, rest) = remaining.split_at(size);
             remaining = rest;
@@ -337,6 +341,28 @@ pub fn reset_walker(session: &mut Session) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Firmware and Desktop update independently.
+    #[test]
+    fn status_reads_the_fixed_prefix_and_ignores_appended_fields() {
+        let settings = crate::settings::DeviceSettings::default().to_bytes();
+        let mut reply = vec![0u8; 74];
+        reply[..5].copy_from_slice(b"1.2.3");
+        reply[64..70].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        reply[70] = 1;
+        reply[71..73].copy_from_slice(&3900u16.to_le_bytes());
+        reply[73] = 1;
+        reply.extend(settings);
+        assert_eq!(reply.len(), 225, "main/management.h: ManagementStatus is 225 bytes");
+        let known = Info::parse(&reply).unwrap();
+        assert_eq!((known.version.as_str(), known.mac.as_str(), known.millivolts), ("1.2.3", "01:02:03:04:05:06", 3900));
+        assert_eq!(known.settings.to_bytes(), settings);
+        let mut newer = reply.clone();
+        newer.extend([0xa5; 300]);
+        let extended = Info::parse(&newer).unwrap();
+        assert_eq!((extended.version, extended.millivolts), (known.version, known.millivolts));
+        assert!(Info::parse(&reply[..224]).is_err());
+    }
 
     #[test]
     fn diagnostics_parses_legacy_and_extended_ir_telemetry() {
