@@ -1,0 +1,20 @@
+--- a/src/application/pw_dowsing.c
++++ b/src/application/pw_dowsing.c
+@@ -185,7 +185,6 @@
+   bonus = ScratchAlloc(sizeof(BonusCourse));
+   EepromRead(EEPROM_BONUS_COURSE, bonus, sizeof(BonusCourse));
+   requiredSteps = bonus->itemStepsLe;
+-  requiredSteps = (requiredSteps >> 8) | (requiredSteps << 8);
+   if (g_state.dailySteps < requiredSteps) {
+     g_ui.view.dowsing.wattsAwarded = (g_ui.view.dowsing.attemptsLeft * 4 + 2);
+     WattsAdd(g_ui.view.dowsing.wattsAwarded);
+@@ -253,8 +252,7 @@
+   do {
+     uint itemSlot = itemIndex;
+ 
+-    if (g_state.dailySteps >= ((course->itemStepsLe[itemSlot] >> 8) |
+-                               (course->itemStepsLe[itemSlot] << 8))) {
++    if (g_state.dailySteps >= course->itemStepsLe[itemSlot]) {
+       if ((u8)(RandomNext() >> 3) % 100 < course->itemChance[itemSlot]) {
+         break;
+       }

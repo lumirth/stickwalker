@@ -4,7 +4,7 @@
 
 The game runs the Pokéwalker menus, pedometer and clock. The board supplies the buttons, motion samples, LCD, speaker and flash.
 
-`pokewalker/upstream/` contains the [pinned reconstruction](https://github.com/lumirth/pw/tree/6dc7bc09950078fa3fe0dffa4dae34e9549a99da). The build verifies these files against `pokewalker/upstream.sha256`. `pokewalker/sources.cmake` selects the shared sources and the H8-specific functions that the port replaces. Peripheral drivers live in `pokewalker/port/drivers/`. Port overrides export the original function names so missing replacements fail at link time.
+`pokewalker/upstream/` contains the [pinned reconstruction](https://github.com/lumirth/pw/tree/6dc7bc09950078fa3fe0dffa4dae34e9549a99da). The [port guide](../pokewalker/README.md) explains how to edit the game, review each adaptation and verify the original sources. [CMake](../pokewalker/CMakeLists.txt) lists the game and driver files that run on StickS3.
 
 ## Connect during development
 
@@ -24,9 +24,9 @@ PSRAM is unused. On the StickS3, VDD_SPI can turn off during long light sleeps, 
 
 ## Saves and USB
 
-The port initializes a blank device with a board identity, then runs the original `BootRestore`. The original reset code calls `IrPayload` for a temporary status record. The port supplies ordinary scratch memory. A pending walk in an imported save still needs recovery. The boot driver copies the staged course and trainer pages verbatim before the game clears the mirrored commit marker.
+The port initializes a blank device with a board identity, then runs the original `BootRestore`. Reset uses a local status record, so boot has no dependency on a connection. A pending walk in an imported save still needs recovery. The boot driver copies the staged course and trainer pages verbatim before the game clears the mirrored commit marker.
 
-The 64 KiB EEPROM working image lives in internal SRAM. The save service journals changes to 128-byte ranges and checks their CRC. Two flash banks let it replace a checkpoint while retaining the last committed image. An aborted write reloads that image.
+The 64 KiB EEPROM working image lives in internal SRAM. The save service journals changes to 128-byte ranges and checks their CRC. Two flash banks let it replace a checkpoint while retaining the last committed image. An aborted import reloads that image. A flash read error blocks normal writes until the save can be recovered. See [save storage](storage.md).
 
 `main/management.h` defines the USB commands. Protocol 1 frames requests with SLIP, a request ID, length, and CRC32. Status reads run without pausing the game. Explicit EEPROM reads and writes use bounded pages. An unfinished transfer times out after two seconds. Import and reset are also available while the game is in save recovery.
 

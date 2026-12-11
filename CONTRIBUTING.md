@@ -4,7 +4,7 @@ Report bugs and propose changes in [Issues](https://github.com/lumirth/stickwalk
 
 Run the [build checks](docs/building.md#checks) for the code you change. Describe which behavior you exercised and what remains unverified. For save changes, include a recovery case that checks the resulting EEPROM.
 
-Keep ROMs, retail artwork, and personal saves out of commits.
+For game changes, follow the [native port guide](pokewalker/README.md). Keep ROMs, retail artwork, and personal saves out of commits.
 
 Contributions use the [MIT license](LICENSE). Retain [third-party notices](NOTICE.md).
 

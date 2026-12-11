@@ -138,6 +138,8 @@ typedef struct {
   u8 width;
 } StoredCounter;
 
+/* This table contains native pointers and has no EEPROM representation. */
+#pragma pack(push, 8)
 typedef struct {
   u16 address;
   u16 stride;
@@ -145,6 +147,7 @@ typedef struct {
   const StoredCounter *counters;
   size_t counter_count;
 } CounterRegion;
+#pragma pack(pop)
 
 static const StoredCounter halfword_counter[] = {{0, sizeof(u16)}};
 static const StoredCounter word_counter[] = {{0, sizeof(u32)}};

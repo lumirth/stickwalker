@@ -35,6 +35,9 @@ jobs:
             clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev \
             libx11-xcb-dev libssl-dev libzstd-dev libasound2-dev libudev-dev zlib1g-dev
       - uses: Swatinem/rust-cache@v2
+      - name: Check native pw edits and source verification
+        if: runner.os == 'Linux'
+        run: python3 tests/port.py
       - name: Test save recovery with ASan and UBSan
         if: runner.os == 'Linux'
         run: python3 tests/storage.py

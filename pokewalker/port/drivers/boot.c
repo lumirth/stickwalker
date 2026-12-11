@@ -17,16 +17,6 @@
 #include "startup/h8_resetprg.h"
 #include "startup/h8_rominfo.h"
 #include "support/lib_common.h"
-#include "support/ir.h"
-#include "support/scratch.h"
-
-/* PersistentReset calls this upstream hook for a DeviceStatus. Use the
- * same storage as StatusRestoreFlags, independent of any link workspace. */
-u8 *IrPayload(void)
-{
-  ScratchReset();
-  return ScratchAlloc(sizeof(DeviceStatus));
-}
 
 static const u8 eeprom_signature[EEPROM_SIGNATURE_BYTES] = "nintendo";
 

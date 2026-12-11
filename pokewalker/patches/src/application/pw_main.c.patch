@@ -1,0 +1,163 @@
+--- a/src/application/pw_main.c
++++ b/src/application/pw_main.c
+@@ -16,6 +16,7 @@
+ #include "application/pw_eeprom_m95512.h"
+ #include "application/pw_follower_prompts.h"
+ #include "support/ir.h"
++#include "port_internal.h"
+ #include "application/pw_friend.h"
+ #include "application/pw_home.h"
+ #include "application/pw_local_settings.h"
+@@ -36,8 +37,6 @@
+ void RenderUnregisteredResult(void);
+ void RenderIrResult(void);
+ void RenderStepCount(void);
+-
+-void CaptureSample(void);
+ 
+ void ViewUpdate(void);
+ void ViewRender(void);
+@@ -495,45 +494,18 @@
+ /* Reevaluate the volatile sample difference in the selected arm. */
+ #define PW_ABS(value) ((value) >= 0 ? (value) : -(value))
+ 
+-/* Wake the accelerometer for one conversion, retain the signed high byte
+- * of each axis, and return it to sleep. Threshold diagnostics also sum
+- * adjacent-sample changes, including the preceding ring sample. */
+-void CaptureSample(void)
+-{
+-  u8 sample[6];
++static bool CaptureSample(void)
++{
+   u8 previous;
+ 
+-  SSU.SSMR.BYTE = SSU_MODE3_SUB_DIV2;
+-  IO.PDR9.BIT.B0 = 0;
+-  while (SSU.SSSR.BIT.TDRE == 0) {
+-  }
+-  SSU.SSTDR = ACCEL_REG_CONTROL;
+-  while (SSU.SSSR.BIT.TEND == 0) {
+-  }
+-  SSU.SSTDR = ACCEL_CONTROL_AWAKE;
+-  WDT.TCSRWD1.BYTE = 0x5e;
+-  WDT.TCWD = 0;
+-  WDT.TCSRWD1.BYTE = 0x9e;
+-  SYSCR1.BYTE = 0xa7;
+-  SYSCR2.BYTE = 0xeb;
+-  g_state.events.bits.lowPowerClock = 1;
+-  IO.PDR9.BIT.B0 = 1;
+-  SSU.SSMR.BYTE = SSU_MODE3_MAIN_DIV4;
+-  sleep();
+-  AccelRead(ACCEL_REG_X_LSB, sample, 6);
+-  IO.PDR9.BIT.B0 = 0;
+-  while (SSU.SSSR.BIT.TDRE == 0) {
+-  }
+-  SSU.SSTDR = ACCEL_REG_CONTROL;
+-  while (SSU.SSSR.BIT.TDRE == 0) {
+-  }
+-  SSU.SSTDR = ACCEL_CONTROL_SLEEP;
+-  while (SSU.SSSR.BIT.TEND == 0) {
+-  }
+-  IO.PDR9.BIT.B0 = 1;
+-  g_work.motion.x[g_state.sampleIndex] = sample[1];
+-  g_work.motion.y[g_state.sampleIndex] = sample[3];
+-  g_work.motion.z[g_state.sampleIndex] = sample[5];
++  s8 xyz[3];
++  if (!pw_acceleration(xyz)) {
++    g_state.sampleIndex = 0;
++    return false;
++  }
++  g_work.motion.x[g_state.sampleIndex] = xyz[0];
++  g_work.motion.y[g_state.sampleIndex] = xyz[1];
++  g_work.motion.z[g_state.sampleIndex] = xyz[2];
+   if (g_state.view == VIEW_THRESHOLD_TEST) {
+     previous = ((g_state.sampleIndex + 0x3f) & 0x3f);
+     if (g_state.sampleIndex == 0) {
+@@ -548,25 +520,20 @@
+     g_ui.view.accel.zActivity += PW_ABS(g_work.motion.z[g_state.sampleIndex] -
+                                         g_work.motion.z[previous]);
+   }
++  return true;
+ }
+ 
+ /* Every wake collects a sample and scans buttons. Inactive operation checks
+  * for activity; interactive operation first gives input to the current view.
+  * A complete sample batch takes precedence over rendering, which in turn
+- * defers RTC work. IR takes ownership immediately when a view starts it.
+- * Otherwise step credit runs before any handoff to score playback. */
++ * defers RTC work. Step credit runs before any handoff to score playback. */
+ void MainTick(void)
+ {
+-  IENR2.BIT.IENTB1 = 1;
+-  ClockSleep(CLOCK_SLEEP_NORMAL);
+-  IENR2.BIT.IENTB1 = 0;
+-  IENR1.BIT.IENRTC = 0;
+-  CaptureSample();
+-  IENR1.BIT.IENRTC = 1;
++  bool sample_available = CaptureSample();
+   InputScan();
+   if ((g_state.flags.byte & SYSTEM_MODE_MASK) == SYSTEM_MODE_INACTIVE) {
+     RtcDispatch();
+-    if ((MotionActivityCheck() != 0) ||
++    if ((sample_available && MotionActivityCheck() != 0) ||
+         (g_state.events.bits.centerPressed != 0)) {
+       MotionSessionWake();
+     }
+@@ -574,13 +541,8 @@
+     if ((g_state.flags.byte & SYSTEM_MODE_MASK) == SYSTEM_MODE_INTERACTIVE) {
+       SocialOfferCheck();
+       ViewUpdate();
+-      /* After the view starts IR, advance sampleIndex and return. IR owns the
+-       * motion and scratch storage from this point. */
+-      if (g_task == IrProtocolTick) {
+-        goto tickTail;
+-      }
+-    }
+-    if ((g_state.flags.bits.registered != 0) &&
++    }
++    if (sample_available && (g_state.flags.bits.registered != 0) &&
+         (g_state.sampleIndex == PW_ACCEL_RING_LAST)) {
+       MotionProcess();
+     } else {
+@@ -605,9 +567,7 @@
+             g_state.centerHoldScans = 0;
+           }
+         } else {
+-          set_ccr(0x80);
+           BatteryUpdate();
+-          set_ccr(0);
+           MotionSessionIdleCheck();
+         }
+       }
+@@ -615,25 +575,18 @@
+     StepPacingTick();
+     if (BeepHasScore() != 0) {
+       InstallTask(BeepTick);
+-      IENR2.BIT.IENTB1 = 0;
+       BeepEnableTimer();
+     }
+   }
+-tickTail:
+-  g_state.sampleIndex = ((g_state.sampleIndex + 1) & PW_ACCEL_RING_MASK);
+-}
+-
+-/* Service input and view updates during playback. When the score ends, return
+- * the workspace to motion and start a fresh sample ring. */
++  if (sample_available) {
++    g_state.sampleIndex = ((g_state.sampleIndex + 1) & PW_ACCEL_RING_MASK);
++  }
++}
++
++/* Resume motion sampling when the score finishes. */
+ void BeepTick(void)
+ {
+-  SYSCR1.BYTE = 0x27;
+-  SYSCR2.BYTE = 0xe0;
+   g_state.events.bits.lowPowerClock = 1;
+-  if (TW.GRA != 0) {
+-    sleep();
+-  }
+-  WatchdogService();
+   InputScan();
+   ViewUpdate();
+   if (g_state.events.bits.uiRefreshPending != 0) {

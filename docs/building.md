@@ -52,12 +52,13 @@ build/dmg-tools/bin/python tools/package.py desktop
 ```sh
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
+python3 tests/port.py
 python3 tests/storage.py
 python3 tools/lint_text.py
 tools/build.sh build
 ```
 
-The storage tests need a C compiler with address and undefined-behavior sanitizers and zlib. They exercise the original boot recovery logic, cut power during flash operations and check the recovered image with the Desktop reader.
+The [port workflow](../pokewalker/README.md) tests use Python and Git. The storage tests need a C compiler with address and undefined-behavior sanitizers and zlib. They exercise the original boot recovery logic, cut power during flash operations and check the recovered image with the Desktop reader.
 
 The firmware build checks compilation and packaging. Full-device simulation of controls, sleep, wake, USB and gameplay is pending. There is currently no infrared implementation to qualify.
 

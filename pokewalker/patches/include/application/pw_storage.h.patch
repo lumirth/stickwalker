@@ -1,0 +1,11 @@
+--- a/include/application/pw_storage.h
++++ b/include/application/pw_storage.h
+@@ -10,7 +10,7 @@
+ 
+ /* Always clears pairing/session state, return inventory, weekly steps and peer
+  * history. The independent policies also clear event receipts/resources and
+- * lifetime progress. Uses the IR payload buffer, invalidating its old content.
++ * lifetime progress.
+  */
+ void PersistentReset(u8 clearEvents, u8 clearLifetime);
+ /* Restore save mirrors and pairing flags, resetting invalid signature state

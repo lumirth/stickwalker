@@ -1,0 +1,22 @@
+--- a/src/application/pw_pokeradar.c
++++ b/src/application/pw_pokeradar.c
+@@ -54,8 +54,7 @@
+         EepromRead(PW_EEPROM_MEMBER_ADDRESS(EEPROM_BONUS_COURSE, BonusResources,
+                                             values.encounterRule),
+                    rule, sizeof(*rule));
+-        if (g_state.dailySteps >=
+-            ((rule->stepsLe >> 8) | (rule->stepsLe << 8))) {
++        if (g_state.dailySteps >= rule->stepsLe) {
+           randomValue = RandomNext() % 100ul;
+           if (rule->chance > randomValue) {
+             g_ui.view.radar.encounter = 4;
+@@ -81,8 +80,7 @@
+              course, sizeof(Course));
+   index = 0;
+   while (index < 3) {
+-    if (g_state.dailySteps >= ((course->encounterStepsLe[index] >> 8) |
+-                               (course->encounterStepsLe[index] << 8))) {
++    if (g_state.dailySteps >= course->encounterStepsLe[index]) {
+       if (chanceRoll < course->encounterChance[index]) {
+         g_ui.view.radar.encounter = (index + 1);
+         randomValue = RandomNext();

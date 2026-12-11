@@ -28,17 +28,20 @@ def decode(data):
 
 with TemporaryDirectory(prefix='stick-storage-') as temporary:
     headers = Path(temporary)
-    # Link only the storage paths in the shared firmware sources.
+    native = headers / 'pw'
+    subprocess.run([sys.executable, 'pokewalker/port.py', 'prepare', native], cwd=root, check=True)
+    # Exercise boot and the native record layouts with the firmware sources.
     boot = headers / 'boot'
     subprocess.run([*compiler, '-ffunction-sections', '-fdata-sections',
                     '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections',
                     '-fpack-struct=2', '-fno-strict-aliasing', '-fwrapv', '-Wno-pointer-to-int-cast',
-                    '-Ipokewalker/port/include', '-Ipokewalker/upstream/include', '-Ipokewalker/port',
-                    '-include', 'pokewalker/port/target.h', 'tests/boot.c',
+                    '-Ipokewalker/port/include', '-I', native / 'include', '-Ipokewalker/port',
+                    '-Wno-int-to-pointer-cast', '-Wno-unknown-pragmas', 'tests/boot.c',
                     'pokewalker/port/drivers/boot.c', 'pokewalker/port/drivers/pw_eeprom_m95512_io.c',
-                    'pokewalker/port/eeprom.c', 'pokewalker/upstream/src/globals.c',
-                    'pokewalker/upstream/src/application/pw_storage.c',
-                    'pokewalker/upstream/src/support/lib_clear.c', '-o', str(boot)],
+                    'pokewalker/port/eeprom.c', native / 'src/globals.c',
+                    native / 'src/application/pw_storage.c', native / 'src/application/pw_home.c',
+                    native / 'src/application/pw_pokeradar.c',
+                    native / 'src/support/lib_common.c', native / 'src/support/lib_clear.c', '-o', str(boot)],
                    cwd=root, check=True)
     subprocess.run([boot], cwd=headers, check=True)
 

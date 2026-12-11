@@ -1,0 +1,47 @@
+--- a/src/support/lib_common.c
++++ b/src/support/lib_common.c
+@@ -1,4 +1,5 @@
+ #include "types.h"
++#include "pokewalker_host.h"
+ #include "raster_column.h"
+ #include "eeprom_address.h"
+ #include <stddef.h>
+@@ -597,26 +598,24 @@
+   WDT.TMWD.BYTE = 0xf5;
+ }
+ 
++/* The H8 scratch cursor cannot hold a native pointer. */
++static _Alignas(8) u8 scratch_buffer[2048];
++
+ void ScratchReset(void)
+ {
+-  g_state.scratchCursor = (u16)g_work.motion.scratch.layout.scratch;
++  g_state.scratchCursor = 0;
+ }
+ 
+ void *ScratchAlloc(u16 byteCount)
+ {
+-  u16 *cursor;
+-  u16 next;
+-  u8 *old;
+-
+-  cursor = &g_state.scratchCursor;
+-  next = *cursor;
+-  old = (u8 *)next;
+-  next += byteCount;
+-  *cursor = next;
+-  if ((*cursor - (u16)g_work.motion.scratch.layout.scratch) > 0x400) {
+-    sleep();
+-  }
+-  return old;
++  u16 at = g_state.scratchCursor;
++  u32 next = (u32)at + byteCount;
++  if (next > sizeof(scratch_buffer)) {
++    pw_host_fault("Pokewalker scratch capacity exceeded");
++    return scratch_buffer;
++  }
++  g_state.scratchCursor = (u16)((next + 3) & ~3u);
++  return scratch_buffer + at;
+ }
+ 
+ /* Spread a batch across foreground ticks, crediting at most one step per tick.

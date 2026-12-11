@@ -1,0 +1,53 @@
+--- a/include/flags.h
++++ b/include/flags.h
+@@ -23,18 +23,20 @@
+ #define EVENT_MOTION 0x80
+ #define EVENT_CLEAR(event) (0xFF ^ (event))
+ 
+-/* CH38 allocates these byte-sized bitfields most-significant bit first. */
++/* GCC allocates bit-fields from bit 0 here, so SystemFlags and SystemEvents
++ * reverse upstream's field order to match the byte masks above. No code masks
++ * the other unions' bytes, so they keep upstream's order. */
+ typedef union {
+   u8 byte;
+   struct {
++    u8 socialOfferPending : 1;
++    u8 registered : 1;
++    u8 hasPokemon : 1;
++    u8 motionMode : 1;
++    u8 interactiveMode : 1;
++    u8 reserved5 : 1;
++    u8 reserved6 : 1;
+     u8 reserved7 : 1;
+-    u8 reserved6 : 1;
+-    u8 reserved5 : 1;
+-    u8 interactiveMode : 1;
+-    u8 motionMode : 1;
+-    u8 hasPokemon : 1;
+-    u8 registered : 1;
+-    u8 socialOfferPending : 1;
+   } bits;
+ } SystemFlags;
+ 
+@@ -43,14 +45,14 @@
+ typedef union {
+   u8 byte;
+   struct {
++    u8 uiRefreshPending : 1;
++    u8 batteryLow : 1;
++    u8 batteryCheckPending : 1;
++    u8 centerPressed : 1;
++    u8 lowPowerClock : 1;
++    u8 irRequested : 1;
++    u8 eepromError : 1;
+     u8 motionDetected : 1;
+-    u8 eepromError : 1;
+-    u8 irRequested : 1;
+-    u8 lowPowerClock : 1;
+-    u8 centerPressed : 1;
+-    u8 batteryCheckPending : 1;
+-    u8 batteryLow : 1;
+-    u8 uiRefreshPending : 1;
+   } bits;
+ } SystemEvents;
+ 

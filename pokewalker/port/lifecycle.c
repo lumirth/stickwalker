@@ -11,6 +11,11 @@
 #include "application/pw_rtc.h"
 #include <string.h>
 
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "Stickwalker record and bitfield layouts require a little-endian target"
+#endif
+_Static_assert(sizeof(ViewState) == 18, "Unexpected native ViewState layout");
+
 extern void PowerOnReset(void);
 extern void IRQ0Interrupt(void);
 

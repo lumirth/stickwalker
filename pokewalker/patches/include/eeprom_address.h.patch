@@ -1,0 +1,14 @@
+--- a/include/eeprom_address.h
++++ b/include/eeprom_address.h
+@@ -2,9 +2,10 @@
+ #define PW_EEPROM_ADDRESS_H
+ 
+ #include "types.h"
++#include <stddef.h>
+ 
+ /* Compute a serial EEPROM byte address for the driver from a record layout. */
+ #define PW_EEPROM_MEMBER_ADDRESS(base, type, member)                           \
+-  ((u16) & ((type *)(base))->member)
++  ((u16)((base) + offsetof(type, member)))
+ 
+ #endif

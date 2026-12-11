@@ -1,7 +1,7 @@
 #ifndef PW_NATIVE_H8_REGISTERS_H
 #define PW_NATIVE_H8_REGISTERS_H
 
-#include "../../../upstream/include/startup/iodefine.h"
+#include_next <startup/iodefine.h>
 
 /* No backing storage: any linked H8 MMIO access is a missing port adaptation. */
 extern __typeof__(FLASH) pw_unported_FLASH;

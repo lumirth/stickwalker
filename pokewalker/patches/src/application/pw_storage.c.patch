@@ -1,0 +1,27 @@
+--- a/src/application/pw_storage.c
++++ b/src/application/pw_storage.c
+@@ -3,7 +3,6 @@
+ #include "application/pw_buzzer.h"
+ #include "application/pw_nt7508.h"
+ #include "application/pw_eeprom_m95512.h"
+-#include "support/ir.h"
+ #include "support/lib_clear.h"
+ #include "support/lib_common.h"
+ #include "startup/h8_rominfo.h"
+@@ -59,14 +58,14 @@
+  * lifetime progress also keeps diary payloads with their action IDs cleared. */
+ void PersistentReset(u8 clearEvents, u8 clearLifetime)
+ {
+-  DeviceStatus *status;
++  DeviceStatus record;
++  DeviceStatus *status = &record;
+   u16 i;
+ 
+   g_state.dailySteps = 0;
+   g_state.hourSteps = 0;
+   g_state.flags.bits.registered = 0;
+   g_state.flags.bits.hasPokemon = 0;
+-  status = (DeviceStatus *)IrPayload();
+   EepromMirrorRead(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)status,
+                    sizeof(DeviceStatus));
+   status->consoleCompatibilityLe = 0;

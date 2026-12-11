@@ -1,0 +1,11 @@
+--- a/src/application/pw_friend.c
++++ b/src/application/pw_friend.c
+@@ -107,7 +107,7 @@
+   EepromRead(PW_EEPROM_MEMBER_ADDRESS(EEPROM_WALK, WalkData, friendItems),
+              items, sizeof(Item) * 10);
+   giftScore = g_state.dailySteps + peer->dailySteps +
+-              ((g_state.hourSteps + peer->hourSteps) * 10);
++              (u16)((g_state.hourSteps + peer->hourSteps) * 10u);
+   if (giftScore > 20000ul) {
+     giftScore = 20000ul;
+   }

@@ -1,0 +1,12 @@
+--- a/src/application/pw_pack.c
++++ b/src/application/pw_pack.c
+@@ -77,8 +77,7 @@
+     *(u16 *)entryMasksOut |= WALK_MASK_EVENT_MAP;
+   }
+   if ((eventPresence & EVENT_PRESENT_ITEM) != 0) {
+-    /* Set entry 9 through the high byte of the first native 16-bit mask. */
+-    *entryMasksOut |= WALK_MASK_EVENT_ITEM_HIGH_BYTE;
++    *(u16 *)entryMasksOut |= (u16)WALK_MASK_EVENT_ITEM_HIGH_BYTE << 8;
+   }
+ }
+ 

@@ -1,0 +1,123 @@
+--- a/src/application/pw_rtc.c
++++ b/src/application/pw_rtc.c
+@@ -1,4 +1,6 @@
+ #include "flags.h"
++#include "port_internal.h"
++#include "pokewalker.h"
+ #include "types.h"
+ #include "startup/iodefine.h"
+ #include "project.h"
+@@ -137,71 +139,50 @@
+   return result;
+ }
+ 
+-/* Set time of day modulo 24 hours; elapsed rtcSeconds is a separate counter.
+- * Stop and reset the RTC before its ordered S:M:H writes, then enable second,
+- * minute, hour and quarter-second interrupts. */
++/* The host clock supplies elapsed time and the RTC shadow. */
++static u32 native_day_seconds;
++static void clock_shadow(void)
++{
++  g_state.time.secondBcd = BinaryToBcd(native_day_seconds % 60);
++  g_state.time.minuteBcd = BinaryToBcd((native_day_seconds / 60) % 60);
++  g_state.time.hourBcd24h = BinaryToBcd((native_day_seconds / 3600) % 24);
++}
++
+ void RtcSetTime(u32 seconds)
+ {
+-  const u32 sixty = SECONDS_PER_MINUTE;
+-  u8 secondBcd;
+-  u8 minuteBcd;
+-  u8 hourBcd;
+-  u8 component;
+-
+-  component = (seconds % sixty);
+-  secondBcd = BinaryToBcd(component);
+-  seconds = seconds / sixty;
+-  component = (seconds % sixty);
+-  minuteBcd = BinaryToBcd(component);
+-  seconds = seconds / sixty;
+-  component = (seconds % HOURS_PER_DAY);
+-  hourBcd = BinaryToBcd(component);
+-
+-  g_state.time.hourBcd24h = hourBcd;
+-  g_state.time.minuteBcd = minuteBcd;
+-  g_state.time.secondBcd = secondBcd;
+-
+-  CKSTPR1.BIT.RTCCKSTP = 1;
+-  RTC.RTCCR1.BIT.RUN = 0;
+-  RTC.RTCCR1.BIT.RST = 1;
+-  RTC.RTCCR1.BIT.RST = 0;
+-  RTC.RSECDR.BYTE = secondBcd;
+-  RTC.RMINDR.BYTE = minuteBcd;
+-  RTC.RHRDR.BYTE = hourBcd;
+-  RTC.RTCCR1.BIT.HR24 = 1;
+-  RTC.RTCCR1.BIT.INT = 1;
+-  RTC.RTCCR2.BYTE = 0x1c;
+-  RTC.RTCCR2.BIT._025SEIE = 1;
+-  RTC.RTCCR1.BIT.RUN = 1;
+-}
+-
+-/* Wait for each register's BSY bit to clear. Repeat pairs of S:M:H snapshots
+- * until they agree, yielding a consistent time across register updates. */
+-void RtcReadStable(u8 *secondOut, u8 *minuteOut, u8 *hourOut)
+-{
+-  u8 snapshot[6];
+-  u8 sample;
+-
+-  do {
+-    sample = 0;
+-    do {
+-      while (RTC.RSECDR.BIT.BSY) {
+-      }
+-      snapshot[sample * 3] = RTC.RSECDR.BYTE;
+-      while (RTC.RMINDR.BIT.BSY) {
+-      }
+-      snapshot[sample * 3 + 1] = RTC.RMINDR.BYTE;
+-      while (RTC.RHRDR.BIT.BSY) {
+-      }
+-      snapshot[sample * 3 + 2] = RTC.RHRDR.BYTE;
+-      sample++;
+-    } while (sample < 2);
+-  } while ((snapshot[0] != snapshot[3]) || (snapshot[1] != snapshot[4]) ||
+-           (snapshot[2] != snapshot[5]));
+-
+-  *secondOut = snapshot[0];
+-  *minuteOut = snapshot[1];
+-  *hourOut = snapshot[2];
++  native_day_seconds = seconds % 86400;
++  clock_shadow();
++  pw_clock_set_anchor();
++}
++
++void pw_elapsed(uint32_t seconds)
++{
++  while (seconds) {
++    u32 chunk = 60 - native_day_seconds % 60;
++    if (chunk > seconds)
++      chunk = seconds;
++    native_day_seconds = (native_day_seconds + chunk) % 86400;
++    g_state.save.rtcSeconds += chunk;
++    u32 social = g_state.socialElapsedSeconds + chunk;
++    g_state.socialElapsedSeconds = social > 3600 ? 3600 : social;
++    for (unsigned i = 0; i < 2; i++)
++      g_state.idleSeconds[i] =
++          g_state.idleSeconds[i] > chunk ? g_state.idleSeconds[i] - chunk : 0;
++    seconds -= chunk;
++    clock_shadow();
++    if (native_day_seconds % 60 == 0)
++      g_state.time.pendingUpdates |= RTC_PENDING_MINUTE;
++    if (native_day_seconds % 3600 == 0)
++      g_state.time.pendingUpdates |= RTC_PENDING_HOUR;
++    RtcDispatch();
++  }
++}
++
++void RtcReadStable(u8 *second, u8 *minute, u8 *hour)
++{
++  *second = g_state.time.secondBcd;
++  *minute = g_state.time.minuteBcd;
++  *hour = g_state.time.hourBcd24h;
+ }
+ 
+ /* A pending refresh bit can merge several quarter-second interrupts. */

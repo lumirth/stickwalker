@@ -1,0 +1,42 @@
+--- a/src/application/pw_power.c
++++ b/src/application/pw_power.c
+@@ -9,10 +9,9 @@
+  * The one-second RTC interrupt maintains the motion timeout. */
+ void MotionSessionWake(void)
+ {
+-  CKSTPR1.BYTE |= 4;
+   g_state.flags.byte =
+       ((g_state.flags.byte & SYSTEM_MODE_CLEAR) | SYSTEM_MODE_MOTION);
+-  RTC.RTCCR2.BYTE |= 1;
++
+   g_state.idleSeconds[IDLE_MOTION] = ACTIVITY_MOTION_SECONDS;
+   g_state.events.byte &= EVENT_CLEAR(EVENT_MOTION);
+ }
+@@ -53,7 +52,7 @@
+     }
+     g_state.flags.byte =
+         ((g_state.flags.byte & SYSTEM_MODE_CLEAR) | SYSTEM_MODE_INTERACTIVE);
+-    RTC.RTCCR2.BYTE |= 1;
++
+     DisplayExitPowerSave();
+   }
+ }
+@@ -64,8 +63,7 @@
+ void MotionSessionEnd(void)
+ {
+   BeepDisableTimer();
+-  CKSTPR1.BYTE &= 0xfb;
+-  RTC.RTCCR2.BYTE &= 0xfe;
++
+   g_state.flags.byte &= SYSTEM_MODE_CLEAR;
+ }
+ 
+@@ -81,8 +79,6 @@
+ {
+   g_state.events.byte |= EVENT_CENTER_PRESS;
+   g_state.buttonWake[0] = 1;
+-  CKSTPR1.BYTE |= 4;
+-  IRR1.BYTE &= 0xfe;
+ }
+ 
+ #pragma interrupt(IRQ1Interrupt(vect = 17))
