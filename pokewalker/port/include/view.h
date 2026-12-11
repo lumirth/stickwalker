@@ -54,17 +54,6 @@ typedef struct {
 } DiscardView;
 
 typedef struct {
-  u8 stage;
-  u8 diagnosticsReady;
-  u8 renderCount;
-  u8 rtcFirstSample;
-  u8 rtcSecondSample;
-  u8 probeResult;
-  u16 batteryReference;
-  u8 unusedTail[10];
-} DiagnosticsView;
-
-typedef struct {
   u16 resetWord;
   u8 walkingBatches;
   u8 stillBatches;
@@ -84,8 +73,7 @@ typedef struct {
 
 typedef struct {
   IrRoleFlags role;
-  u8 diagnosticsReady;
-  u8 unusedTail[16];
+  u8 unusedTail[17];
 } IrView;
 
 typedef struct {
@@ -192,7 +180,6 @@ typedef union {
   InventoryView inventory;
   u16 words[9];
   HomeView home;
-  DiagnosticsView diag;
   ThresholdView accel;
   IrView ir;
   RadarView radar;
@@ -202,6 +189,8 @@ typedef union {
   volatile SettingsView settings;
   SocialView social;
 } ViewState;
+
+typedef char ViewStateMustBe18Bytes[sizeof(ViewState) == 18 ? 1 : -1];
 
 #define PW_DISPLAY_BAND_6_ORIGIN_Y 0x30
 

@@ -44,10 +44,6 @@ void pw_port_RadarChooseEncounter(void)
     }
   }
 
-  ScratchReset();
-  buffer = ScratchAlloc(sizeof(((WalkData *)0)->pokemon));
-  EepromRead(PW_EEPROM_MEMBER_ADDRESS(EEPROM_WALK, WalkData, pokemon), buffer,
-             sizeof(((WalkData *)0)->pokemon));
   chanceRoll = (RandomNext() % 100ul);
   ScratchReset();
   course = ScratchAlloc(sizeof(Course));
