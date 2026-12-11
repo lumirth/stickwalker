@@ -7,7 +7,6 @@ use emu_core::bus::Bus;
 use esp_soc::{SocBus, Stop};
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -70,7 +69,7 @@ impl Rig {
             fifo_downs: 0,
             fifo_phase: 0,
             fifo_overflows: 0,
-            clock_ppm: env::var("STICK_IMU_PPM")
+            clock_ppm: crate::knobs::var("STICK_IMU_PPM")
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0),
@@ -81,7 +80,7 @@ impl Rig {
         }));
         let mut mac = mac_override.unwrap_or([2, 5, 0, 0, 0, 1]);
         if mac_override.is_none() {
-            if let Ok(value) = env::var("STICK_MAC") {
+            if let Ok(value) = crate::knobs::var("STICK_MAC") {
                 let bytes: Vec<u8> = value
                     .split(':')
                     .map(|byte| u8::from_str_radix(byte, 16))
@@ -101,13 +100,11 @@ impl Rig {
         machine.bus.spi3_timing = true;
         // Register accesses cross the 80 MHz APB as on silicon.
         machine.bus.apb_timing = true;
-        // Price Xtensa LX7 control-transfer latency on CPU1 (IR sampler core) across all
-        // E2E journeys so infrared_measure.S runs with realistic branch/loop timing instead
-        // of unpriced 1-cycle loops.
+        // Price LX7 branch and loop latency on CPU1, where infrared_measure.S runs.
         machine.cores[1].price_control = true;
         // STICK_PRICE_CPU0=1 prices CPU0 too, so the decoder and the protocol run at
         // their real cost against the sampler's readings.
-        if env::var_os("STICK_PRICE_CPU0").is_some() {
+        if crate::knobs::var_os("STICK_PRICE_CPU0").is_some() {
             machine.cores[0].price_control = true;
         }
         machine.dbg.stop_on_unimplemented = true;
@@ -117,7 +114,7 @@ impl Rig {
 
         machine.write_flash(0, image)?;
         // GD25Q64E Rev 1.6, table 9.5 (-40..85 C), per command length.
-        let maximum = env::var("STICK_TIMING").unwrap_or_default() == "maximum";
+        let maximum = crate::knobs::var("STICK_TIMING").unwrap_or_default() == "maximum";
         machine.bus.flash_first_cycles = if maximum { 70 } else { 40 } * 240;
         machine.bus.flash_next_cycles = if maximum { 12 * 240 } else { 600 };
         machine.bus.flash_sector_cycles = if maximum { 300_000 } else { 45_000 } * 240;
@@ -194,7 +191,7 @@ impl Rig {
         }
         // Differential reference: an early RTC timer wake services the same
         // FIFO at the game's 16 Hz cadence while the motion trace advances.
-        if env::var_os("STICK_MOTION_REFERENCE").is_some()
+        if crate::knobs::var_os("STICK_MOTION_REFERENCE").is_some()
             && self.machine.bus.sleeping
             && self.machine.bus.cycles() >= self.reference_wake
         {
@@ -210,13 +207,13 @@ impl Rig {
         let grid = esp_soc::machine::HORIZON_GRID;
         let end = (self.machine.bus.cycles() + ms * CYCLES_PER_MS).next_multiple_of(grid);
         let upstream = self.optics.borrow().upstream.is_some();
-        let clocked = upstream || env::var_os("STICK_CONNECTION").is_some() || {
+        let clocked = upstream || crate::knobs::var_os("STICK_CONNECTION").is_some() || {
             let o = self.optics.borrow();
             o.timed && o.peer.as_ref().is_some_and(|p| p.is_retail_walker())
         };
         // Logging stops every millisecond too; stops on the grid don't change the run.
-        let logged = env::var_os("STICK_OBS_LOG").is_some() || env::var_os("SIM_STOP_US").is_some();
-        let stride = env::var("SIM_STOP_US").ok().and_then(|v| v.parse::<u64>().ok()).map_or(
+        let logged = crate::knobs::var_os("STICK_OBS_LOG").is_some() || crate::knobs::var_os("SIM_STOP_US").is_some();
+        let stride = crate::knobs::var("SIM_STOP_US").ok().and_then(|v| v.parse::<u64>().ok()).map_or(
             if upstream { crate::optics::UPSTREAM_STEP } else { CYCLES_PER_MS },
             |us| us * 240,
         );
@@ -234,7 +231,7 @@ impl Rig {
                             .advance_peer(self.machine.bus.cycles())?;
                     }
                     self.log_observations();
-                    if let Some(path) = env::var_os("SIM_STOP_DUMP") {
+                    if let Some(path) = crate::knobs::var_os("SIM_STOP_DUMP") {
                         use emu_core::Core as _;
                         use std::io::Write as _;
                         let c = self.machine.bus.cycles();
@@ -286,7 +283,7 @@ impl Rig {
     /// The ring holds about 35 ms, so the 1 ms peer cadence never laps it.
     pub fn log_observations(&mut self) {
         static STICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let Some(path) = env::var_os("STICK_OBS_LOG") else { return };
+        let Some(path) = crate::knobs::var_os("STICK_OBS_LOG") else { return };
         let find = |name: &str| self.machine.symbols.iter().find(|(_, n)| n.as_str() == name).map(|(&a, _)| a);
         let (Some(receiver), Some(stream), Some(decoder)) = (find("receiver"), find("capture_stream"), find("decoder")) else { return };
         let bus = &mut self.machine.bus;
@@ -442,7 +439,7 @@ impl Rig {
     }
 
     pub fn walk(&mut self, seconds: u32) -> Result<(), String> {
-        let varied = env::var("STICK_WALK_TRACE").is_ok_and(|value| value == "varied");
+        let varied = crate::knobs::var("STICK_WALK_TRACE").is_ok_and(|value| value == "varied");
         let mut phase: f64 = 0.0;
         for sample in 0..seconds * 100 {
             let hz = if varied {

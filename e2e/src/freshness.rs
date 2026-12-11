@@ -2,10 +2,9 @@
 //!
 //! build/firmware and e2e/target hold whatever was built last, from any tree.
 //! ir_verify compiles the decoder into its host sections but prices CPU and
-//! runs the lockstep on build/firmware, so a run can mix two decoders: on
-//! 2026-12-10 two runs reported daylight CPU at 24% for a decoder whose
-//! firmware measured 98%. What builds each binary is listed once, in
-//! e2e/sources.txt, which e2e/freshness.py reads too.
+//! runs the lockstep on build/firmware, so a run can mix two decoders. What
+//! builds each binary is listed once, in e2e/sources.txt, which
+//! e2e/freshness.py reads too.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -59,7 +58,7 @@ pub fn newer_than(built: SystemTime, paths: &[PathBuf], suffixes: &[String]) -> 
 /// Err with the reason if `binary` is older than a source of `group`, unless
 /// STICK_ALLOW_STALE=1.
 pub fn check(root: &Path, binary: &Path, group: &str) -> Result<(), String> {
-    if std::env::var("STICK_ALLOW_STALE").as_deref() == Ok("1") {
+    if crate::knobs::var("STICK_ALLOW_STALE").as_deref() == Ok("1") {
         return Ok(());
     }
     let built = std::fs::metadata(binary).and_then(|m| m.modified())

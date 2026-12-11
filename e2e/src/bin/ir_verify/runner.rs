@@ -1,5 +1,3 @@
-//! Dual-core silicon channel runner, honest physical-cliff classifier, and parallel job pool.
-
 use crate::ffi::{ir_cal_adapt, ir_cal_finish_probe, ir_cal_observe, Decoder, FwConsts};
 use stickwalker_e2e::pad_physics::{
     step_pad_voltage, HoldoutInterferer, InfraredCalibration, InfraredDecodedByte,
@@ -76,16 +74,16 @@ pub fn emit_bytes(c: &mut SiliconChannel, bytes: &[u8], start: f64, droop: f64) 
     }
 }
 
-/// Decoder-independent first-principles physical observability check.
-/// Uses `p75` across 32 quiet windows (not worst-of-32) so sparse PFM spikes
-/// cannot inflate `noise_pp` to excuse physically decodable channels.
+/// Whether no decoder could read the channel, judged from the physics alone.
+/// Noise is the 75th percentile of 32 quiet windows, not the worst, so sparse PFM
+/// spikes cannot excuse a decodable channel.
 pub fn channel_beyond_physical_cliff(mut c: SiliconChannel, fw: FwConsts) -> u32 {
     c.cal_phase = false; c.use_startup_ambient = false; c.mid_packet_step = false;
     c.lull_phase = false; c.shift = 0.0; c.shift_cycles = 0.0;
     c.pulses.clear(); c.cursor = 0; c.now = 10_000.0; c.last_v = c.pad.vdd_v;
     c.bursty_stalls = false;
 
-    // 1. Nyquist bit-aliasing cliff from true physical pulled discharge time.
+    // The pulled discharge to the trip must fit between two pulses.
     let (mut v, mut rc) = (c.pad.vdd_v, 0.0);
     let amb = c.ambient.max(0.02);
     while v > c.pad.trip_v && rc < 4000.0 {
@@ -94,7 +92,7 @@ pub fn channel_beyond_physical_cliff(mut c: SiliconChannel, fw: FwConsts) -> u32
     }
     if rc + 68.0 > c.bit - c.width { return 1; }
 
-    // 2. Recovery-tail saturation cliff.
+    // A recovery tail that holds the pad saturated into the next bit.
     let mut clean = c.clone();
     clean.poll_noise_rms = 0.0; clean.pink_noise_rms = 0.0; clean.ripple_v = 0.0;
     clean.pfm_spike_v = 0.0; clean.post_tx_pfm_v = 0.0; clean.poisson_pfm_v = 0.0;
@@ -118,7 +116,7 @@ pub fn channel_beyond_physical_cliff(mut c: SiliconChannel, fw: FwConsts) -> u32
         }
     }
 
-    // 3. Information-theoretic SNR cliff at flicker crest.
+    // Signal against noise at the flicker's crest.
     let mut crest = clean;
     if c.flicker_pp_ua > 0.0 { crest.ambient += 0.5 * c.flicker_pp_ua; crest.flicker_pp_ua = 0.0; }
     let quiet = crest.fast_measure_silicon(cal.floating_blocks, fw.min_sample_cycles, fw.measurement_blocks);
@@ -411,7 +409,7 @@ pub fn run_silicon_full(
     // (e2e/ir_replay.py replays it).
     // A path ending in '/' is a directory: one file per Tier 1 job, named by its index
     // (seeds can repeat across jobs).
-    let mut dump = std::env::var("IR_DUMP").ok().map(|p| {
+    let mut dump = stickwalker_e2e::knobs::var("IR_DUMP").ok().map(|p| {
         let path = if p.ends_with('/') { format!("{p}{:06}.txt", DUMP_JOB.with(|job| job.get())) } else { p };
         std::io::BufWriter::new(std::fs::File::create(path).unwrap())
     });
@@ -487,12 +485,7 @@ pub fn run_silicon_full(
         });
         if let Some(log) = dump.as_mut() {
             use std::io::Write as _;
-            if std::env::var_os("IR_DUMP_STATE").is_some() {
-                let hex: String = dec.state().iter().map(|b| format!("{b:02x}")).collect();
-                let _ = writeln!(log, "D {:016x} {hex}", dec.digest());
-            } else {
-                let _ = writeln!(log, "D {:016x}", dec.digest());
-            }
+            let _ = writeln!(log, "D {:016x}", dec.digest());
         }
     }
 
@@ -552,12 +545,12 @@ pub fn run_pool(jobs: &mut [SweepJob], fw: FwConsts, enclosure: Option<&Mutex<En
                 if idx >= jobs_ref.len() { break; }
                 let j = &jobs_ref[idx];
                 // IR_ONLY=text runs only the cases whose label contains it (debugging).
-                if std::env::var("IR_ONLY").is_ok_and(|only| !only.split('|').any(|o| j.label.contains(o))) {
+                if stickwalker_e2e::knobs::var("IR_ONLY").is_ok_and(|only| !only.split('|').any(|o| j.label.contains(o))) {
                     *res_ref[idx].lock().unwrap() = Some((0, 0, 0, 0));
                     continue;
                 }
                 let mut ch = j.ch.clone();
-                if std::env::var_os("IR_DUMP").is_some() {
+                if stickwalker_e2e::knobs::var_os("IR_DUMP").is_some() {
                     let job_id = pool * 10_000 + idx;
                     DUMP_JOB.with(|job| job.set(job_id));
                     println!("IR_DUMP {job_id:06} {}", j.label);

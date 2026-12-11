@@ -1,7 +1,3 @@
-//! Cliff table, compact sweep + torture, widened dual falsifier, Profile B
-//! Sealed Holdout, 10 s continuous quiet FAR, FS/SF diode Monte Carlo, and
-//! 3-corner Assembly Lockstep (`esp32sim` `infrared_measure.S` vs `fast_measure_silicon`).
-
 use crate::captures::check_hardware_enclosure;
 use crate::ffi::{ir_diode_bias_state, Decoder, FwConsts};
 use crate::runner::{
@@ -26,13 +22,6 @@ fn frand_u(seed: &mut u32) -> f64 {
     *seed = x;
     f64::from(x) / 4_294_967_296.0
 }
-
-/* =========================================================================
- * Suite 2b: Deterministic Structural Invariants (Tier 1 Hard 0-Fail)
- *   - Live RECONFIGURE transitions (12->0, 0->12, 12->8->12) [F1]
- *   - Quiet-startup -> post-TX PFM noise reserve [F2]
- *   - Short clean-tail (< 64 samples) startup calibration [F4]
- * ========================================================================= */
 
 #[allow(clippy::too_many_arguments)]
 fn test_reconfig_sequence(
@@ -82,10 +71,8 @@ fn test_reconfig_sequence(
     let mut false_bytes = 0usize;
     let (mut rx, mut err) = (0usize, 0usize);
 
-    // Exercise each window transition in a realistic multi-sample CPU0 drain batch
-    // (matching infrared_esp32.c draining accumulated ring observations) with packet
-    // traffic arriving ~24 samples after RECONFIGURE (inside the same 64-obs batch,
-    // so stale direct_pulled or skipped reset_for_reacquire() bites immediately).
+    // The packet starts ~24 readings after RECONFIGURE, inside the same batch, so
+    // state left from the old window corrupts it at once.
     c.ambient = post_amb;
     let bytes = fill_payload(32, PayloadMode::Prng, 0x3141_5926);
     for (si, &next_blocks) in steps.iter().enumerate() {
@@ -140,17 +127,10 @@ fn test_reconfig_sequence(
 pub fn run_structural_invariants(base: &SiliconChannel, fw: FwConsts) -> usize {
     let mut fails = 0usize;
     let slow_pad = PadParams { capacitance_pf: 48.0, r_pd_kohm: 75.0, trip_v: 1.05, ..PadParams::default() };
-    // F1a: 12 -> 0 (entering direct-pulled in a 64-obs drain batch must NOT misclassify
-    // quiet direct-pulled observations as saturated floating flashes).
     fails += test_reconfig_sequence(base, fw, "reconfig-12-to-0", slow_pad, 10.0, 0.2, 12, &[0], 64);
-    // F1b: 0 -> 12 (leaving direct-pulled from bright room to dark must reset_for_reacquire
-    // cleanly rather than skipping reset when consume() pre-clears direct_pulled).
     fails += test_reconfig_sequence(base, fw, "reconfig-0-to-12", PadParams::default(), 25.0, 1.5, 0, &[12], 64);
-    // F1c: non-zero step changes (12 -> 8 -> 12) across ambient transitions.
     fails += test_reconfig_sequence(base, fw, "reconfig-12-to-8-to-12", PadParams::default(), 20.0, 1.5, 12, &[8, 12], 32);
 
-    // F2: Silent/quiet startup (0 mV) on a slow high-trip pad followed by realistic post-TX
-    // bipolar PFM (35 mV) + rail noise (2.5 mV) must not emit false bytes before packet arrival.
     {
         let mut c = base.clone();
         c.pad.capacitance_pf = 45.0; c.pad.r_pd_kohm = 80.0; c.pad.trip_v = 1.85;
@@ -162,7 +142,7 @@ pub fn run_structural_invariants(base: &SiliconChannel, fw: FwConsts) -> usize {
         c.cal_phase = false;
         c.poll_noise_rms = 0.0025; c.pfm_spike_v = 0.035;
         let bytes = fill_payload(48, PayloadMode::Prng, 0xf200);
-        let ts = c.now + 480_000.0; // 2 ms of noisy quiet pre-packet (must not emit false starts!)
+        let ts = c.now + 480_000.0; // 2 ms of noisy quiet first
         emit_bytes(&mut c, &bytes, ts, 0.0);
         let end = ts + 48.0 * 10.0 * c.bit + 240_000.0;
         let ts_u32 = (ts.round() as i64) as u32;
@@ -190,8 +170,6 @@ pub fn run_structural_invariants(base: &SiliconChannel, fw: FwConsts) -> usize {
         }
     }
 
-    // F4: Short clean startup tail (32 obs after a late flag) on a bus-stalling ambient channel
-    // must still calibrate r_pd via the 2-point probe instead of returning uncalibrated (r_pd=0).
     {
         let mut c = base.clone();
         c.ambient = 15.0; c.signal = 12.0; c.poll_noise_rms = 0.0015; c.bursty_stalls = true;
@@ -246,13 +224,6 @@ pub fn run_structural_invariants(base: &SiliconChannel, fw: FwConsts) -> usize {
     fails
 }
 
-/* =========================================================================
- * Suite 2c: Fast Physics Mechanism Sweeps (Tier 1 Hard 0-Fail)
- *   1. 32-phase split-START onset sweep (+ noise-blip-before-START) at fleet corners
- *   2. Clean-link q_v_allow settling across 20 turns (dark-offset check)
- *   3. Multi-turn post-TX PFM recovery across 25 short turns (no-ratchet check)
- * ========================================================================= */
-
 /// docs/infrared-requirements.md: the clock limits, 115.2 kbit/s +-0.87% [IrDA Table 2].
 pub const BIT_LO: f64 = 2065.2;
 pub const BIT_HI: f64 = 2101.5;
@@ -300,9 +271,8 @@ pub fn in_requirements(c: &SiliconChannel) -> bool {
 pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
     let mut fails = 0usize;
 
-    // 1. 32-phase split-START sweep + adversarial noise-blip-before-START.
-    // Tests both 1st byte after idle and a 16-byte packet of shift-prone bytes
-    // across evenly spaced onset phases spanning a full sample period.
+    // Onsets spread over a sample period, so a START split across two readings
+    // lands at every phase.
     const TRICKY: [u8; 16] = [
         0x36, 0xd4, 0xcc, 0x25, 0xaa, 0x55, 0x00, 0xfe,
         0x80, 0x01, 0x18, 0xb4, 0x66, 0x14, 0x7e, 0x9c,
@@ -382,13 +352,11 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
             if sp.post_tx_pfm_v > 0.0 {
                 c0.tx_end_cycle = c0.now;
             }
-            // Run a realistic 2.5 ms quiet turnaround + exact phase offset before packet.
             let ts = c0.now + 2_500.0 * 240.0 + phase_off;
             c0.pulses.clear();
             c0.cursor = 0;
             c0.traffic_start = ts;
-            // Rotate TRICKY per phase so every shift-prone byte is tested both at
-            // byte 0 after idle and mid-packet across the full sample period.
+            // Rotating puts every shift-prone byte both first after idle and mid-packet.
             let expected: Vec<u8> = (0..TRICKY.len()).map(|i| TRICKY[(i + ph) % TRICKY.len()]).collect();
             let payload: Vec<u8> = expected.iter().map(|&b| b ^ 0xaa).collect();
             emit_bytes(&mut c0, &payload, ts, 0.0);
@@ -431,10 +399,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
     }
     fails += split_fails;
 
-    // 2. Clean-link q_v_allow settling (dark-offset check).
-    // On a zero-voltage-noise channel with realistic APB loop stalls, q_v_allow
-    // must settle within <= 64 of startup (and never spike > startup + 128) across
-    // 20 turns (~80 ms cumulative quiet).
+    // With no voltage noise the allowance must stay near its startup value.
     let settle_corners = [
         ("weak-clean", base.pad, 1.5, 4.0),
         ("daylight-clean", base.pad, 160.0, 80.0),
@@ -475,7 +440,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
             let end = ts + 32.0 * 10.0 * c.bit + 2_000.0 * 240.0;
             let mut rx = 0usize;
             // IR_SETTLE_DUMP=dir/ writes each turn as an IR_DUMP file (e2e/ir_replay.py).
-            let mut dump = std::env::var("IR_SETTLE_DUMP").ok().map(|p| {
+            let mut dump = stickwalker_e2e::knobs::var("IR_SETTLE_DUMP").ok().map(|p| {
                 use std::io::Write as _;
                 let mut log = std::io::BufWriter::new(std::fs::File::create(format!("{p}{name}-{turn:02}.txt")).unwrap());
                 for p in &c.pulses { let _ = writeln!(log, "P {} {} {}", p.on, p.off, p.peak_ua); }
@@ -528,9 +493,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         );
         if !ok { settle_fails += 1; }
     }
-    // Also verify the estimator is not stuck at zero by injecting known sustained
-    // 25 mV rail ripple on weak and confirming persistent q_v_allow settles into
-    // the physically expected range (150..1800 charge units) with 0 decode errors.
+    // Known ripple: the allowance must rise to what the ripple predicts.
     {
         let mut c = base.clone();
         c.ambient = 1.5; c.signal = 12.0; c.ripple_v = 0.025; c.poll_noise_rms = 0.002;
@@ -546,7 +509,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         let cur_blocks = cal.floating_blocks;
         let mut batch = vec![InfraredObservation::default(); fw.capture_batch];
         let mut rx_err = 0usize;
-        // Run 30 ms of sustained quiet ripple (> 8 ms post-rearm window) + 32-byte packet.
+        // 30 ms of quiet ripple outlasts the 8 ms post-rearm window.
         let bytes = fill_payload(32, PayloadMode::Prng, 0x4999);
         let ts = c.now + 30_000.0 * 240.0;
         c.pulses.clear(); c.cursor = 0; c.traffic_start = ts;
@@ -569,7 +532,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         }
         if rx != bytes.len() { rx_err += 1; }
         let qv_end = dec.q_v_allow();
-        // Physics prediction: 25 mV peak ripple on V_dd = 3.3 V with V_trip =
+        // 25 mV peak ripple on V_dd = 3.3 V with V_trip =
         // 1.55 V moves a reading's charge by up to 0.025 / (3.3 - 1.55) * 65536
         // = 936 either way. At 27.3 kHz (~14 readings a period) the background
         // cannot follow it, so the quiet line's 99.9th percentile is the whole
@@ -586,11 +549,8 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
     }
     fails += settle_fails;
 
-    // 3. Multi-turn post-TX PFM recovery (no-ratchet check).
-    // Inject a 25 mV post-TX PFM burst on turn 2 only, then verify effective q_v
-    // actually rises on turn 2 (>= 100, proving the transient is observed),
-    // drops back <= 64 by turn 17 (~45 ms cumulative quiet), and weak 3.8 uA
-    // packets decode cleanly across turns 5..25.
+    // A post-transmit PFM burst on one turn may raise the allowance but must not
+    // ratchet it: later turns fall back and decode.
     let mut rec_fails = 0usize;
     {
         // The same channel without the burst is the control: quiet read-boundary jitter is
@@ -654,8 +614,8 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         };
         let (eff_peak, eff_turn17, eff_end, persist_end, pre_false_t2, late_err) = run(true);
         let (ctl_peak, ctl_t17, _, ctl_persist, _, _) = run(false);
-        // Whether the spikes land on crossing reads depends on the stream; when the burst never
-        // lifts the allowance above the control's, there is nothing to ratchet on this stream.
+        // Whether the spikes land on crossing reads depends on the noise draw; when the
+        // burst never lifts the allowance above the control's, there is nothing to ratchet.
         let observed = eff_peak >= ctl_peak + 100;
         let recovered = eff_turn17 <= ctl_t17 + 64 && persist_end <= ctl_persist + 64;
         let ok = pre_false_t2 == 0 && late_err == 0 && (!observed || recovered);
@@ -665,9 +625,7 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
         );
         if !ok { rec_fails += 1; }
     }
-    // 4. Short-turn persistent noise check: verify persistent 20 mV PFM across
-    // 15 short turns (< 8 ms quiet per turn) produces 0 pre-traffic false bytes
-    // and 0 decode errors even while q_v_rearm resets on every rearm().
+    // Persistent PFM across turns shorter than the 8 ms post-rearm window.
     {
         let mut c = base.clone();
         c.ambient = 1.5; c.signal = 12.0; c.pfm_spike_v = 0.020; c.poll_noise_rms = 0.002;
@@ -728,10 +686,6 @@ pub fn run_mechanism_sweeps(base: &SiliconChannel, fw: FwConsts) -> usize {
     fails
 }
 
-/* =========================================================================
- * Suite 3: Operating Cliff & Margin Table
- * ========================================================================= */
-
 fn passes_4phase(ch: &SiliconChannel, len: usize, fw: FwConsts) -> bool {
     (0..4u32).all(|p| {
         let mut r = ch.clone();
@@ -761,7 +715,7 @@ pub fn run_cliff_table(base: &SiliconChannel, fw: FwConsts, quick: bool) -> usiz
         "=== 3. Operating Cliff & Margin {} (hard gates on physics/user floors) ===",
         if quick { "Physics Floors (quick)" } else { "Full Telemetry" }
     );
-    // Option<(threshold, is_upper_bound)>: None => telemetry only; Some => physics/user contract floor.
+    // Field 5: Some((gate, gate is an upper bound)) gates; None is telemetry.
     type Spec = (&'static str, f64, f64, usize, bool, Option<(f64, bool)>, Box<dyn Fn(&mut SiliconChannel) + Sync>, Box<dyn Fn(&mut SiliconChannel, f64) + Sync>);
     let specs: Vec<Spec> = vec![
         ("I_sig_min dark", 1.0, 25.0, 10, true, Some((4.0, true)), Box::new(|c| c.ambient = 0.1), Box::new(|c, v| c.signal = v)),
@@ -849,10 +803,6 @@ pub fn run_cliff_table(base: &SiliconChannel, fw: FwConsts, quick: bool) -> usiz
     fails
 }
 
-/* =========================================================================
- * Suite 4: Tier 1 Core Fleet Contract (0-Fail) + Tier 2 Borderline Telemetry
- * ========================================================================= */
-
 pub fn run_core_fleet_contract(
     base: &SiliconChannel,
     fw: FwConsts,
@@ -862,9 +812,8 @@ pub fn run_core_fleet_contract(
     const PAYLOAD: usize = 136;
     let mut t1_jobs = Vec::with_capacity(400);
 
-    // 1. Core silicon corners + ambient shifts (ALWAYS runs in CI & full — hard Tier 1 contract!).
-    // Pad spread: C=10..50 pF, V_trip=0.825..2.475 V (ESP32-S3 datasheet), R_pd=25..90 kOhm
-    // (conservative inferred engineering spread around ESP32-S3's 45 kOhm typical; no min/max in datasheet).
+    // Trip spans the ESP32-S3's V_IL..V_IH. The datasheet gives R_pd only a 45 kOhm
+    // typical, so 25..90 kOhm is a guess around it.
     for (c, &cap) in [10.0, 19.0, 50.0].iter().enumerate() {
         for (r, &res) in [25.0, 45.0, 90.0].iter().enumerate() {
             for (t, &trip) in [0.825, 1.55, 2.475].iter().enumerate() {
@@ -901,11 +850,11 @@ pub fn run_core_fleet_contract(
         }
     }
 
-    // Debugging aid: IR_PROBE=ambient,signal[,seeds[,flicker_pp_ua[,floor]]] adds
+    // IR_PROBE=ambient,signal[,seeds[,flicker_pp_ua[,floor]]] adds
     // cases at that light, the flicker at 120 Hz (run it alone with IR_ONLY=probe,
     // dump it with IR_DUMP). floor=1 runs the floor search's own cases instead
     // (passes_4phase(): its seeds, 48 bytes, the base channel's bit and noise).
-    if let Some(v) = std::env::var("IR_PROBE").ok() {
+    if let Some(v) = stickwalker_e2e::knobs::var("IR_PROBE").ok() {
         let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
         let seeds = p.get(2).map_or(1, |&n| n as u32);
         let as_floor = p.get(4).is_some_and(|&f| f != 0.0);
@@ -952,7 +901,7 @@ pub fn run_core_fleet_contract(
         }
     }
 
-    // 2. Strong flash + recovery tail sweep (enclosure anchor for recovery_depth_max).
+    // The middle case feeds the hardware enclosure's recovery depth.
     for (si, &sig) in [160.0, 500.0, 2000.0, 10_000.0].iter().enumerate() {
         for (ti, &t1) in [0.08, 0.17, 0.34].iter().enumerate() {
             for (li, &tau) in [200.0, 300.0, 450.0].iter().enumerate() {
@@ -970,7 +919,6 @@ pub fn run_core_fleet_contract(
         }
     }
 
-    // 3. PWM + ripple (incl. 95 mV PWM backlight rail enclosure anchor).
     for (fi, &hz) in [200.0, 1000.0, 4000.0, 10_000.0, 20_000.0].iter().enumerate() {
         for (ai, &amp) in [1.0, 4.0].iter().enumerate() {
             let mut lit = base.clone();
@@ -1039,8 +987,6 @@ pub fn run_core_fleet_contract(
         t1_jobs.push(SweepJob::new(format!("approach amb={amb:.1} {from:.1}->{to:.0}uA"), s, PAYLOAD));
     }
 
-    // 4. In-envelope structural contract scenarios (rearm, lull, teleport, mid-step, W1, W3, W4,
-    //    beyond-cliff sun quiet, AR1, CFL, moderate 50 uA remote/FaceID, highTrip, substitute PINs).
     for samp in 0..3i32 {
         for &sig in &[6.0, 28.5, 500.0] {
             let mut c = base.clone();
@@ -1169,8 +1115,8 @@ pub fn run_core_fleet_contract(
     ej.record_enclosure = true;
     t1_jobs.push(ej);
 
-    // Tier 2 Telemetry: borderline cliff-edge weak3.5/4.0 sweeps (also feeds weak_dip_min
-    // enclosure anchor) + extreme 300 uA NEC/FaceID interference.
+    // Telemetry at the 4 uA floor (the first 16 feed the enclosure's weak dip) and
+    // interference past the requirements.
     let mut t2_jobs = Vec::with_capacity(70);
     for phase in 0..(if quick { 16 } else { 64 }) {
         let mut w = base.clone();
@@ -1192,7 +1138,6 @@ pub fn run_core_fleet_contract(
         t2_jobs.push(SweepJob::new("FaceID-RX 300uA", fr, 48));
     }
 
-    // Cases outside docs/infrared-requirements.md run as telemetry.
     let (gated, outside): (Vec<SweepJob>, Vec<SweepJob>) = t1_jobs.into_iter().partition(|j| in_requirements(&j.ch));
     let mut t1_jobs = gated;
     t2_jobs.extend(outside);
@@ -1234,10 +1179,6 @@ pub fn run_core_fleet_contract(
     )
 }
 
-/* =========================================================================
- * Suite 5: Widened Dual Evolutionary Falsifier (0.825..2.475 V, 5%..95% PWM)
- * ========================================================================= */
-
 #[allow(clippy::too_many_arguments)]
 pub fn run_falsifier_mode(
     mode_name: &str, base: &SiliconChannel, weak_mode: bool,
@@ -1265,7 +1206,7 @@ pub fn run_falsifier_mode(
             let ev_id = (evals + bi) as u32;
             let mut ev = base.clone();
             ev.pad.nmos_pulldown = (ev_id & 1) != 0;
-            ev.pad.trip_v = 0.825 + g[2] * 1.650; // Full ESP32-S3 0.825..2.475 V
+            ev.pad.trip_v = 0.825 + g[2] * 1.650; // ESP32-S3 V_IL..V_IH
             ev.use_startup_ambient = true;
             ev.bit = 2050.0 + g[7] * 67.0;
             ev.edge_jitter_cycles = 24.0 + g[12] * 36.0;
@@ -1323,7 +1264,7 @@ pub fn run_falsifier_mode(
             let i = start_idx + bi;
             cliffs += usize::from(j.cliff_kind != 0);
             evals += 1;
-            // Black-box channel difficulty tie-breaker (zero dependence on decoder internals).
+            // Ties break on the channel alone, never on decoder internals.
             let hardness = if j.cliff_kind != 0 {
                 0.0
             } else {
@@ -1353,10 +1294,6 @@ pub fn run_falsifier_mode(
     }
     (hits, evals, cliffs, cliff_false)
 }
-
-/* =========================================================================
- * Suite 5b: Joint random falsifier (gating)
- * ========================================================================= */
 
 /// The weakest signal the requirements ask for at an ambient and trip
 /// (docs/infrared-requirements.md, Range): 4 uA up to room light (60 uA),
@@ -1408,10 +1345,8 @@ pub fn joint_draw(base: &SiliconChannel, seed: &mut u32, id: u32) -> SiliconChan
         c.flicker_pp_ua = 2.0 * c.ambient * deepest * u();
     }
     // The board's noise at fleet levels. Ripple as the real quiet captures
-    // show it: their strongest coherent component, 1 to 47 kHz, moves a
-    // reading by 0.2-0.3% (1.1 cycles of 348 at 32 kHz, 1.3 of 567 at
-    // 47 kHz after a transfer), 2-5 mV on the trip; drawn to 6 mV. The 95 mV
-    // backlight-rail case stays a fleet case.
+    // show it: their strongest coherent component, 1 to 47 kHz, is 2-5 mV on
+    // the trip; drawn to 6 mV.
     c.poll_noise_rms = u() * 0.003;
     c.pfm_spike_v = u() * 0.035;
     c.post_tx_pfm_v = u() * 0.025;
@@ -1423,9 +1358,9 @@ pub fn joint_draw(base: &SiliconChannel, seed: &mut u32, id: u32) -> SiliconChan
         c.tau1 = 50.0 + u() * 250.0;
     }
     c.seed = 0x7_0000 + id * 389;
-    // Attribution while debugging: IR_JOINT_ZERO=ripple,jitter,... draws the
+    // IR_JOINT_ZERO=ripple,jitter,... draws the
     // same channel without those components.
-    if let Ok(zero) = std::env::var("IR_JOINT_ZERO") {
+    if let Ok(zero) = stickwalker_e2e::knobs::var("IR_JOINT_ZERO") {
         for z in zero.split(',') {
             match z {
                 "ripple" => c.ripple_v = 0.0,
@@ -1482,10 +1417,6 @@ pub fn run_joint_falsifier(base: &SiliconChannel, fw: FwConsts, draws: usize, mu
     );
     fails + outside
 }
-
-/* =========================================================================
- * Suite 6: Profile B — Sealed Unseen-Waveform Holdout & 10 s Quiet FAR
- * ========================================================================= */
 
 pub fn run_profile_b_holdout(base: &SiliconChannel, fw: FwConsts) -> (usize, usize) {
     let mut jobs = Vec::new();
@@ -1631,7 +1562,7 @@ pub fn run_quiet_far(base: &SiliconChannel, fw: FwConsts, total_seconds: f64) ->
                 // duration and floating cycles, startup count), the startup
                 // readings, then every traffic reading, 12 bytes each with the
                 // window in place (see dump_far_record).
-                let mut far_dump = std::env::var("FAR_DUMP").ok().map(|d| {
+                let mut far_dump = stickwalker_e2e::knobs::var("FAR_DUMP").ok().map(|d| {
                     let mut f = std::io::BufWriter::new(std::fs::File::create(format!("{d}/{name}.far")).unwrap());
                     use std::io::Write;
                     for v in [cal.floating_blocks, u32::from(cal.probe_median_dur), u32::from(cal.probe_median_flt), startup.len() as u32] {
@@ -1665,10 +1596,6 @@ pub fn run_quiet_far(base: &SiliconChannel, fw: FwConsts, total_seconds: f64) ->
     println!("=== 6b. {total_seconds:.1}s Continuous Quiet FAR ({obs} obs, Box-Muller unbounded tails): {fails} false bytes in gated rooms, {outside} in telemetry rooms ===");
     (fails, outside)
 }
-
-/* =========================================================================
- * Suite 7: 10,000-Trial FS/SF Diode Bias MC + Sunlight Weak-Drive MC
- * ========================================================================= */
 
 pub fn run_diode_monte_carlo(adc_err_mv: f64, adc_clip_mv: f64, fw: FwConsts) -> usize {
     let (mut seed, mut false_rev, mut missed_rev, trials) = (0x517c_c1b7u32, 0usize, 0usize, 5000usize);
@@ -1715,8 +1642,8 @@ pub fn run_diode_monte_carlo(adc_err_mv: f64, adc_clip_mv: f64, fw: FwConsts) ->
         }
     }
 
-    // Weak-drive sunlight vs. GND-short MC (modeling diode.c bias_and_drive_check() directly).
-    // ESP32-S3 datasheet GPIO output driver impedance: CAP_0 ~320 Ohm, CAP_1 ~140 Ohm, CAP_2 ~75 Ohm, CAP_3 ~40 Ohm.
+    // Sunlight against a GND short, as diode.c bias_and_drive_check() tells them apart.
+    // ESP32-S3 datasheet GPIO output driver impedance by drive capability.
     let r_drv_base = match fw.diode_drive_cap {
         0 => 320.0,
         1 => 140.0,
@@ -1727,11 +1654,11 @@ pub fn run_diode_monte_carlo(adc_err_mv: f64, adc_clip_mv: f64, fw: FwConsts) ->
     for is_short in [false, true] {
         for _ in 0..trials {
             let vdd = 3.05 + frand_u(&mut seed) * 0.45;
-            let v_ih = vdd * (0.25 + frand_u(&mut seed) * 0.50); // 0.25..0.75 VDD datasheet spread
+            let v_ih = vdd * (0.25 + frand_u(&mut seed) * 0.50); // datasheet V_IL..V_IH
             let r_drv = r_drv_base * (0.80 + frand_u(&mut seed) * 0.40);
             let adc_off_mv = (frand_u(&mut seed) * 2.0 - 1.0) * adc_err_mv;
             let v_node = if is_short {
-                let r_short = frand_u(&mut seed) * 20.0; // 0..20 Ohm dead GND short
+                let r_short = frand_u(&mut seed) * 20.0;
                 vdd * r_short / (r_drv + r_short)
             } else {
                 // Outdoor sunlight up to 3.5 mA on high-bin BPV10NF + loose Hat2 header contact 0..450 Ohm.
@@ -1763,10 +1690,6 @@ pub fn run_diode_monte_carlo(adc_err_mv: f64, adc_clip_mv: f64, fw: FwConsts) ->
     );
     false_rev + missed_rev + sun_false_missing + short_missed
 }
-
-/* =========================================================================
- * Suite 8: 3-Corner Assembly Lockstep (esp32sim infrared_measure.S vs fast_measure_silicon)
- * ========================================================================= */
 
 /// Press the front button until the IR receiver opens. A press during boot can land
 /// before the home screen takes input, and when that happens depends on the build.
@@ -1836,7 +1759,7 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
     let mut rig = Rig::new(rom, image, true, false, 3910).expect("Rig::new");
     rig.machine.add_symbols(elf).expect("add_symbols");
     let path_events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    if std::env::var_os("LOCKSTEP_PATHS").is_some() {
+    if stickwalker_e2e::knobs::var_os("LOCKSTEP_PATHS").is_some() {
         let pcs = ["infrared_sampler_released", "infrared_sampler_crossed", "infrared_sampler_decided"]
             .map(|n| esp_soc::elf::parse(elf).ok().and_then(|e| e.by_name.get(n).copied()).unwrap_or(0));
         if pcs.iter().all(|&p| p != 0) {
@@ -1863,8 +1786,7 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
     let opened_addr = rig.symbol("opened").expect("opened");
     let obs_ptr = rig.machine.bus.read32(stream_addr + 12).expect("obs_ptr");
     rig.optics.borrow_mut().timed = true;
-    // Price Xtensa LX7 control-transfer latency on CPU1 so .S lockstep checks
-    // real branch/loop latency (flt=456, gap>=3) against fast_measure_silicon.
+    // Price LX7 branch and loop latency on CPU1, as silicon runs the sampler.
     rig.machine.cores[1].price_control = true;
     if !open_receiver(&mut rig, opened_addr) {
         println!("  LOCKSTEP FAIL [{name}]: IR receiver never opened");
@@ -1878,7 +1800,7 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
         if rig.machine.bus.read8(opened_addr).unwrap_or(0) != 0 {
             let wc = rig.machine.bus.read32(rx_addr + 12).unwrap_or(0);
             if wc >= 4352 {
-                // requested_floating_blocks is field #9 (offset 36) in struct Receiver.
+                // Receiver.requested_floating_blocks.
                 settled_blocks = rig.machine.bus.read32(rx_addr + 36).unwrap_or(fw.initial_float_blocks);
                 for idx in 4200..4328u32 {
                     let a = obs_ptr + (idx & 8191) * 12;
@@ -1915,10 +1837,8 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
     let asm_gap = median_u32(obs.iter().map(|o| u32::from(o.sample_gap_cycles)).collect());
     let asm_per = median_u32(obs.windows(2).map(|w| w[1].end_cycle.wrapping_sub(w[0].end_cycle)).collect());
 
-    // Honest non-circular lockstep: run fast_measure_silicon at real-silicon
-    // min_gap_cycles (3), NEVER copying asm_gap from esp32sim. With aligned LX7
-    // LOOP setup priced at 2 cycles in esp32sim, both .S and fast_measure_silicon
-    // must lockstep on dur, flt, gap=3, and per.
+    // The model runs at silicon's min gap, never the assembly's measured one, or
+    // the comparison would be circular.
     let mut fast = SiliconChannel {
         pad, ambient: amb, bursty_stalls: false, now: 10_000.0, last_v: pad.vdd_v,
         ..Default::default()
@@ -1960,7 +1880,7 @@ fn lockstep_one(rom: &[u8], image: &[u8], elf: &[u8], fw: FwConsts, name: &str, 
     let (a_slots, f_slots) = (by_slot(&obs), by_slot(&fast_obs));
     // Mean trips per slot, in eighths: within half a trip at every slot.
     let slots_ok = a_slots.iter().zip(&f_slots).all(|(a, f)| a.abs_diff(*f) <= 4);
-    if !slots_ok || std::env::var_os("LOCKSTEP_PATHS").is_some() {
+    if !slots_ok || stickwalker_e2e::knobs::var_os("LOCKSTEP_PATHS").is_some() {
         println!("    slots [{name}] trips x8 by batch slot: .S {a_slots:?} vs fast {f_slots:?}");
     }
     let ok = slots_ok && gap_realistic && d_dur <= 6 && d_flt <= 4 && d_gap <= if transition { 4 } else { 1 } && d_per <= 8;
@@ -2021,7 +1941,7 @@ impl esp_soc::Observer<esp32s3::S3> for Cpu0Census {
     fn on_block(&mut self, cx: &esp_soc::Ctx, core: usize, pc: u32, insns: u32) {
         if core == 0 && self.armed.get() {
             *self.insns.entry(cx.sym(pc).split('+').next().unwrap_or("").to_string()).or_default() += u64::from(insns);
-            if std::env::var_os("HEADROOM_BLOCK_PCS").is_some() {
+            if stickwalker_e2e::knobs::var_os("HEADROOM_BLOCK_PCS").is_some() {
                 *self.insns.entry(format!("@{pc:08x}")).or_default() += u64::from(insns);
             }
         }
@@ -2067,9 +1987,8 @@ fn daylight_headroom_one(
         if rig.frame().iter().any(|&p| p != 0) { break; }
         rig.run(100).expect("home wait");
     }
-    // Match sdkconfig's actual ESP32-S3 I-cache geometry (16 KB, 8-way, 32 B lines;
-    // conservative unified bound vs split 16 KB I + 32 KB D) and GD25Q64E QIO 80 MHz
-    // 32-byte line-fill latency (~60 cyc cmd/addr/dummy + 192 cyc transfer = 252 cyc).
+    // sdkconfig's I-cache, and a GD25Q64E line fill at QIO 80 MHz: ~60 cycles of
+    // command, address and dummy plus 192 of transfer.
     let s3_flash_cache = esp32s3::approximate_cache::CacheConfig {
         capacity_bytes: 16384,
         line_bytes: 32,
@@ -2084,12 +2003,11 @@ fn daylight_headroom_one(
     let opened_addr = rig.symbol("opened").expect("opened");
     let ovf_cnt_addr = rig.symbol("session_overflows").expect("session_overflows");
     rig.optics.borrow_mut().timed = true;
-    // Price Xtensa LX7 control-transfer latency on BOTH CPU0 and CPU1 so daylight
-    // throughput headroom reflects realistic branch/loop latency on the decoder core.
+    // Price LX7 branch and loop latency on both cores: CPU0 runs the decoder.
     rig.machine.cores[0].price_control = true;
     rig.machine.cores[1].price_control = true;
-    if let Ok(dir) = std::env::var("HANG_SNAP") { rig.snapshot(std::path::Path::new(&dir), "before-open").ok(); }
-    if std::env::var_os("HANG_TRACE").is_some() {
+    if let Ok(dir) = stickwalker_e2e::knobs::var("HANG_SNAP") { rig.snapshot(std::path::Path::new(&dir), "before-open").ok(); }
+    if stickwalker_e2e::knobs::var_os("HANG_TRACE").is_some() {
         rig.center().expect("press");
         let mut seen: Vec<String> = Vec::new();
         for _ in 0..600 {
@@ -2104,7 +2022,7 @@ fn daylight_headroom_one(
         println!("    trace: {}", seen.join(" "));
     }
     let opened_ok = open_receiver(&mut rig, opened_addr);
-    if let Ok(dir) = std::env::var("HANG_SNAP") { rig.snapshot(std::path::Path::new(&dir), "after-open").ok(); }
+    if let Ok(dir) = stickwalker_e2e::knobs::var("HANG_SNAP") { rig.snapshot(std::path::Path::new(&dir), "after-open").ok(); }
     if !opened_ok {
         println!("  HEADROOM FAIL [{name}]: IR receiver never opened (home screen drawn: {})", rig.frame().iter().any(|&p| p != 0));
         {
@@ -2127,10 +2045,9 @@ fn daylight_headroom_one(
         }
         return 1;
     }
-    // Wait for initial probe TX + noise measurement to settle, then inject a full
-    // 136-byte packet with 50% zero bits and sample ring backlog every 1 ms.
-    if std::env::var_os("HEADROOM_SETTLE_CURVE").is_some() {
-        // Debugging aid: the ring backlog each ms while the receiver settles.
+    // The probe transmit and noise measurement finish before the packet.
+    if stickwalker_e2e::knobs::var_os("HEADROOM_SETTLE_CURVE").is_some() {
+        // The ring backlog each ms while the receiver settles.
         let mut c = String::new();
         for _ in 0..20 {
             rig.run(1).expect("settle");
@@ -2142,21 +2059,12 @@ fn daylight_headroom_one(
     } else {
         rig.run(20).expect("settle");
     }
-    // Debugging aid: the firmware decoder's background and noise state (offsets of
-    // InfraredDecoder's r_bg ... noise_m999, the same on both targets).
-    if std::env::var_os("HEADROOM_NOISE").is_some() {
-        if let Ok(a) = rig.symbol("decoder") {
-            let w: Vec<i32> = (0..10).map(|k| rig.machine.bus.read32(a + 12 + 4 * k).unwrap_or(0) as i32).collect();
-            println!("    noise: r_bg={} q_v={} thresh={} q999={} slot={} s999={} n999={} m999={}",
-                     w[0], w[2], w[3], w[4] >> 6, w[5], w[6] >> 6, w[7] >> 6, w[8] >> 6);
-        }
-    }
     let inject_at = rig.machine.bus.cycles + 240_000;
     rig.optics.borrow_mut().illuminate(frame, inject_at);
     let mut curve = String::new();
     let census_armed = std::rc::Rc::new(std::cell::Cell::new(false));
     let census_out = std::rc::Rc::new(std::cell::RefCell::new((Vec::new(), Vec::new())));
-    let census = std::env::var_os("HEADROOM_BLOCKS").is_some();
+    let census = stickwalker_e2e::knobs::var_os("HEADROOM_BLOCKS").is_some();
     if census {
         rig.machine.add_observer(Box::new(Cpu0Census {
             armed: census_armed.clone(),
@@ -2167,7 +2075,6 @@ fn daylight_headroom_one(
     }
     // Readings the decoder actually consumed: an overflow advances the read count past
     // discarded readings, so it would overstate the work done.
-    // Absent before the headroom telemetry (0.2.0); only the census reads it.
     let decoded_addr = rig.symbol("session_decoded_observations").ok();
     let census_rc0 = decoded_addr.map_or(0, |a| rig.machine.bus.read32(a).unwrap_or(0));
     // A measurement firmware (IR_COST_BUILD=1 tools/build.sh) counts the decoder's work.
@@ -2190,7 +2097,7 @@ fn daylight_headroom_one(
     let rc0 = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
     let pre_backlog = wc0.wrapping_sub(rc0);
     let mut peak_backlog = 0u32;
-    let profile = std::env::var("HEADROOM_PROFILE").is_ok();
+    let profile = stickwalker_e2e::knobs::var("HEADROOM_PROFILE").is_ok();
     let mut hist: std::collections::BTreeMap<(usize, String), u32> = Default::default();
     for ms in 0..35usize {
         if profile {
@@ -2201,7 +2108,7 @@ fn daylight_headroom_one(
                 let name = rig.machine.symbols.range(..=pc).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
                 *hist.entry((ms / 5, name)).or_default() += 1;
             }
-        } else if let Ok(step) = std::env::var("HEADROOM_STEP") {
+        } else if let Ok(step) = stickwalker_e2e::knobs::var("HEADROOM_STEP") {
             // Host step size must not change the result; this reproduces it when it does.
             let step: u64 = step.parse().unwrap();
             let end = rig.machine.bus.cycles + 240_000;
@@ -2212,7 +2119,7 @@ fn daylight_headroom_one(
         } else {
             rig.run(1).expect("rx step");
             rig.log_observations();
-            if std::env::var("HEADROOM_IPC").is_ok() {
+            if stickwalker_e2e::knobs::var("HEADROOM_IPC").is_ok() {
                 thread_local! { static LAST: std::cell::Cell<(u64, u64, u32)> = const { std::cell::Cell::new((0, 0, 0)) }; }
                 let insns = rig.machine.cores[0].insn_count;
                 let cycles = rig.machine.bus.cycles;
@@ -2224,7 +2131,7 @@ fn daylight_headroom_one(
                 }
                 LAST.with(|l| l.set((insns, cycles, rc)));
             }
-            if std::env::var("HEADROOM_PC").is_ok() {
+            if stickwalker_e2e::knobs::var("HEADROOM_PC").is_ok() {
                 let pc0 = rig.machine.cores[0].pc;
                 let name = rig.machine.symbols.range(..=pc0).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
                 let pc1 = rig.machine.cores[1].pc;
@@ -2238,7 +2145,7 @@ fn daylight_headroom_one(
         if let Ok(a) = rig.symbol("trace_rx_peak_depth") { depth_max = depth_max.max(rig.machine.bus.read32(a).unwrap_or(0) as i32); }
         curve.push_str(&format!(" {}", wc.wrapping_sub(rc)));
     }
-    if std::env::var("HEADROOM_CURVE").is_ok() { println!("    curve:{curve}"); }
+    if stickwalker_e2e::knobs::var("HEADROOM_CURVE").is_ok() { println!("    curve:{curve}"); }
     if census {
         census_armed.set(false);
         let consumed = f64::from(decoded_addr.map_or(0, |a| rig.machine.bus.read32(a).unwrap_or(0)).wrapping_sub(census_rc0)).max(1.0);
@@ -2251,7 +2158,7 @@ fn daylight_headroom_one(
             let d: Vec<u64> = (0..6).map(|k| c1[k] - c0[k]).collect();
             println!("    work: readings={} decides={} fits={} visits={} tracked={} tracked_fits={}", d[0], d[1], d[2], d[3], d[4], d[5]);
         }
-        for (n, name) in insns.iter().take(std::env::var("HEADROOM_BLOCK_PCS").ok().map_or(14, |v| v.parse().unwrap_or(60))) { println!("      {:6.1} insns/obs  {name}", *n as f64 / consumed); }
+        for (n, name) in insns.iter().take(stickwalker_e2e::knobs::var("HEADROOM_BLOCK_PCS").ok().map_or(14, |v| v.parse().unwrap_or(60))) { println!("      {:6.1} insns/obs  {name}", *n as f64 / consumed); }
         for (n, name) in traps.iter().take(8) { println!("      {:6.2} traps/obs  {name}", *n as f64 / consumed); }
     }
     println!("    peak_depth={depth_max}");
@@ -2320,11 +2227,10 @@ pub fn run_cpu0_priced_daylight_headroom(rom_path: &Path, fw_dir: &Path) -> usiz
     let exploring = ["HEADROOM_SIGS", "HEADROOM_AMB", "HEADROOM_LENS", "HEADROOM_WIRES"]
         .iter()
         .chain(&["HEADROOM_PAD"])
-        .any(|v| std::env::var_os(v).is_some());
+        .any(|v| stickwalker_e2e::knobs::var_os(v).is_some());
     if !exploring {
-        // The longest packet (136 bytes) in the dark, room light and daylight, from a
-        // moderate signal to a close-range one (the Ascrex failure was dark, close and
-        // clean), plus a sunlit high-trip pad.
+        // The longest packet in the dark, room light and daylight, from a moderate
+        // signal to a close-range one, plus a sunlit high-trip pad.
         for (amb, sig) in [(1.5, 80.0), (1.5, 10_000.0), (20.0, 80.0), (20.0, 500.0), (20.0, 2000.0), (160.0, 80.0), (160.0, 500.0)] {
             f += daylight_headroom_one(&rom, &image, &elf, &format!("amb{amb}-sig{sig}"), day, amb, sig, &rnd);
         }
@@ -2339,14 +2245,14 @@ pub fn run_cpu0_priced_daylight_headroom(rom_path: &Path, fw_dir: &Path) -> usiz
         return f + daylight_headroom_one(&rom, &image, &elf, "sun-contact-high-trip-180uA", sun_ht, 180.0, 80.0, &rnd);
     }
     // Exploration: HEADROOM_AMB, HEADROOM_SIGS, HEADROOM_LENS and HEADROOM_WIRES (hex byte or "rnd").
-    let amb: f64 = std::env::var("HEADROOM_AMB").ok().and_then(|v| v.parse().ok()).unwrap_or(160.0);
+    let amb: f64 = stickwalker_e2e::knobs::var("HEADROOM_AMB").ok().and_then(|v| v.parse().ok()).unwrap_or(160.0);
     // HEADROOM_PAD=trip0.825 (or any name daylight_pad_corners() gives) prices that pad.
-    let day = std::env::var("HEADROOM_PAD").ok()
+    let day = stickwalker_e2e::knobs::var("HEADROOM_PAD").ok()
         .and_then(|n| daylight_pad_corners().into_iter().find(|(name, _)| *name == n).map(|(_, p)| p))
         .unwrap_or(day);
-    let sigs: Vec<f64> = std::env::var("HEADROOM_SIGS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![80.0]);
-    let lens: Vec<usize> = std::env::var("HEADROOM_LENS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![136]);
-    let wires: Vec<String> = std::env::var("HEADROOM_WIRES").ok().map(|v| v.split(',').map(String::from).collect()).unwrap_or(vec!["rnd".into()]);
+    let sigs: Vec<f64> = stickwalker_e2e::knobs::var("HEADROOM_SIGS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![80.0]);
+    let lens: Vec<usize> = stickwalker_e2e::knobs::var("HEADROOM_LENS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![136]);
+    let wires: Vec<String> = stickwalker_e2e::knobs::var("HEADROOM_WIRES").ok().map(|v| v.split(',').map(String::from).collect()).unwrap_or(vec!["rnd".into()]);
     for &sig in &sigs { for &len in &lens { for w in &wires {
         let frame: Vec<u8> = match w.as_str() {
             "rnd" => rnd[..len].to_vec(),

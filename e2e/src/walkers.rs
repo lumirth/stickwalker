@@ -144,7 +144,7 @@ impl Walkers {
             rig.optics.borrow_mut().timed = true;
         }
         self.center(stagger_ms)?;
-        let usb_poll = env::var_os("STICK_USB_POLL_DURING_IR").is_some();
+        let usb_poll = crate::knobs::var_os("STICK_USB_POLL_DURING_IR").is_some();
         let link = [
             address(&self.0[0], "eeprom_owner")?,
             address(&self.0[1], "eeprom_owner")?,
@@ -212,8 +212,8 @@ pub fn run(
 ) -> Result<()> {
     let mut second_image = second_flash.to_vec();
     second_image[..crate::SAVE].copy_from_slice(&first.machine.bus.flash[..crate::SAVE]);
-    let (usb_b, external_5v_b) = match env::var("STICK_POWER_B")
-        .or_else(|_| env::var("STICK_POWER"))
+    let (usb_b, external_5v_b) = match crate::knobs::var("STICK_POWER_B")
+        .or_else(|_| crate::knobs::var("STICK_POWER"))
         .as_deref()
     {
         Ok("battery") => (false, false),
@@ -224,7 +224,7 @@ pub fn run(
     };
     let mut second = Rig::new_with_mac(rom, &second_image, usb_b, false, 3910, Some([2, 5, 0, 0, 0, 2]))?;
     second.pm.borrow_mut().external_5v = external_5v_b;
-    if env::var_os("STICK_CACHE_TIMING").is_some() {
+    if crate::knobs::var_os("STICK_CACHE_TIMING").is_some() {
         second
             .machine
             .bus
@@ -232,7 +232,7 @@ pub fn run(
         second.machine.bus.set_approximate_cache_fast_internal(true);
     }
     second.machine.add_symbols(elf)?;
-    let path_b = match env::var("STICK_IR_PATH_B").as_deref() {
+    let path_b = match crate::knobs::var("STICK_IR_PATH_B").as_deref() {
         Ok("weak") => PathModel::Weak,
         Ok("weak-low-trip") => PathModel::WeakLowTrip,
         Ok("high-trip") => PathModel::HighTrip,
@@ -246,15 +246,15 @@ pub fn run(
         Err(env::VarError::NotPresent) => first.optics.borrow().path,
         _ => return Err("Unknown STICK_IR_PATH_B".into()),
     };
-    let stretch_b: Option<i64> = env::var("STICK_TX_STRETCH_CYCLES_B")
+    let stretch_b: Option<i64> = crate::knobs::var("STICK_TX_STRETCH_CYCLES_B")
         .ok()
         .map(|v| v.parse())
         .transpose()?;
-    let skew_b: Option<i32> = env::var("STICK_CLOCK_SKEW_PPM_B")
+    let skew_b: Option<i32> = crate::knobs::var("STICK_CLOCK_SKEW_PPM_B")
         .ok()
         .map(|v| v.parse())
         .transpose()?;
-    let stagger_ms: u64 = env::var("STICK_PEER_STAGGER_MS")
+    let stagger_ms: u64 = crate::knobs::var("STICK_PEER_STAGGER_MS")
         .ok()
         .map(|v| v.parse())
         .transpose()?
@@ -292,7 +292,7 @@ pub fn run(
     // Compact peers: the fixture clock starts closer to midnight, and the gift and the
     // day boundary are awaited by their effects (game home, save rolled over) instead of
     // fixed waits. All three links still run.
-    let compact = env::var_os("STICK_PEER_COMPACT").is_some();
+    let compact = crate::knobs::var_os("STICK_PEER_COMPACT").is_some();
     pair.connect(stagger_ms)?;
     let mut gifts = Vec::new();
     for index in 0..2 {
@@ -435,7 +435,7 @@ pub fn run(
     for index in 0..2 {
         let rig = &mut pair.0[index];
         let receiver_addr = address(rig, "receiver")?;
-        // overflow_turn is at word offset 8 (byte offset 32) in Receiver.
+        // Receiver.overflow_turn.
         let overflow_turn = rig
             .machine
             .bus

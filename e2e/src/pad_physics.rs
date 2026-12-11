@@ -1,6 +1,5 @@
-//! Single canonical analog physics model for the StickS3 BPV10NF photodiode
-//! and ESP32-S3 GPIO5 pad, shared by both full-firmware `esp32sim` E2E (`optics.rs`)
-//! and the fast compiled verifier (`ir_verify`).
+//! The StickS3's BPV10NF photodiode on the ESP32-S3's GPIO5 pad, shared by the
+//! firmware emulator (`optics.rs`) and `ir_verify`.
 
 use std::sync::OnceLock;
 
@@ -30,18 +29,18 @@ const SAMPLER_PULL_REENTRY: f64 = 6.0;
 /// From the crossing read to the end of the crossing branch.
 const SAMPLER_CROSSING_TAIL: f64 = 4.0;
 /// From there to the release sequence: the recharge and pull writes, storing the
-/// observation, and waiting for the pin to read high. The sampler fences on the pin
-/// rather than with APB read-backs, which kept the pad blind about 57 cycles longer
-/// (a 693-cycle dark-room period on silicon, against about 640 now). Twelve of
-/// these cycles are the merge bookkeeping every reading pays (infrared_measure.S).
+/// observation, and waiting for the pin to read high (the sampler fences on the pin,
+/// not with APB read-backs). Twelve of these cycles are the merge bookkeeping every
+/// reading pays (infrared_measure.S).
 /// Counted on the assembly (LOCKSTEP_PATHS below): 82 cycles from the crossing's
 /// stamp to the next release's, which this, SAMPLER_RELEASE_LEAD and the APB's
 /// alignment make up.
 const SAMPLER_OVERHEAD: f64 = 67.0;
 /// The merging paths of infrared_measure.S, counted on the assembly in the emulator
 /// (ir_verify LOCKSTEP_PATHS=1 --lockstep-only: cycles from a trip's crossing to the
-/// next release). A trip that closes its reading unmerged takes 82 (SAMPLER_OVERHEAD); one that goes on to merge 95; a merged trip that merges again 127, and one
-/// that closes the reading 136. So:
+/// next release). A trip that closes its reading unmerged takes 82 (SAMPLER_OVERHEAD);
+/// one that goes on to merge 95; a merged trip that merges again 127, and one that
+/// closes the reading 136. So:
 /// the merge decision's full path, for a floating trip short enough to merge (a longer
 /// one leaves early, within SAMPLER_OVERHEAD);
 const SAMPLER_MERGE_DECISION: f64 = 22.0;
@@ -117,7 +116,6 @@ pub fn cj_3v3() -> f64 {
     luts().cj_3v3
 }
 
-/// Physical GPIO5 + BPV10NF pad parameters.
 #[derive(Clone, Copy, Debug)]
 pub struct PadParams {
     pub capacitance_pf: f64,
@@ -166,8 +164,7 @@ impl PadParams {
     }
 }
 
-/// Advance GPIO5 voltage while floating or internally pulled down for `dt_cycles`
-/// under photocurrent `i_ph_ua` (in microamps).
+/// Discharge the pad for `dt_cycles`, floating or through the internal pull-down.
 #[inline]
 pub fn step_pad_voltage(pad: &PadParams, voltage: f64, dt_cycles: f64, i_ph_ua: f64, pull: bool) -> f64 {
     let total_ns = dt_cycles * (1000.0 / CYCLES_PER_US as f64);
@@ -209,8 +206,8 @@ pub fn recharge_pad_voltage(pad: &PadParams, voltage: f64, dt_cycles: f64, i_ph_
     v_eq + (voltage - v_eq) * (-dt_ns / tau_ns).exp()
 }
 
-/// Exact Shockley diode + contact resistance + Thevenin pad node solver via
-/// 44-iteration monotonic bisection.
+/// Pad node voltage: a Shockley diode behind contact resistance against a Thevenin
+/// source, by bisection.
 pub fn solve_diode_node_v(
     v_th: f64, r_th_k: f64, i_ph_ua: f64, r_contact_ohm: f64, vf_60ua: f64, nvt: f64, reversed: bool,
 ) -> f64 {
@@ -236,7 +233,7 @@ pub fn solve_diode_node_v(
 /// ripple `±5.5 mV` + broad `±1.5 mV` + bipolar PFM `±12 mV` + bipolar post-TX PFM `±15 mV` = `±34.0 mV`.
 pub const STRESS_NOISE_BOUND_V: f64 = 0.0341;
 
-/// Comparator/pad broadband noise + supply ripple + **bipolar** PFM and immediate post-TX boost spikes.
+/// Broadband noise, supply ripple, and bipolar PFM and post-transmit boost spikes.
 #[inline]
 pub fn bipolar_stress_noise_v(cycle: u64, stress_seed: u32, last_tx_end: Option<u64>) -> f64 {
     if stress_seed == 0 {
@@ -301,9 +298,7 @@ pub fn stress_noise_regime(cycle: u64, stress_seed: u32, last_tx_end: Option<u64
     (bound, end.max(cycle + 1))
 }
 
-/* =========================================================================
- * C ABI structs matching main/infrared/{infrared_decoder,infrared_calibration,diode}.h
- * ========================================================================= */
+// The C ABI of main/infrared/{infrared_decoder,infrared_calibration,diode}.h: keep in step.
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -317,8 +312,8 @@ pub struct InfraredObservation {
 }
 
 impl InfraredObservation {
-    /// Pulled-equivalent duration with floating-phase stall jitter removed
-    /// (matches the legacy `signal_duration` diagnostic formula).
+    /// Pulled-equivalent duration: the floating phase's stalls replaced by its
+    /// nominal read time.
     #[inline]
     pub fn normalized_duration(&self) -> u16 {
         if self.floating_cycles != 0 {
@@ -379,10 +374,6 @@ pub struct DiodeBiasWindow {
     pub down: i32,
 }
 
-/* =========================================================================
- * Unified Fast Silicon Sampler (Profile A + Profile B Sealed Holdout)
- * ========================================================================= */
-
 #[derive(Clone, Copy, Debug)]
 pub struct ScaledPulse {
     pub on: f64,
@@ -400,8 +391,6 @@ pub enum PayloadMode {
     All256 = 5,
 }
 
-/// Structurally distinct physical interference models reserved exclusively for
-/// the sealed Profile B Holdout and 10-second quiet FAR verifier.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum HoldoutInterferer {
     #[default]
@@ -557,8 +546,7 @@ impl SiliconChannel {
         (self.rng_u32() as f64) * (1.0 / 4_294_967_296.0)
     }
 
-    /// True unbounded Box-Muller N(0, 1) Gaussian sample (no ±3σ clipping, so
-    /// 4σ–6σ thermal/comparator tails appear honestly over 10 s FAR runs).
+    /// Unclipped Box-Muller N(0, 1): the long quiet false-alarm runs need the far tails.
     #[inline(always)]
     pub fn rng_gauss(&mut self) -> f64 {
         if let Some(z) = self.gauss_spare.take() {
@@ -683,7 +671,6 @@ impl SiliconChannel {
             amb += self.faceid_ua;
         }
 
-        // Profile B Sealed Unseen-Waveform Holdout interferers (remotes gated by !cal_phase & burst_start > 0).
         match self.holdout {
             HoldoutInterferer::None => {}
             HoldoutInterferer::TriacDimmer { hz, cut_frac, peak_ua } => {
@@ -757,8 +744,7 @@ impl SiliconChannel {
             }
             i += 1;
         }
-        // Superpose recovery tails across up to the 6 most recent completed pulses
-        // (accurately captures 0xAA 9-flash tail pile-up and t^(-1/2) diffusion accumulation).
+        // The last 6 pulses' tails add up, as a 0xAA byte's nine flashes pile up.
         if cursor > 0 && (self.tail1 > 0.0 || self.tail2 > 0.0 || self.power_law_tail_share > 0.0) {
             let start = cursor.saturating_sub(6);
             for prev in &self.pulses[start..cursor] {
@@ -855,14 +841,9 @@ impl SiliconChannel {
         0.0
     }
 
-    /// Per-iteration contention stall inside the `.iram1` `ee.get_gpio_in` loop.
-    /// Real `infrared_measure.S` accumulates every loop stall into
-    /// `sample_gap_cycles = min_gap + sum(stalls)`. StickS3 captures show
-    /// 83–99.6% clean `gap=3` and ~14% mild `gap=4..8` normally
-    /// (`gpio5-stick-peer.bin`, `gpio5-ds-close-range.bin`), plus bursty CPU0
-    /// bus-load episodes accumulating `gap=18..23` and `flt` spread ~27 cyc
-    /// while shifting crossing `p` by only +2..+4 cyc per poll
-    /// (`gpio5-timed-bus-load.bin`), never a single 25-cycle poll blackout.
+    /// Whether a CPU0 bus-load burst covers this sample. infrared_measure.S adds every
+    /// poll-loop stall to `sample_gap_cycles`; the captures (`gpio5-timed-bus-load.bin`)
+    /// show a burst as many small stalls, never one long poll blackout.
     #[inline]
     fn in_bus_burst(&mut self, t: f64) -> bool {
         if !self.bursty_stalls || (self.cal_phase && self.no_cal_stalls) {
@@ -1006,7 +987,7 @@ impl SiliconChannel {
 
         let mut flags: u8 = 0;
         if !crossed {
-            // Exact firmware budget: (INFRARED_MEASUREMENT_BLOCKS - floating_blocks) * 18 - 3.
+            // The firmware's pulled-phase read count.
             let n_pull = (measurement_blocks.saturating_sub(floating_blocks) * 18).saturating_sub(3);
             let burst = self.in_bus_burst(t);
             let mut pull_stall = 0u32;
@@ -1170,7 +1151,7 @@ impl SiliconChannel {
         None
     }
 
-    /// Simulate one `infrared_measure.S` sample on unified `pad_physics`.
+    /// One `infrared_measure.S` sample.
     ///
     /// The pad is a charge integrator: between recharges its voltage follows the
     /// stored-charge curve `Q(v) = ∫C_eff dv` as photocurrent and the pull-down remove
@@ -1332,7 +1313,7 @@ impl SiliconChannel {
 
         let mut flags: u8 = 0;
         if !crossed {
-            // Exact firmware budget: (INFRARED_MEASUREMENT_BLOCKS - floating_blocks) * 18 - 3.
+            // The firmware's pulled-phase read count.
             let n_pull = (measurement_blocks.saturating_sub(floating_blocks) * 18).saturating_sub(3);
             let burst = self.in_bus_burst(t);
             let mut stalls = Stalls::new(self, if burst { 7 } else { 2047 });
@@ -1376,13 +1357,9 @@ impl SiliconChannel {
     }
 }
 
-/* =========================================================================
- * Charge-integrator pad solver
- * ========================================================================= */
-
-/// Selects an independent random realization for every channel: each observation
-/// first discards this many draws. 0 reproduces the historical streams. Results that
-/// change with the stream are draws from a distribution, not properties of the model.
+/// Selects an independent noise realization for every channel: each observation
+/// first discards this many draws. Results that change with it are draws from a
+/// distribution, not properties of the model.
 pub static NOISE_STREAM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 include!(concat!(env!("OUT_DIR"), "/firmware_timing.rs"));
@@ -1668,7 +1645,6 @@ impl PadSolver {
         self.removal_time(&w, x, i_pd, (self.q - self.curve.q_at(level)) * 240.0)
     }
 
-    /// Advance the node to `x`, integrating photocurrent and pull-down charge.
     pub fn advance_to<L: Light>(&mut self, ch: &L, x: f64, pull: bool) {
         while self.t < x {
             if self.v <= V_FLOOR {
@@ -1875,14 +1851,14 @@ mod solver_bench {
     }
 }
 /// The arbiter between the two samplers is the circuit: a converged fine-step
-/// integration of the same pull-down discharge. Per-read Euler runs ~1 mV low here.
+/// integration of the same pull-down discharge.
 #[cfg(test)]
 #[test]
 fn pulled_discharge_against_fine_reference() {
     let pad = PadParams { contact_ohm: 0.0, ..PadParams::default() };
     let ch = SiliconChannel { ambient: 1.5, ..Default::default() };
     for (v0, cycles) in [(3.25, 120.0), (2.2, 60.0), (1.9, 30.0)] {
-        // Old model: one Euler step per 2-cycle read.
+        // The reference sampler: one Euler step per 2-cycle read.
         let mut v_old = v0;
         let mut t = 0.0;
         while t < cycles { v_old = step_pad_voltage(&pad, v_old, 2.0, 1.5, true); t += 2.0; }

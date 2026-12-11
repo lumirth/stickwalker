@@ -1,6 +1,3 @@
-//! Real StickS3 hardware capture replays, 384 causal residual bootstrap replays,
-//! and hardware statistical distribution enclosure checks.
-
 use crate::ffi::{Decoder, FwConsts};
 use crate::runner::EnclosureStats;
 use stickwalker_e2e::pad_physics::{InfraredObservation, INFRARED_ERROR_ACQUISITION_GAP};
@@ -27,9 +24,8 @@ pub fn load_obs_file(path: &Path, header_bytes: usize, legacy_8b: bool) -> (Vec<
             } else {
                 (u16::from_le_bytes([c[8], c[9]]), u16::from_le_bytes([c[10], c[11]]))
             };
-            // Historical StickS3 hardware fixture files on disk stored legacy
-            // signal_duration = dur - flt + (floating_blocks * 18 - 1) * 2 at
-            // bytes 8..10; derive floating_blocks per record rather than assuming 12.
+            // The fixtures store signal_duration = dur - flt + (floating_blocks * 18 - 1) * 2
+            // at bytes 8..10, not the window: derive the window per record.
             let fb = if flt != 0 {
                 let nom_flt = i32::from(sig) + i32::from(flt) - i32::from(dur);
                 (((nom_flt / 2) + 1 + 9) / 18).clamp(1, 20) as u16
@@ -64,10 +60,8 @@ pub fn load_obs_file(path: &Path, header_bytes: usize, legacy_8b: bool) -> (Vec<
 fn replay_state_capture(name: &str, path: &Path, quiet_prefix: usize, extra_noise_cyc: i32, expected: &[u8]) -> bool {
     let (_state, obs) = load_obs_file(path, 16, false);
     assert!(!obs.is_empty());
-    // Pure black-box startup through the public API (set_pad_probe + measure_noise +
-    // consume + rearm): either calibrate directly on the fixture's own real StickS3
-    // quiet prefix (when present), or seed 256 quiet observations matching the StickS3
-    // pad that recorded the capture (dur=560, flt=452, gap=3; direct probe dur=108, flt=0).
+    // Start through the public API only: calibrate on the fixture's quiet prefix when
+    // it has one, else on quiet readings of the pad that recorded it.
     let mut dec = Decoder::new();
     dec.set_pad_probe(12, 108, 0);
     let replay_obs: &[InfraredObservation] = if quiet_prefix >= 64 && quiet_prefix < obs.len() {
@@ -124,8 +118,7 @@ fn replay_state_capture(name: &str, path: &Path, quiet_prefix: usize, extra_nois
 
 /// The peer capture holds seven header bytes: the seventh's stop slot ends 1749
 /// cycles before the capture does, dark, and its pulses match the other six in
-/// amplitude. Its first list stopped at six because the decoder of the day
-/// decided a byte only from readings past its stop.
+/// amplitude.
 const PEER_PACKET: &[u8] = &[0xfa, 0x02, 0xf0, 0x91, 0xf3, 0xc0, 0xa4];
 
 pub fn run_hardware_captures(fixtures_dir: &Path, fw: FwConsts) -> usize {
@@ -176,7 +169,6 @@ pub fn run_hardware_captures(fixtures_dir: &Path, fw: FwConsts) -> usize {
         total_failed += failed;
     }
 
-    // Split-pulse HGSS capture (black-box public API startup on direct-pulled dur=356 baseline).
     let (_, split_obs) = load_obs_file(&fixtures_dir.join("gpio5-split-pulse.bin"), 0, true);
     let mut dec = Decoder::new();
     dec.set_pad_probe(0, 356, 0);
@@ -229,21 +221,17 @@ pub fn run_hardware_captures(fixtures_dir: &Path, fw: FwConsts) -> usize {
     total_failed
 }
 
-/// Returns `(tier1_contract_fails, tier2_telemetry_fails)`.
-/// Tier 1 covers real unamplified 1.0x hardware noise at comfortable signal levels
-/// (10 uA & 28.5 uA) across both same-capture and cross-capture (timed-quiet -> post-transfer).
-/// Tier 2 covers borderline weak (7 uA) and 1.25x amplified-noise replays as telemetry only.
+/// Returns (Tier 1 failures, telemetry failures). Tier 1 replays the real noise at
+/// 10 and 28.5 uA; 7 uA and noise scaled by 1.25 are telemetry.
 pub fn run_causal_bootstrap(fixtures_dir: &Path) -> (usize, usize) {
     let (_, cal_obs) = load_obs_file(&fixtures_dir.join("gpio5-timed-quiet.bin"), 0, false);
     let (_, bus_obs) = load_obs_file(&fixtures_dir.join("gpio5-timed-bus-load.bin"), 0, false);
     let (_, post_obs) = load_obs_file(&fixtures_dir.join("gpio5-post-transfer-quiet.bin"), 0, false);
     let specs: [(&str, &[InfraredObservation], f64, f64, bool); 8] = [
-        // Tier 1 Contract (1.0x real hardware noise, 10 uA & 28.5 uA)
         ("timed-bus-load", &bus_obs, 10.0, 1.0, true),
         ("timed-bus-load", &bus_obs, 28.5, 1.0, true),
         ("post-transfer-quiet", &post_obs, 10.0, 1.0, true),
         ("post-transfer-quiet", &post_obs, 28.5, 1.0, true),
-        // Tier 2 Telemetry (borderline 7 uA & 1.25x amplified noise)
         ("timed-bus-load", &bus_obs, 7.0, 1.0, false),
         ("timed-bus-load", &bus_obs, 10.0, 1.25, false),
         ("post-transfer-quiet", &post_obs, 7.0, 1.0, false),
@@ -339,7 +327,7 @@ pub fn run_causal_bootstrap(fixtures_dir: &Path) -> (usize, usize) {
                         // probe are zero).
                         let failed = rx != msg.len() || err != 0;
                         if trial == 0 || failed {
-                            if let Ok(dir) = std::env::var("BOOT_DUMP") {
+                            if let Ok(dir) = stickwalker_e2e::knobs::var("BOOT_DUMP") {
                                 use std::io::Write;
                                 let path = format!("{dir}/{name}-{sig_ua}-{noise_scale}-{mode}-t{trial}.far");
                                 let mut f = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());

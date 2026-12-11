@@ -1,5 +1,3 @@
-//! Unified compiled IR optical + decoder + diode verification suite.
-
 mod captures;
 mod ffi;
 mod runner;
@@ -13,8 +11,13 @@ use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("usage: ir_verify [--quick] [--stream N] [--sweeps-only] [--lockstep-only] [--no-far] [--strict]\n\n\
+                Exits 1 when a requirement (docs/infrared-requirements.md) fails, 2 when a binary is stale.\n\n\
+                Environment:\n{}", stickwalker_e2e::knobs::help(stickwalker_e2e::knobs::IR_VERIFY));
+        return;
+    }
     let quick = args.iter().any(|a| a == "--quick");
-    let baseline = args.iter().any(|a| a == "--baseline");
     let strict = args.iter().any(|a| a == "--strict");
     let lockstep_only = args.iter().any(|a| a == "--lockstep-only");
     let sweeps_only = args.iter().any(|a| a == "--sweeps-only");
@@ -23,10 +26,10 @@ fn main() {
     let adc_err_mv: f64 = args.windows(2).find(|w| w[0] == "--adc-err-mv").and_then(|w| w[1].parse().ok()).unwrap_or(50.0);
     // Firmware diode.c uses ADC_ATTEN_DB_6 (~1750 mV full-scale clip), not DB_12 (3100 mV).
     let adc_clip_mv: f64 = args.windows(2).find(|w| w[0] == "--adc-clip-mv").and_then(|w| w[1].parse().ok()).unwrap_or(1750.0);
-    // Independent noise/stall realization for every channel (0 = historical streams).
+    // An independent noise and stall realization for every channel.
     let stream: u32 = args.windows(2).find(|w| w[0] == "--stream").and_then(|w| w[1].parse().ok()).unwrap_or(0);
     stickwalker_e2e::pad_physics::NOISE_STREAM.store(stream, std::sync::atomic::Ordering::Relaxed);
-    if let Some(w) = std::env::var("IR_MERGE_WINDOW").ok().and_then(|v| v.parse().ok()) {
+    if let Some(w) = stickwalker_e2e::knobs::var("IR_MERGE_WINDOW").ok().and_then(|v| v.parse().ok()) {
         stickwalker_e2e::pad_physics::MERGE_WINDOW.store(w, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -87,38 +90,38 @@ fn main() {
     println!(
         "ir_verify: sizeof(InfraredDecoder)={} B, cal_samples={}, cal_timeout={} us, mode={}",
         Decoder::sizeof(), fw.cal_samples, fw.cal_timeout_us,
-        if quick { "quick" } else if baseline { "baseline" } else { "full" }
+        if quick { "quick" } else { "full" }
     );
 
     let base = SiliconChannel::default();
-    let joint_draws: usize = env::var("IR_JOINT_DRAWS").ok().and_then(|v| v.parse().ok())
+    let joint_draws: usize = stickwalker_e2e::knobs::var("IR_JOINT_DRAWS").ok().and_then(|v| v.parse().ok())
         .unwrap_or(if quick { 300 } else { 2000 });
     // IR_JOINT_SEED draws another set: fixes traced against one set are no
     // evidence on it, so a verdict needs draws nobody tuned against.
-    let joint_seed: u32 = env::var("IR_JOINT_SEED").ok()
+    let joint_seed: u32 = stickwalker_e2e::knobs::var("IR_JOINT_SEED").ok()
         .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
         .unwrap_or(0x51ed_270b);
-    let dumping = env::var_os("IR_DUMP").is_some() || env::var_os("FAR_DUMP").is_some();
+    let dumping = stickwalker_e2e::knobs::var_os("IR_DUMP").is_some() || stickwalker_e2e::knobs::var_os("FAR_DUMP").is_some();
     if let Err(why) = stickwalker_e2e::heldout::check_dump(&root, dumping, stream, joint_seed) {
         eprintln!("ir_verify: {why}");
         std::process::exit(2);
     }
-    if env::var_os("JOINT_ONLY").is_some() {
+    if stickwalker_e2e::knobs::var_os("JOINT_ONLY").is_some() {
         // The joint falsifier alone (IR_ONLY=text narrows it to matching draws).
         let fails = suites::run_joint_falsifier(&base, fw, joint_draws, joint_seed);
         std::process::exit(i32::from(fails != 0));
     }
-    if env::var_os("IR_ONLY").is_some() {
+    if stickwalker_e2e::knobs::var_os("IR_ONLY").is_some() {
         // Debugging one Tier 1 case: run only the fleet, where IR_ONLY selects it.
         let (fails, _, _) = suites::run_core_fleet_contract(&base, fw, &fixtures_dir, quick);
         std::process::exit(i32::from(fails != 0));
     }
-    if env::var_os("FAR_ONLY").is_some() {
+    if stickwalker_e2e::knobs::var_os("FAR_ONLY").is_some() {
         // Debugging the quiet line: run only section 6b (FAR_DUMP=DIR keeps its readings).
         let (fails, _) = suites::run_quiet_far(&base, fw, if quick { 1.0 } else { 10.0 });
         std::process::exit(i32::from(fails != 0));
     }
-    if env::var_os("HOST_ONLY").is_some() {
+    if stickwalker_e2e::knobs::var_os("HOST_ONLY").is_some() {
         // The host-side gates that run in seconds: real captures, bootstrap, the quiet line.
         let hw = captures::run_hardware_captures(&fixtures_dir, fw);
         let (b1, b2) = captures::run_causal_bootstrap(&fixtures_dir);
@@ -169,9 +172,7 @@ fn main() {
     };
 
     let elapsed = t0.elapsed().as_secs_f64();
-    // Strict 2-tier split with ZERO pooled budgets:
-    //   Tier 1 (Physical Contract): hard 0-fail gate across CI (--quick) and full mode.
-    //   Tier 2 (Laboratory Telemetry): strictly non-gating diagnostic map & out-of-distribution thermometer.
+    // Tier 1 gates with no failure budget; Tier 2 is telemetry and never gates.
     let tier1_fails = hw_fails + boot_t1_fails + struct_fails + mech_fails + cliff_fails + fleet_t1_fails
         + enclosure_fails + diode_fails + lockstep_fails + far_fails + joint_fails;
     let tier2_telemetry = boot_t2_fails + edge_t2_fails + falsifier_hits + holdout_fails + far_outside;
@@ -189,7 +190,7 @@ fn main() {
     println!(
         "TIER 2 TELEMETRY (non-gating): total={tier2_telemetry} [boot_edge={boot_t2_fails} weak_edge={edge_t2_fails} falsifier={falsifier_hits}(cliff_false={falsifier_cliff_false}) holdout={holdout_fails} far_outside={far_outside}]"
     );
-    if !baseline && (tier1_fails != 0 || (strict && tier2_telemetry != 0)) {
+    if tier1_fails != 0 || (strict && tier2_telemetry != 0) {
         std::process::exit(1);
     }
 }

@@ -17,8 +17,6 @@ pub const OPTICAL_CHANNEL_LATENCY: u64 = 480;
 /// so the walker never passes a byte the Stick has begun to send.
 pub const UPSTREAM_STEP: u64 = 48 * 240;
 
-// The fitted nominal model uses 19 pF and 45 kΩ. The weak cases vary
-// received current, pad trip level, and timing independently of the decoder.
 const APPROACH_FLOOR_UA: f64 = 4.0;
 
 #[derive(Clone, Copy)]
@@ -69,7 +67,7 @@ impl PathModel {
     fn trip_v(self) -> f64 {
         match self {
             Self::WeakLowTrip | Self::SlowPadLowTrip => 0.825,
-            // Full ESP32-S3 datasheet upper V_IH corner (0.75 * 3.3 V = 2.475 V).
+            // ESP32-S3 datasheet V_IH: 0.75 * 3.3 V.
             Self::HighTrip => 2.475,
             Self::Nominal
             | Self::Weak
@@ -123,7 +121,7 @@ impl PathModel {
 
     pub fn recovery_tail(self) -> (f64, f64) {
         match self {
-            // Fitted to the physical close-range DS capture (17% start, 300-cycle decay).
+            // Fitted to the close-range DS capture.
             Self::Bright => (0.17, 300.0),
             _ => (0.0, 300.0),
         }
@@ -131,8 +129,8 @@ impl PathModel {
 
     pub fn slow_diffusion_tail(self) -> (f64, f64) {
         match self {
-            // Secondary neutral-bulk diffusion tail on close-range 870 nm DS links (~1.5%, 3 us);
-            // 940 nm self-echo TX reflections use a deeper (5%, 12.5 us) bulk tail below.
+            // A neutral-bulk diffusion tail on close-range 870 nm DS links; 940 nm
+            // self-echo reflections take a deeper one.
             Self::Bright => (0.015, 720.0),
             _ => (0.0, 720.0),
         }
@@ -379,8 +377,8 @@ impl Optics {
     pub fn coalesced_recharge(&mut self, cycle: u64) {
         self.safe_high_until = 0;
         self.coalesced_recharges += 1;
-        // Posted APB write-FIFO coalescing under stall collapsed high-drive
-        // hold from ~130 ns down to ~25 ns from pre_recharge_voltage.
+        // Posted APB writes coalesced under a stall drive the pad high for ~25 ns
+        // instead of ~130 ns.
         let pad = self.effective_pad();
         self.voltage = pad_physics::recharge_pad_voltage(
             &pad,
@@ -442,8 +440,8 @@ impl Optics {
         if self.stress_seed == 0 {
             return apb_base;
         }
-        // Two-state Gilbert-Elliott bursty bus contention (2.5 ms bursts every
-        // ~18 ms, matching gpio5-timed-bus-load.bin) plus sparse isolated stalls.
+        // Bursty bus contention (2.5 ms bursts every ~18 ms, as in
+        // gpio5-timed-bus-load.bin) plus sparse isolated stalls.
         let burst_slot = (cycle / (600_000)) ^ u64::from(self.stress_seed);
         let in_burst = burst_slot.is_multiple_of(7);
         let slot = cycle / 997;
@@ -536,10 +534,8 @@ impl Optics {
             self.fault_drive_start = None;
             return;
         }
-        // Compute worst-case dead-short pin current from pad model (Vdd / R_drv)
-        // against ESP32-S3's 40 mA max datasheet I_OH source spec (at strongest
-        // drive setting; BPV10NF V_F test current is 50 mA, 215 mW max dissipation).
-        // 50 us is our own conservative hold-duration bound into a faulted pin.
+        // A dead short draws Vdd / R_drv against the ESP32-S3's 40 mA I_OH limit
+        // (datasheet); 50 us is our own bound on driving a faulted pin.
         let pad = self.effective_pad();
         let r_drv = (pad.driver_ohm() - pad.contact_ohm).max(1.0);
         let i_short_ma = (pad.vdd_v / r_drv) * 1000.0;
@@ -569,7 +565,6 @@ impl Optics {
         match self.diode_fault {
             DiodeFault::ShortGnd => 0.02,
             DiodeFault::Reversed => {
-                // Exact Shockley diode + contact resistance + Thevenin pad physics.
                 let (v_th, r_th_k) = if self.drive == Some(true) {
                     (pad.vdd_v, pad.driver_ohm() * 1e-3)
                 } else if self.drive == Some(false) {
@@ -718,7 +713,6 @@ impl Optics {
             );
         } else {
             let light = if self.hand_wobble {
-                // Smoothly sweep distance/alignment between 5 uA and 500 uA on a 250 ms period.
                 let phase = (self.pad_time as f64 / (250_000.0 * CYCLES_PER_US as f64))
                     * std::f64::consts::TAU;
                 5.0 * 100.0_f64.powf(0.5 * (1.0 + phase.sin()))
@@ -984,9 +978,7 @@ impl Optics {
         {
             self.startup_light_samples += 1;
         }
-        // Symmetric analytical noise bounds from pad_physics::bipolar_stress_noise_v:
-        // input_noise in [-0.0340, +0.0340] V (includes negative early-crossing PFM spikes!).
-        // The stress noise follows a fixed schedule; its bound at this cycle is exact.
+        // The stress noise follows a fixed schedule, so its bound at this cycle is exact.
         let (bound, _) = pad_physics::stress_noise_regime(cycle, self.stress_seed, self.last_tx_end);
         if self.voltage > trip_v + bound {
             if !self.sent.is_empty() || self.incoming.is_empty() {
@@ -1009,7 +1001,7 @@ impl Optics {
 
     fn push_pulse_full(&mut self, on: u64, off: u64, scale: f64, is_self: bool, is_940nm: bool) {
         self.safe_high_until = 0;
-        if let Some(path) = std::env::var_os("STICK_PULSE_LOG") {
+        if let Some(path) = crate::knobs::var_os("STICK_PULSE_LOG") {
             use std::io::Write;
             if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
                 let _ = writeln!(file, "{on} {off} {scale:.4} {} {}", u8::from(is_self), u8::from(is_940nm));
@@ -1038,13 +1030,13 @@ impl Optics {
         if at + OPTICAL_CHANNEL_LATENCY < now {
             // Begun while the walker waited out a Stick frame: it collided with it.
             self.upstream_collisions += 1;
-            if std::env::var_os("STICK_UPSTREAM_LOG").is_some() {
+            if crate::knobs::var_os("STICK_UPSTREAM_LOG").is_some() {
                 eprintln!("UW lost {at} {byte:02x} now {now}");
             }
             return;
         }
         let at = at + OPTICAL_CHANNEL_LATENCY;
-        if std::env::var_os("STICK_UPSTREAM_LOG").is_some() {
+        if crate::knobs::var_os("STICK_UPSTREAM_LOG").is_some() {
             eprintln!("UW tx {at} {byte:02x}");
         }
         let follows = self.last_reply_end.is_some_and(|end| at.abs_diff(end) < byte_cycles / 10)
@@ -1142,8 +1134,6 @@ impl Optics {
         // The channel latency keeps pulses causal: the receiving Stick may run up to one
         // 240-cycle grid slice ahead, and a transmit event reaches the optics up to a few
         // dozen cycles after it starts. 2 us is invisible to the protocol and the decoder.
-        // Pulse widths and spacing come directly from the transmitting RMT,
-        // plus any configured optical turn-off stretch (always 940 nm IR928-6C).
         start += OPTICAL_CHANNEL_LATENCY;
         for half in [word & 0xffff, word >> 16] {
             let end = start + u64::from((half & 0x7fff) * tick);
@@ -1169,11 +1159,10 @@ impl Optics {
         }
     }
 
-    /// H8/38606 SCI3 16x IrDA SIR oversampler + ROHM RPM841-H16 / NTR-031 TIA front-end.
-    /// Converts the transmitted RMT symbol stream into continuous optical pulses (including
-    /// Everlight IR928-6C envelope narrowing/overdrive stretch), applies TIA minimum-width
-    /// and overdrive saturation physics, and samples the resulting IrRXD waveform on an
-    /// asynchronous 16x UART clock with real peer resonator drift and random initial phase.
+    /// The peer's receiver: the RMT symbols become optical pulses (the IR928-6C's
+    /// envelope and overdrive stretch), pass the ROHM RPM841-H16 / NTR-031 TIA's
+    /// width limits and saturation, and are sampled by an H8/38606 SCI3 16x clock
+    /// with the peer's resonator drift and a random phase.
     fn sci3_receive_frame(
         &self,
         ended: u64,
@@ -1181,15 +1170,11 @@ impl Optics {
         tick: u32,
         is_retail_walker: bool,
     ) -> Result<Vec<u8>, ()> {
-        // Provenance: IrDA SIR 1.1 pulse width is 1.41..2.23 us (338..535 cyc @ 240 MHz;
-        // nominal 3/16 bit = 1.625 us = 390 cyc = 130 ticks @ 80 MHz).
-        // ROHM RPM841-H16 datasheet specifies 4-8 uW/cm^2..500 mW/cm^2 dynamic range at
-        // standard 1.63 us pulses; H8/38606 SCI3 16x oversampler requires >= 1/16 bit
-        // (~130 cyc) post-TIA and rejects severe saturation stretch bleeding past ~2.4 us.
-        // Inferred envelope shifts (bounded conservative estimates, not datasheet cliffs):
-        // weak optical drive narrows effective comparator pulse slightly (-30 cyc = -125 ns);
-        // close-range bright overdrive widens modestly (+48 cyc = +200 ns, keeping nominal
-        // 130-tick pulses cleanly inside spec while allowing explicit tx_stretch_cycles tests).
+        // IrDA SIR 1.1 pulses are 1.41..2.23 us (338..535 cycles; 3/16 bit is 390).
+        // The ROHM RPM841-H16 datasheet covers 4-8 uW/cm^2..500 mW/cm^2 at 1.63 us
+        // pulses; the H8/38606 SCI3 needs >= 1/16 bit after the TIA. The envelope
+        // shifts are bounded guesses, not datasheet limits: weak drive narrows the
+        // comparator pulse, close-range overdrive widens it.
         let envelope_delta_cycles: i64 = match self.path {
             PathModel::Weak | PathModel::WeakLowTrip => -30,
             PathModel::Bright => 48,
@@ -1296,7 +1281,6 @@ impl Optics {
             if stop_sample >= max_tick {
                 return Err(());
             }
-            // Verify start bit is still LOW at bit center.
             if !rxd_low[k0 + 7] {
                 k += 1;
                 continue;
@@ -1307,7 +1291,7 @@ impl Optics {
                     byte_val |= 1u8 << (bit - 1);
                 }
             }
-            // Stop bit must be HIGH at bit center (no overdrive bleed or severe baud slip).
+            // A low stop bit is a framing error: overdrive bleed or baud slip.
             if rxd_low[stop_sample] {
                 return Err(());
             }
@@ -1368,9 +1352,8 @@ impl Optics {
             match self.sci3_receive_frame(ended, words, tick, is_retail_walker) {
                 Ok(rx_wire) if rx_wire == wire => {}
                 _ => {
-                    // A real ROHM RPM841-H16 + H8/38606 SCI3 16x oversampler drops or
-                    // framing-errors pulses outside its optical/clock envelope, forcing
-                    // adaptive TX width discovery to lock on.
+                    // The peer drops or framing-errors pulses outside its optical and
+                    // clock envelope; the Stick's transmit width adapts until it locks on.
                     self.peer_width_rejects += 1;
                     self.sent.push(wire);
                     self.last_tx_end = Some(ended);
@@ -1451,7 +1434,7 @@ impl Optics {
                     }
                     cursor += period;
                 }
-                if std::env::var_os("STICK_UPSTREAM_LOG").is_some() {
+                if crate::knobs::var_os("STICK_UPSTREAM_LOG").is_some() {
                     eprintln!("UW rx {stop} {byte:02x}");
                 }
                 if let Err(error) = walker.receive(stop, byte) {
@@ -1473,7 +1456,7 @@ impl Optics {
                         // plus frame-proportional 1-2 MHz AUXSPI serialization latency (~6 us/byte).
                         const JITTER_US: [u64; 8] = [140, 1_200, 16_500, 24_000, 34_000, 380, 12_000, 28_000];
                         JITTER_US[self.replies.len() & 7] + (wire.len() as u64) * 6
-                    } else if std::env::var_os("STICK_FAST_REPLY").is_some() {
+                    } else if crate::knobs::var_os("STICK_FAST_REPLY").is_some() {
                         140
                     } else {
                         380
@@ -1485,9 +1468,8 @@ impl Optics {
                             self.commit_received = true;
                             if self.corrupt_before_commit && !self.injected_corrupt_commit {
                                 self.injected_corrupt_commit = true;
-                                // Inject a framing-corrupt 2-pulse burst ~400 us before the commit
-                                // packet (past the 4-tick frame gap) to ensure damaged bursts
-                                // never swallow the commit command.
+                                // A framing-corrupt two-pulse burst before the commit packet:
+                                // a damaged burst must never swallow the commit.
                                 let glitch_at = at;
                                 let p = self.path.pulse_cycles();
                                 self.push_pulse(glitch_at, glitch_at + p);

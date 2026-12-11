@@ -14,6 +14,11 @@ const APP: usize = 0x10000;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("usage: stickwalker-e2e ROM.elf firmware-directory seed-or-flash.bin journey output-directory\n\n\
+                Environment:\n{}", stickwalker_e2e::knobs::help(stickwalker_e2e::knobs::RIG));
+        return Ok(());
+    }
     if !(6..=7).contains(&args.len()) {
         return Err(
             "usage: stickwalker-e2e ROM.elf firmware-directory seed-or-flash.bin journey output-directory"
@@ -53,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         image[SAVE..SAVE + seed.len()].copy_from_slice(&seed);
     }
     let battery_journey = matches!(journey, "pocket-walk" | "depleted" | "low-battery-audio" | "watchdog-loop");
-    let (usb, external_5v) = match env::var("STICK_POWER").as_deref() {
+    let (usb, external_5v) = match stickwalker_e2e::knobs::var("STICK_POWER").as_deref() {
         Ok("usb") => (true, false),
         Ok("battery") => (false, false),
         Ok("expansion") => (false, true),
@@ -65,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &image,
         usb,
         matches!(journey, "watchdog-loop" | "usb-recovery"),
-        if journey == "depleted" || env::var_os("STICK_UNPLUG_ON_SEND").is_some() {
+        if journey == "depleted" || stickwalker_e2e::knobs::var_os("STICK_UNPLUG_ON_SEND").is_some() {
             3150
         } else if journey == "low-battery-audio" {
             3400
@@ -74,16 +79,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     rig.pm.borrow_mut().external_5v = external_5v;
-    if let Ok(mv) = env::var("STICK_USB_MV") {
+    if let Ok(mv) = stickwalker_e2e::knobs::var("STICK_USB_MV") {
         let mv: u16 = mv.parse()?;
         let mut pm = rig.pm.borrow_mut();
         pm.usb_mv = mv;
         pm.boost_mv = mv;
     }
-    if let Ok(mv) = env::var("STICK_BOOST_MV") {
+    if let Ok(mv) = stickwalker_e2e::knobs::var("STICK_BOOST_MV") {
         rig.pm.borrow_mut().boost_mv = mv.parse()?;
     }
-    let diode_fault = match env::var("STICK_DIODE_FAULT").as_deref() {
+    let diode_fault = match stickwalker_e2e::knobs::var("STICK_DIODE_FAULT").as_deref() {
         Ok("short") => DiodeFault::ShortGnd,
         Ok("reversed") => DiodeFault::Reversed,
         Ok("short-5v") => DiodeFault::Short5V,
@@ -91,22 +96,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("Unknown STICK_DIODE_FAULT".into()),
     };
     rig.optics.borrow_mut().diode_fault = diode_fault;
-    if let Ok(ohm) = env::var("STICK_CONTACT_OHM") {
+    if let Ok(ohm) = stickwalker_e2e::knobs::var("STICK_CONTACT_OHM") {
         rig.optics.borrow_mut().contact_ohm = ohm.parse()?;
     }
-    if let Ok(frac) = env::var("STICK_CR2032_DROOP") {
+    if let Ok(frac) = stickwalker_e2e::knobs::var("STICK_CR2032_DROOP") {
         rig.optics.borrow_mut().cr2032_droop_frac = frac.parse()?;
     }
-    if env::var_os("STICK_DROP_IR_ACK").is_some() {
+    if stickwalker_e2e::knobs::var_os("STICK_DROP_IR_ACK").is_some() {
         rig.optics.borrow_mut().drop_ir_ack_once = true;
     }
-    if let Ok(ua) = env::var("STICK_SIGNAL_UA") {
+    if let Ok(ua) = stickwalker_e2e::knobs::var("STICK_SIGNAL_UA") {
         rig.optics.borrow_mut().signal_override_ua = Some(ua.parse()?);
     }
-    if let Ok(ua) = env::var("STICK_AMBIENT_UA") {
+    if let Ok(ua) = stickwalker_e2e::knobs::var("STICK_AMBIENT_UA") {
         rig.optics.borrow_mut().ambient_override_ua = Some(ua.parse()?);
     }
-    if let Ok(spec) = env::var("STICK_PAD_PARAMS") {
+    if let Ok(spec) = stickwalker_e2e::knobs::var("STICK_PAD_PARAMS") {
         // Format: C_pF,Rpd_k,Rpu_k,trip_V,hyst_V,vdd_V,Rc_ohm,nmos(0/1)
         let parts: Vec<f64> = spec
             .split(',')
@@ -128,22 +133,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             drive_cap: 2,
         });
     }
-    let aim_delay_ms: u64 = env::var("STICK_AIM_DELAY_MS")
+    let aim_delay_ms: u64 = stickwalker_e2e::knobs::var("STICK_AIM_DELAY_MS")
         .ok()
         .map(|v| v.parse())
         .transpose()?
         .unwrap_or(0);
-    let expect_nominal_tx = env::var_os("STICK_EXPECT_NOMINAL_TX").is_some();
-    if env::var_os("STICK_DS_VBLANK_JITTER").is_some() {
+    let expect_nominal_tx = stickwalker_e2e::knobs::var_os("STICK_EXPECT_NOMINAL_TX").is_some();
+    if stickwalker_e2e::knobs::var_os("STICK_DS_VBLANK_JITTER").is_some() {
         rig.optics.borrow_mut().ds_vblank_jitter = true;
     }
-    if let Ok(gap) = env::var("STICK_INTER_BYTE_GAP_US") {
+    if let Ok(gap) = stickwalker_e2e::knobs::var("STICK_INTER_BYTE_GAP_US") {
         rig.optics.borrow_mut().inter_byte_gap_us = gap.parse()?;
     }
-    if let Ok(ms) = env::var("STICK_APPROACH_MS") {
+    if let Ok(ms) = stickwalker_e2e::knobs::var("STICK_APPROACH_MS") {
         rig.optics.borrow_mut().approach_ms = ms.parse()?;
     }
-    let path = match env::var("STICK_IR_PATH").as_deref() {
+    let path = match stickwalker_e2e::knobs::var("STICK_IR_PATH").as_deref() {
         Ok("weak") => PathModel::Weak,
         Ok("weak-low-trip") => PathModel::WeakLowTrip,
         Ok("high-trip") => PathModel::HighTrip,
@@ -157,56 +162,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("Unknown STICK_IR_PATH".into()),
     };
     rig.optics.borrow_mut().path = path;
-    if let Ok(ua) = env::var("STICK_PWM_LIGHT_UA") {
+    if let Ok(ua) = stickwalker_e2e::knobs::var("STICK_PWM_LIGHT_UA") {
         let mut opt = rig.optics.borrow_mut();
         opt.pwm_ua = ua.parse()?;
-        opt.pwm_hz = env::var("STICK_PWM_LIGHT_HZ")
+        opt.pwm_hz = stickwalker_e2e::knobs::var("STICK_PWM_LIGHT_HZ")
             .ok()
             .map(|v| v.parse())
             .transpose()?
             .unwrap_or(4000.0);
-        opt.pwm_duty = env::var("STICK_PWM_LIGHT_DUTY")
+        opt.pwm_duty = stickwalker_e2e::knobs::var("STICK_PWM_LIGHT_DUTY")
             .ok()
             .map(|v| v.parse())
             .transpose()?
             .unwrap_or(0.35);
     }
-    if matches!(path, PathModel::Bright) || env::var_os("STICK_SELF_ECHO").is_some() {
+    if matches!(path, PathModel::Bright) || stickwalker_e2e::knobs::var_os("STICK_SELF_ECHO").is_some() {
         rig.optics.borrow_mut().self_echo = true;
         rig.machine.bus.periph.rmt.stream_symbols = true;
     }
-    if env::var_os("STICK_CORRUPT_BEFORE_COMMIT").is_some() {
+    if stickwalker_e2e::knobs::var_os("STICK_CORRUPT_BEFORE_COMMIT").is_some() {
         rig.optics.borrow_mut().corrupt_before_commit = true;
     }
-    if let Ok(skew) = env::var("STICK_CLOCK_SKEW_PPM") {
+    if let Ok(skew) = stickwalker_e2e::knobs::var("STICK_CLOCK_SKEW_PPM") {
         rig.optics.borrow_mut().clock_skew_ppm = skew.parse()?;
     }
-    if let Ok(stretch) = env::var("STICK_TX_STRETCH_CYCLES") {
+    if let Ok(stretch) = stickwalker_e2e::knobs::var("STICK_TX_STRETCH_CYCLES") {
         rig.optics.borrow_mut().tx_stretch_cycles = stretch.parse()?;
     }
-    if env::var_os("STICK_HAND_WOBBLE").is_some() {
+    if stickwalker_e2e::knobs::var_os("STICK_HAND_WOBBLE").is_some() {
         rig.optics.borrow_mut().hand_wobble = true;
     }
-    let startup_ambient_ua: Option<f64> = env::var("STICK_STARTUP_AMBIENT_UA")
+    let startup_ambient_ua: Option<f64> = stickwalker_e2e::knobs::var("STICK_STARTUP_AMBIENT_UA")
         .ok()
         .map(|v| v.parse())
         .transpose()?;
-    if env::var_os("STICK_CACHE_TIMING").is_some() {
+    if stickwalker_e2e::knobs::var_os("STICK_CACHE_TIMING").is_some() {
         rig.machine
             .bus
             .enable_approximate_cache(esp32s3::approximate_cache::CacheConfig::default());
         rig.machine.bus.set_approximate_cache_fast_internal(true);
     }
-    if env::var_os("STICK_CONNECTION").is_some() || env::var_os("STICK_SEED").is_some() {
+    if stickwalker_e2e::knobs::var_os("STICK_CONNECTION").is_some() || stickwalker_e2e::knobs::var_os("STICK_SEED").is_some() {
         rig.optics.borrow_mut().stress_seed =
-            env::var("STICK_SEED").unwrap_or("1".into()).parse()?;
+            stickwalker_e2e::knobs::var("STICK_SEED").unwrap_or("1".into()).parse()?;
     }
     let synthetic_pair = journey == "pair" && args.get(6).is_none();
     if matches!(journey, "send" | "return" | "gift" | "reset-all" | "reject" | "retail-peer")
         || synthetic_pair
     {
         let course = if journey == "send" || synthetic_pair {
-            let data = fs::read(env::var("STICK_COURSE_EEPROM")?)?;
+            let data = fs::read(stickwalker_e2e::knobs::var("STICK_COURSE_EEPROM")?)?;
             if data.len() != 65536 {
                 return Err("Course source must be a native EEPROM image".into());
             }
@@ -214,7 +219,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         };
-        let trainer = env::var("STICK_PEER_EEPROM")
+        let trainer = stickwalker_e2e::knobs::var("STICK_PEER_EEPROM")
             .ok()
             .map(fs::read)
             .transpose()?;
@@ -242,28 +247,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             status,
             course.as_ref().map(|image| &image[0x8f00..0x8f00 + 10430]),
         )?;
-        if env::var_os("STICK_RETAIL_RESPONDER").is_some() {
+        if stickwalker_e2e::knobs::var_os("STICK_RETAIL_RESPONDER").is_some() {
             peer.retail_responder = true;
         }
-        if env::var_os("STICK_RETAIL_SYMMETRIC").is_some() {
+        if stickwalker_e2e::knobs::var_os("STICK_RETAIL_SYMMETRIC").is_some() {
             peer.retail_symmetric = true;
         }
-        if env::var_os("STICK_FORCE_COLLISION").is_some() {
+        if stickwalker_e2e::knobs::var_os("STICK_FORCE_COLLISION").is_some() {
             peer.force_collision = true;
         }
-        if env::var_os("STICK_SLOW_PEER_EEPROM").is_some() {
+        if stickwalker_e2e::knobs::var_os("STICK_SLOW_PEER_EEPROM").is_some() {
             peer.slow_eeprom = true;
         }
         let mut optics = rig.optics.borrow_mut();
         optics.peer = Some(peer);
-        optics.cut = match env::var("STICK_TEAR_COMMIT").as_deref() {
+        optics.cut = match stickwalker_e2e::knobs::var("STICK_TEAR_COMMIT").as_deref() {
             Ok("upload") => Some(TornWrite::Upload),
             Ok("publish") => Some(TornWrite::Publish),
             Err(env::VarError::NotPresent) => None,
             _ => return Err("Unknown STICK_TEAR_COMMIT".into()),
         };
-        optics.lose_commit_reply = env::var_os("STICK_LOSE_COMMIT_REPLY").is_some();
-        optics.drop_frame_pulse = env::var("STICK_DROP_PULSE_IN_REPLY")
+        optics.lose_commit_reply = stickwalker_e2e::knobs::var_os("STICK_LOSE_COMMIT_REPLY").is_some();
+        optics.drop_frame_pulse = stickwalker_e2e::knobs::var("STICK_DROP_PULSE_IN_REPLY")
             .ok()
             .map(|v| v.parse())
             .transpose()?;
@@ -722,14 +727,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     steps - before_steps
                 ),
             )?;
-            if env::var_os("STICK_WALK_TRACE").is_none() && !(120..=152).contains(&(steps - before_steps)) {
+            if stickwalker_e2e::knobs::var_os("STICK_WALK_TRACE").is_none() && !(120..=152).contains(&(steps - before_steps)) {
                 return Err(format!(
                     "72 seconds of walking credited {} steps",
                     steps - before_steps
                 )
                 .into());
             }
-            if env::var_os("STICK_MOTION_COMPARE").is_some() { return Ok(()); }
+            if stickwalker_e2e::knobs::var_os("STICK_MOTION_COMPARE").is_some() { return Ok(()); }
             if rig.pm.borrow().key_reads != key_reads {
                 return Err("Sleeping walker polled the Power button".into());
             }
@@ -758,7 +763,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 walk_budget.low_ma,
                 walk_budget.high_ma
             );
-            if env::var_os("STICK_POWER_BASELINE").is_none()
+            if stickwalker_e2e::knobs::var_os("STICK_POWER_BASELINE").is_none()
                 && (walk_budget.wakes > 25
                     || walk_budget.active_fraction > 0.013
                     || walk_budget.memory_off_fraction < 0.97
@@ -796,7 +801,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             rig.walk(16)?;
             // Inject an unserviced sensor backlog. Stalling the whole CPU here
             // would instead exercise the interrupt watchdog's earlier reset.
-            if env::var_os("STICK_POWER_BASELINE").is_none() {
+            if stickwalker_e2e::knobs::var_os("STICK_POWER_BASELINE").is_none() {
                 let now = rig.machine.bus.cycles();
                 {
                     let mut imu = rig.imu.borrow_mut();
@@ -883,7 +888,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if matches!(journey, "connect" | "pair" | "send" | "return" | "gift" | "reset-all" | "reject" | "retail-peer") {
             let reboots_before_link = rig.machine.reboots;
-            let story = env::var("STICK_CONNECTION").unwrap_or_default();
+            let story = stickwalker_e2e::knobs::var("STICK_CONNECTION").unwrap_or_default();
             let opened_addr = rig.symbol("opened")?;
             let link_address = *rig
                 .machine
@@ -947,8 +952,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Failed attempt changed Pokemon ownership".into());
                 }
                 // A new DS attempt uses a fresh real protocol engine, while the Stick stays running.
-                let status = fs::read(env::var("STICK_PEER_EEPROM")?)?;
-                let course = env::var("STICK_COURSE_EEPROM")
+                let status = fs::read(stickwalker_e2e::knobs::var("STICK_PEER_EEPROM")?)?;
+                let course = stickwalker_e2e::knobs::var("STICK_COURSE_EEPROM")
                     .ok()
                     .map(fs::read)
                     .transpose()?;
@@ -991,17 +996,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .set_watch_sram_range(receiver_addr, receiver_addr + 98_432);
                 rig.optics.borrow_mut().timed = true;
             }
-            if journey == "retail-peer" && env::var_os("STICK_UPSTREAM_PEER").is_some() {
+            if journey == "retail-peer" && stickwalker_e2e::knobs::var_os("STICK_UPSTREAM_PEER").is_some() {
                 // The walker's owner opens its connect screen as the Stick's presses Connect.
-                let image = fs::read(env::var("STICK_PEER_EEPROM")?)?;
+                let image = fs::read(stickwalker_e2e::knobs::var("STICK_PEER_EEPROM")?)?;
                 let options = upstream_walker::Options {
                     ppm: f64::from(rig.optics.borrow().clock_skew_ppm),
-                    random_state: 0x5eed_0000 ^ env::var("STICK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1u32),
+                    random_state: 0x5eed_0000 ^ stickwalker_e2e::knobs::var("STICK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1u32),
                     daily_steps: 4321,
                     hour_steps: 321,
                     begin: rig.machine.bus.cycles(),
-                    slow_eeprom: env::var_os("STICK_SLOW_PEER_EEPROM").is_some(),
-                    states_per_block: env::var("STICK_UPSTREAM_STATES").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                    slow_eeprom: stickwalker_e2e::knobs::var_os("STICK_SLOW_PEER_EEPROM").is_some(),
+                    states_per_block: stickwalker_e2e::knobs::var("STICK_UPSTREAM_STATES").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
                 };
                 let walker = upstream_walker::UpstreamWalker::open(&image, &options)?;
                 let mut o = rig.optics.borrow_mut();
@@ -1053,11 +1058,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 rig.center()?;
             }
-            let mut unplug = env::var_os("STICK_UNPLUG_ON_SEND").is_some();
+            let mut unplug = stickwalker_e2e::knobs::var_os("STICK_UNPLUG_ON_SEND").is_some();
             let expect_unplug = unplug;
-            let mut plug = env::var_os("STICK_PLUG_ON_SEND").is_some();
-            let usb_poll = env::var_os("STICK_USB_POLL_DURING_IR").is_some();
-            let expect_link_loss = env::var_os("STICK_DROP_PULSE_IN_REPLY").is_some();
+            let mut plug = stickwalker_e2e::knobs::var_os("STICK_PLUG_ON_SEND").is_some();
+            let usb_poll = stickwalker_e2e::knobs::var_os("STICK_USB_POLL_DURING_IR").is_some();
+            let expect_link_loss = stickwalker_e2e::knobs::var_os("STICK_DROP_PULSE_IN_REPLY").is_some();
             let lose_reply = rig.optics.borrow().lose_commit_reply;
             let mut last_tx_count = 0;
             let mut quiet_slices = 0;
@@ -1455,7 +1460,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if aim_delay_ms >= 300 && !trace_busy_checked {
                 return Err("MANAGE_TRACE BUSY rejection during active IR discovery was not observed".into());
             }
-            if env::var_os("STICK_VERIFY_TRACE").is_some() {
+            if stickwalker_e2e::knobs::var_os("STICK_VERIFY_TRACE").is_some() {
                 let raw = management::read_trace(&mut rig)?
                     .ok_or("Missing IR trace after completed link")?;
                 let parsed = host::trace::IrTrace::parse(&raw)?;
@@ -1531,7 +1536,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .find(|(_, name)| name.as_str() == "eeprom")
                     .ok_or("Missing EEPROM")?
                     .0;
-                let peer_eeprom = fs::read(env::var("STICK_PEER_EEPROM")?)?;
+                let peer_eeprom = fs::read(stickwalker_e2e::knobs::var("STICK_PEER_EEPROM")?)?;
                 let mut history = [0u8; 40];
                 for (i, byte) in history.iter_mut().enumerate() {
                     *byte = rig
@@ -1721,7 +1726,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::write(output.join("live-eeprom.bin"), image)?;
     }
     let optics = rig.optics.borrow();
-    if result.is_ok() && env::var_os("STICK_FAST_REPLY").is_some() {
+    if result.is_ok() && stickwalker_e2e::knobs::var_os("STICK_FAST_REPLY").is_some() {
         let probes = optics.sent.iter().take_while(|frame| frame.len() == 1).count();
         if probes != 1 { return Err(format!("Fast peer needed {probes} discovery probes").into()); }
     }
@@ -1778,7 +1783,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     )?;
     fs::write(output.join("console.txt"), &rig.machine.console.all)?;
-    if env::var_os("STICK_KEEP_FLASH").is_some() {
+    if stickwalker_e2e::knobs::var_os("STICK_KEEP_FLASH").is_some() {
         fs::write(output.join("flash.bin"), &rig.machine.bus.flash)?;
     } else {
         fs::write(output.join("walker2.bin"), &rig.machine.bus.flash[SAVE..])?;
@@ -1795,7 +1800,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "pair" | "send" | "return" | "gift" | "reset-all" | "retail-peer" | "controls-and-settings"
     ) && !optics.power_cut
         && optics.diode_fault == DiodeFault::None
-        && env::var_os("STICK_DROP_PULSE_IN_REPLY").is_none()
+        && stickwalker_e2e::knobs::var_os("STICK_DROP_PULSE_IN_REPLY").is_none()
         && !optics.lost_reply;
     if result.is_ok() && expects_flash_write && rig.machine.bus.cache_suspends == 0 {
         return Err("Flash-writing journey never exercised EXTMEM cache-disable enforcement".into());
