@@ -22,6 +22,22 @@ pub struct Rig {
     pub optics: Rc<RefCell<Optics>>,
     pub energy: Rc<RefCell<energy::Components>>,
     obs_log: Option<ObsLog>,
+    /// Per core: the cycle its instruction count last moved, and that count.
+    last_retired: [Option<(u64, u64)>; 2],
+}
+
+/// The most a core may go without retiring an instruction while an interrupt
+/// it would take is pending.
+const FROZEN_LIMIT_CYCLES: u64 = CYCLES_PER_MS;
+
+/// How long a core has retired nothing with an interrupt it would take
+/// pending, given the last (cycle, count) seen. Such a core is not running
+/// firmware: the emulator is charging it a stall.
+fn frozen_for(last: Option<(u64, u64)>, now: u64, retired: u64, takeable: bool) -> (Option<(u64, u64)>, u64) {
+    match last {
+        Some((since, count)) if count == retired && takeable => (last, now - since),
+        _ => (Some((now, retired)), 0),
+    }
 }
 
 /// STICK_OBS_LOG output: observations, decoder states, and the next observation to copy.
@@ -140,6 +156,7 @@ impl Rig {
         machine.boot_rom();
         Ok(Self {
             obs_log: None,
+            last_retired: [None; 2],
             reference_wake: 0,
             energy,
             speaker,
@@ -158,6 +175,24 @@ impl Rig {
             .find(|(_, value)| value.as_str() == name)
             .map(|(&addr, _)| addr)
             .ok_or_else(|| format!("Missing required firmware ELF symbol '{name}'"))
+    }
+
+    fn check_cores_retire(&mut self) -> Result<(), String> {
+        use emu_core::Core as _;
+        let now = self.machine.bus.cycles();
+        for (i, core) in self.machine.cores.iter().enumerate().take(2) {
+            let takeable = !self.machine.bus.sleeping && !core.waiting && core.check_interrupts_pending() != 0;
+            let (last, stuck) = frozen_for(self.last_retired[i], now, core.insn_count(), takeable);
+            self.last_retired[i] = last;
+            if stuck >= FROZEN_LIMIT_CYCLES {
+                return Err(format!(
+                    "CPU{i} retired nothing for {} us at PC {:08x} with interrupts {:08x} pending and enabled: \
+                     the emulator is charging it a stall backlog, not running firmware (bus penalties in machine.rs)",
+                    stuck / 240, core.pc(), core.check_interrupts_pending()
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn check_board_invariants(&self) -> Result<(), String> {
@@ -231,6 +266,7 @@ impl Rig {
                             .advance_peer(self.machine.bus.cycles())?;
                     }
                     self.log_observations();
+                    self.check_cores_retire()?;
                     if let Some(path) = crate::knobs::var_os("SIM_STOP_DUMP") {
                         use emu_core::Core as _;
                         use std::io::Write as _;
@@ -478,5 +514,20 @@ impl Rig {
             file.write_all(&[r, g, b])?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod frozen_tests {
+    use super::*;
+
+    #[test]
+    fn a_core_that_retires_nothing_with_an_interrupt_pending_is_frozen() {
+        let (last, _) = frozen_for(None, 0, 10, true);
+        let (last, stuck) = frozen_for(last, FROZEN_LIMIT_CYCLES, 10, true);
+        assert_eq!(stuck, FROZEN_LIMIT_CYCLES);
+        // Retiring an instruction, or having nothing to take, starts over.
+        assert_eq!(frozen_for(last, 2 * FROZEN_LIMIT_CYCLES, 11, true).1, 0);
+        assert_eq!(frozen_for(last, 2 * FROZEN_LIMIT_CYCLES, 10, false).1, 0);
     }
 }
