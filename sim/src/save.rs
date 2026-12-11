@@ -1,0 +1,85 @@
+// Byte offsets from pw's eeprom_map.h, records.h, save.h and resources.h.
+// All test records are generated here, including the two-plane raster data.
+use crate::wire::SAVE_SIZE;
+
+const STATUS: usize = 0xed;
+const PROGRESS: usize = 0x156;
+pub const WALKER: usize = 0x610000;
+
+fn checksum(bytes: &[u8]) -> u8 {
+    bytes.iter().fold(1, |a, b| a.wrapping_add(*b))
+}
+fn mirror(e: &mut [u8], offset: usize, len: usize) {
+    let end = offset + len;
+    e[end] = checksum(&e[offset..end]);
+    e.copy_within(offset..=end, offset + 256);
+}
+pub fn verify(e: &[u8]) {
+    assert_eq!(e.len(), SAVE_SIZE);
+    assert_eq!(&e[..8], b"nintendo");
+    for (at, len) in [(STATUS, 104), (PROGRESS, 24), (0x16f, 1)] {
+        // BootRestore preserves an unwritten pending-walk slot as two
+        // erased bytes in both mirrors (EepromMirrorRead, MIRROR_NONE_VALID).
+        if at == 0x16f && e[at..=at + 1] == [255, 255] {
+            assert_eq!(e[at + 256..=at + 257], [255, 255]);
+            continue;
+        }
+        assert_eq!(
+            e[at + len],
+            checksum(&e[at..at + len]),
+            "bad checksum at {at:x}"
+        );
+        assert_eq!(
+            e[at..=at + len],
+            e[at + 256..=at + 256 + len],
+            "mirrors at {at:x}"
+        );
+    }
+}
+pub fn paired(id: u32) -> Vec<u8> {
+    let mut e = vec![0; SAVE_SIZE];
+    e[..8].copy_from_slice(b"nintendo");
+    e[STATUS + 12..STATUS + 16].copy_from_slice(&id.to_le_bytes());
+    e[STATUS + 91] = 1;
+    e[PROGRESS + 23] = 4 << 3;
+    mirror(&mut e, STATUS, 104);
+    mirror(&mut e, PROGRESS, 24);
+    mirror(&mut e, 0x16f, 1);
+    // A striped course marker on Home. Each menu label has a distinct bar.
+    for x in 0..32 {
+        for page in 0..3 {
+            let at = 0x8fbe + page * 64 + x * 2;
+            if x % 4 < 2 {
+                e[at..at + 2].fill(255);
+            }
+        }
+    }
+    for i in 0..6 {
+        let at = 0x910 + i * 320 + i * 24;
+        e[at..at + 16].fill(255);
+    }
+    verify(&e);
+    e
+}
+pub fn trainer(e: &[u8]) -> u32 {
+    u32::from_le_bytes(e[STATUS + 12..STATUS + 16].try_into().unwrap())
+}
+pub fn registered(e: &[u8]) -> bool {
+    e[STATUS + 91] & 1 != 0
+}
+pub fn steps(e: &[u8]) -> u32 {
+    u32::from_be_bytes(e[PROGRESS..PROGRESS + 4].try_into().unwrap())
+}
+pub fn seconds(e: &[u8]) -> u32 {
+    u32::from_be_bytes(e[PROGRESS + 8..PROGRESS + 12].try_into().unwrap())
+}
+pub fn same_game(a: &[u8], b: &[u8]) {
+    verify(a);
+    verify(b);
+    // RTC seconds and their checksums advance during the USB round trip.
+    for i in 0..SAVE_SIZE {
+        if !matches!(i,0x15e..=0x161|0x16e|0x25e..=0x261|0x26e) {
+            assert_eq!(a[i], b[i], "EEPROM changed at {i:#06x}");
+        }
+    }
+}

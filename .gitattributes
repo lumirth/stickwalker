@@ -8,3 +8,4 @@ pokewalker/upstream/** -text
 pokewalker/upstream/include/startup/iodefine.h -whitespace
 
 pokewalker/patches/** -text -whitespace
+sim/esp32sim.patch -text -whitespace

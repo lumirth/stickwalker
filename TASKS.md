@@ -28,26 +28,20 @@ target for its tests or requirement to reproduce its internals.
 - [x] Stop on flash read errors, stage imports on demand and test interrupted
   writes and abandoned uploads independently of the game and infrared.
 
-The next step is running firmware. Host tests cover storage and Desktop, but
-we haven't exercised the controls, screen, sleep or USB on a simulated Stick.
-Leave sampler and decoder choices open.
+## 2. Boot and play without infrared complete
 
-## 2. Boot and play without infrared
+- [x] Pin esp32sim. Limit the emulator patch to sleep handoff, RTC interrupt
+  clearing and observing SPI writes. Check sleep batching against a run that
+  advances one RTC tick at a time.
+- [x] Boot the compiled firmware with erased and synthetic paired storage.
+  Exercise the physical controls, settings, unavailable Connect, motion,
+  sleep, button wake, USB recovery and cold restarts.
+- [x] Interrupt USB uploads and reboot at flash erase and program boundaries
+  on both sides of bank and journal publication.
 
-- [ ] Start from pinned upstream esp32sim. Bring over only the board support
-  and emulator changes required by a concrete behavior. Give timing changes
-  an independent justification. Check that performance shortcuts preserve
-  observable behavior and elapsed device time.
-- [ ] Boot the compiled firmware from an empty device and from a known
-  synthetic paired save. Exercise controls, motion, settings, sleep, button
-  wake, USB recovery and restart. Check the screen, saved state and host
-  responses. Try unavailable Connect and confirm the same game can resume.
-- [ ] Interrupt writes at flash operations. Check recovery before and after
-  publication. Keep an explicit test for USB import interrupted mid-transfer.
-
-**Done when** each scenario runs on its own, with no optical setup, private
-receiver symbols or dependency on another journey's output. Keep this true
-when Connect returns.
+[Run the nine scenarios](sim/README.md) independently with no optical setup,
+private firmware symbols or previous outputs. Keep these checks independent
+when Connect returns. Step 3 is next. Leave sampler and decoder choices open.
 
 ## 3. Establish what the peers actually require
 

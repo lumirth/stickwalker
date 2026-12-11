@@ -14,3 +14,4 @@ __pycache__/
 /dist/
 .DS_Store
 /e2e/local/
+/sim/target/

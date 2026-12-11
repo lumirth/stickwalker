@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "stick-sim"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+esp32s3 = { path = "../build/sim/core/esp32s3" }
+esp-soc = { path = "../build/sim/core/esp-soc" }
+esp-periph = { path = "../build/sim/core/esp-periph" }
+crc32fast = "1"

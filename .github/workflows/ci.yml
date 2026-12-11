@@ -16,6 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/build-firmware
+      - name: Boot and exercise the StickS3 firmware
+        timeout-minutes: 15
+        run: sim/run
+      - name: Check the simulator
+        run: cargo clippy --locked --release --manifest-path sim/Cargo.toml -- -D warnings
   rust:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"

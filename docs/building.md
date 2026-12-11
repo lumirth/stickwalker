@@ -56,10 +56,11 @@ python3 tests/port.py
 python3 tests/firmware.py
 python3 tools/lint_text.py
 tools/build.sh build
+sim/run
 ```
 
 The [port workflow](../pokewalker/README.md) tests use Python and Git. The firmware tests need a C compiler with address and undefined-behavior sanitizers and zlib. They exercise boot recovery, native record layouts, button mappings and USB commands. They interrupt flash operations and check the recovered image with the Desktop reader. The USB checks call the command handler directly, bypassing the serial transport.
 
-The firmware build checks compilation and packaging. Full-device simulation of controls, sleep, wake, USB and gameplay is pending. There is currently no infrared implementation to qualify.
+The [simulator](../sim/README.md) boots the compiled app and exercises the board, screen, sleep, USB transport and save recovery. Run `sim/run connect` for a single scenario or `sim/run` for the full suite. It uses the SDK's S3 ROM and the default placeholder artwork. Connect is unavailable in this build.
 
 See [release instructions](../crates/sw-desktop/release.md) for signing and distribution.
