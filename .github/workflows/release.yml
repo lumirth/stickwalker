@@ -13,7 +13,7 @@ jobs:
   firmware:
     if: startsWith(github.ref_name, 'firmware-v')
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Check firmware tag
@@ -21,6 +21,8 @@ jobs:
       - uses: ./.github/actions/build-firmware
       - name: Check release firmware version
         run: python3 tools/package.py check-firmware --release
+      - name: Gate on the receiver requirements (docs/infrared-requirements.md)
+        run: python3 e2e/infrared.py
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
