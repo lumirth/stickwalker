@@ -140,8 +140,8 @@ typedef struct {
      * last byte's stop slot ended. */
     bool track_valid;
     uint32_t track_bytes;
-    int32_t period_lo, period_hi;
-    bool bg_settling;  /* the bounds a byte's lattice period moves within */
+    int32_t period_lo, period_hi; /* the bounds a byte's lattice period moves within */
+    bool bg_settling;  /* the noise waits for a reading within its floors after a byte */
     uint32_t track_end;
     int32_t track_period16;    /* the packet's bit period, 1/16 cycle */
     int32_t track_window;
@@ -164,7 +164,6 @@ typedef struct {
     bool beyond;               /* a start past 20 bits may still go on in the packet */
 } InfraredDecoder;
 
-/* The bytes that determine what the decoder does next. */
 #define INFRARED_DECODER_STATE_BYTES (sizeof(InfraredDecoder))
 
 void infrared_decoder_init(InfraredDecoder *decoder);

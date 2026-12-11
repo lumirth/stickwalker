@@ -13,11 +13,6 @@ host = { package = "sw-host", path = "../crates/sw-host" }
 
 crc32fast = "1"
 
-[features]
-# Builds ir_verify against the reference decoder: every equivalence-checked
-# optimization off. e2e/ir_equivalence.py compares it with the normal build.
-reference-decoder = []
-
 [profile.release]
 lto = "thin"
 codegen-units = 1
