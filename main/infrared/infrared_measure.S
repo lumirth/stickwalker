@@ -200,12 +200,11 @@ infrared_sampler_released:
 
 .Lrecharge:
     slli a10, a10, 24
-    /* From the crossing to the next release the pad is blind: light that arrives
-     * now is lost. So recharge at once, and set the next measurement's pull in the
-     * same breath, then store the observation while the pad charges. The two
-     * writes are posted in order. Wait for the pin to read high: that checks the
-     * charge itself, and polling the pin costs a cycle where an APB read-back
-     * costs 24. */
+    /* From the crossing to the next release the pad is blind, so recharge at
+     * once and set the next pull with it; the two writes post in order. The
+     * observation is stored while the pad charges. Waiting for the pin to read
+     * high checks the charge itself, and a pin poll costs a cycle where an APB
+     * read-back costs 24. */
 .Lrecharge_packed:
     l32i a7, a11, CAPTURE_FLOATING_READS_OFFSET
     movi a6, GPIO5_MUX_REGISTER

@@ -162,7 +162,6 @@ impl ActiveDevice {
         };
         let mut opened = false;
         let mut access_denied = false;
-        // Prefer the selected port. Only probe alternatives to find a known MAC.
         let candidates = ports
             .iter()
             .filter(|p| *p == port)

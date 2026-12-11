@@ -103,7 +103,7 @@ pub fn device_id_from_mac(mac: [u8; 6]) -> [u8; 40] {
     id
 }
 
-/// Legacy 0.1.x 40-byte text-prefixed walker ID ("StickS3 native Pokewalker port" + MAC).
+/// The walker ID firmware 0.1.x used.
 pub fn legacy_device_id_from_mac(mac: [u8; 6]) -> [u8; 40] {
     const PREFIX: &[u8] = b"StickS3 native Pokewalker port";
     let mut id = [0u8; 40];
@@ -112,8 +112,7 @@ pub fn legacy_device_id_from_mac(mac: [u8; 6]) -> [u8; 40] {
     id
 }
 
-/// Returns true if `id` belongs to this Stick (either the current binary
-/// factory-style ID or a legacy 0.1.x text-prefixed ID with this Stick's MAC).
+/// Accepts the current or the 0.1.x ID for this MAC.
 pub fn is_own_device_id(id: &[u8], mac: [u8; 6]) -> bool {
     id == device_id_from_mac(mac) || id == legacy_device_id_from_mac(mac)
 }
@@ -163,7 +162,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     temp.persist(path)?;
     Ok(())
 }
-/// Offline diagnostic reader used by the simulator and CLI; updates do not decode current storage.
+/// Offline diagnostics only; installs never decode current storage.
 pub fn decode_current(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut banks = Vec::new();
     for base in [0x10000, 0xf0000] {

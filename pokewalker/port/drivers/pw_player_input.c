@@ -9,17 +9,14 @@
 
 #define CENTER_WAKE_HOLD_SCANS 8
 
-/* Clear input state, then mask interrupts while configuring wake inputs. */
 void InputInit(void)
 {
   g_state.buttons = g_state.previousButtons = g_state.pressedButtons = 0;
   g_state.centerHoldScans = 0;
 }
 
-/* Merge the latched center press with sampled button levels, then replace this
- * scan's pressed edges. With buttonWake[0] set, holding center for eight scans
- * starts interactive mode. Only the 16 Hz scan advances this hold counter;
- * immediate edge updates never shorten the wake gesture. */
+/* Only the 16 Hz scan may advance the center hold count, so extra scans
+ * never shorten the wake gesture. */
 void InputScan(void)
 {
   SystemEvents flags;

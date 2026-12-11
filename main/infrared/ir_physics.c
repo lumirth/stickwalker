@@ -151,8 +151,8 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
                 int32_t r_pd = (int32_t)((num + den / 2) / den);
                 decoder->r_pd = ir_clamp_i32(r_pd, IR_MIN_R_PD, IR_MAX_R_PD);
             } else {
-                /* Small startup lever arm (bright daylight floating startup):
-                 * keep a conservative provisional r_pd. */
+                /* Too little lever arm to fit (bright daylight): a conservative
+                 * provisional r_pd. */
                 decoder->r_pd = ir_clamp_i32(IR_R_SCALE / 360, IR_MIN_R_PD, IR_MAX_R_PD);
                 provisional = true;
             }
@@ -171,9 +171,9 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
             decoder->r_pd = ir_clamp_i32(IR_R_SCALE / 360, IR_MIN_R_PD, IR_MAX_R_PD);
             provisional = true;
         }
-        /* Universal physical law I_amb >= 0: if probe and startup straddled a
-         * bright->dark optical edge, r_pd is overestimated and predicts negative
-         * ambient light on dark chunks. Clamp against the quietest chunk median. */
+        /* I_amb >= 0: if probe and startup straddled a bright->dark optical
+         * edge, r_pd is overestimated and predicts negative ambient light on
+         * dark chunks. Clamp against the quietest chunk median. */
         if (!decoder->direct_pulled && !provisional && count >= 64u) {
             int32_t p_off_max = 0;
             unsigned nchunks = count / 32u;
@@ -223,7 +223,7 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
         return;
     }
 
-    /* Legacy probe-less pre-recorded fixtures. */
+    /* No probe. */
     if (flt_pos * 2u < ns) {
         decoder->direct_pulled = true;
         decoder->r_pd = ir_clamp_i32(IR_R_SCALE / d_cal, IR_MIN_R_PD, IR_MAX_R_PD);

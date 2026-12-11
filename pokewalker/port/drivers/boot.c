@@ -22,7 +22,6 @@ u8 BootSignatureValid(void)
   return 1;
 }
 
-/* H8 factory fixture screens have no host peripheral implementation. */
 void DiagnosticsInit(void) { pw_host_fault("H8 factory diagnostics are unavailable"); }
 void DiagnosticsUpdate(void) { pw_host_fault("H8 factory diagnostics are unavailable"); }
 void DiagnosticsRender(void) { pw_host_fault("H8 factory diagnostics are unavailable"); }

@@ -64,8 +64,7 @@ static struct {
 static const esp_partition_t *partition;
 static RTC_NOINIT_ATTR Retained retained;
 static uint8_t eeprom[EEPROM_SIZE];
-// One bit would suffice; byte flags keep range merging simple. No second
-// EEPROM image or full-record scratch buffer is needed in retained memory.
+// One bit would suffice; byte flags keep range merging simple.
 static uint8_t dirty_ranges[EEPROM_SIZE / 128];
 static Record record;
 static uint8_t block_check[SECTOR];

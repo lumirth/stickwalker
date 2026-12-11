@@ -76,8 +76,6 @@ function(pokewalker_configure_target target)
     -Wno-unknown-pragmas -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast
     "SHELL:-include \"${POKEWALKER_PORT}/target.h\"")
 
-  # Only the upstream definitions are weak. The ordinary port sources above
-  # provide strong aliases, with each implementation required at final link.
   set_property(SOURCE
     ${POKEWALKER_UPSTREAM}/src/application/pw_rtc.c
     ${POKEWALKER_UPSTREAM}/src/startup/h8_resetprg.c

@@ -19,8 +19,8 @@ typedef struct { int up, both, down; } DiodeBiasWindow;
  *    pull GPIO5 toward GND/negative, never positive >= 80 mV), OR
  *  - dark/dim junction proof: weak pull-up and dual-pull both clamp near V_F
  *    within [-25, +65] mV across V_F, up to 450 ohm contact, and +/-35 mV ADC error.
- * Allowing each window to pass either proof keeps detection 100% reliable even
- * when 100/120 Hz room lighting sweeps a reversed diode between 40 mV and 450 mV. */
+ * Either proof per window tolerates 100/120 Hz room lighting sweeping a
+ * reversed diode between 40 mV and 450 mV. */
 static inline DiodeIcon diode_bias_state(const DiodeBiasWindow windows[3])
 {
     int minimum = 10000, maximum = 0;

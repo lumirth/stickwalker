@@ -336,8 +336,8 @@ impl Package {
             .map(Vec::as_slice)
             .context(INVALID_PACKAGE)
     }
-    /// Store this verified `.swfw` archive atomically and retain up to `CACHE_LIMIT`
-    /// most recently used `.swfw` files for offline updates and downgrades.
+    /// Keeps only the `CACHE_LIMIT` most recently used archives, for offline
+    /// installs and downgrades.
     pub(super) fn store(&self, cache: &Path) -> Result<()> {
         let file_name = format!("{}.swfw", self.manifest.version);
         let version_str = self.manifest.version.to_string();
@@ -691,7 +691,6 @@ mod tests {
         assert_eq!(from_swfw.manifest, from_legacy.manifest);
         assert_eq!(from_swfw.build(), from_legacy.build());
 
-        // Legacy directory cache still loads cleanly via Package::cached().
         let legacy_cache = tempfile::tempdir().unwrap();
         let legacy_ver = legacy_cache.path().join("0.2.0");
         fs::create_dir_all(&legacy_ver).unwrap();
@@ -719,7 +718,6 @@ mod tests {
             override_uncomp: None,
         };
 
-        // Valid baseline (STORE and DEFLATE)
         let valid = build_raw_zip(&[
             RawEntry { method: 0, ..entry("bootloader.bin", bl) },
             entry("firmware.json", fw),
@@ -728,15 +726,12 @@ mod tests {
         ]);
         assert!(Package::from_swfw_bytes(&valid).is_ok());
 
-        // Trailing garbage after EOCD
         let mut trailing = valid.clone();
         trailing.extend_from_slice(b"junk");
         assert!(Package::from_swfw_bytes(&trailing).is_err());
 
-        // Truncated archive
         assert!(Package::from_swfw_bytes(&valid[..valid.len() - 5]).is_err());
 
-        // Path traversal entry
         let traversal = build_raw_zip(&[
             entry("../bootloader.bin", bl),
             entry("firmware.json", fw),
@@ -745,7 +740,6 @@ mod tests {
         ]);
         assert!(Package::from_swfw_bytes(&traversal).is_err());
 
-        // Symlink entry
         let symlink = build_raw_zip(&[
             RawEntry { ext_attr: 0o120777u32 << 16, ..entry("bootloader.bin", bl) },
             entry("firmware.json", fw),
@@ -754,7 +748,6 @@ mod tests {
         ]);
         assert!(Package::from_swfw_bytes(&symlink).is_err());
 
-        // Duplicate entry (case-insensitive)
         let dup = build_raw_zip(&[
             entry("bootloader.bin", bl),
             entry("BOOTLOADER.BIN", bl),
@@ -763,7 +756,6 @@ mod tests {
         ]);
         assert!(Package::from_swfw_bytes(&dup).is_err());
 
-        // Extra unexpected 5th entry
         let extra = build_raw_zip(&[
             entry("bootloader.bin", bl),
             entry("extra.txt", b"hi"),
@@ -773,7 +765,6 @@ mod tests {
         ]);
         assert!(Package::from_swfw_bytes(&extra).is_err());
 
-        // CRC mismatch
         let bad_crc = build_raw_zip(&[
             RawEntry { override_crc: Some(0xdead_beef), ..entry("bootloader.bin", bl) },
             entry("firmware.json", fw),
@@ -782,7 +773,6 @@ mod tests {
         ]);
         assert!(Package::from_swfw_bytes(&bad_crc).is_err());
 
-        // Zip bomb: compressed zeros exceeding MANIFEST_LIMIT while lying in header
         let bomb_data = vec![b' '; MANIFEST_LIMIT + 4096];
         let bomb = build_raw_zip(&[
             entry("bootloader.bin", bl),

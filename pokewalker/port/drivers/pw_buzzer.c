@@ -88,10 +88,6 @@ void BeepInit(void)
 #define BEEPER_CONTROL_VALUE_MASK 0x7f
 #define BEEPER_CONTROL_RESTART_MIN 0x7e
 
-/* Load an EEPROM score into the motion sample RAM. Check the byte sum of
- * complete two-byte notes against the descriptor checksum and require the
- * last complete note's pitch to repeat or end. An oversized descriptor keeps
- * the previous score selected. */
 void BeepLoadScore(u8 sequenceId)
 {
   SoundEntry descriptor;
@@ -106,11 +102,9 @@ void BeepLoadScore(u8 sequenceId)
   }
 
   id = sequenceId;
-  /* Calculate the selected descriptor's serial EEPROM address. */
   directoryEntry = EEPROM_SOUND_DIRECTORY;
   directoryEntry += (id) * sizeof(SoundEntry);
   EepromRead((u16)directoryEntry, &descriptor, sizeof(SoundEntry));
-  /* Directory offsets and native integers are both little-endian. */
   location = descriptor.offsetLe;
   location = (location + PW_EEPROM_MEMBER_ADDRESS(EEPROM_SOUND_DIRECTORY,
                                                   SoundArchive, scores[0]));
@@ -141,8 +135,6 @@ void BeepSelectScore(const Note *score)
   restart_score();
 }
 
-/* The first score command runs after one 32,768 Hz tick. The speaker produces
- * the waveform continuously; foreground deadlines represent note boundaries. */
 void BeepEnableTimer(void)
 {
   native_beep_enabled = true;
@@ -178,8 +170,7 @@ void BeepSetOutputMode(u8 mode)
  * into a clock budget. */
 #define BEEPER_DURATION_CLOCK_SCALE 0x14000ul
 
-/* The original timer period lasts compare+1 watch clocks. The host generates
- * that pitch continuously and maps the two output modes to speaker gain. */
+/* An H8 timer period lasts compare+1 watch clocks. */
 static bool set_period(u8 compareValue)
 {
   native_compare = compareValue;
@@ -194,9 +185,8 @@ static bool set_period(u8 compareValue)
   return true;
 }
 
-/* Called per compare-A interrupt. g_note points to the next record while the
- * preceding note's period count runs down. A non-legato note schedules one
- * separator period before the next record is interpreted. */
+/* One H8 compare-A period. g_note points to the next record while the current
+ * note's periods run down. */
 static void advance_score(void)
 {
   const u8 *periodTable;
@@ -229,8 +219,7 @@ static void advance_score(void)
     g_note = 0;
     return;
   }
-  /* Consume at most one tempo command. A repeat selects the shared RAM score
-   * regardless of the current score's storage. */
+  /* A repeat jumps to the RAM score even from a resident score. */
   if ((g_note->pitch & NOTE_PITCH_MASK) == NOTE_SET_TEMPO) {
     if (g_note->duration == 0) {
       g_note = 0;
@@ -247,9 +236,8 @@ static void advance_score(void)
     g_note = BEEPER_SEQUENCE_RAM;
     return;
   }
-  /* Narrow the duration's clock budget to 16 bits, then divide by the raw
-   * compare byte. Rest and other pitch indices read adjacent resident artwork
-   * when they extend beyond the pitch table. */
+  /* As on the original, pitch indices past the table read adjacent resident
+   * artwork. */
   periodTable = g_residentResources.bytes;
   if ((g_note->pitch & NOTE_PITCH_MASK) == NOTE_REST) {
     g_ui.periodsRemaining =
@@ -274,8 +262,7 @@ static void advance_score(void)
            periodTable[g_note->pitch & NOTE_PITCH_MASK]);
       g_ui.separatorPeriodsRemaining = 1;
     }
-    /* The preceding record's legato flag controls whether pitch is changed. */
-    if (g_note == BEEPER_SEQUENCE_RAM || g_note == native_score_start ||
+      if (g_note == BEEPER_SEQUENCE_RAM || g_note == native_score_start ||
         (g_note[-1].pitch & NOTE_LEGATO) == 0) {
       native_pwm = true;
 
@@ -307,8 +294,7 @@ uint64_t pw_audio_tick(uint64_t now_us)
     if (now_ticks < boundary) {
       return watch_time_us(boundary);
     }
-    /* Skip timer interrupts whose only effect is decrementing the same note.
-     * Keep the original final-period mute, separator, tempo and legato rules. */
+    /* Skip timer periods whose only effect is decrementing the same note. */
     if (g_ui.periodsRemaining >= periods) {
       g_ui.periodsRemaining -= periods - 1;
     }

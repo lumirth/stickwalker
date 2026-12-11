@@ -5,10 +5,8 @@
 #include "pokewalker.h"
 #include <string.h>
 
-/* Two logical images retain bank-selection semantics, with no LCD register
- * model or controller command parser. The source raster is already column
- * bitplanes; preserve those drawings and decode only for native presentation.
- */
+/* Banks keep the game's column-bitplane layout; pixels are decoded only to
+ * present. */
 static u8 banks[2][8][96][2];
 static u8 pixels[96 * 64];
 static u8 shown;
@@ -143,9 +141,8 @@ void RasterOr(u8 width, u8 height, const u8 *source, u8 x, u8 y,
   }
 }
 
-/* Keep the original whole-page overwrite and signed-page edge behavior.
- * This intentionally retains WriteSpan's crossed carry planes on middle pages.
- */
+/* Matches the original, including whole-page overwrite, signed-page edges and
+ * WriteSpan's crossed carry planes on middle pages. */
 static void blit(int x, int y, unsigned width, unsigned height,
                  const u8 *raster, bool span)
 {

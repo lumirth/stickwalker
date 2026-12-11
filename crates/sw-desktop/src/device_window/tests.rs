@@ -408,7 +408,6 @@ fn firmware_versions_window_and_downgrade_confirmation(cx: &mut TestAppContext) 
     let versions_entity = cx.update(|cx| view.read(cx).versions.as_ref().map(|(_, e)| e.clone()));
     assert!(versions_entity.is_some());
 
-    // Selecting an older cached version prompts for downgrade confirmation.
     cx.update_window(window, |_, w, cx| {
         view.update(cx, |v, cx| {
             v.request_version_install(Version::new(0, 1, 0), w, cx);

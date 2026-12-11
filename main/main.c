@@ -645,8 +645,8 @@ void pw_host_device_id(uint8_t identity[40])
     uint8_t mac[6] = {0};
     esp_efuse_mac_get_default(mac);
     memset(identity, 0, 40);
-    /* Deterministic binary factory-style ID derived from the Stick's eFuse MAC,
-     * keeping retail-faithful binary bytes in EEPROM and HGSS Trainer House records. */
+    /* A binary factory-style ID from the eFuse MAC, so EEPROM and HGSS Trainer
+     * House records hold retail-faithful bytes. */
     uint64_t state = 0x535449434b574b52ULL;
     for (unsigned i = 0; i < sizeof(mac); ++i) {
         state = (state ^ mac[i]) * 0x100000001b3ULL;
@@ -979,8 +979,8 @@ void app_main(void)
             management_poll();
             next_ir_usb_poll = 0;
         } else if (!pw_ir_handshake_active() && infrared_can_yield() && now >= next_ir_usb_poll) {
-            // Keep Desktop status responsive during idle discovery without
-            // hammering USB/IRAM/APB every 20 ms while CPU1 samples GPIO5.
+            // Poll USB sparingly while CPU1 samples GPIO5: USB, IRAM and APB
+            // traffic disturbs the sampler.
             management_poll();
             next_ir_usb_poll = pw_host_now_us() + 250000;
         }
@@ -993,8 +993,7 @@ void app_main(void)
             preferences_due = prefs_save() ? 0 : now + 5000000;
         }
         if (usb_owns_eeprom()) {
-            // Explicit EEPROM transfers borrow the game buffer briefly. Status
-            // polling never enters this path. A lost host releases it on timeout.
+            // A transfer borrows the game buffer; a lost host releases it on timeout.
             board_power_tick(false, screen_asleep);
             board_wait(now + 1000, false);
             continue;

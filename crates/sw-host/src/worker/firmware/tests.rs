@@ -105,7 +105,6 @@ fn lru_cache_retains_up_to_five_swfw_versions_and_supports_catalog_feed() {
     assert!(updates.selection().is_some_and(|f| f.version == cached.manifest.version));
     assert_eq!(names(), ["0.1.10.swfw", "0.1.9.swfw"]);
 
-    // Storing 4 more versions (6 total) evicts down to CACHE_LIMIT (5).
     for version in ["0.1.11", "0.1.12", "0.1.13", "0.1.14"] {
         std::thread::sleep(Duration::from_millis(15));
         release(version).store(cache).unwrap();
@@ -113,7 +112,6 @@ fn lru_cache_retains_up_to_five_swfw_versions_and_supports_catalog_feed() {
     assert_eq!(names().len(), crate::release::CACHE_LIMIT);
     assert!(names().contains(&"0.1.14.swfw".to_owned()));
 
-    // Catalog feed + .swfw SHA-256 verification + catalog_view merge
     let pkg_15 = release("0.1.15");
     let swfw_15 = pkg_15.to_swfw_bytes().unwrap();
     let catalog_json = serde_json::to_vec(&serde_json::json!({
@@ -160,7 +158,6 @@ fn lru_cache_retains_up_to_five_swfw_versions_and_supports_catalog_feed() {
     assert!(view.iter().any(|v| v.version == Version::new(0, 1, 15) && v.is_latest && v.cached));
     assert!(view.iter().any(|v| v.version == Version::new(0, 1, 14) && v.yanked && v.cached));
 
-    // Corrupting the cached .swfw makes open_cached reject it cleanly.
     fs::write(cache.join("0.1.15.swfw"), b"partial").unwrap();
     assert!(Package::open_cached(cache, &Version::new(0, 1, 15)).is_none());
 }

@@ -47,8 +47,8 @@ u8 pw_input_levels(void)
   return result;
 }
 
-/* A time supplied by the game becomes authoritative when accepted. Do not add
- * the portion of the current IR exchange before that synchronization again. */
+/* A time set over IR already covers the exchange so far; re-anchor so it is
+ * not added again. */
 void pw_clock_set_anchor(void)
 {
   last_second = pw_host_calendar_us();
@@ -224,16 +224,16 @@ uint64_t pw_tick(void)
   input_levels = levels;
   if (edges & BUTTON_CENTER) {
     IRQ0Interrupt();
-    /* Inactive wake changes the scan rate from 1 Hz to 16 Hz. Interactive
-     * input leaves the motion sample deadline alone. */
+    /* An inactive scan waits up to 1 s; scan now so the hold counts at 16 Hz.
+     */
     if ((g_state.flags.byte & SYSTEM_MODE_MASK) == SYSTEM_MODE_INACTIVE &&
         g_task == MainTick && next_sample > now) {
       next_sample = now;
     }
   }
   previous_levels = levels;
-  // Live input coalesces late scans. Pocket FIFO samples retain their times;
-  // replay them through MainTick with calendar events in the same order.
+  // Late live scans are dropped. FIFO samples keep their times and replay
+  // through MainTick in order with calendar events.
   if (!replay && now >= next_sample && now - next_sample > 125000) {
     g_state.sampleIndex = 0;
     next_sample = now;
@@ -274,10 +274,8 @@ uint64_t pw_tick(void)
     return pw_host_now_us();
   }
 
-  /* Flash suspends the mixer and this foreground score clock. Defer ordinary
-   * writes until playback ends, including a mute or failed output; keep the
-   * BeepTick workspace handoff on its original sample clock. Explicit shutdown
-   * and protocol saves still call pw_save() synchronously. */
+  /* A flash write stalls the mixer and this score clock, so autosaves wait
+   * for the score to end. */
   PwMotionMode motion = pw_motion_mode();
   bool walked = g_state.save.totalSteps != saved_steps;
   bool stopped = walked && motion == PW_MOTION_IDLE && previous_motion != PW_MOTION_IDLE;

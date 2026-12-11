@@ -18,9 +18,9 @@
 #endif
 #define INFRARED_MERGE_LEAD_CYCLES 16
 #define INFRARED_MAX_OBSERVATION_CYCLES 1840
-// 432 cycles integrates a minimum-width flash; calibration reduces this
-// window when the physical dark crossing exceeds the 800-cycle target, or
-// steps it up (up to 20 blocks = 720 cycles) to escape the pull-down switch gap.
+// 12 blocks (432 cycles) integrate a minimum-width flash. Calibration shortens
+// the window when the dark crossing exceeds the dark target and lengthens it,
+// up to the maximum, to escape the pull-down switch gap.
 #define INFRARED_INITIAL_FLOAT_BLOCKS 12
 #define INFRARED_MAX_FLOAT_BLOCKS 20
 #define INFRARED_MEASUREMENT_BLOCKS 48

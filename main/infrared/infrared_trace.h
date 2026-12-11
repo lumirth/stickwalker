@@ -59,7 +59,6 @@ typedef struct {
     uint32_t snap_reserved3;
     uint32_t snap_epoch_cycle;
 
-    /* Session outcome & counters. */
     uint8_t link_result;
     uint8_t link_phase;
     uint8_t link_last_command;
@@ -77,7 +76,7 @@ typedef struct {
     uint32_t snap_trigger_cycle;
     uint16_t decoder_state_size;
     /* How close the decoder came to losing data: the most observations waiting in
-     * the 8192-entry ring, and CPU0 cycles spent decoding over observations decoded. */
+     * the ring, and CPU0 cycles spent decoding over observations decoded. */
     uint16_t ring_peak;
     uint32_t decode_cycles;
     uint32_t decoded_observations;

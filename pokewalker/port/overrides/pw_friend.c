@@ -14,10 +14,8 @@ void pw_port_PeerAwardGift(void)
   u8 freeSlot;
 
   ScratchReset();
-  /* Reserve the prefix for CourseLoadItemIdLe's scratch reset and course
-   * reload. Use the peer and item bytes beyond it before another scratch
-   * allocation.
-   */
+  /* CourseLoadItemIdLe resets scratch and reloads Course into this prefix;
+   * peer and items must sit beyond it. */
   ScratchAlloc(sizeof(Course));
   peer = ScratchAlloc(sizeof(PeerInfo));
   EepromRead(EEPROM_PEER_INFO, peer, sizeof(PeerInfo));

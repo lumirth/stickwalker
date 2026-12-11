@@ -2,8 +2,8 @@ use crate::usb::{Diagnostics, Info, IrTelemetry, Link};
 use anyhow::{Result, bail, ensure};
 
 pub const MAGIC: &[u8; 4] = b"SWTR";
-/// Version 2 keeps version 1's layout; the decoder snapshot fields changed
-/// with the slot receiver, and version 1 captures read them as zero.
+/// Version 1 captures share this layout but their decoder snapshot fields mean
+/// something else, so they read as zero.
 pub const VERSION: u8 = 2;
 pub const HEADER_SIZE: usize = 128;
 pub const EVENT_SIZE: usize = 16;
@@ -446,7 +446,6 @@ mod tests {
         buf[e1 + 4] = 3;
         buf[e1 + 5] = 0xfa;
         buf[e1 + 6] = 1;
-        // Obs 0
         let o0 = HEADER_SIZE + EVENT_SIZE * 2;
         buf[o0..o0 + 4].copy_from_slice(&100_000u32.to_le_bytes());
         buf[o0 + 4..o0 + 6].copy_from_slice(&520u16.to_le_bytes());

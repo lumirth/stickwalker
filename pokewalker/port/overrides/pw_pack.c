@@ -65,7 +65,6 @@ void pw_port_InventoryMasks(u8 *entryMasksOut)
     *(u16 *)entryMasksOut |= WALK_MASK_EVENT_MAP;
   }
   if ((eventPresence & EVENT_PRESENT_ITEM) != 0) {
-    /* Set entry 9 in the native 16-bit mask. */
     *(u16 *)entryMasksOut |= (u16)WALK_MASK_EVENT_ITEM_HIGH_BYTE << 8;
   }
 }

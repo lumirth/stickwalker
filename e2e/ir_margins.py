@@ -137,7 +137,6 @@ def analyse(path):
     quiet = [i for i in range(1, n - 1) if lit[i] == 0 and lit[i - 1] == 0 and lit[i + 1] == 0]
     if len(quiet) < 50 or not P:
         return None
-    # local background: running median of quiet rates within +-4000 cycles
     qi = 0
     bg = [0.0] * n
     qs = [(rows[i]['s'], (rows[i]['q_lo'] + rows[i]['q_hi']) / 2 / rows[i]['d']) for i in quiet]
@@ -156,7 +155,6 @@ def analyse(path):
     med = st.median(noise_samples)
     mad = st.median([abs(x - med) for x in noise_samples]) * 1.4826
     worst_quiet = max(noise_samples)
-    # per-pulse measured excess
     pex, nsplit = [], 0
     j0 = 0
     for (on, off, ua) in P:

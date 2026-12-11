@@ -136,7 +136,6 @@ pub fn read_swfw(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         let comp_len = comp_size as usize;
         ensure!(uncomp_len <= limit && comp_len <= SWFW_MAX_BYTES, INVALID_PACKAGE);
 
-        // Validate matching local file header.
         let lh = local_offset as usize;
         ensure!(
             lh.checked_add(30).is_some_and(|end| end <= cd_start)
@@ -224,7 +223,6 @@ pub fn write_swfw(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
         let uncomp_len = data.len() as u32;
         let name_len = name_bytes.len() as u16;
 
-        // Local file header
         out.extend_from_slice(&LOCAL_SIG.to_le_bytes());
         out.extend_from_slice(&20u16.to_le_bytes()); // version needed
         out.extend_from_slice(&0u16.to_le_bytes()); // flags
@@ -239,7 +237,6 @@ pub fn write_swfw(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
         out.extend_from_slice(name_bytes);
         out.extend_from_slice(&compressed);
 
-        // Central directory record
         central.extend_from_slice(&CD_SIG.to_le_bytes());
         central.extend_from_slice(&((3u16 << 8) | 20u16).to_le_bytes()); // Unix + 2.0
         central.extend_from_slice(&20u16.to_le_bytes()); // version needed
@@ -265,7 +262,6 @@ pub fn write_swfw(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
     let count = files.len() as u16;
     out.extend_from_slice(&central);
 
-    // End of central directory record
     out.extend_from_slice(&EOCD_SIG.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes()); // disk
     out.extend_from_slice(&0u16.to_le_bytes()); // cd disk

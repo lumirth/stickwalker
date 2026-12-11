@@ -65,8 +65,7 @@ void pw_port_MainTick(void)
     if ((g_state.flags.byte & SYSTEM_MODE_MASK) == SYSTEM_MODE_INTERACTIVE) {
       SocialOfferCheck();
       ViewUpdate();
-      /* After the view starts IR, advance sampleIndex and return. IR owns the
-       * motion and scratch storage from this point. */
+      /* IR owns the motion and scratch storage once the view starts it. */
       if (g_task == IrProtocolTick) {
         goto tickTail;
       }

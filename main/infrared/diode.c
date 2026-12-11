@@ -37,9 +37,8 @@ static bool can_charge(unsigned pin)
 }
 
 /* Distinguish a hard GND short or forward-biased reversed diode from a valid
- * reverse-biased BPV10NF sinking >20 uA of daylight photocurrent. Uses ADC1 at
- * DB_6 (0..1750 mV, lower calibration error than DB_12) for the 3-sweep bias
- * test, then three 2 us weak-drive pulses (DIODE_WEAK_DRIVE_CAP / _MV in diode.h). */
+ * reverse-biased BPV10NF sinking >20 uA of daylight photocurrent. DB_6
+ * (0..1750 mV) has lower calibration error than DB_12. */
 static DiodeProbe bias_and_drive_check(unsigned pin)
 {
   adc_oneshot_unit_handle_t unit = NULL;

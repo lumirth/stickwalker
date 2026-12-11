@@ -180,7 +180,7 @@ fn write_intake(
     if staged == Some(image.bytes()) {
         return Ok(());
     }
-    // The first sector contains the marker the firmware recognizes on boot.
+    // Write the first sector last: it holds the marker the firmware recognizes on boot.
     let (first, rest) = image.bytes().split_at(4096);
     write(save::WALKER + first.len(), rest)?;
     write(save::WALKER, first)
@@ -287,7 +287,6 @@ pub fn install(
                 migrated = crate::legacy::migrated_preferences(&nvs);
             }
             // A save fault is repaired live after boot; reinstalling never clears it.
-            // Downgrades always write all three images (bootloader, partitions, app).
             if should_write_app_only(
                 &storage,
                 managed,

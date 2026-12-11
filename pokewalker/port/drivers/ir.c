@@ -15,9 +15,7 @@
 #include <string.h>
 #include "project.h"
 
-/* Return the sum of big-endian byte pairs, seeded with 2, after folding the
- * carry twice. The frame builder and checker clear the header checksum bytes
- * before calling; SendPacket writes the result low byte first. */
+/* Callers zero the header's checksum bytes before summing. */
 uint PacketChecksum(u8 *bytes, u32 length)
 {
   u32 checksum = 2;
@@ -74,8 +72,6 @@ static u16 ir_ticks_at(uint64_t us)
   return (u16)((us * 32768) / 1000000);
 }
 
-/* Initialize both EEPROM cursors and reset transfer progress at the start of
- * each peer phase. */
 static void BeginBulkPhase(u8 phase, uint sourceAddress,
                            uint destinationAddress, uint byteCount)
 {
@@ -86,7 +82,6 @@ static void BeginBulkPhase(u8 phase, uint sourceAddress,
   g_work.irc.work.bulkChunksCompleted = 0;
 }
 
-/* Motion, sound and infrared communication reuse this workspace. */
 Workspace g_work;
 
 u8 *IrPayload(void)
@@ -96,8 +91,6 @@ u8 *IrPayload(void)
 
 void IrTransmitByte(u8 value);
 
-/* The eight-byte header contains a command, its parameter, a little-endian
- * checksum and four session-token bytes. Payload follows immediately. */
 typedef struct {
   u8 command;
   u8 argument;
@@ -143,8 +136,8 @@ void SendPacket(u8 payloadLength, u8 command, u8 argument)
   u16 checksum = PacketChecksum((u8 *)&packet, packet_length);
   packet.header.checksumLo = checksum;
   packet.header.checksumHi = checksum >> 8;
-  /* Give half-duplex peers (including another StickS3) a brief turnaround
-   * guard after their last byte before sending our reply. */
+  /* Half-duplex peers, another Stick included, need a turnaround gap after
+   * their last byte. */
   uint64_t now = pw_host_now_us();
   if (ir_reference_us && ir_reference_us + 300 > now && ir_reference_us + 300 - now <= 400) {
     uint64_t ready_us = ir_reference_us + 300;
@@ -169,8 +162,6 @@ void IrTransmitByte(u8 value)
   }
 }
 
-/* Establish native communication ownership before opening the physical service.
- */
 void IrHardwareStart(void)
 {
   ir_failed = false;
@@ -237,8 +228,6 @@ static void ir_begin_turn(void)
   g_state.irReceivedBytes = 0;
 }
 
-/* Start probing with a token from the PRNG state, clear session progress,
- * and send the one-byte connection probe. */
 void IrBegin(void)
 {
   uint8_t host_id[40];
@@ -267,7 +256,6 @@ void IrBegin(void)
 
 void IrFinish(void);
 
-/* The peer-status exchange has its own request/reply role. */
 static u8 IsPeerStatusResponder(void)
 {
   return g_ui.view.ir.role.bits.peerStatusResponder;
@@ -282,8 +270,6 @@ static Pokemon *CoursePokemonBuffer(void)
   return record;
 }
 
-/* Fill outgoing peer info with local trainer and Pokemon details and current
- * step totals. */
 static void BuildPeerInfo(void)
 {
   PeerInfo *peerInfo;
@@ -316,8 +302,6 @@ static void BuildPeerInfo(void)
              peerInfo->nickname, sizeof(peerInfo->nickname));
 }
 
-/* A read request carries the remote EEPROM address high byte first,
- * followed by a capped byte count. */
 static void RequestBulkChunk(void)
 {
   u16 chunk;
@@ -425,8 +409,8 @@ static bool packet_payload_valid(u8 command, u8 argument, const u8 *payload,
 
 static void ir_schedule_probe(uint64_t now)
 {
-  /* Mix hardware-unique MAC/ID salt and live time into retry backoff so two
-   * Sticks sharing a cloned/imported EEPROM save never collide in lockstep. */
+  /* Two Sticks restored from one save share PRNG state; board ID and time
+   * keep their backoffs from colliding in lockstep. */
   u32 draw = (RandomNext() >> 5) ^ ir_backoff_salt ^ (u32)(now >> 6);
   u16 jitter = ((draw & PW_IR_RETRY_JITTER_MASK) * PW_IR_RETRY_JITTER_TICKS);
   ir_probe_deadline = now + ((uint64_t)jitter * 1000000 + 32767) / 32768;
@@ -477,8 +461,6 @@ static void ir_turn_timeout(uint64_t now)
   ir_schedule_probe(now);
 }
 
-/* SCI3 bytes retain their capture times. Quiet observations advance Timer W
- * only after all earlier bytes have been delivered by the physical decoder. */
 void pw_ir_tick(void) __attribute__((alias("IrProtocolTick")));
 
 void IrProtocolTick(void)
@@ -510,9 +492,9 @@ void IrProtocolTick(void)
      * never overflow and a peer's probe or reply is answered immediately. */
   } else if (ir_ack_pending && ir_turn == IR_LISTEN &&
              ir_ack_retries < 3u && now >= ir_ack_deadline) {
-    /* Retry IR_ACK inside the peer's 97.7 ms window across all three IrDA-legal
-     * widths (114, 144, 130 ticks) without repeating the width that just failed,
-     * then retry the starting width once on transient interference. */
+    /* Retry IR_ACK inside the peer's 97.7 ms window, trying the other
+     * IrDA-legal widths first; the failed width gets one more try in case the
+     * loss was transient. */
     static const uint16_t ack_from_130[3] = {114u, 144u, 130u};
     static const uint16_t ack_from_114[3] = {144u, 130u, 114u};
     static const uint16_t ack_from_144[3] = {114u, 130u, 144u};
@@ -595,12 +577,10 @@ void IrProtocolTick(void)
   g_state.irReceivedBytes = 0;
   g_work.irc.work.sessionFlags.bits.receivedBurst = 1;
   if (receivedBytes == 1) {
-    /* Handle CONNECT as a single-byte probe. */
     if (g_work.irc.packet[0] != IR_CONNECT) {
       return;
     }
     pw_host_infrared_detected();
-    /* The probing phase answers CONNECT. */
     switch (g_work.irc.work.handshakePhase) {
     case IR_PHASE_PROBING:
     case IR_PHASE_REPLY_SENT:
@@ -701,12 +681,10 @@ void IrProtocolTick(void)
       case IR_PHASE_PROBING:
         if (argument == IR_WALKER_PARAMETER && link_damaged > 0 &&
             !ir_walker_confirmed && g_work.irc.work.timeoutRetryCount < 6u) {
-          /* A prior discovery burst was already damaged (e.g., asymmetric
-           * closing approach where Stick's 940 nm LED reaches the peer before
-           * the peer's 870 nm reply clears our noise floor). Stay listening
-           * for 150 ms (> H8's 97.7..141.6 ms retry+spin-wait window) so we
-           * catch the peer's next 0xFC passively with zero spin-wait collision.
-           * Only valid for Pokewalker peers (HGSS aborts on unanswered 0xFA). */
+          /* On approach our 940 nm LED can reach the peer before its 870 nm
+           * reply clears our noise floor. Listen 150 ms, past the H8's
+           * 97.7..141.6 ms retry window, to catch its next 0xFC without
+           * colliding. HGSS aborts on an unanswered 0xFA; only walkers retry. */
           ir_walker_confirmed = true;
           uint64_t wait_now = pw_host_now_us();
           ir_probe_deadline = wait_now + 150000u;
@@ -719,8 +697,8 @@ void IrProtocolTick(void)
         }
         g_work.irc.work.handshakePhase = IR_PHASE_INITIATOR;
         if (argument == IR_WALKER_PARAMETER) {
-          /* Embed one 0xAA byte (wire 0x00) on Walker IR_ACK so close-range
-           * retail TIA overload triggers our bidirectional IR_ACK retry loop. */
+          /* The same 0xAA byte lets retail TIA overload trigger the IR_ACK
+           * retry loop. */
           g_work.irc.work.localHandshakeToken =
               (g_work.irc.work.localHandshakeToken & 0xFFFF00FFu) | 0x0000AA00u;
           g_work.irc.work.sessionToken = g_work.irc.work.localHandshakeToken;
@@ -768,8 +746,6 @@ void IrProtocolTick(void)
     }
     break;
   case IR_CMD_PEER_STATUS_REQUEST:
-    /* Each failed eligibility check sends a status reply and ends the session.
-     * A previously recorded peer gets a dedicated reply. */
     g_ui.view.ir.role.bits.peerStatusResponder = 1;
     payloadStatus = (DeviceStatus *)IrPayload();
     /* Save peer status before loading local status into the payload buffer. */
@@ -828,9 +804,6 @@ void IrProtocolTick(void)
                IR_WALKER_PARAMETER);
     break;
   case IR_CMD_PEER_STATUS_REPLY:
-    /* Check status locally and end the session on failure. A previously
-     * recorded peer gets a dedicated reply; a valid peer starts icon transfer.
-     */
     payloadStatus = (DeviceStatus *)IrPayload();
     /* Save peer status before loading local status into the payload buffer. */
     g_work.irc.statusA.status = *payloadStatus;
@@ -1388,8 +1361,6 @@ packetDone:
   ir_begin_turn();
 }
 
-/* Stop the IR peripherals, then dispatch the session's completion action or
- * result. */
 void IrFinish(void)
 {
   pw_host_infrared_close();

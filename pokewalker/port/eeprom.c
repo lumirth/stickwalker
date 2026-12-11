@@ -137,9 +137,9 @@ void EepromFillPage(u16 address, u8 value)
   EepromFill(address, EEPROM_PAGE_BYTES, value);
 }
 
-/* DS records already match native little-endian order. Only these H8-owned
- * counters need conversion. A native read may span records or select complete
- * fields; byte-oriented protocol and artwork transfers use the raw API. */
+/* DS-written records are little-endian already; only these H8-written
+ * counters are stored big-endian. Byte-oriented protocol and artwork
+ * transfers must use the raw API. */
 typedef struct {
   u16 offset;
   u8 width;

@@ -29,8 +29,8 @@ infrared_calibration_observe(InfraredCalibration *calibration, uint32_t longest,
                              bool first_pulled_deadzone)
 {
     if (calibration->ready) return;
-    /* Hard cap on startup adjustment steps prevents limit-cycling (e.g.
-     * 19 <-> 20 under 100/120 Hz flicker) from exhausting the calibration window. */
+    /* 100/120 Hz flicker can limit-cycle a step (19 <-> 20): cap the steps so it
+     * cannot exhaust the calibration window. */
     if (calibration->steps >= 8u) {
         calibration->ready = true;
         return;
@@ -44,10 +44,9 @@ infrared_calibration_observe(InfraredCalibration *calibration, uint32_t longest,
         calibration->settled_batches = 0;
         calibration->steps++;
     } else if (first_pulled_deadzone) {
-        /* Quiet crossings landed inside the APB pull-down switch blind gap
-         * (gap >= 20 cycles). Prefer stepping floating_blocks up by 2 to cross
-         * cleanly in floating mode; if that would exceed the dark target, step
-         * down by 2 to cross cleanly in pulled mode with 3-cycle resolution. */
+        /* Quiet crossings land in the APB pull-down switch's blind gap (20
+         * cycles or more). Cross floating instead, or, past the dark target,
+         * pulled at 3-cycle resolution. */
         if (longest + 2u * INFRARED_POLL_BLOCK_CYCLES <= INFRARED_DARK_TARGET_CYCLES &&
             calibration->floating_blocks < INFRARED_MAX_FLOAT_BLOCKS) {
             uint32_t next = calibration->floating_blocks + 2u;
@@ -99,11 +98,8 @@ typedef enum {
     INFRARED_ADAPT_NOW = 1,
 } InfraredAdaptAction;
 
-/* Continuously adapt floating_blocks during idle listening (e.g., when a user
- * presses Connect under a bright lamp and then aims at a dark DS cartridge, or
- * lifts the Stick from a dark palm into a lit room).
- * Downward timeout emergencies, APB-switch deadzone blindness, and bright
- * headroom adjustments apply cleanly between observations while idle. */
+/* The light changes while listening (a lamp to a dark cartridge, a palm to a
+ * lit room), so floating_blocks adapts between observations while idle. */
 static inline __attribute__((always_inline)) InfraredAdaptAction
 infrared_calibration_adapt(InfraredCalibration *calibration, uint32_t duration,
                            uint32_t floating_cycles, bool timed_out, bool idle)

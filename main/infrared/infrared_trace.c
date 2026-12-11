@@ -22,10 +22,9 @@ typedef struct {
 typedef struct {
     IrTraceHeader header;
     IrTraceEvent events[IR_TRACE_MAX_EVENTS];
-    /* Two for the live cadence and one an RX snapshot may freeze: with two,
-     * a snapshot early in a session froze one for good, the cadence rewrote
-     * the other every half capacity, and an error snapshot held whatever lay
-     * since it (56 readings, no byte to replay, in one corrupted-send). */
+    /* Two for the live cadence and one a snapshot may freeze: with one frozen
+     * of two, the cadence rewrites the other every half capacity, and an error
+     * snapshot may start too close to the error to replay it. */
     TraceCheckpoint ckpt[IR_TRACE_CKPTS];
     uint32_t crc32;
     bool ready;
@@ -220,10 +219,9 @@ void ir_trace_begin(uint64_t now_us)
                                      MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
     if (trace_buf && trace_obs_num_chunks == 0u) {
-        /* Allocate up to 2048 observations (2 x 12 KiB chunks) in internal DRAM
-         * heap (above _bss_end, physically separated from DRAM_ATTR receiver by
-         * >150 KiB / 2+ 64 KiB SRAM banks) while keeping >= 16 KiB free. The
-         * transmitter's DMA buffer is allocated before this (pw_host_infrared_open). */
+        /* Heap chunks lie in other SRAM banks than the DRAM_ATTR receiver.
+         * The transmitter's DMA buffer must be allocated first
+         * (pw_host_infrared_open). */
         const size_t chunk_bytes = IR_TRACE_OBS_CHUNK * sizeof(InfraredObservation);
         const size_t reserve_bytes = 16384u;
         for (unsigned c = 0u; c < IR_TRACE_MAX_CHUNKS; ++c) {
@@ -302,10 +300,8 @@ void ir_trace_maybe_checkpoint(uint32_t read_idx, uint32_t now_cycle,
     if (!trace_buf || !trace_obs_cap) return;
     if ((IrTraceSnapReason)trace_buf->header.snapshot_reason >= IR_TRACE_SNAP_ERROR) return;
     const TraceCheckpoint *cur = &trace_buf->ckpt[trace_ckpt_head];
-    /* Checkpoint every trace_obs_cap / 2 observations (1024 obs at 2048 cap)
-     * into heap-allocated IrTraceMeta (different 64 KiB SRAM bank from
-     * receiver.observations) so the live slots retain [cap/2 .. cap] pre-error
-     * observations from an exact decoder state. */
+    /* Checkpoint every half capacity so the slots always hold at least half a
+     * capacity of pre-error readings from an exact decoder state. */
     uint32_t step = (uint32_t)trace_obs_cap >> 1;
     if (!cur->valid || (uint32_t)(read_idx - cur->obs_idx) >= step) {
         uint8_t next = (uint8_t)((trace_ckpt_head + 1u) % IR_TRACE_CKPTS);
@@ -421,10 +417,8 @@ static int8_t select_checkpoint(uint32_t floor_idx, uint32_t end_idx, uint32_t c
     return best;
 }
 
-/* Freeze the GPIO5 waveform snapshot immediately on the first receive error
- * (FRAMING / CHECKSUM / OVERRUN) starting from the newest pre-error full
- * InfraredDecoder checkpoint so offline replay reproduces the failure
- * bit-for-bit without post-reject() state mutation. */
+/* Snapshot from a checkpoint before the first receive error, so replay
+ * reproduces the failure without state that reject() changed. */
 void ir_trace_snapshot_on_error(const InfraredObservation *ring, uint32_t ring_capacity,
                                 uint32_t read_idx, uint32_t write_idx,
                                 const InfraredDecoder *decoder, uint8_t floating_blocks)
@@ -479,8 +473,8 @@ void ir_trace_snapshot_on_error(const InfraredObservation *ring, uint32_t ring_c
     trace_buf->header.snap_trigger_cycle = trace_turn_err_cycle;
 }
 
-/* Copy up to trace_obs_cap raw observations ONLY while CPU1 is paused
- * (RECEIVE_TRANSMIT or RECEIVE_OFF) so GPIO5 sampling sees zero bus contention. */
+/* Call only while CPU1 is paused (RECEIVE_TRANSMIT or RECEIVE_OFF): the copy's
+ * bus traffic would disturb GPIO5 sampling. */
 void ir_trace_snapshot_paused(const InfraredObservation *ring, uint32_t ring_capacity,
                               uint32_t available, const InfraredDecoder *decoder,
                               uint8_t floating_blocks, bool at_close)

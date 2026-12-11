@@ -11,8 +11,6 @@
 #define MIRROR_PRIMARY_VALID 1
 #define MIRROR_BACKUP_VALID 2
 
-/* Write the payload to primary then backup. Each copy ends with a checksum byte
- * initialized to 1 and incremented by each payload byte. */
 u8 EepromMirrorWrite(u16 primary, u16 backup, u8 *buffer, u16 length)
 {
   u8 encoded[255];
@@ -38,9 +36,7 @@ u8 EepromMirrorWrite(u16 primary, u16 backup, u8 *buffer, u16 length)
   return EepromWriteByte((backup + length), checksum);
 }
 
-/* Load a valid payload and repair a bad mirror. Read backup before primary;
- * when both validate, keep primary and rewrite backup if the checksums differ.
- * If neither validates, fill the buffer, both payloads and checksums with FF.
+/* Read backup first: the buffer must hold primary when both copies validate.
  */
 void EepromMirrorRead(u16 primary, u16 backup, u8 *buffer, u16 length)
 {

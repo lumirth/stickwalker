@@ -1,7 +1,6 @@
 use crate::*;
 use host::rgb888;
 
-/// Sample scene, drawn at integer scale in the selected palette.
 pub fn scene(colors: [u16; 4]) -> impl IntoElement {
     canvas(
         |_, _, _| (),

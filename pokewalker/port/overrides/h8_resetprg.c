@@ -34,9 +34,8 @@ void pw_port_PowerOnReset(void)
   g_state.socialElapsedSeconds = 3600;
   MotionReset();
   if (!BootSignatureValid()) {
-    /* Production walkers receive an identity during manufacture. Native board
-     * identity replaces that fixture step; game resources still arrive from DS.
-     */
+    /* Retail walkers get their identity at the factory; the Stick uses its
+     * board identity. */
     DeviceStatus initial;
     memset(&initial, 0, sizeof initial);
     pw_host_device_id(id);

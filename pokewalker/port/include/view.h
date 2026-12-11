@@ -34,7 +34,7 @@
 typedef struct {
   u8 itemIndex; /* Course index 0..9; 10 selects the bonus item. */
   u8 phase;
-  u8 revealFramesLeft; /* Decremented by the renderer. */
+  u8 revealFramesLeft;
   u8 selectedPatch;
   u8 attemptsLeft;
   u8 hiddenPatch;
@@ -53,10 +53,9 @@ typedef struct {
   u8 unusedTail[15];
 } DiscardView;
 
-/* Device diagnostics, including stable RTC samples and the probe result. */
 typedef struct {
   u8 stage;
-  u8 diagnosticsReady; /* Preserved from the IR LCD setup result. */
+  u8 diagnosticsReady;
   u8 renderCount;
   u8 rtcFirstSample;
   u8 rtcSecondSample;
@@ -75,7 +74,6 @@ typedef struct {
   MotionThresholds thresholds;
 } ThresholdView;
 
-/* List entry indices and native occupancy words; see list.h. */
 typedef struct {
   u8 entryIndex;
   u8 unused1;
@@ -86,7 +84,6 @@ typedef struct {
 
 typedef struct {
   IrRoleFlags role;
-  /* Carried into DiagnosticsView byte 1; its initializer preserves it. */
   u8 diagnosticsReady;
   u8 unusedTail[16];
 } IrView;
@@ -121,7 +118,7 @@ typedef union {
   struct {
     u8 opponentHpVisible : 1;
     u8 playerAction : 2;
-    u8 responseCode : 2; /* Interpreted together with playerAction. */
+    u8 responseCode : 2;
     u8 responseRow : 3;  /* Probability row chosen by the previous exchange. */
   } bits;
 } BattleFlags;

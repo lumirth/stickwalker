@@ -48,30 +48,26 @@
 // after the stop bit, still well before the fastest reply at 140 us.
 #define TRANSMIT_RECOVERY_CYCLES 21600u
 #define TRANSMIT_FRAME_TAIL_CYCLES 8400u
-// Pace empty polls on CPU0 using CCOUNT so idle waiting does not contend with
-// CPU1's sampler over shared DRAM or IRAM (window traps / esp_timer calls).
-// 19200 cycles (80 us) is shorter than one UART byte (86.8 us) and below the
-// 140 us reply turnaround; only applied when the capture ring is actually empty.
+// Pace empty polls on CPU0 by CCOUNT: idle waiting otherwise contends with
+// CPU1's sampler over shared DRAM and IRAM (window traps, esp_timer calls).
+// 80 us is shorter than one UART byte (86.8 us) and the 140 us reply turnaround.
 #define EMPTY_POLL_PACE_CYCLES 19200u
 #define ACTIVE_POLL_PACE_CYCLES 7200u
-/* A poll that leaves fewer readings than this waits out the pace. In bright
- * light a reading arrives every ~240 cycles, about what one poll costs: a poll
- * that waited only for an empty ring chased the sampler one reading at a time
- * and paid the whole call for each. The pace lets at most ~80 readings gather,
- * 1% of the ring. A poll that leaves more is behind and polls again at once. */
+/* A poll that leaves fewer readings than this waits out the pace: in bright
+ * light a reading arrives about as often as a poll costs, so polling until the
+ * ring is empty would pay a whole call per reading. A poll that leaves more is
+ * behind and polls again at once. */
 #define PACE_BACKLOG 16u
 #define MODE_CHANGE_TIMEOUT_US 25000u
-// Cover quiet ripple over several milliseconds, not just one locally quiet
-// portion. Short windows admitted false bytes on the physical Stick. Allow
-// enough budget for 4096 samples even on slow pads (~800-1000 cycles/sample).
+// Cover quiet ripple over several milliseconds, not one locally quiet stretch,
+// whose floor lets false bytes through. The timeout allows the full count even
+// on slow pads (~800-1000 cycles a reading).
 #define NOISE_CALIBRATION_SAMPLES 4096u
 #define NOISE_CALIBRATION_TIMEOUT_US 25000u
-/* The ring stays unread while the noise is measured, and measuring a reading
- * costs CPU0 about what the sampler takes to make one in daylight (~350 of
- * ~400 cycles at 180 uA, priced): 6144 readings measured with 2048 slots left
- * overflowed it. So the wait ends at half the ring, and the last 2048 readings
- * are measured (3.5 ms of daylight, more elsewhere) while the free half
- * gathers ~1800. */
+/* The ring stays unread while the noise is measured, and in daylight measuring
+ * a reading costs CPU0 about what the sampler takes to make one. So the wait
+ * ends at half the ring, and measuring the last NOISE_CALIBRATION_MEASURED
+ * readings fits in the free half. */
 #define NOISE_CALIBRATION_WAIT_LIMIT (OBSERVATION_CAPACITY / 2u)
 #define NOISE_CALIBRATION_MEASURED 2048u
 
@@ -357,10 +353,9 @@ static void IRAM_ATTR __attribute__((noinline)) capture_loop(void)
                 }
                 if (calibration.ready) {
                     if (calibration.floating_blocks > 0u && calibration.probe_batches == 0u) {
-                        /* Deterministic 16-sample direct-pulled pad probe (~10-40 us)
-                         * measures exact pull-down rate r_pd with maximum lever arm,
-                         * zero floating-crossing ambiguity under 100/120 Hz flicker,
-                         * and zero dependence on CPU0 bus stalls. */
+                        /* Probe the pad direct-pulled: r_pd with the largest lever
+                         * arm, free of floating-crossing ambiguity under 100/120 Hz
+                         * flicker and of CPU0 bus stalls. */
                         calibration.settled_blocks = calibration.floating_blocks;
                         calibration.floating_blocks = 0u;
                         set_capture_window(&capture, 0u);
@@ -545,12 +540,10 @@ static void measure_receiver_noise(void)
     do {
         published = acquire_word(&receiver.write_count);
         // No records can be overwritten until read_count advances. Measure
-        // only after the last capture-window change, not a fixed skip count.
+        // only after the last capture-window change.
         for (; scanned < published; ++scanned) {
             /* A merged reading's trip count is not a flag: counted as one, every
-             * daylight reading restarted the clean run, and the fallback below
-             * measured all ~4096 readings while the free half filled (turn-1
-             * overflows in retail-peer-daylight). */
+             * daylight reading would restart the clean run. */
             if (receiver.observations[scanned].flags & ~INFRARED_OBSERVATION_TRIPS_MASK) clean_start = scanned + 1;
         }
         if (published - clean_start >= NOISE_CALIBRATION_SAMPLES ||
@@ -577,9 +570,8 @@ static void measure_receiver_noise(void)
     } else if (published >= 16u) {
         infrared_decoder_measure_noise(&decoder, receiver.observations, published);
     }
-    // Seed the background and noise floor from the trailing quiet window
-    // without re-running live quiet analysis across all 4096 samples while CPU1
-    // continues filling the ring.
+    // Seed the background from the trailing readings only: CPU1 keeps filling
+    // the ring meanwhile.
     unsigned position = published > clean_start + 256u ? published - 256u : clean_start;
     while (position < published) {
         unsigned consumed;
@@ -816,9 +808,9 @@ bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us)
     if (!wait_for_mode(RECEIVE_TRANSMIT, MODE_CHANGE_TIMEOUT_US)) {
         return false;
     }
-    /* Transmitting takes ownership of the half-duplex port. Samples from
-     * the previous receive turn cannot belong to the next reply. CPU1 is now
-     * paused in RECEIVE_TRANSMIT, so snapshotting the ring has zero impact. */
+    /* Transmitting takes the half-duplex port: readings from the receive turn
+     * cannot belong to the reply. CPU1 is paused in RECEIVE_TRANSMIT, so the
+     * snapshot cannot disturb sampling. */
     ir_trace_flush_rx();
     ir_trace_snapshot_paused(receiver.observations, OBSERVATION_CAPACITY,
                              acquire_word(&receiver.write_count), &decoder,
@@ -933,8 +925,8 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             bool idle = infrared_decoder_is_idle(&decoder) &&
                         (epoch_us + elapsed_us >= adapt_holdoff_until_us);
             bool need_bright = live_calibration.floating_blocks < INFRARED_INITIAL_FLOAT_BLOCKS;
-            /* The loop below, for the batches where it can change nothing but
-             * the streaks: exactly what it would do, once per batch. */
+            /* Must do exactly what the loop below does for a batch that can
+             * change nothing but the streaks. */
             if (__builtin_expect(steady, 1)) {
                 if (!live_calibration.ready || !adapt_allowed) goto adapted;
                 if (!idle || window_holds(observations, consumed, live_calibration.floating_blocks,
@@ -969,7 +961,6 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                     uint32_t dur = infrared_trip_cycles(&observations[i]);
                     uint32_t flt = infrared_pulled_after(&observations[i]);
                     bool timed_out = (flg & INFRARED_ERROR_ACQUISITION_GAP) != 0;
-                    /* Exact fast-skip when sample cannot advance any adaptation streak. */
                     if (__builtin_expect(!timed_out &&
                                          (!idle ||
                                           (dur <= INFRARED_DARK_TARGET_CYCLES + 240u &&
@@ -1062,10 +1053,9 @@ bool infrared_can_yield(void)
 
 void infrared_pace_idle(void)
 {
-    /* Wait out EMPTY_POLL_PACE_CYCLES in flash/I-cache using CCOUNT instead of
-     * spinning app_main -> pw_tick -> IrProtocolTick -> infrared_receive, which
-     * triggers millions of Xtensa register-window overflow traps in IRAM and
-     * contends with CPU1's sampler. */
+    /* Wait in flash/I-cache by CCOUNT: spinning through pw_tick ->
+     * infrared_receive instead takes register-window overflow traps in IRAM,
+     * which contend with CPU1's sampler. */
     if (opened && last_poll_empty) {
         uint32_t pace = decoder.pending ? ACTIVE_POLL_PACE_CYCLES : EMPTY_POLL_PACE_CYCLES;
         while ((uint32_t)(cycle_count() - last_empty_poll_cycle) < pace) {
@@ -1110,9 +1100,8 @@ bool pw_host_infrared_open(void)
     // A previous stop may have timed out. Reclaim CPU1 before touching its pin.
     if (!infrared_close()) return false;
     /* The transmitter's DMA buffer needs 6 KiB contiguous and is kept once made.
-     * Take it before the trace sizes its buffers from the free heap: free bytes
-     * are not a contiguous block, and a trace chunk taken first left RMT with
-     * ESP_ERR_NO_MEM whenever the layout put the heap just over a chunk. */
+     * Take it before the trace sizes its buffers from the free heap, whose free
+     * bytes need not be contiguous. */
     if (!initialize_transmitter()) return false;
     session_reconfigures = 0;
     session_overflows = 0;

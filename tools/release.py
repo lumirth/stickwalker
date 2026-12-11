@@ -358,7 +358,7 @@ def publish(tag):
                 released=date.today().isoformat(),
             )
             catalog_path.write_text(format_catalog(catalog), encoding="utf-8")
-            # Payloads live in the immutable versioned release; advertise both legacy and catalog feeds.
+            # Payloads stay in the immutable versioned release; firmware-feed holds only feeds.
             run(
                 "gh", "release", "upload", "firmware-feed",
                 str(assets / "firmware.json"),

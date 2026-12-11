@@ -34,7 +34,6 @@ void pw_port_DowsingAwardBonus(void)
     WattsAdd(g_ui.view.dowsing.wattsAwarded);
     return;
   }
-  /* Reduce an eight-bit draw modulo 100 for the bonus-item chance. */
   if ((u8)(RandomNext() >> 3) % 100 >= bonus->itemChance) {
     g_ui.view.dowsing.wattsAwarded = (g_ui.view.dowsing.attemptsLeft * 4 + 2);
     WattsAdd(g_ui.view.dowsing.wattsAwarded);

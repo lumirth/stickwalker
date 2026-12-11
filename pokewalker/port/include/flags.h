@@ -23,8 +23,9 @@
 #define EVENT_MOTION 0x80
 #define EVENT_CLEAR(event) (0xFF ^ (event))
 
-/* SystemFlags and SystemEvents retain the explicit byte masks above on GCC.
- * Other unions use only named fields and retain their upstream definitions. */
+/* GCC allocates bit-fields from bit 0 here, so SystemFlags and SystemEvents
+ * reverse upstream's field order to match the byte masks above. No code masks
+ * the other unions' bytes, so they keep upstream's order. */
 typedef union {
   u8 byte;
   struct {
@@ -67,8 +68,7 @@ typedef union {
     u8 reserved3 : 1;
     u8 movingRight : 1;
     u8 smallFrame : 1;
-    u8 entered
-        : 1; /* Home entry writes this bit; its animation never reads it. */
+    u8 entered : 1;
   } bits;
 } HomeMotionFlags;
 

@@ -45,8 +45,6 @@ void pw_port_RadarChooseEncounter(void)
   }
 
   ScratchReset();
-  /* This inventory read has no consumer before Course replaces it in scratch.
-   */
   buffer = ScratchAlloc(sizeof(((WalkData *)0)->pokemon));
   EepromRead(PW_EEPROM_MEMBER_ADDRESS(EEPROM_WALK, WalkData, pokemon), buffer,
              sizeof(((WalkData *)0)->pokemon));
@@ -63,7 +61,6 @@ void pw_port_RadarChooseEncounter(void)
         randomValue = RandomNext();
 
         {
-          /* Course indices 0, 1, 2 require 3-4, 2-3, 1-2 correct patches. */
           u8 draw = ((randomValue >> 3) & 1);
           index = -index;
           index += draw;

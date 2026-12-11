@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Older decoders (0.2.0) do not name their state size; all of it is state. */
+/* A decoder that names no state size: all of it is state. */
 #ifndef INFRARED_DECODER_STATE_BYTES
 #define INFRARED_DECODER_STATE_BYTES (sizeof(InfraredDecoder))
 #endif
