@@ -155,6 +155,13 @@ int main(int argc, char **argv)
                     p[i] = (uint8_t)(hexval(line[2 + 2 * i]) << 4 | hexval(line[3 + 2 * i]));
                 }
                 have_state = 1;
+            } else if (!ignore_state) {
+                fprintf(stderr,
+                        "%s: logged decoder state is %d bytes; this decoder loads %zu to %zu. "
+                        "Log again with the current firmware, or pass -a to start from init.\n",
+                        argv[argi], (len - 2) / 2, offsetof(InfraredDecoder, ring),
+                        (size_t)INFRARED_DECODER_STATE_BYTES);
+                exit(2);
             }
             break;
         case 'O':

@@ -5,6 +5,7 @@
 """
 
 import os
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -36,14 +37,24 @@ class ReplayBuild(unittest.TestCase):
             self.assertEqual(Path(again_a).read_bytes(), bytes_a)
             self.assertIn(b"harness_test_variant_b", Path(built_b).read_bytes())
 
+    def test_a_state_from_another_decoder_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dump = Path(tmp, "case.txt")
+            dump.write_text("C blocks=0 probe_dur=0 probe_flt=0\nT 0\n00\nV 0 0\nI " + "00" * 20 + "\n")
+            run = subprocess.run([ir_replay.build(), str(dump)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("pass -a to start from init", run.stderr)
+            self.assertEqual(subprocess.run([ir_replay.build(), "-a", str(dump)],
+                                            capture_output=True).returncode, 0)
+
 
 class Freshness(unittest.TestCase):
-    def test_firmware_built_before_a_decoder_edit_is_refused(self):
-        decoder = ROOT / "main/infrared/infrared_decoder.c"
+    def test_firmware_built_before_a_source_edit_is_refused(self):
+        paths, suffixes = freshness.sources("firmware")
+        edited, _ = freshness._newest((ROOT / p for p in paths), suffixes)
         with tempfile.TemporaryDirectory() as tmp:
             elf = Path(tmp, "stickwalker.elf")
             elf.write_bytes(b"")
-            edited = decoder.stat().st_mtime
             os.utime(elf, (edited - 1, edited - 1))
             with self.assertRaises(SystemExit) as refused:
                 freshness.require_fresh(elf, "firmware", "firmware")
@@ -58,7 +69,6 @@ class Freshness(unittest.TestCase):
 
 class TextLint(unittest.TestCase):
     def run_lint(self, name: str, text: str) -> int:
-        import subprocess
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / name
             path.write_text(text)
