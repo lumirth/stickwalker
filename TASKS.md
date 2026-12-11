@@ -20,6 +20,14 @@ target for its tests or requirement to reproduce its internals.
 - [x] Keep storage and migration tests, reset diagnostics and USB compatibility.
   Run [build checks](docs/building.md#checks) from clean firmware outputs.
 
+## 1.5. Native port and firmware cleanup complete
+
+- [x] Keep one explicit [native source list](pokewalker/game.txt) and an
+  [editing workflow](pokewalker/README.md) that verifies every original file.
+- [x] Separate board drivers, controls, settings, screens and USB commands.
+- [x] Stop on flash read errors, stage imports on demand and test interrupted
+  writes and abandoned uploads independently of the game and infrared.
+
 The next step is running firmware. Host tests cover storage and Desktop, but
 we haven't exercised the controls, screen, sleep or USB on a simulated Stick.
 Leave sampler and decoder choices open.

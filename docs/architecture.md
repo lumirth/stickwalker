@@ -4,7 +4,7 @@
 
 The game runs the Pokéwalker menus, pedometer and clock. The board supplies the buttons, motion samples, LCD, speaker and flash.
 
-`pokewalker/upstream/` contains the [pinned reconstruction](https://github.com/lumirth/pw/tree/6dc7bc09950078fa3fe0dffa4dae34e9549a99da). The [port guide](../pokewalker/README.md) explains how to edit the game, review each adaptation and verify the original sources. [CMake](../pokewalker/CMakeLists.txt) lists the game and driver files that run on StickS3.
+`pokewalker/upstream/` contains the [pinned reconstruction](https://github.com/lumirth/pw/tree/6dc7bc09950078fa3fe0dffa4dae34e9549a99da). The [port guide](../pokewalker/README.md) explains how to edit the game, review each adaptation and verify the original sources. The [source list](../pokewalker/game.txt) selects the original game files. [CMake](../pokewalker/CMakeLists.txt) adds the native drivers.
 
 [The main loop](../main/main.c) schedules game ticks, motion, display, audio and sleep. [Board drivers](../main/board/) report physical switches. [Controls](../main/controls.c) turns those into game buttons, a wake request or a Settings hold. [The UI](../main/ui.c) handles the active screen and [settings](../main/settings.c) handles persistence and Desktop updates. Only the control mapping is staged while editing it on the Stick.
 

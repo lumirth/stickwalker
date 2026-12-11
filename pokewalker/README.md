@@ -15,8 +15,10 @@ From the repo root, run
 python3 pokewalker/port.py edit
 ```
 
-Open the resulting C files and headers in `build/pw-edit/`. They include all
-current adaptations. Edit normally, then review and save your changes.
+Open the resulting C files and headers in `build/pw-edit/`. The editor and
+CMake share [game.txt](game.txt), which lists every original C file compiled
+on the Stick. The editor includes these files and the original headers with
+all current adaptations applied. Edit normally, then review and save your changes.
 
 ```sh
 python3 pokewalker/port.py diff
@@ -40,7 +42,7 @@ changed while you had unsaved edits, move the edit directory aside, run
 
 | Concern | Code |
 | --- | --- |
-| Which original files run, compiler options, artwork selection | [CMakeLists.txt](CMakeLists.txt) |
+| Native drivers, compiler options, artwork selection | [CMakeLists.txt](CMakeLists.txt) |
 | Bit order, EEPROM member offsets, record layouts | [Header patches](patches/include/) |
 | Little-endian fields, 16-bit arithmetic, unavailable Connect, host motion and time | [Application patches](patches/src/application/) |
 | Scratch pointer width and bounds | [Scratch patch](patches/src/support/lib_common.c.patch) |

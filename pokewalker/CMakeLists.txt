@@ -8,7 +8,8 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
   set(port_tool "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/port.py")
   file(GLOB_RECURSE patches CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/patches/*")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    ${patches} "${CMAKE_CURRENT_LIST_DIR}/port.py" "${CMAKE_CURRENT_LIST_DIR}/upstream.sha256")
+    ${patches} "${CMAKE_CURRENT_LIST_DIR}/game.txt"
+    "${CMAKE_CURRENT_LIST_DIR}/port.py" "${CMAKE_CURRENT_LIST_DIR}/upstream.sha256")
   execute_process(COMMAND ${port_tool} prepare "${native}" COMMAND_ERROR_IS_FATAL ANY)
   if(SW_RESIDENT_ASSETS_HEADER)
     configure_file("${SW_RESIDENT_ASSETS_HEADER}" "${artwork}/rom_assets.h" COPYONLY)
@@ -18,33 +19,8 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
 endif()
 
 # Compile one definition of each game function. H8-only units are left out.
-set(game
-  application/pw_battle.c
-  application/pw_builtin.c
-  application/pw_carry_overflow.c
-  application/pw_cutscenes.c
-  application/pw_diary.c
-  application/pw_dowsing.c
-  application/pw_follower_events.c
-  application/pw_follower_prompts.c
-  application/pw_fourier.c
-  application/pw_friend.c
-  application/pw_home.c
-  application/pw_local_settings.c
-  application/pw_main.c
-  application/pw_pack.c
-  application/pw_pedometer.c
-  application/pw_pictogram_menu.c
-  application/pw_pokeradar.c
-  application/pw_power.c
-  application/pw_rtc.c
-  application/pw_storage.c
-  application/pw_trainer.c
-  globals.c
-  startup/h8_rominfo.c
-  support/lib_clear.c
-  support/lib_common.c)
-list(TRANSFORM game PREPEND "${native}/src/")
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/game.txt" game)
+list(TRANSFORM game PREPEND "${native}/")
 idf_component_register(
   SRCS
     ${game}

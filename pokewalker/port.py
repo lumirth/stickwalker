@@ -17,6 +17,8 @@ STAMP = EDIT.parent / "pw-edit.sha256"
 
 
 def files(root):
+    if root.is_symlink():
+        raise SystemExit(f"Use a regular source directory at {root}.")
     result = {}
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
@@ -35,12 +37,19 @@ def verify():
     for name in sorted(expected.keys() | originals.keys()):
         if name not in originals or hashlib.sha256(originals[name]).hexdigest() != expected.get(name):
             raise SystemExit(f"Upstream changed at {name}. Restore the pinned tree and use port.py edit.")
-    return originals
+
+    # The editor and CMake use the same compilation units. Verify the whole
+    # pin above, including original drivers and other H8-only sources.
+    game = [Path(line) for line in (ROOT / "game.txt").read_text().splitlines()]
+    if not game or len(set(game)) != len(game):
+        raise SystemExit("List each selected pw source exactly once in game.txt.")
+    for name in game:
+        if name not in originals or name.suffix != ".c":
+            raise SystemExit(f"Expected a pinned C source in game.txt at {name}.")
+    return {name: data for name, data in originals.items() if name.suffix == ".h" or name in game}
 
 
 def diff(name, before, after):
-    if before == after:
-        return b""
     if name.suffix not in {".c", ".h"} or not after.endswith(b"\n") or b"\0" in after:
         raise SystemExit(f"Expected a C source or header ending in a newline at {name}.")
     path = name.as_posix().encode()
@@ -88,6 +97,7 @@ def apply(originals, changes):
 
 def fingerprint(changes):
     digest = hashlib.sha256((ROOT / "upstream.sha256").read_bytes())
+    digest.update((ROOT / "game.txt").read_bytes())
     for path, data in sorted(changes.items()):
         digest.update(path.as_posix().encode() + b"\0" + data)
     return digest.hexdigest()
@@ -111,6 +121,8 @@ def main():
     args = parser.parse_args()
     if (args.action == "prepare" and not args.output) or (args.output and args.action not in ("prepare", "check")):
         parser.error("Use prepare OUTPUT or check [OUTPUT].")
+    if EDIT.is_symlink() or STAMP.is_symlink():
+        raise SystemExit("Use a regular edit directory and stamp under build/.")
     originals = verify()
     changes = files(PATCHES)
     stamp = fingerprint(changes)

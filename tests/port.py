@@ -27,7 +27,7 @@ with TemporaryDirectory() as temp:
     root.mkdir()
     for directory in ("upstream", "patches"):
         shutil.copytree(source / directory, root / directory)
-    for name in ("port.py", "upstream.sha256"):
+    for name in ("port.py", "upstream.sha256", "game.txt"):
         shutil.copyfile(source / name, root / name)
     initial = snapshot()
     edit = root.parent / "build/pw-edit"
@@ -36,6 +36,9 @@ with TemporaryDirectory() as temp:
     output = root.parent / "native"
 
     run("edit")
+    skipped = Path("src/support/ir.c")
+    assert not (edit / skipped).exists()
+    assert (root / "upstream" / skipped).is_file()
     assert run("save") == ""
     run("prepare", root / "upstream", error="separate build directory")
     run("prepare", edit, error="separate build directory")
@@ -76,6 +79,6 @@ with TemporaryDirectory() as temp:
     renamed.write_bytes(saved)
     run("check", error="scope or context")
     renamed.unlink()
-    (root / "upstream" / target).write_bytes(changed)
+    (root / "upstream" / skipped).write_bytes(changed)
     run("check", error="Restore the pinned tree")
     print("Verified pw source pin, exact patch scope, edit round trip and stale edit protection")
