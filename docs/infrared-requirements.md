@@ -1,6 +1,6 @@
 # Infrared receiver requirements
 
-What the receiver must do, with a source for each number. A requirement here is a gate: a release does not ship while it fails. Everything else `ir_verify` measures is telemetry. It is printed, and blocks nothing.
+What the receiver must do, with a source for each number. A requirement here is a gate: `in_requirements()` in `e2e/src/bin/ir_verify/suites.rs` draws its line, and the release workflow does not build while one fails. Everything else `ir_verify` measures is telemetry. It is printed, and blocks nothing.
 
 `e2e/ir_tools/report_card.py` prints these numbers for any firmware tree.
 
@@ -55,19 +55,7 @@ What the receiver must do, with a source for each number. A requirement here is 
 
 | Requirement | Value | Source | Margin and why |
 |---|---|---|---|
-| CPU0 keeps up | Capture-ring peak under 50% through a 136-byte packet, under the emulator's priced CPU0, in dark (1.5 µA), room (20 µA) and daylight (160 µA), at 80 µA and at a close-range signal (2,000 µA in room light; 10,000 µA in the dark) | The one field failure (Ascrex, 2026-11-30) was CPU0 falling behind on a clean, strong, close-range packet. | 50% leaves room for the rest of the firmware's preemption. The priced model is harsher than silicon (e2e README), which adds margin. |
-
-### What that leaves a decoder
-
-The sampler hands CPU0 a reading each time the pad charges. Brighter light charges it sooner, so the reading rate follows the light, not the signal. The emulator's census of the receive path with decoding removed (`IR_INGEST_ONLY=1 tools/build.sh`, then `HEADROOM_BLOCKS=1 ir_verify --sweeps-only`), in CPU0 instructions per reading, 2026-12-09:
-
-| Light | Readings per ms | Receive path | Left for decoding |
-|---|---|---|---|
-| Dark, 1.5 µA | ~370 | ~98 | ~280 |
-| Room, 20 µA | ~510 | ~83 | ~215 |
-| Daylight, 160 µA | ~1,000 | ~79 | ~85 |
-
-While a byte is in flight the receive path costs about 13 fewer. A 136-byte packet lasts 11.8 ms, so the 50% ring gate lets a decoder run over these figures for the length of a packet. It can spend up to about 1.35× in daylight, 1.7× in room light and 1.9× in the dark, but only if CPU0 enters the packet caught up. Local main's decoder costs ~110–160 per reading in daylight, ~330 in room light and ~500 in the dark. Its quiet line alone costs more than a dark reading's period, so it enters dark packets thousands of readings behind. This branch's decoder costs about 320 per reading in the dark, 245 in room light and 128 in daylight, through a 136-byte packet at 80 µA (`e2e/ir_tools/cost.sh`, 2026-12-09, less the receive path and the census's own counters). All three are over their share, but only for the packet, so the ring fills during one and drains after: it peaks at 40–42% in daylight at 80 and 500 µA, 4.4% in the dark and 2.6% in room light. Daylight sits nearest the gate, and code layout alone moves its peak by about five points. The search judges ten to twenty lattices a byte, so work added to each judgement adds up: weighing every pair of slots for tails in every pass raised the daylight peak by twenty points.
+| CPU0 keeps up | Capture-ring peak under 50% through a 136-byte packet, under the emulator's priced CPU0, in dark (1.5 µA), room (20 µA) and daylight (160 µA), at 80 µA and at a close-range signal (2,000 µA in room light; 10,000 µA in the dark) | The one field failure (Ascrex, 2026-11-30) was CPU0 falling behind on a clean, strong, close-range packet. | 50% leaves room for the rest of the firmware's preemption. The priced model is harsher than silicon, which adds margin. |
 
 ## Range
 
@@ -77,7 +65,7 @@ Two corners are relaxed, and the reasons are physical. A pad that trips at the e
 
 Between room light and daylight the floor rises on a line, from 4.0 µA at 60 µA of background to 30 µA at 160 µA, because each reading's uncertainty grows with the background; the trip corners scale it as they scale the room's floor.
 
-Every gate above is also drawn at once. The fleet holds one or two quantities at their limits, and a defect that needs three together shows only when they are drawn together. `ir_verify`'s joint falsifier draws 2,000 channels uniformly from these tables (light log-uniformly, a third of them ramping from another level at the fastest change allowed, a filament lamp's flicker at the depth its mean allows, the board's measured noise, the measured tail) and every error in any of them fails the contract. It is never steered toward failures, so what it finds is the rate inside the contract. `JOINT_ONLY=1` runs it alone; `IR_JOINT_DRAWS` changes the count, and `IR_JOINT_SEED` (hex) draws another set. A draw that was traced and fixed is no longer evidence, so the verdict comes from a set no fix was traced against, with noise streams beyond those used while debugging.
+Every gate above is also drawn at once. The fleet holds one or two quantities at their limits, and a defect that needs three together shows only when they are drawn together. `ir_verify`'s joint falsifier draws channels uniformly from these tables (light log-uniformly, some of it ramping from another level at the fastest change allowed, a filament lamp's flicker at the depth its mean allows, the board's measured noise, the measured tail), and every error in any of them fails the contract. It is never steered toward failures, so what it finds is the rate inside the contract. A draw that was traced and fixed is no longer evidence, so the verdict comes from the seeds and noise streams in `e2e/heldout.txt`, which no fix was traced against.
 
 IrDA's own minimum irradiance, 4 µW/cm² (0.24 µA here), assumes an amplified receiver. The Stick reads its diode straight into a GPIO, so it does not try.
 

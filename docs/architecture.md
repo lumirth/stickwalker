@@ -16,7 +16,7 @@ Core 1 runs the sampler in `main/infrared/infrared_measure.S`. Each measurement 
 
 From one measurement's crossing to the next release, the pin can't see light, so the sampler keeps that gap short. At the crossing it writes the recharge and the next measurement's pull setting together, and stores the observation while the pin charges. It then polls the pin until it reads high. On one core, APB writes land in order, so a high pin proves both writes have landed. That fences them in a cycle or two, without an APB read-back and without relying on how `memw` treats posted writes. A dark-room measurement repeats about every 2.7 µs and is blind for about 0.3 µs of it. The sampler also reads the pin as soon as the pull-down switches on, because a pulse often moves the crossing to that moment. Before each connection, the driver measures 4,096 settled observations to choose the floating window and the starting light level.
 
-Core 0 turns observations into bytes in `main/infrared/infrared_decoder.c`. It converts each discharge time into the light the pin collected, follows the background and the quiet line's own noise, and lays a lattice of IrDA SIR bit slots over each byte's readings once they have all arrived: a slot is lit when its pulse window holds light above the background its dark flanks show. Inside a packet it follows the packet's own clock rate. The receiver ignores the pin for 90 µs after its own transmission. [Infrared receiver](infrared-receiver.md)
+Core 0 turns observations into bytes in `main/infrared/infrared_decoder.c`. [Infrared receiver](infrared-receiver.md) gives its model.
 
 A measurement starts at least 224 cycles after the last one began, which caps the readings core 0 must handle at about 1,070 per millisecond. In the dark that limit never binds. In daylight the pin falls in about 50 cycles and then waits, so the receiver sees a pulse only through the one or two readings that land in it.
 
@@ -38,9 +38,9 @@ When USB is active, the controller stays awake even if the LCD sleeps. On batter
 
 ### Pocket power budget
 
-The motion journey records CPU residency, bus traffic, sleep entries, and flash rail power in `residency.csv`. The model uses 0.240 mA for SoC light sleep. The active CPU ranges are 10–25 mA up to 40 MHz, 22–36.1 mA up to 80 MHz, and 51.2–65.9 mA at 240 MHz. It adds the sensor's mode current and 0.152–0.180 mA for flash and PSRAM standby while their rail is powered. Conversion to battery current assumes 3.7 V and 90% efficiency. Use a discharge measurement for the board’s actual runtime.
+The motion journey records CPU residency, bus traffic, sleep entries and flash rail power in `residency.csv`, and models battery current from them. Only a discharge measurement gives the board's actual runtime.
 
-PSRAM is unused. On the StickS3, VDD_SPI can turn off during long light sleeps. The firmware uses an RTC minimum sleep interval of about 3.7 ms for interrupted sleeps and retains the 2.7 ms flash-ready wait on wake. It waits in a task for deadlines under 10 ms. The flash supply and its capacitance determine the minimum safe wake delay. [ESP-IDF flash power-down](https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32s3/api-reference/system/sleep_modes.html#power-down-of-flash) · [BMI270 datasheet](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmi270-ds000.pdf) · [StickS3 schematic](https://docs.m5stack.com/en/core/StickS3)
+PSRAM is unused. On the StickS3, VDD_SPI can turn off during long light sleeps, so the firmware waits for flash to be ready on wake and waits in a task for short deadlines. The flash supply and its capacitance set the minimum safe wake delay. [ESP-IDF flash power-down](https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32s3/api-reference/system/sleep_modes.html#power-down-of-flash) · [BMI270 datasheet](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmi270-ds000.pdf) · [StickS3 schematic](https://docs.m5stack.com/en/core/StickS3)
 
 ## Saves and USB
 
@@ -50,12 +50,7 @@ The 64 KiB EEPROM working image lives in internal SRAM. The save service journal
 
 The host worker owns the selected serial port. A palette edit updates the screen immediately and the Stick saves the settings after 300 ms of inactivity. Palette edits preserve the physical controls selected on the Stick.
 
-Firmware and Desktop update independently, so neither may require the other to update:
-
-- Desktop changes only firmware, saves and palettes. Everything else is set on the Stick, and Desktop carries the Stick's own settings through without interpreting their values.
-- The status reply keeps its first 225 bytes. New fields go after them, and Desktop ignores bytes it doesn't know.
-- A new Stick-only setting gets its own NVS key, not a field in the 151-byte settings block.
-- A capability Desktop needs from firmware is a new command. Firmware answers commands it doesn't know with an error, which Desktop reads as "not supported".
+Firmware and Desktop update independently, so neither may require the other to update. Desktop changes only firmware, saves and palettes, and carries the Stick's own settings through without interpreting their values. The asserts in `main/management.h`, the status test in `crates/sw-host/src/usb.rs` and the management journey hold the wire to that.
 
 ## Installation and updates
 
