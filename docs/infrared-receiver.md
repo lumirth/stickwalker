@@ -57,4 +57,5 @@ Remote controls' carriers (36–56 kHz) fall on or near the bit grid. Like a pee
 
 - **Fitting a pulse shape to each slot.** Least squares against a modelled pulse needs a noise model the readings do not have. On real captures one late crossing dragged the background below zero and every reading looked lit. Repeated over hundreds of lattices, the fits also cost several times what CPU0 has.
 - **A background interpolated per slot.** In short flanks it read pulses as background, and it cost more than the readings left in daylight.
+- **Dithering the poll phase.** Quantization would average out, but in daylight the background absorbs the fixed offset, and that is what lets a one-trip pulse stand above it. Dithered, every merged reading carries the whole poll as noise.
 - **Floating point.** The processor divides floats in software, and a byte has to cost a few thousand instructions, so everything here is integer.
