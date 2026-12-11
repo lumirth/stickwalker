@@ -166,10 +166,8 @@ def run(args, output: Path) -> None:
                 rep = invoke([sys.executable, ROOT / "e2e/trace.py", "replay", err_trace],
                              f"{name} error trace replay", cwd=ROOT)
                 assert "exact checkpoint state" in rep.stdout, f"Error trace did not use exact checkpoint: {rep.stdout}"
-                # Closed-loop check: offline replay from the pre-error checkpoint must
-                # match the live RX_PKT event logged by firmware (same byte count &
-                # leading bytes) and reproduce the link failure (decoder error,
-                # truncated 2..7 byte frame, or bad 16-bit packet checksum).
+                # The offline replay from the pre-error checkpoint must match the live
+                # RX_PKT event and reproduce the link failure.
                 import trace as swtrace
                 parsed_err = swtrace.parse_trace(err_trace.read_bytes())
                 rx_pkts = [e for e in parsed_err["events"] if e["kind"] == 3]
@@ -190,9 +188,7 @@ def run(args, output: Path) -> None:
                     assert 0 < len(replayed_bytes) <= live_len, (
                         f"Offline replay byte count {len(replayed_bytes)} out of range for live RX_PKT len {live_len}: {rep.stdout}"
                     )
-                    # Exact byte-for-byte verification: every byte decoded offline from
-                    # the pre-error InfraredDecoder checkpoint must match the exact
-                    # corresponding suffix of the live firmware packet buffer.
+                    # Every byte decoded offline must match the same suffix of the live packet.
                     expected_suffix = live_bytes[live_len - len(replayed_bytes) :]
                     assert replayed_bytes == expected_suffix, (
                         f"Offline replay mismatch ({len(replayed_bytes)}/{live_len}B): "
@@ -342,8 +338,26 @@ def run(args, output: Path) -> None:
         assert paired[COURSE] == expected[0xD700:0xD700 + 10430]
         assert paired[0xCC00:0xCC00 + 548] == expected[0xD480:0xD480 + 548]
 
-    # DAG tasks: name -> (priority_desc, deps, callable).
-    # Higher priority runs first (longest-job-first + critical-path roots first).
+    def stop_invariance():
+        """A send's core states, stopped every millisecond and every 40 us, agree at every
+        millisecond: where the host stops the emulator must not change the run."""
+        states = []
+        for label, stride in (("coarse", "1000"), ("fine", "40")):
+            dump = output / f"stop-invariance-{label}.txt"
+            dump.unlink(missing_ok=True)
+            send(f"stop-invariance-{label}", SIM_STOP_US=stride, SIM_STOP_DUMP=str(dump),
+                 STICK_IR_PATH="weak", STICK_SEED="1")
+            states.append({int(line.split()[0]): line for line in dump.read_text().splitlines()})
+        common = sorted(states[0].keys() & states[1].keys())
+        assert len(common) > 1000, f"only {len(common)} common stops"
+        differ = [c for c in common if states[0][c] != states[1][c]]
+        assert not differ, (
+            f"core states depend on where the emulator stops, first at cycle {differ[0]}: "
+            f"{states[0][differ[0]]} against {states[1][differ[0]]}. Devices must advance in rounds "
+            "on the 1 us grid, with offsets from the cell's index (e2e/src/rig.rs, esp32s3.patch).")
+
+    # name -> (priority, deps, callable): higher priority runs first, so the
+    # longest jobs and the roots others wait on start early.
     tasks = {}
 
     def add(name, fn, *, deps=(), priority=50):
@@ -357,7 +371,6 @@ def run(args, output: Path) -> None:
     add("send", run_send_root, priority=100)
     add("cut-during-publication", faulted("cut-during-publication", {"STICK_TEAR_COMMIT": "publish"}), priority=98)
 
-    # Independent journeys (longest-job-first).
     add("pair-slow-pad-low-trip", lambda: paired_course(boot(
         "pair-slow-pad-low-trip", "pair", erased, STICK_PEER_EEPROM=str(args.empty),
         STICK_COURSE_EEPROM=str(args.course), STICK_IR_PATH="slow-pad-low-trip",
@@ -399,6 +412,7 @@ def run(args, output: Path) -> None:
     add("diode-reversed-reject", faulted("diode-reversed-reject", {"STICK_DIODE_FAULT": "reversed", "STICK_IR_PATH": "bright"}), priority=45)
     add("diode-reversed-room-reject", faulted("diode-reversed-room-reject", {"STICK_DIODE_FAULT": "reversed", "STICK_IR_PATH": "nominal"}), priority=45)
     add("diode-5v-miswire-reject", faulted("diode-5v-miswire-reject", {"STICK_DIODE_FAULT": "short-5v", "STICK_POWER": "battery"}), priority=45)
+    add("stop-invariance", stop_invariance, priority=40)
     add("first-boot", first_boot, priority=40)
     add("second-identity", second_identity, priority=40)
     add("imported-identity", imported_identity, priority=40)
@@ -406,7 +420,7 @@ def run(args, output: Path) -> None:
     if args.pair:
         add("pair", run_pair_trace, priority=70)
 
-    # Dual-VM Stick<->Stick peers (heaviest jobs: start immediately once `send` completes).
+    # Stick-to-Stick peers, the heaviest jobs, start as soon as `send` completes.
     add("peers", peers(compact=False), deps=("send",), priority=92)
     add("peers-hard", peers("peers-hard", STICK_IR_PATH="bright", STICK_IR_PATH_B="weak",
                             STICK_SEED="1", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1", STICK_PEER_STAGGER_MS="27"), deps=("send",), priority=92)
@@ -433,7 +447,6 @@ def run(args, output: Path) -> None:
                                     STICK_SEED="8", STICK_SELF_ECHO="1", STICK_CACHE_TIMING="1",
                                     STICK_PEER_STAGGER_MS="750"), deps=("send",), priority=92)
 
-    # Retail Pokewalker peer journeys.
     add("retail-peer", retail_peer(), deps=("send",), priority=84)
     # A walker running the unmodified upstream protocol and EEPROM driver.
     add("upstream-peer", retail_peer("upstream-peer", STICK_UPSTREAM_PEER="1"), deps=("send",), priority=84)
@@ -463,7 +476,6 @@ def run(args, output: Path) -> None:
     add("retail-peer-responder-overload", retail_peer("retail-peer-responder-overload", path="bright", STICK_RETAIL_RESPONDER="1",
                                                       STICK_APPROACH_MS="350", STICK_TX_STRETCH_CYCLES="145"), deps=("send",), priority=85)
 
-    # Chained & remaining send-dependent journeys.
     add("gameplay", gameplay, deps=("send",), priority=80)
     add("pocket-walk", pocket_walk, deps=("send",), priority=78)
     add("gift-and-reset", gift_and_reset, deps=("send",), priority=76)
@@ -522,7 +534,6 @@ def run(args, output: Path) -> None:
                 parts.append(f"ir={ir:.2f}s")
         return " " + " ".join(parts) if parts else ""
 
-    # Execute DAG with longest-job-first priority scheduling.
     started = time.monotonic()
     pending = set(tasks)
     done = set()
