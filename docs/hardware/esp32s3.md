@@ -10,13 +10,20 @@ holds its CS inactive. The [runner](../../sim/run) checks a revision 0 mask
 ROM from the SDK. A ROM filename alone cannot establish the chip revision,
 eFuse state, memory identity or strapping of a particular board.
 
-**Boot check.** [Step 2](../../sim/src/main.rs) calls `set_strap(15)`.
-TRM register 6.15 puts G46 in bit 2 and G0 in bit 3. That value reports
-both high. PICO-1 §2.3 and K150 sheet 4 indicate a pull-down on G46, the
-TX gate. Normal SPI boot accepts either G46 value when G0 is high, so a
-successful boot misses the difference. Sample the pins at reset, including
-PM1 control of G0. Check normal boot and joint download (both low), then
-verify later GPIO writes leave the sampled strap value unchanged.
+[The K150 constructor](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/src/board/k150/mod.rs)
+sets the package, routes and boot inputs. Step 2 forced strap value 15,
+which reported both G46 and G0 high. TRM register 6.15 puts G46 in bit 2 and
+G0 in bit 3. PICO-1 §2.3 and K150 sheet 4 indicate a pull-down on G46.
+Normal SPI boot accepts either G46 value when G0 is high. The independent
+ROM test checks normal and joint download boot, sampled straps and the
+PSRAM density register. G3 defaults to an assumed low sample.
+
+[Reproduce the probes](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/docs/k150.md)
+for this pin. At 80 MHz, a one-microsecond deadline for 64 retired jumps
+changes outcome between one and two cycles per instruction. A simultaneous
+second-core miss changes the result again for a cold 32-byte read. Treat
+these as sensitivity checks until execution and arbitration costs can be
+bounded for a specific path.
 
 ## A clock discrepancy that survives the sleep test
 
@@ -44,20 +51,13 @@ Follow `esp_hw_support/sleep_modes.c` for the power-down decision and wake
 delay, including short sleeps. The app explicitly calls light sleep in
 `board_wait`.
 
-At the Step 2 pin, `esp-periph/src/timg.rs` reports calibration ready immediately
-and supplies a count derived from the same `RTC_SLOW_HZ` constant as [sleep.rs](../../sim/src/sleep.rs).
-The guest can see plausible elapsed time when the errors cancel.
-Comparing single ticks with jumps checks batching under this shared assumption.
-
-**First independent test.** Select each source in a small S3 program. Measure
-RTC count deltas against a fixed input of 40 million crystal cycles. With
-nominal clocks and no transition in the window, expect 68,359 or 68,360
-divided edges depending on phase, versus 136,000 RC_SLOW edges. Separately
-measure the reported calibration. Change the modeled oscillator frequency
-and verify both readouts move together. Exercise a wake level before, at
-and after the minimum count. Repeat with tick batching enabled. Preserve
-fractional phase through sleep, source changes and event boundaries where
-the underlying oscillator keeps running.
+The old calibration and sleep paths shared a fixed 150 kHz assumption.
+Two errors could cancel. [Independent tests](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/tests/clocks.rs)
+now count divided and undivided edges across 40 million crystal cycles,
+check calibration completion and timeouts, change oscillator inputs and
+exercise timer and GPIO wakes around the minimum count. The calibration
+result uses a nominal ratio with integer truncation. Drift, startup and
+source changes during a measurement still need characterization.
 
 ## Other clocks
 
@@ -67,8 +67,8 @@ the underlying oscillator keeps running.
   A common time coordinate is fine. CPU cycles, APB edges, SYSTIMER
   ticks, each serial clock and off-chip time must each reflect their source.
 - A full-speed USB host issues frames at 1 ms intervals (USB 2.0 §7.1.12).
-  `esp-periph/src/usb_serial_jtag.rs` uses `cpu_hz / 4000`, four times that
-  rate. IDF's `esp_driver_usb_serial_jtag/src/usb_serial_jtag_connection_monitor.c`
+  K150 selects full-speed timing. The generic emulator retains its
+  accelerated default. IDF's `esp_driver_usb_serial_jtag/src/usb_serial_jtag_connection_monitor.c`
   samples and clears a latched SOF bit from the tick hook with a budget
   of three misses at 1 kHz. At this SDK pin the hook restores that budget
   on a disconnected-to-connected transition. A good tick while already
@@ -94,8 +94,10 @@ is available. Neither the exact die nor the distribution is known.
 
 Separate command transfer, internal busy time, polling, cache availability
 and persistence. Exercise typical and slow parts consistently within one
-run. Do not make a typical time a lower bound. The [S3 flash log](https://github.com/lumirth/esp32sim/blob/93cad73794f01e361b987ccf9475d8337e869450/esp32s3/src/bus.rs)
-observes immediate changes. The [power-cut scenarios](../../sim/README.md)
+run. Do not make a typical time a lower bound. The [S3 flash log](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/tests/flash_log.rs)
+observes completed changes. K150 uses the typical profile. Mapped accesses
+are conservatively blocked throughout busy and startup periods. Actual
+cache hits and the cost of serializing a command remain open. The [power-cut scenarios](../../sim/README.md)
 check completed operations. They cannot tell which bits survive loss of
 power while busy. Keep [storage fault tests](../../tests/storage.c) for assumed
 partial writes. Check interrupt delivery from IRAM and cache-dependent code
@@ -118,8 +120,9 @@ waveform, then check what the program wrote and what the model did.
 Consult the [experiment catalog](https://github.com/mikroverk/esp32sim/blob/088308a5b7723eebfb3381d1888e0e920d1a44b9/docs/experiments.md)
 by ID. [EX216](https://github.com/mikroverk/esp32sim/blob/088308a5b7723eebfb3381d1888e0e920d1a44b9/docs/evidence/i2c-addressing-timing/README.md)
 already schedules I²C byte/ACK deadlines. [EX235](https://github.com/mikroverk/esp32sim/blob/088308a5b7723eebfb3381d1888e0e920d1a44b9/docs/evidence/s3-spi3/README.md)
-explicitly commits SPI3 DMA immediately. Investigate shared scheduling before
-adding device-specific delays.
+originally committed SPI3 DMA immediately. K150 delays completion to the
+last edge and permits a variable fetch delay. The payload is still a single
+snapshot. Model progressive reads before drawing conclusions about races.
 
 Filter errata by chip revision, active path and SDK workaround. For example,
 RTC-126 concerns power-down of RTC peripherals on v0.0–0.2. Espressif reports

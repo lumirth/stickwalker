@@ -47,9 +47,9 @@ fn connect() {
 fn settings() {
     let mut stick = Device::paired();
     let original = stick.screen("original");
-    stick.board.borrow_mut().power = true;
+    stick.board.borrow_mut().pm.power_key(true);
     stick.run(1750);
-    stick.board.borrow_mut().power = false;
+    stick.board.borrow_mut().pm.power_key(false);
     stick.run(170);
     let page = stick.screen("settings");
     assert!(page != original);
@@ -245,6 +245,17 @@ fn sleep_wake() {
             (64..=66).contains(&save::seconds(&save)),
             "wrong saved time {}",
             save::seconds(&save)
+        );
+        let bus = &stick.machine.bus;
+        assert_eq!(
+            bus.periph.rtc.ram.read(0x74) >> 30,
+            2,
+            "check RTC_CLK_SRC_INT_8MD256 selection"
+        );
+        let [low, _, high, ..] = bus.periph.residency().expect("use the K150 clock model");
+        assert!(
+            low > 0 && high > 0,
+            "check esp_pm_configure and locks, no 10 or 80 MHz residency"
         );
         let cycles = stick.machine.bus.cycles;
         stick.machine.bus.flush_ticks();

@@ -68,47 +68,45 @@ when Connect returns. Leave sampler and decoder choices open.
 
 ### B. Establish time and execution
 
-- [ ] Start with the [RTC source and calibration test](docs/hardware/esp32s3.md#a-clock-discrepancy-that-survives-the-sleep-test).
-  Check the crystal, RC sources, CPU frequency changes and locks, APB,
-  timers, interrupt delivery and sleep across clock changes. Recheck single
-  ticks against jumps only after independent expectations pass.
-- [ ] Audit LX7 execution, both cores, memory and cache, GPIO routing, bus
-  arbitration and DMA. Use small programs with known instruction sequences,
-  programmed clocks and external events. Bound uncertain costs and identify
-  conclusions that change under those bounds.
-- [ ] Check SPI3 busy and completion against bits divided by SCLK. Exercise
-  overlapping interrupts and DMA. Model flash busy, polling and availability
-  through sleep and power loss. Check USB at 1 ms host frames, including
-  missed ticks, suspend, disconnect, reset and enumeration.
+- [x] Check [RTC sources, calibration and wake counts](docs/hardware/esp32s3.md#a-clock-discrepancy-that-survives-the-sleep-test).
+  Exercise CPU and APB clock switches with LX7 code and an independent
+  ESP-IDF lock probe. Check timers, IRQ routing, GPIO levels, watchdogs
+  and elapsed time across light sleep.
+- [x] Exercise both cores and vary instruction cost, cache fill cost, bus
+  contention and DMA delay. Record [which conclusions change](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/docs/k150.md#what-changes-when-execution-costs-change).
+  These are sensitivity points. A hard timing guarantee needs evidence
+  for the actual path and its worst case.
+- [x] Check SPI3 busy, DMA writeback and interrupt order against SCLK.
+  Check flash busy, polling, interrupted operations and power-up.
+  Check USB frame latching, suspend, disconnect and reset. Enumeration
+  is modeled at the level of completed host requests.
 
 ### C. Build the board in esp32sim
 
-- [ ] Instantiate the [K150 circuit](docs/hardware/sticks3.md) with the
-  correct package, memory, rails, PM1, controls, IMU, display, codec, amp,
-  expansion pins and IR hardware. Give each device its own state, clock,
-  reset and power behavior. Check boot straps and both normal and download
-  startup. Boot unrelated S3 firmware on this board.
-- [ ] Check both valid alternatives and failures at each boundary. Vary BMI270
-  upload sizes, try polling for ready, violate the power-save wait, cut the
-  shared LCD/audio supply, tap Power between reads, omit a watchdog feed
-  and disconnect a routed signal. Check what a program can observe.
-  Report a violated specification separately when the resulting behavior
-  is undocumented.
+- [x] Use one [K150 constructor](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/src/board/k150/mod.rs)
+  for independent programs and Stickwalker. Check package, straps,
+  normal and download boot, buses, buttons and supply routing.
+- [x] Check power-save timing, alternative BMI270 upload sizes, polling,
+  corruption, sensor clock and FIFO. Exercise the PM1 key latch, wake
+  retry and missed feed, LCD reset and rotation, shared rail loss,
+  wrong routes, codec clock and amplifier mode selection.
+- [ ] Complete the remaining [board behavior](docs/hardware/sticks3.md)
+  as independently specified. PM1 system commands, L2 shutdown and
+  restart, full IRQ and wake routing, and codec signal processing remain
+  open. The IR model currently stops at the powered gate. The external
+  diode, scene and peers belong here in Stickwalker.
 
 ### D. Challenge the product
 
-- [ ] Replace Stickwalker's simulated hardware and sleep internals with
-  the board in the fork. Keep firmware, user actions, external diode,
-  optical scene, peers and outcome checks here. Require no firmware hooks.
-- [ ] Rerun the Step 2 cases. Deliberately break the firmware in disposable
-  builds and show the relevant checks fail for the predicted reason.
-  Investigate discrepancies on both sides. Keep device tests fast and time
-  full boots separately. Document coverage, costs and remaining assumptions.
+- [x] Move simulated hardware and sleep internals to the fork. Keep user
+  actions, the compiled application and outcome checks here.
+- [x] [Run the nine cases and three disposable firmware faults](sim/README.md#challenge-the-checks).
+  Check the cause of each failure and time application runs separately
+  from the component probes. Preserve the [limits of the model](sim/README.md#simulator-boundary).
 
-**Done when** a clean checkout boots with the pinned fork, independent
-programs distinguish correct from faulty configurations, and the product
-scenarios run on the same reusable board. A passing scenario establishes
-only the behavior covered by its hardware model. Keep receiver choices open.
+Before using the simulator to choose a receiver, check any conclusion
+that depends on unbounded execution costs, progressive DMA reads, or an
+unmodeled pin or rail transition. A successful boot cannot settle these.
 
 ## 3. Establish what the peers actually require
 

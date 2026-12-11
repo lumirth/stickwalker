@@ -41,10 +41,10 @@ two RTC counters and their checksums to advance, and validate both mirrors.
 
 ## Working on esp32sim
 
-[Cargo.toml](Cargo.toml) pins all three direct emulator dependencies to one
+[Cargo.toml](Cargo.toml) pins both direct emulator dependencies to one
 commit of [the fork](https://github.com/lumirth/esp32sim). The normal run
-uses [Cargo.lock](Cargo.lock) with `--locked`. The [upstream license](ESP32SIM-LICENSE)
-applies. No emulator checkout is required.
+uses [Cargo.lock](Cargo.lock) with `--locked`. See the [emulator license](ESP32SIM-LICENSE) and the
+[Bosch image license](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/src/board/k150/BOSCH-LICENSE). No emulator checkout is required.
 
 To edit the emulator alongside Stickwalker, use a separate clone.
 
@@ -56,40 +56,62 @@ sim/run --esp32sim ../esp32sim sleep journal power-cut
 The option applies Cargo path patches for this invocation, including uncommitted
 edits. Cargo keeps the development lockfile under `build/sim/local/`. Omit the
 option to return to the pin. To adopt a change, run the [fork tests](https://github.com/lumirth/esp32sim#esp32sim),
-push the emulator commit, update the three `rev` values together and run
+push the emulator commit, update both `rev` values together and run
 `cargo check --manifest-path sim/Cargo.toml`. Review the lockfile and run
 `sim/run` before committing both files.
 
+## Test cost
+
+Start with the independent register and device tests in the [fork guide](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/docs/k150.md).
+On a local release build the clock, SPI3/USB and flash test binaries each
+finished in 10 ms or less after compilation. The K150 tests including the
+two Hello World ROM paths took about 100 ms. The separate IDF lock probe
+requires its own firmware build.
+
+One warm `sim/run` took 80 seconds including the firmware build check.
+The nine scenarios accounted for about 61 seconds, including 29 seconds for
+the two sleep runs. Under concurrent builds the scenarios took 181 seconds.
+Use the per-case times printed by the runner for planning. Host seconds
+do not measure device latency.
+
+## Challenge the checks
+
+Run `sim/check-faults` separately. It uses the pinned fork and disposable
+copies of the firmware. A clean control must pass first. Each independent
+edit must reach the scenario and produce the expected diagnostic. A build
+failure or an unrelated timeout fails the check. Logs stay in `build/sim/`.
+
+| Change in the copy | What catches it |
+| --- | --- |
+| Remove the first 450 µs wait after clearing power save | The BMI270 reports an early initialization attempt. The resulting device behavior is undocumented. |
+| Change G38 PWM to 2.5 kHz | The board reports the routed signal. The application test expects 5 kHz. |
+| Flip one bit of the embedded BMI270 image | The board compares the uploaded bytes with its independently sourced Bosch profile. |
+
 ## Simulator boundary
 
-Read the [S3 timing audit](../docs/hardware/esp32s3.md) and
-[board notes](../docs/hardware/sticks3.md) before interpreting timings.
-The firmware selects RC_FAST/256 for the RTC. The current model uses a
-fixed 150 kHz for calibration and sleep. Both runs below share that assumption.
+[The K150 guide](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/docs/k150.md) gives the board constructor,
+primary sources, probe commands and timing sensitivity results. Independent
+programs and the runner use the same package, straps, clock inputs and
+devices. Stickwalker supplies the flash contents, host actions, motion and
+outcome checks. Boot waits up to five simulated seconds for panel enable
+and checks the routed backlight. PNGs show the glass window in RGB565.
 
-- The native scheduler yields at a round boundary when the RTC requests
-  light sleep. The host advances the sleeping device. The RTC latches enabled
-  wake sources and handles interrupt status and write-one-to-clear bits.
-- A simulated USB serial host can be unplugged. Changing the USB PHY owner
-  or resetting the chip must preserve that choice. The sleep case checks
-  the host stays absent on battery before testing a button wake.
-- The journal and bank tests enable SPI1 logging to capture the resulting
-  bytes of each completed program or erase. They replay prefixes onto the
-  starting flash and cold boot those bytes. The full replay must match live
-  flash. Cuts inside a program belong to [the component tests](../tests/storage.c).
-- [Board code](src/board.rs) supplies the PM1 registers used by the firmware,
-  codec register readback, routed I²C and SPI devices, and the ST7789 glass
-  window. The BMI270 checks the configuration upload and samples at the
-  selected 25 or 50 Hz. Its FIFO and 25.6 kHz clock follow virtual time.
-- [Light sleep](src/sleep.rs) follows the pinned SDK's
-  `esp_hw_support/port/esp32s3/rtc_sleep.c` and S3 `rtc_cntl_reg.h`.
-  Digital execution stops. The 150 kHz RTC runs until the next alarm or
-  external event, respecting the minimum sleep count and enabled GPIO levels.
-  The sleep case also runs one RTC tick at a time. Both runs must agree on
-  elapsed bus cycles, RTC ticks, menu pixels, USB replies and flash contents.
+- The [S3 model](../docs/hardware/esp32s3.md) follows CPU and APB selections.
+  One second spans 240 million reference ticks. The sleep scenario checks
+  10 and 80 MHz residency, RC_FAST/256 selection and both wake sources.
+  [Sleep observations](src/sleep.rs) compare one-edge and batched advancement
+  for elapsed time, RTC count, pixels, status, exported save and flash.
+- The USB host supplies completed reset, address and configuration requests
+  at attach. The firmware sees 1 ms frame events. This leaves host-specific
+  enumeration latency and electrical reattachment untested.
+- Journal and bank scenarios replay completed operations from the SPI1 log.
+  They check the replay against live flash before booting prefixes. The fork
+  models WIP, polling, power loss and flash startup. [Storage tests](../tests/storage.c)
+  cover assumed partial writes. Exact interrupted bit patterns are unknown.
+- The [board](../docs/hardware/sticks3.md) models digital power and device
+  state. The sine wave tests step counting under a known input. Battery life,
+  gait accuracy, audio quality, analog wake behavior and optical reception
+  remain open. The external G5 diode and peers belong to later Connect work.
 
-These are functional checks. The CPU uses upstream's native scheduler and
-240 MHz time base. Dynamic CPU frequencies, flash latency, audio quality,
-battery consumption, USB enumeration by a physical host and electrical wake
-behavior remain outside this model. The motion signal exercises the pedometer
-path without establishing real walking accuracy. There is no infrared model.
+A passing boot is evidence for the tested sequence. Establish timing margins
+with the independent probes before relying on cache, DMA or interrupt latency.

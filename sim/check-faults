@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Check that broken firmware trips a specific observation on the pinned K150."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build/sim"
+
+
+def trial(copy, name, expected=None):
+    print(f"Booting {name}…", flush=True)
+    log = BUILD / f"fault-{name}.log"
+    with log.open("w") as output:
+        run = subprocess.run(["sim/run", "blank"], cwd=copy, stdout=output, stderr=subprocess.STDOUT)
+    text = log.read_text()
+    if expected is None:
+        if run.returncode == 0 and "Passed blank" in text:
+            return
+    elif run.returncode and "Running blank" in text and expected in text:
+        print(f"Detected {expected}", flush=True)
+        return
+    raise SystemExit(f"{name} should produce {expected or 'a normal boot'}. See {log}")
+
+
+def check(copy):
+    for path in ("CMakeLists.txt", "VERSION", "sdkconfig.defaults", "partitions.csv",
+                 "tools/build.sh", "sim/run", "sim/Cargo.toml", "sim/Cargo.lock",
+                 "crates/sw-host/src/protocol/wire.rs"):
+        (copy / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / path, copy / path)
+    for path in ("main", "pokewalker", "sim/src"):
+        shutil.copytree(ROOT / path, copy / path)
+
+    trial(copy, "control")
+    for source, name, old, new, expected in (
+        ("board.c", "early-init", b"esp_rom_delay_us(450);\n    if (!write_reg(imu, 0x59, 0))",
+         b"if (!write_reg(imu, 0x59, 0))", "BMI270 upload before power save exit"),
+        ("display.c", "backlight", b".freq_hz = 5000,", b".freq_hz = 2500,", "backlight 2500 Hz"),
+    ):
+        path = copy / "main/board" / source
+        original = path.read_bytes()
+        if original.count(old) != 1:
+            raise SystemExit(f"Update the {name} mutation in sim/check-faults for {source}")
+        path.write_bytes(original.replace(old, new))
+        trial(copy, name, expected)
+        path.write_bytes(original)
+
+    path = copy / "main/board/bmi270_config.bin"
+    image = bytearray(path.read_bytes())
+    image[32] ^= 1
+    path.write_bytes(image)
+    trial(copy, "image", "verify the uploaded BMI270 image against the Bosch profile")
+
+
+if __name__ == "__main__":
+    BUILD.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("IDF_PATH", str(ROOT / ".deps/esp-idf"))
+    os.environ.setdefault("IDF_TOOLS_PATH", str(ROOT / ".deps/idf-tools"))
+    with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+        check(Path(folder))

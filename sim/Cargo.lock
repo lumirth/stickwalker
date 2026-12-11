@@ -20,12 +20,12 @@ dependencies = [
 [[package]]
 name = "emu-core"
 version = "0.4.0"
-source = "git+https://github.com/lumirth/esp32sim.git?rev=642d895324482266945ba033b13e56268c4d6597#642d895324482266945ba033b13e56268c4d6597"
+source = "git+https://github.com/lumirth/esp32sim.git?rev=316e036e3f6202b19f02af578d1471c00d74882c#316e036e3f6202b19f02af578d1471c00d74882c"
 
 [[package]]
 name = "esp-periph"
 version = "0.4.0"
-source = "git+https://github.com/lumirth/esp32sim.git?rev=642d895324482266945ba033b13e56268c4d6597#642d895324482266945ba033b13e56268c4d6597"
+source = "git+https://github.com/lumirth/esp32sim.git?rev=316e036e3f6202b19f02af578d1471c00d74882c#316e036e3f6202b19f02af578d1471c00d74882c"
 dependencies = [
  "emu-core",
 ]
@@ -33,7 +33,7 @@ dependencies = [
 [[package]]
 name = "esp-soc"
 version = "0.4.0"
-source = "git+https://github.com/lumirth/esp32sim.git?rev=642d895324482266945ba033b13e56268c4d6597#642d895324482266945ba033b13e56268c4d6597"
+source = "git+https://github.com/lumirth/esp32sim.git?rev=316e036e3f6202b19f02af578d1471c00d74882c#316e036e3f6202b19f02af578d1471c00d74882c"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -42,7 +42,7 @@ dependencies = [
 [[package]]
 name = "esp32s3"
 version = "0.4.0"
-source = "git+https://github.com/lumirth/esp32sim.git?rev=642d895324482266945ba033b13e56268c4d6597#642d895324482266945ba033b13e56268c4d6597"
+source = "git+https://github.com/lumirth/esp32sim.git?rev=316e036e3f6202b19f02af578d1471c00d74882c#316e036e3f6202b19f02af578d1471c00d74882c"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -55,7 +55,6 @@ name = "stick-sim"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
- "esp-periph",
  "esp-soc",
  "esp32s3",
 ]
@@ -63,7 +62,7 @@ dependencies = [
 [[package]]
 name = "xtensa-lx7"
 version = "0.4.0"
-source = "git+https://github.com/lumirth/esp32sim.git?rev=642d895324482266945ba033b13e56268c4d6597#642d895324482266945ba033b13e56268c4d6597"
+source = "git+https://github.com/lumirth/esp32sim.git?rev=316e036e3f6202b19f02af578d1471c00d74882c#316e036e3f6202b19f02af578d1471c00d74882c"
 dependencies = [
  "emu-core",
 ]

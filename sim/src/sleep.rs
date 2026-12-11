@@ -1,67 +1,16 @@
-// S3 light sleep. See ESP-IDF rtc_sleep_start and soc/rtc_cntl_reg.h.
-// The digital domain is stopped. Only the RTC and off-chip board advance.
-use esp32s3::Machine;
-
-const DIV: u64 = esp32s3::periph::CPU_HZ / esp_periph::RTC_SLOW_HZ;
+// Observations only. The S3 owns oscillator phase, alarm and wake registers.
 #[derive(Default)]
 pub struct Sleep {
-    since: Option<u64>,
-    fraction: u64,
     pub single_tick: bool,
     pub advances: u64,
     pub timer: u32,
     pub gpio: u32,
 }
 impl Sleep {
-    pub fn advance(&mut self, m: &mut Machine, until: u64) {
-        let bus = &mut m.bus;
-        bus.flush_ticks();
-        let rtc = &mut bus.periph.rtc;
-        let enables = rtc.ram.read(0x3c) >> 15;
-        let high = rtc.ram.read(8);
-        let alarm = u64::from(high & 0xffff) << 32 | u64::from(rtc.ram.read(4));
-        let armed = enables & 8 != 0 && high & (1 << 16) != 0;
-        let pins = &bus.periph.gpio;
-        let button = enables & 4 != 0
-            && (0..pins.pins).any(|pin| {
-                let cfg = pins.pin[pin as usize];
-                cfg & (1 << 10) != 0
-                    && match cfg >> 7 & 7 {
-                        4 => !pins.level(pin),
-                        5 => pins.level(pin),
-                        _ => false,
-                    }
-            });
-        let minimum =
-            *self.since.get_or_insert(rtc.slow_ticks) + u64::from(rtc.ram.read(0x2c) >> 8 & 255);
-        let wake = if button {
-            minimum
-        } else if armed {
-            alarm.max(minimum)
-        } else {
-            u64::MAX
-        };
-        let ticks = wake.saturating_sub(rtc.slow_ticks);
+    pub fn advance(&mut self, m: &mut esp32s3::Machine, until: u64) {
+        let cause = m.bus.advance_light_sleep(until, self.single_tick);
         self.advances += 1;
-        let ticks = if self.single_tick {
-            ticks.min(1)
-        } else {
-            ticks
-        };
-        let delta =
-            (until - bus.cycles).min(ticks.saturating_mul(DIV).saturating_sub(self.fraction));
-        bus.cycles += delta;
-        bus.board.advance_to(bus.cycles);
-        self.fraction += delta;
-        rtc.slow_ticks += self.fraction / DIV;
-        self.fraction %= DIV;
-        if rtc.slow_ticks < minimum || !(button || (armed && rtc.slow_ticks >= alarm)) {
-            return;
-        }
-        let timer = armed && rtc.slow_ticks >= alarm;
-        self.timer += timer as u32;
-        self.gpio += button as u32;
-        assert!(rtc.wake_light_sleep((timer as u32) << 3 | (button as u32) << 2));
-        self.since = None;
+        self.timer += (cause >> 3) & 1;
+        self.gpio += (cause >> 2) & 1;
     }
 }

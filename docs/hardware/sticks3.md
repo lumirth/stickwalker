@@ -33,7 +33,8 @@ challenge [board.c](../../main/board/board.c).
   documented interface, a short press between reads of 0x48 leaves bit 7
   set until read. Bit 0 follows the level. Read twice after release.
   Expect 0x80 then 0x00 for an otherwise idle key.
-  [Step 2](../../sim/src/board.rs) only returns the level.
+  The [K150 tests](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/src/board/k150/mod.rs)
+  cover a tap between reads and watchdog reset in active and sleeping states.
 - Register 0x09 selects 100 or 400 kHz and the idle timeout. With idle
   sleep enabled and actually entered, the first I²C transaction wakes PM1
   and fails. Test a retry and a retained controller. Stickwalker writes
@@ -44,6 +45,9 @@ challenge [board.c](../../main/board/board.c).
   `M5.begin()` enables. Stickwalker initializes PM1 directly and clears
   boost on this branch. Before restoring TX, follow the rail through
   the switch to the LED, including startup and recovery after sleep.
+  On sheet 2 U6 feeds Internal_5V from USB. D10 blocks reverse current
+  from Internal_5V toward GROVE_5V. J2 pin 5 carries GROVE_5V to the
+  daughterboard. Model boost or a separate external supply at that node.
   The register alone supplies no settling-time measurement.
 - GPIO direction, latch, drive and mux all matter. Verify a latch write
   while the pin is still an input cannot energize a load. Check retention
@@ -51,9 +55,9 @@ challenge [board.c](../../main/board/board.c).
   and 0xa5 at WDT_KEY (0x0b) reloads it. The firmware chooses 90 seconds.
   Test a missed feed and a different valid timeout.
 - Separate the supply status at 0x04, battery reading at 0x22 and USB
-  host traffic. Step 2 fixes the battery at 3900 mV and couples the supply
-  to a host flag. The product guide's load examples are insufficient to
-  predict battery life or transient brownout.
+  host traffic. The runner supplies 3900 mV. K150 keeps the battery, USB power
+  and responding host independent. The product guide's load examples are
+  insufficient to predict battery life or transient brownout.
 
 ## Motion
 
@@ -74,7 +78,7 @@ status in device time. Check the following independently.
 4. Compare the uploaded stream to the independently retained Bosch
    `bmi270_config_file` when testing this profile. Its SHA-256 is
    `2d75e68e343a13ff99be98261dfbd99d9e8c6f267da9e3c5aeb883276ad178db`.
-   Step 2 compares against the same file the firmware embeds. Other valid
+   The fork retains its own Bosch copy. Other valid
    Bosch configurations can exist. A fixture mismatch alone cannot predict
    an undocumented device error code.
 5. Sensor time (p. 32, §5.2.24) wraps after 2²⁴ × 39.0625 µs = 655.36 s.

@@ -1,16 +1,14 @@
-mod board;
 mod cases;
 mod save;
 mod sleep;
 use save::WALKER;
 #[path = "../../crates/sw-host/src/protocol/wire.rs"]
 mod wire;
+use esp32s3::board::k150::{self, FRONT, SIDE};
 use esp32s3::Machine;
 use esp_soc::{SocBus, Stop};
 use std::{env, fs};
 const MS: u64 = esp32s3::periph::CPU_HZ / 1000;
-const FRONT: u8 = 11;
-const SIDE: u8 = 12;
 
 fn empty_flash() -> Vec<u8> {
     fs::read("../build/sim/firmware.bin").expect("Run sim/run to prepare the ROM and firmware")
@@ -24,7 +22,7 @@ fn paired_flash() -> Vec<u8> {
 
 struct Device {
     machine: Machine,
-    board: board::Shared,
+    board: k150::Shared,
     sleep: sleep::Sleep,
     seq: u16,
 }
@@ -34,10 +32,12 @@ impl Device {
     }
 
     fn boot(image: &[u8], usb: bool) -> Self {
-        let mut machine = esp32s3::machine([2, 5, 0, 0, 0, 1]);
-        // Native defaults, independent of the user’s esp32sim environment.
-        machine.vq_max = 1;
-        machine.bb_max = 1;
+        let (mut machine, board) = k150::machine(k150::Inputs {
+            mac: [2, 5, 0, 0, 0, 1],
+            vbus: usb,
+            serial_host: usb,
+            ..Default::default()
+        });
         machine
             .load_rom(&fs::read(env::var("STICK_SIM_ROM").unwrap()).unwrap())
             .unwrap();
@@ -45,13 +45,6 @@ impl Device {
         machine.console.mask = 3;
         machine.dbg.stop_on_unimplemented = true;
         machine.write_flash(0, image).unwrap();
-        machine.bus.set_reset_cause(1);
-        machine.bus.set_strap(15);
-        let board = board::Shared::default();
-        board.borrow_mut().usb = usb;
-        machine.bus.set_usb_serial_host(usb);
-        machine.bus.board = Box::new(board::Stick(board.clone()));
-        machine.bus.attach_board_devices();
         machine.boot_rom();
         let mut device = Self {
             machine,
@@ -59,14 +52,34 @@ impl Device {
             sleep: Default::default(),
             seq: 0,
         };
-        device.run(900);
-        device
+        if usb {
+            device.enumerate();
+        }
+        // Observe the board's first visible frame. Boot time depends on the
+        // storage contents and the clocks selected by the ROM and IDF.
+        for _ in 0..100 {
+            device.run(50);
+            if device.board.borrow().display_on() {
+                let (frequency, duty) = device
+                    .board
+                    .borrow()
+                    .backlight(&device.machine.bus)
+                    .expect("panel on without a backlight signal on G38");
+                assert!(
+                    (frequency - 5000.).abs() < 1. && duty > 0,
+                    "backlight {frequency} Hz with duty {duty}/65535"
+                );
+                return device;
+            }
+        }
+        panic!("panel never turned on within 5 s of boot");
     }
     fn start_walking(&self) {
-        self.board
-            .borrow_mut()
-            .imu
-            .start_walking(self.machine.bus.cycles);
+        self.board.borrow_mut().imu.acceleration = |time| {
+            let phase =
+                std::f64::consts::TAU * 2.0 * (time % (MS * 1000)) as f64 / (MS * 1000) as f64;
+            [0., 0., 1. + 0.52 * phase.sin()]
+        };
     }
     fn run(&mut self, ms: u64) {
         let machine = &mut self.machine;
@@ -87,6 +100,25 @@ impl Device {
             );
             assert_eq!(machine.reboots, 0);
         }
+        let board = self.board.borrow();
+        assert!(
+            board.violations.is_empty(),
+            "check K150 device configuration and timing: {:?}",
+            board.violations
+        );
+        assert!(
+            board.imu.violations.is_empty(),
+            "check BMI270 initialization: {:?}",
+            board.imu.violations
+        );
+        assert!(
+            !board.imu.unsupported_fifo,
+            "extend the BMI270 model for this FIFO format"
+        );
+        assert!(
+            !board.imu.unknown_image,
+            "verify the uploaded BMI270 image against the Bosch profile"
+        );
     }
     fn screen(&self, name: &str) -> Vec<u16> {
         let frame = self.board.borrow().frame();
@@ -94,9 +126,16 @@ impl Device {
         esp_soc::png::write_png_rgb565(&path, &frame, 240, 135, 2).unwrap();
         frame
     }
+    fn enumerate(&mut self) {
+        let usb = &mut self.machine.bus.periph.usb;
+        assert!(usb.bus_reset() && usb.set_address(1) && usb.configure());
+    }
     fn cable(&mut self, on: bool) {
         self.machine.bus.set_usb_serial_host(on);
-        self.board.borrow_mut().usb = on;
+        self.board.borrow_mut().pm.vbus = on;
+        if on {
+            self.enumerate();
+        }
     }
     fn status(&mut self, mode: u8) -> Vec<u8> {
         let out = self.request(wire::STATUS, &[]);
@@ -115,7 +154,7 @@ impl Device {
         self.exchange(op, payload, 0)
     }
     fn exchange(&mut self, op: u8, payload: &[u8], expected: u8) -> Vec<u8> {
-        assert!(self.machine.bus.periph.usb.connected);
+        assert!(self.machine.bus.periph.usb.configured());
         self.seq += 1;
         let request = wire::frame(op, self.seq, payload);
         self.machine.console.usb.clear();
