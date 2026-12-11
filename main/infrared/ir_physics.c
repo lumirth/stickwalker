@@ -223,7 +223,7 @@ void ir_calibrate_r_pd(InfraredDecoder *decoder,
         return;
     }
 
-    /* No probe. */
+    /* No probe: the noise measurement timed out before core 1 published one. */
     if (flt_pos * 2u < ns) {
         decoder->direct_pulled = true;
         decoder->r_pd = ir_clamp_i32(IR_R_SCALE / d_cal, IR_MIN_R_PD, IR_MAX_R_PD);

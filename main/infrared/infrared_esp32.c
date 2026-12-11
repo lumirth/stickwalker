@@ -844,18 +844,27 @@ bool infrared_transmit(const uint8_t *bytes, size_t length, uint64_t *ended_us)
     return true;
 }
 
-/* Whether every reading of a batch leaves the window as it is: none too dark,
- * none at the pull-down switch, none bright enough to narrow it. Such a batch
- * only ends the adaptation streaks (infrared_calibration_adapt). */
+/* Whether an idle reading leaves the window as it is: not too dark, not at the
+ * pull-down switch, not bright enough to narrow it. Such a reading only ends
+ * the adaptation streaks (infrared_calibration_adapt). */
+static inline __attribute__((always_inline)) bool reading_holds(uint32_t dur, uint32_t flt,
+                                                                uint32_t blocks, bool need_bright)
+{
+    if (dur > INFRARED_DARK_TARGET_CYCLES + 240u) return false;
+    if (flt != 0u && dur <= flt + 10u) return false;
+    const bool bright_enough = !need_bright || (flt == 0u && blocks > 0u) ||
+                               dur >= INFRARED_DARK_TARGET_CYCLES - 200u;
+    return bright_enough;
+}
+
 static inline bool window_holds(const InfraredObservation *o, unsigned n, uint32_t blocks,
                                 bool need_bright)
 {
-    uint32_t lo = need_bright ? INFRARED_DARK_TARGET_CYCLES - 200u : 0u;
-    uint32_t lo_floating = blocks == 0u ? lo : 0u;
     for (unsigned i = 0; i < n; ++i) {
-        uint32_t dur = infrared_trip_cycles(&o[i]), flt = infrared_pulled_after(&o[i]);
-        if (dur > INFRARED_DARK_TARGET_CYCLES + 240u) return false;
-        if (flt == 0u ? dur < lo_floating : (dur <= flt + 10u || dur < lo)) return false;
+        if (!reading_holds(infrared_trip_cycles(&o[i]), infrared_pulled_after(&o[i]), blocks,
+                           need_bright)) {
+            return false;
+        }
     }
     return true;
 }
@@ -925,8 +934,8 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
             bool idle = infrared_decoder_is_idle(&decoder) &&
                         (epoch_us + elapsed_us >= adapt_holdoff_until_us);
             bool need_bright = live_calibration.floating_blocks < INFRARED_INITIAL_FLOAT_BLOCKS;
-            /* Must do exactly what the loop below does for a batch that can
-             * change nothing but the streaks. */
+            /* A batch that can change nothing but the streaks: the loop below,
+             * taken at once. */
             if (__builtin_expect(steady, 1)) {
                 if (!live_calibration.ready || !adapt_allowed) goto adapted;
                 if (!idle || window_holds(observations, consumed, live_calibration.floating_blocks,
@@ -962,12 +971,9 @@ static inline __attribute__((always_inline)) bool infrared_receive_impl(Infrared
                     uint32_t flt = infrared_pulled_after(&observations[i]);
                     bool timed_out = (flg & INFRARED_ERROR_ACQUISITION_GAP) != 0;
                     if (__builtin_expect(!timed_out &&
-                                         (!idle ||
-                                          (dur <= INFRARED_DARK_TARGET_CYCLES + 240u &&
-                                           (flt == 0u || dur > flt + 10u) &&
-                                           (!need_bright ||
-                                            (flt == 0u && live_calibration.floating_blocks > 0u) ||
-                                            dur >= INFRARED_DARK_TARGET_CYCLES - 200u))), 1)) {
+                                         (!idle || reading_holds(dur, flt,
+                                                                 live_calibration.floating_blocks,
+                                                                 need_bright)), 1)) {
                         if (__builtin_expect((live_calibration.dark_streak |
                                               live_calibration.deadzone_streak |
                                               live_calibration.bright_streak) != 0u, 0)) {
