@@ -16,6 +16,7 @@ static esp_partition_t device;
 static unsigned programs, erases, reads, cut_program;
 static bool cut_half;
 static bool fail_program;
+static unsigned fail_read;
 static unsigned erase_commands, cut_erase;
 static int reset_reason = ESP_RST_POWERON;
 static jmp_buf cut;
@@ -31,7 +32,7 @@ uint32_t esp_rom_crc32_le(uint32_t seed, const void *data, size_t n) {
 }
 int esp_partition_read(const esp_partition_t *part, size_t at, void *out, size_t n) {
     assert(at + n <= sizeof(flash));
-    ++reads;
+    if (++reads == fail_read) return -1;
     memcpy(out, flash + at, n);
     return ESP_OK;
 }
@@ -81,63 +82,50 @@ void pw_host_fault(const char *message) {
     abort();
 }
 
-static bool open_store(void) {
-    reset_reason = ESP_RST_POWERON;
-    memset(&store, 0, sizeof(store));
-    memset(&retained, 0, sizeof(retained));
-    memset(eeprom, 0, sizeof(eeprom));
-    memset(dirty_ranges, 0, sizeof(dirty_ranges));
-    partition = NULL;
+static bool open_store_warm(int reason) {
+    reset_reason = reason;
     return save_open();
 }
 
-static bool open_store_warm(int reason) {
-    reset_reason = reason;
-    memset(&store, 0, sizeof(store));
-    memset(eeprom, 0, sizeof(eeprom));
-    memset(dirty_ranges, 0, sizeof(dirty_ranges));
-    partition = NULL;
-    return save_open();
+static bool open_store(void) {
+    memset(&retained, 0, sizeof(retained));
+    return open_store_warm(ESP_RST_POWERON);
 }
 
 static void boot_store(void) {
     assert(open_store());
 }
 
-static void upload(void) {
-    uint8_t bytes[128];
-    assert(save_prepare_transfer());
-    unsigned start_reads = reads, start_programs = programs, start_erases = erases;
-    assert(save_begin_transfer());
-    assert(reads == start_reads && programs == start_programs && erases == start_erases);
-    for (unsigned page = 0; page < 87; ++page) {
-        for (unsigned i = 0; i < sizeof(bytes); ++i)
-            bytes[i] = (uint8_t)(page * 19 + i * 7 + 11);
-        pw_host_eeprom_write(0xd480 + page * 128, bytes, sizeof(bytes));
+static void import_image(const uint8_t *image) {
+    assert(save_begin_import(false));
+    for (unsigned at = 0; at < 65536; at += 1024) {
+        pw_host_eeprom_write(at, image + at, 1024);
     }
-    assert(reads == start_reads && programs == start_programs && erases == start_erases);
+    assert(save_finish_import());
 }
 
-static void complete(void) {
-    uint8_t page[128];
-    for (unsigned i = 0; i < 82; ++i) {
-        pw_host_eeprom_read(0xd700 + i * 128, page, 128);
-        pw_host_eeprom_write(0x8f00 + i * 128, page, 128);
+// Every failed read must leave the flash intact. A cold boot after the
+// one-shot fault must recover the latest image without an intervening write.
+static void check_read_failures(void) {
+    memcpy(prepared, flash, sizeof(flash));
+    reads = 0;
+    boot_store();
+    unsigned total = reads;
+    memcpy(expected, eeprom, sizeof(expected));
+    for (unsigned target = 1; target <= total; ++target) {
+        reads = 0;
+        fail_read = target;
+        unsigned writes = programs + erases;
+        assert(!open_store());
+        assert(!save_commit());
+        assert(!save_begin_import(false));
+        assert(programs + erases == writes);
+        assert(!memcmp(prepared, flash, sizeof(flash)));
+        fail_read = 0;
+        boot_store();
+        assert(!memcmp(expected, eeprom, sizeof(expected)));
     }
-    for (unsigned i = 0; i < 5; ++i) {
-        pw_host_eeprom_read(0xd480 + i * 128, page, 128);
-        pw_host_eeprom_write(0xcc00 + i * 128, page, 128);
-    }
-    uint8_t zero = 0;
-    for (unsigned at = 0xcf27; at < 0xdbff; at += 132)
-        pw_host_eeprom_write(at, &zero, 1);
-    uint8_t zeros[128] = {0};
-    for (unsigned at = 0xde24; at < 0xf380; at += 128)
-        pw_host_eeprom_write(at, zeros, 128);
-    uint8_t flags = 3;
-    pw_host_eeprom_write(0x148, &flags, 1);
-    assert(save_commit());
-    save_end_transfer();
+    printf("Recovered the latest image after %u individual read failures\n", total);
 }
 
 int main(void) {
@@ -150,10 +138,11 @@ int main(void) {
     assert(!memcmp(flash, "\0\0\0\0", 4));
     memcpy(prepared, flash, sizeof(flash));
     memcpy(previous, eeprom, sizeof(eeprom));
+    memcpy(expected, previous, sizeof(expected));
+    memset(expected + 512, 0xab, 4096);
+    memset(expected + 65000, 0x37, 536);
     programs = 0;
-    upload();
-    complete();
-    memcpy(expected, eeprom, sizeof(eeprom));
+    import_image(expected);
     unsigned total = programs;
     boot_store();
     assert(memcmp(eeprom, expected, sizeof(eeprom)) == 0);
@@ -167,8 +156,7 @@ int main(void) {
             cut_program = target;
             cut_half = half;
             if (setjmp(cut) == 0) {
-                upload();
-                complete();
+                import_image(expected);
                 assert(!"Expected power cut");
             }
             cut_program = 0;
@@ -193,7 +181,8 @@ int main(void) {
 
     memcpy(flash, prepared, sizeof(flash));
     boot_store();
-    upload();
+    assert(save_begin_import(false));
+    pw_host_eeprom_write(100, "partial", 7);
     unsigned generation = store.generation;
     boot_store();
     uint8_t changed = previous[42] ^ 0x55;
@@ -208,18 +197,18 @@ int main(void) {
     memcpy(flash, prepared, sizeof(flash));
     boot_store();
     memcpy(previous, eeprom, sizeof(eeprom));
-    upload();
+    assert(save_begin_import(false));
+    pw_host_eeprom_write(100, "partial", 7);
     unsigned before_programs = programs;
     unsigned before_erases = erases;
-    save_end_transfer();
+    assert(save_cancel_import());
     assert(programs == before_programs && erases == before_erases);
     assert(memcmp(eeprom, previous, sizeof(eeprom)) == 0);
-    generation = store.generation;
-    save_begin_transfer();
-    save_end_transfer();
-    assert(store.generation == generation);
-    printf("Live abort restored the complete previous image without flash writes and reused the "
-           "bank\n");
+    assert(save_begin_import(false));
+    assert(!save_begin_import(false));
+    assert(!save_commit());
+    assert(save_cancel_import());
+    printf("Live abort restored the previous image without flash writes\n");
     memset(flash, 0xff, sizeof(flash));
     memcpy(flash, previous, sizeof(previous));
     memcpy(prepared, flash, sizeof(flash));
@@ -268,93 +257,65 @@ int main(void) {
     printf("%u first-bank program cut points, both halfway and after programming: old or complete "
            "new image recovered\n",
            total);
-    // Reuse an older published bank: interrupt both erasure and programming
-    // while preparing import, then recover and complete a new transfer.
-    cut_program = 0;
-    cut_erase = 0;
+    // Create two generations through ordinary imports and reuse the older
+    // bank. Both erases and programs can be interrupted during publication.
     memset(flash, 0xff, sizeof(flash));
     memcpy(flash, previous, sizeof(previous));
     boot_store();
     assert(save_commit());
-    uint8_t latest = eeprom[45] ^ 0x73;
-    pw_host_eeprom_write(45, &latest, 1);
-    assert(publish_bank(BANK0 + BANK_SIZE));
-    memcpy(previous, eeprom, sizeof(previous));
+    for (unsigned i = 1; store.generation < 2; ++i) {
+        assert(i < 32);
+        memset(previous + 8, i, sizeof(previous) - 8);
+        import_image(previous);
+    }
+    check_read_failures();
+    uint8_t update = 0x99;
+    pw_host_eeprom_write(42, &update, 1);
+    assert(save_commit());
+    previous[42] = update;
+    check_read_failures();
+    // With multiple valid banks a read fault must also block recovery import.
+    fail_read = reads + 3;
+    assert(!save_begin_import(true));
+    fail_read = 0;
+    assert(!save_commit());
+    boot_store();
+    assert(!memcmp(eeprom, previous, sizeof(previous)));
+
     memcpy(prepared, flash, sizeof(flash));
-    store.tail = BANK_SIZE;
+    memcpy(expected, previous, sizeof(expected));
+    memset(expected + 8, 0x57, sizeof(expected) - 8);
     programs = erase_commands = 0;
-    assert(save_prepare_transfer());
-    assert(save_begin_transfer());
-    unsigned prepare_programs = programs, prepare_erases = erase_commands;
+    assert(save_begin_import(true));
+    pw_host_eeprom_write(0, expected, sizeof(expected));
+    assert(save_finish_import());
+    unsigned write_count = programs, erase_count = erase_commands;
+    assert(write_count && erase_count);
     for (unsigned erase_cut = 0; erase_cut < 2; ++erase_cut) {
-        unsigned count = erase_cut ? prepare_erases : prepare_programs;
+        unsigned count = erase_cut ? erase_count : write_count;
         for (unsigned half = 0; half < 2; ++half) {
             for (unsigned target = 1; target <= count; ++target) {
                 memcpy(flash, prepared, sizeof(flash));
                 boot_store();
-                store.tail = BANK_SIZE;
                 programs = erase_commands = 0;
                 cut_half = half;
                 cut_program = erase_cut ? 0 : target;
                 cut_erase = erase_cut ? target : 0;
                 if (setjmp(cut) == 0) {
-                    assert(save_prepare_transfer());
-                    assert(save_begin_transfer());
-                    assert(!"Expected preparation cut");
+                    assert(save_begin_import(true));
+                    pw_host_eeprom_write(0, expected, sizeof(expected));
+                    save_finish_import();
+                    assert(!"Expected recovery import cut");
                 }
                 cut_program = cut_erase = 0;
                 boot_store();
-                assert(memcmp(eeprom, previous, sizeof(previous)) == 0);
-                assert(save_prepare_transfer());
-                assert(save_begin_transfer());
-                uint8_t change = previous[46] ^ 0x49;
-                pw_host_eeprom_write(46, &change, 1);
-                assert(save_commit());
-                save_end_transfer();
-                boot_store();
-                memcpy(next_image, previous, sizeof(previous));
-                next_image[46] = change;
-                assert(memcmp(eeprom, next_image, sizeof(eeprom)) == 0);
+                assert(!memcmp(eeprom, previous, sizeof(previous)) ||
+                       !memcmp(eeprom, expected, sizeof(expected)));
             }
         }
     }
-    printf("Preparation: %u program + %u erase command cuts, twice each; previous image and next "
-           "save recovered\n",
-           prepare_programs, prepare_erases);
-    memcpy(flash, prepared, sizeof(flash));
-    boot_store();
-    store.tail = BANK_SIZE;
-    assert(save_prepare_transfer());
-    assert(save_begin_transfer());
-    memcpy(prepared, flash, sizeof(flash));
-    uint8_t replacement = previous[47] ^ 0x31;
-    pw_host_eeprom_write(47, &replacement, 1);
-    programs = 0;
-    assert(save_commit());
-    memcpy(expected, eeprom, sizeof(expected));
-    total = programs;
-    for (unsigned half = 0; half < 2; ++half) {
-        for (unsigned target = 1; target <= total; ++target) {
-            memcpy(flash, prepared, sizeof(flash));
-            boot_store();
-            store.tail = BANK_SIZE;
-            pw_host_eeprom_write(47, &replacement, 1);
-            programs = 0;
-            cut_program = target;
-            cut_half = half;
-            if (setjmp(cut) == 0) {
-                save_commit();
-                assert(!"Expected bank replacement cut");
-            }
-            cut_program = 0;
-            boot_store();
-            assert(!memcmp(eeprom, previous, sizeof(eeprom)) ||
-                   !memcmp(eeprom, expected, sizeof(eeprom)));
-        }
-    }
-    printf(
-        "%u replacement-bank program cut points, twice each: old or complete new image recovered\n",
-        total);
+    printf("Recovery import survived cuts during %u programs and %u erases\n",
+           write_count, erase_count);
     // Arbitrary imported bytes can produce a full-image delta. Replay and the
     // exporter must agree even when the encoded record exceeds 65535 bytes.
     boot_store();
@@ -383,19 +344,17 @@ int main(void) {
             assert(programs + erases == before_writes);
         }
     }
-    // A pre-import checkpoint can roll banks after idle preparation.
-    memset(flash, 0xff, sizeof(flash));
-    memcpy(flash, previous, sizeof(previous));
+    // Abandoning an import must not resume a game over unreadable bytes.
+    memcpy(flash, prepared, sizeof(flash));
     boot_store();
-    assert(save_commit());
-    store.tail = BANK_SIZE;
-    assert(save_prepare_transfer());
-    assert(save_commit());
-    unsigned before_import = reads + programs + erases;
-    assert(save_begin_transfer());
-    assert(reads + programs + erases == before_import);
-    save_end_transfer();
-    printf("Checkpoint rollover retained prepared capacity for import without flash I/O\n");
+    assert(save_begin_import(false));
+    pw_host_eeprom_write(100, "partial", 7);
+    fail_read = reads + 1;
+    assert(!save_cancel_import());
+    assert(!save_commit());
+    fail_read = 0;
+    boot_store();
+    assert(!memcmp(previous, eeprom, sizeof(previous)));
     // A runtime NOR error keeps the live image, then retries into the other bank.
     memset(flash, 0xff, sizeof(flash));
     memcpy(flash, previous, sizeof(previous));

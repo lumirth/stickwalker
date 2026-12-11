@@ -63,7 +63,7 @@ uint32_t esp_rom_crc32_le(uint32_t, const void *, size_t);
     binary = headers / 'storage'
     subprocess.run([*compiler, '-I', str(headers), 'tests/storage.c', '-lz', '-o', str(binary)],
                    cwd=root, check=True)
-    subprocess.run([binary], cwd=headers, check=True)
+    subprocess.run([binary], cwd=headers, check=True, timeout=120)
     flash = (headers / 'storage-flash.bin').read_bytes()
     actual = decode(flash)
     assert actual == (headers / 'storage-expected.bin').read_bytes()

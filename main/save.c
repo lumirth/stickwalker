@@ -53,12 +53,12 @@ static struct {
     size_t tail;
     size_t erased;
     size_t published;
-    size_t prepared_bank;
     bool dirty;
     uint32_t generation;
     PwRuntimeState runtime;
     PwRuntimeState saved_runtime;
-    bool in_transfer;
+    bool mounted;
+    bool importing;
     bool failed;
 } store;
 static const esp_partition_t *partition;
@@ -135,10 +135,29 @@ static bool has_bank_header(void) {
     return false;
 }
 
-static bool read_bank(size_t base, BankHeader *header) {
-    return read_at(base, header, sizeof(*header)) && header->magic == BANK_MAGIC &&
-           read_at(base + SECTOR, eeprom, EEPROM_SIZE) &&
-           header->crc == crc(crc(0, header, offsetof(BankHeader, crc)), eeprom, EEPROM_SIZE);
+// Only a successful read can establish that a bank or record is invalid.
+typedef enum { IO_ERROR, INVALID, VALID } ReadResult;
+
+static ReadResult select_bank(void) {
+    BankHeader a, b;
+    if (!read_at(BANK0, &a, sizeof(a)) ||
+        !read_at(BANK0 + BANK_SIZE, &b, sizeof(b))) return IO_ERROR;
+
+    bool b_first = b.generation > a.generation;
+    for (unsigned i = 0; i < 2; ++i) {
+        bool second = i ? !b_first : b_first;
+        BankHeader *header = second ? &b : &a;
+        if (header->magic != BANK_MAGIC) continue;
+        size_t base = second ? BANK0 + BANK_SIZE : BANK0;
+        if (!read_at(base + SECTOR, eeprom, EEPROM_SIZE)) return IO_ERROR;
+        uint32_t sum = crc(0, header, offsetof(BankHeader, crc));
+        if (header->crc != crc(sum, eeprom, EEPROM_SIZE)) continue;
+        store.base = base;
+        store.generation = header->generation;
+        store.runtime = header->runtime;
+        return VALID;
+    }
+    return INVALID;
 }
 
 static void remember_commit(void) {
@@ -155,11 +174,7 @@ static bool publish_bank(size_t base) {
     BankHeader header = {
         .generation = store.generation + 1, .runtime = store.runtime, .magic = BANK_MAGIC};
     header.crc = crc(crc(0, &header, offsetof(BankHeader, crc)), eeprom, EEPROM_SIZE);
-    size_t erased = store.prepared_bank == base ? 3 * BLOCK : 2 * BLOCK;
-    if (store.prepared_bank != base && !erase_blocks(base, erased)) {
-        return false;
-    }
-    store.prepared_bank = 0;
+    if (!erase_blocks(base, 2 * BLOCK)) return false;
     for (size_t offset = 0; offset < EEPROM_SIZE; offset += SECTOR) {
         if (!is_erased(eeprom + offset, SECTOR) &&
             !write_at(base + SECTOR + offset, eeprom + offset, SECTOR)) {
@@ -173,40 +188,41 @@ static bool publish_bank(size_t base) {
     store.base = base;
     store.generation = header.generation;
     store.tail = LOG_START;
-    store.erased = erased;
+    store.erased = 2 * BLOCK;
     remember_commit();
     return retire_import();
 }
 
-static bool apply_spans(size_t payload, bool apply) {
+static ReadResult read_spans(size_t payload, bool apply) {
     size_t at = 0;
     while (at < record.bytes) {
         Span span;
-        if (at + sizeof(span) > record.bytes || !read_at(payload + at, &span, sizeof(span))) return false;
+        if (at + sizeof(span) > record.bytes) return INVALID;
+        if (!read_at(payload + at, &span, sizeof(span))) return IO_ERROR;
         at += sizeof(span);
         size_t length = span.length & MAX_SPAN;
         bool zero = span.length & ZERO_FILL;
         if (!length || span.address + length > EEPROM_SIZE ||
-            (!zero && at + length > record.bytes)) return false;
+            (!zero && at + length > record.bytes)) return INVALID;
         if (apply) {
             if (zero) memset(eeprom + span.address, 0, length);
-            else if (!read_at(payload + at, eeprom + span.address, length)) return false;
+            else if (!read_at(payload + at, eeprom + span.address, length)) return IO_ERROR;
         }
         if (!zero) at += length;
     }
-    return true;
+    return VALID;
 }
 
-static bool valid_record(size_t payload) {
+static ReadResult validate_record(size_t payload) {
     uint32_t sum = crc(0, &record, offsetof(Record, crc));
     for (size_t at = 0; at < record.bytes;) {
         size_t count = record.bytes - at;
         if (count > sizeof(block_check)) count = sizeof(block_check);
-        if (!read_at(payload + at, block_check, count)) return false;
+        if (!read_at(payload + at, block_check, count)) return IO_ERROR;
         sum = crc(sum, block_check, count);
         at += count;
     }
-    return sum == record.crc && apply_spans(payload, false);
+    return sum == record.crc ? read_spans(payload, false) : INVALID;
 }
 
 static bool load_log(void) {
@@ -225,11 +241,13 @@ static bool load_log(void) {
             break;
         }
         size_t payload = store.base + at + sizeof(Record);
-        if (!valid_record(payload)) {
+        ReadResult result = validate_record(payload);
+        if (result == IO_ERROR) return false;
+        if (result == INVALID) {
             at = BANK_SIZE; // A torn record cannot be overwritten without erasing.
             break;
         }
-        if (!apply_spans(payload, true)) return false;
+        if (read_spans(payload, true) != VALID) return false;
         store.runtime = record.runtime;
         at += sizeof(Record) + record.bytes;
         store.published = at;
@@ -240,26 +258,10 @@ static bool load_log(void) {
     return true;
 }
 
-bool save_open(void) {
-    partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x41, "walker2");
-    if (!partition) {
-        return false;
-    }
-    BankHeader a = {0}, b = {0};
-    bool valid_b = read_bank(BANK0 + BANK_SIZE, &b);
-    bool valid_a = read_bank(BANK0, &a);
-    if (valid_a && (!valid_b || a.generation >= b.generation)) {
-        store.base = BANK0;
-        store.generation = a.generation;
-        store.runtime = a.runtime;
-    } else if (valid_b) {
-        if (!read_bank(BANK0 + BANK_SIZE, &b)) {
-            return false;
-        }
-        store.base = BANK0 + BANK_SIZE;
-        store.generation = b.generation;
-        store.runtime = b.runtime;
-    } else {
+static bool mount(void) {
+    ReadResult bank = select_bank();
+    if (bank == IO_ERROR) return false;
+    if (bank == INVALID) {
         if (has_bank_header() || !read_at(0, eeprom, EEPROM_SIZE) ||
             (memcmp(eeprom, "nintendo", 8) && !is_erased(eeprom, EEPROM_SIZE))) {
             return false;
@@ -281,30 +283,24 @@ bool save_open(void) {
     return retire_import();
 }
 
+bool save_open(void) {
+    partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x41, "walker2");
+    memset(&store, 0, sizeof(store));
+    store.mounted = partition && mount();
+    return store.mounted;
+}
+
 static size_t next_bank(void) {
     return store.generation && store.base == BANK0 ? BANK0 + BANK_SIZE : BANK0;
 }
 
-static bool prepare(size_t bytes) {
-    size_t end = store.tail + bytes + sizeof(Record);
-    if (store.generation && store.erased < BANK_SIZE) {
-        size_t limit = end < BANK_SIZE ? (end + BLOCK - 1) & ~(BLOCK - 1) : BANK_SIZE;
-        if (limit > store.erased &&
-            !erase_blocks(store.base + store.erased, limit - store.erased)) {
-            return false;
-        }
-        if (limit > store.erased) {
-            store.erased = limit;
-        }
-    }
-    if (store.generation && end <= BANK_SIZE) return true;
-    size_t bank = next_bank();
-    if (store.prepared_bank != bank) {
-        // A checkpoint may publish this bank before USB import. Leave room
-        // for its snapshot and a full transfer record after that checkpoint.
-        if (!erase_blocks(bank, 3 * BLOCK)) return false;
-        store.prepared_bank = bank;
-    }
+// Only erase space for the record being committed. An idle device or
+// an incomplete USB import has no reason to touch the other bank.
+static bool reserve_log(size_t end) {
+    if (end <= store.erased) return true;
+    size_t limit = (end + BLOCK - 1) & ~(BLOCK - 1);
+    if (!erase_blocks(store.base + store.erased, limit - store.erased)) return false;
+    store.erased = limit;
     return true;
 }
 
@@ -326,65 +322,28 @@ static size_t changed_bytes(void) {
     return bytes;
 }
 
-bool save_prepare_transfer(void) {
-    if (store.in_transfer || store.failed) return false;
-    // Also leave room for the ordinary checkpoint immediately before USB import.
-    return prepare(2 * (sizeof(Record) + RECORD_BYTES));
-}
-
 bool save_begin_import(bool recovery) {
+    if (!partition || store.importing) return false;
     if (recovery) {
-        if (!partition) return false;
-        BankHeader a = {0}, b = {0};
-        bool valid_a = read_bank(BANK0, &a);
-        bool valid_b = read_bank(BANK0 + BANK_SIZE, &b);
+        // A replacement must leave the most recent readable bank intact.
         memset(&store, 0, sizeof(store));
-        memset(&retained, 0, sizeof(retained));
+        if (select_bank() == IO_ERROR) return false;
         memset(dirty_ranges, 0, sizeof(dirty_ranges));
-        // A readable checkpoint can still contain an unusable game or log.
-        // Publish its replacement in the other bank with a newer generation.
-        if (valid_a && (!valid_b || a.generation >= b.generation)) {
-            store.base = BANK0;
-            store.generation = a.generation;
-        } else if (valid_b) {
-            store.base = BANK0 + BANK_SIZE;
-            store.generation = b.generation;
-        }
         store.tail = BANK_SIZE;
-        store.erased = BANK_SIZE;
-    }
-    return save_prepare_transfer() && save_begin_transfer();
-}
-
-bool save_begin_transfer(void) {
-    size_t end = store.tail + RECORD_BYTES + 2 * sizeof(Record);
-    bool ready = store.generation && end <= store.erased;
-    if (store.failed || (!ready && store.prepared_bank != next_bank())) {
+    } else if (!store.mounted || store.dirty || store.failed) {
         return false;
     }
-    store.in_transfer = true;
+    store.importing = true;
     return true;
 }
 
-bool save_commit(void) {
-    if (store.failed && !store.in_transfer) {
-        // A failed program may have partly written the log tail. Preserve the
-        // live RAM image and publish its retry in the other bank.
-        store.tail = BANK_SIZE;
-        store.failed = false;
-    }
+static bool commit(void) {
     size_t bytes = changed_bytes();
-    if (store.failed || !prepare(sizeof(Record) + bytes)) {
-        store.failed = true;
-        return false;
+    size_t end = store.tail + sizeof(Record) + bytes + sizeof(Record);
+    if (store.failed || !store.generation || end > BANK_SIZE) {
+        return publish_bank(next_bank());
     }
-    if (!store.generation || store.tail + sizeof(Record) + bytes + sizeof(Record) > BANK_SIZE) {
-        if (!publish_bank(next_bank())) {
-            store.failed = true;
-            return false;
-        }
-        return true;
-    }
+    if (!reserve_log(end)) return false;
     record = (Record){.magic = RECORD_MAGIC, .bytes = bytes, .runtime = store.runtime};
     size_t cursor = 0;
     Span span;
@@ -394,40 +353,55 @@ bool save_commit(void) {
         record.crc = crc(record.crc, eeprom + span.address, span.length);
     }
     size_t at = store.base + store.tail;
-    if (!write_at(at, &record, sizeof(record))) goto failed;
+    if (!write_at(at, &record, sizeof(record))) return false;
     at += sizeof(record);
     cursor = 0;
     while (next_span(&cursor, &span)) {
         if (!write_at(at, &span, sizeof(span)) ||
-            !write_at(at + sizeof(span), eeprom + span.address, span.length)) goto failed;
+            !write_at(at + sizeof(span), eeprom + span.address, span.length)) return false;
         at += sizeof(span) + span.length;
     }
     store.tail += sizeof(Record) + bytes;
     remember_commit();
     return true;
-failed:
-    store.failed = true;
-    return false;
 }
 
-void save_end_transfer(void) {
-    if (!store.in_transfer) {
-        return;
+bool save_commit(void) {
+    if (!store.mounted || store.importing) return false;
+    // A failed write can leave a partially programmed tail. Retry from RAM
+    // in the other bank instead of appending to that tail.
+    store.failed = !commit();
+    return !store.failed;
+}
+
+bool save_cancel_import(void) {
+    if (!store.importing) return false;
+    store.importing = false;
+    if (!store.mounted) return true; // Already in recovery. No game to resume.
+    PwRuntimeState runtime = store.saved_runtime;
+    uint32_t generation = store.generation;
+    size_t position = store.published;
+    if (!save_open()) return false;
+    // An I/O failure may have been reported after a complete write. Never
+    // resume the old game over a different committed image.
+    if (store.generation != generation || store.published != position) {
+        store.mounted = false;
+        return false;
     }
-    if (store.dirty) {
-        BankHeader header;
-        bool restored = store.generation ?
-            (read_bank(store.base, &header) && load_log()) : read_at(0, eeprom, EEPROM_SIZE);
-        if (!restored) pw_host_fault("State rollback failed");
+    store.runtime = store.saved_runtime = runtime;
+    return true;
+}
+
+bool save_finish_import(void) {
+    if (!store.importing) return false;
+    store.runtime = (PwRuntimeState){0};
+    if (!commit()) {
+        if (!save_cancel_import()) pw_host_fault("Could not reload the save after import failure");
+        return false;
     }
-    store.runtime = store.saved_runtime;
-    memset(dirty_ranges, 0, sizeof(dirty_ranges));
-    if (store.failed) {
-        store.tail = BANK_SIZE; // A failed program may have no readable end.
-    }
-    store.dirty = false;
-    store.in_transfer = false;
-    store.failed = false;
+    store.importing = false;
+    store.mounted = true;
+    return true;
 }
 
 void pw_host_eeprom_read(uint16_t address, void *out, size_t length) {
@@ -475,7 +449,7 @@ bool pw_host_runtime_load(PwRuntimeState *runtime) {
 
 void pw_host_runtime_checkpoint(const PwRuntimeState *runtime) {
     store.runtime = *runtime;
-    if (!store.in_transfer && !store.dirty) {
+    if (!store.importing && !store.dirty) {
         store.saved_runtime = *runtime;
         Retained next = {store.generation, store.published, *runtime, 0};
         next.crc = crc(0, &next, offsetof(Retained, crc));

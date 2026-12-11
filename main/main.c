@@ -665,7 +665,7 @@ static bool capture_save(void)
 static void transfer_clear(void)
 {
     if (eeprom_owner == OWNER_USB_WRITE) {
-        save_end_transfer();
+        if (!save_cancel_import()) pw_host_fault("Could not reload the interrupted import");
     }
     eeprom_owner = OWNER_GAME;
     memset(&transfer, 0, sizeof(transfer));
@@ -691,10 +691,9 @@ static unsigned invalid_transfer(void)
 
 static bool finish_import(void)
 {
-    PwRuntimeState runtime = {0};
-    pw_host_runtime_checkpoint(&runtime);
-    bool committed = save_commit();
-    transfer_clear();
+    bool committed = save_finish_import();
+    eeprom_owner = OWNER_GAME;
+    memset(&transfer, 0, sizeof(transfer));
     if (!committed) {
         return false;
     }
@@ -860,8 +859,6 @@ void app_main(void)
     } else {
         pw_host_fault("The save could not be mounted");
     }
-    if (game_ready) save_prepare_transfer();
-    uint64_t next_prepare = 0;
     ui.last_activity = pw_host_now_us();
 
     for (;;) {
@@ -930,9 +927,6 @@ void app_main(void)
             if (ui.view == VIEW_PLAY && pw_sound_enabled()) audio_prepare();
         }
         uint64_t next_audio = audio_tick(pw_sound_playing());
-        if (game_ready && !audio_active() && now >= next_prepare) {
-            next_prepare = save_prepare_transfer() ? 0 : now + 30000000;
-        }
         uint64_t wait = next_game;
         if (next_display < wait) {
             wait = next_display;
