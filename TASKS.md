@@ -1,6 +1,6 @@
 # Finish the receiver
 
-Goal: every gate in docs/infrared-requirements.md passes on the held-out draws (e2e/heldout.txt), and the journeys pass. Branch: ir-lattice. What was done is in the commits.
+Goal: every gate in docs/infrared-requirements.md passes on the held-out draws (e2e/heldout.txt), and the journeys pass. What was done is in the commits.
 
 ## Poll quantization
 
