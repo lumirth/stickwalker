@@ -29,6 +29,7 @@ pub const IR_VERIFY: &[(&str, &str)] = &[
     ("HEADROOM_PC", "print CPU0's location each millisecond of the CPU check"),
     ("HEADROOM_PROFILE", "histogram CPU0's location by function over the CPU check"),
     ("HEADROOM_BLOCKS", "count CPU0's instructions by function over the CPU check"),
+    ("HEADROOM_CAUSES", "split CPU0's priced cycles by cause over the CPU check (single-steps)"),
     ("HEADROOM_BLOCK_PCS", "with HEADROOM_BLOCKS, count by address too"),
     ("HEADROOM_IPC", "print CPU0's instructions per cycle each millisecond"),
     ("HEADROOM_STEP", "CYCLES: run the CPU check in host steps of this size"),

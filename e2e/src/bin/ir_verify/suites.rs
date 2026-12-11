@@ -1927,6 +1927,15 @@ pub fn run_assembly_lockstep(rom_path: &Path, fw_dir: &Path, fw: FwConsts) -> us
 /// Counts sorted largest first: (instructions by name, traps by kind).
 type CensusCounts = (Vec<(u64, String)>, Vec<(u64, String)>);
 
+/// Wants every instruction, which makes the machine single-step.
+struct SingleStep;
+
+impl esp_soc::Observer<esp32s3::S3> for SingleStep {
+    fn name(&self) -> &'static str { "single-step" }
+    fn wants(&self) -> esp_soc::Wants { esp_soc::Wants::INSN }
+    fn report(&mut self, _cx: &esp_soc::Ctx) -> String { String::new() }
+}
+
 /// HEADROOM_BLOCKS=1: CPU0 instructions by function and traps by kind while armed.
 struct Cpu0Census {
     armed: std::rc::Rc<std::cell::Cell<bool>>,
@@ -2067,6 +2076,10 @@ fn daylight_headroom_one(
     let mut curve = String::new();
     let census_armed = std::rc::Rc::new(std::cell::Cell::new(false));
     let census_out = std::rc::Rc::new(std::cell::RefCell::new((Vec::new(), Vec::new())));
+    // An observer that wants every instruction makes the machine single-step, the one path
+    // that fills Cpu::price_causes.
+    let causes = stickwalker_e2e::knobs::var_os("HEADROOM_CAUSES").is_some();
+    if causes { rig.machine.add_observer(Box::new(SingleStep)); }
     let census = stickwalker_e2e::knobs::var_os("HEADROOM_BLOCKS").is_some();
     if census {
         rig.machine.add_observer(Box::new(Cpu0Census {
@@ -2096,6 +2109,7 @@ fn daylight_headroom_one(
     let mut depth_max = 0i32;
 
     let fills_before = rig.machine.bus.approximate_cache_stats().map_or(0, |s| s.line_fills);
+    let (causes0, insns0, cycles0) = (rig.machine.cores[0].price_causes, rig.machine.cores[0].insn_count, rig.machine.bus.cycles);
     let fetch_misses_before: u64 = rig.machine.cores.iter().map(|c| c.icache_misses).sum();
     let wc0 = rig.machine.bus.read32(rx_addr + 12).unwrap_or(0);
     let rc0 = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
@@ -2164,6 +2178,16 @@ fn daylight_headroom_one(
         }
         for (n, name) in insns.iter().take(stickwalker_e2e::knobs::var("HEADROOM_BLOCK_PCS").ok().map_or(14, |v| v.parse().unwrap_or(60))) { println!("      {:6.1} insns/obs  {name}", *n as f64 / consumed); }
         for (n, name) in traps.iter().take(8) { println!("      {:6.2} traps/obs  {name}", *n as f64 / consumed); }
+    }
+    if causes {
+        let consumed = f64::from(decoded_addr.map_or(0, |a| rig.machine.bus.read32(a).unwrap_or(0)).wrapping_sub(census_rc0)).max(1.0);
+        let per = |n: u64| n as f64 / consumed;
+        let core = &rig.machine.cores[0];
+        let priced: Vec<u64> = core.price_causes.iter().zip(causes0).map(|(a, b)| a - b).collect();
+        let (insns, cycles) = (core.insn_count - insns0, rig.machine.bus.cycles - cycles0);
+        println!("    CPU0 cycles per reading: {:.1} = {:.1} instructions", per(cycles), per(insns));
+        for (n, name) in priced.iter().zip(xtensa_lx7::state::PRICE_CAUSES) { if *n != 0 { println!("      + {:6.1}  {name}", per(*n)); } }
+        println!("      + {:6.1}  bus penalties and waiting", per(cycles.saturating_sub(insns + priced.iter().sum::<u64>())));
     }
     println!("    peak_depth={depth_max}");
     if profile {

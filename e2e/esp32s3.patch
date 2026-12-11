@@ -2260,10 +2260,51 @@ index 4df6ec8..c159dc6 100644
      cpu.advance_ccount(done * cpu.approximate_cpi);
      if ALIAS && ALIAS_SEQ && trap.is_none() && seq && k < end { cpu.blocks.alias_pc = cpu.pc; }
 diff --git a/xtensa-lx7/src/exec.rs b/xtensa-lx7/src/exec.rs
-index a0dcd30..2513641 100644
+index a0dcd30..ac4c57d 100644
 --- a/xtensa-lx7/src/exec.rs
 +++ b/xtensa-lx7/src/exec.rs
-@@ -489,7 +489,9 @@ pub(crate) fn control_price(op: Op, taken: bool) -> u32 {
+@@ -226,7 +226,7 @@ pub fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Trap> { step_outco
+ /// wrapping the bus.
+ pub fn step_outcome<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> StepOutcome {
+     let outcome = step_outcome_inner(cpu, bus);
+-    if cpu.price_control && matches!(outcome.trap(), Some(Trap::Exception(_) | Trap::Interrupt(_))) { cpu.timing_extra += 6; }
++    if cpu.price_control && matches!(outcome.trap(), Some(Trap::Exception(_) | Trap::Interrupt(_))) { cpu.timing_extra += 6; cpu.price_causes[crate::state::CAUSE_EXCEPTION_ENTRY] += 6; }
+     outcome
+ }
+ 
+@@ -277,8 +277,11 @@ fn step_outcome_inner<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> StepOutcome {
+     let r = exec_insn(cpu, bus, &i);
+     if cpu.price_control && r.is_ok() {
+         let taken = control_taken(cpu, &i);
+-        cpu.timing_extra += control_price(i.op, taken) + extra
+-            + u32::from(taken && transfers(i.op) && straddles(bus, cpu.pc));
++        let (control, straddle) = (control_price(i.op, taken), u32::from(taken && transfers(i.op) && straddles(bus, cpu.pc)));
++        cpu.timing_extra += control + extra + straddle;
++        cpu.price_causes[control_cause(i.op)] += u64::from(control);
++        cpu.price_causes[6] += u64::from(extra);
++        cpu.price_causes[7] += u64::from(straddle);
+     }
+     cpu.insn_count += 1;
+     cpu.advance_ccount(cpu.approximate_cpi);
+@@ -484,12 +487,27 @@ pub(crate) fn straddles<B: Bus>(bus: &mut B, target: u32) -> bool {
+ /// cost 4.5 cycles more than the same count of plain instructions, i.e. call 3, return 3, ENTRY 1,
+ /// plus the half-cycle average of the alignment cycle below. CALLXn is assumed to cost what JX does.
+ #[inline]
++/// The `PRICE_CAUSES` slot an instruction's control price belongs to.
++fn control_cause(op: Op) -> usize {
++    use Op::*;
++    match op {
++        J | Call0 | Call4 | Call8 | Call12 | Ret | RetN | Retw | RetwN => 1,
++        Jx | Callx0 | Callx4 | Callx8 | Callx12 => 2,
++        Loop | Loopnez | Loopgtz => 3,
++        Quou | Quos | Remu | Rems => 4,
++        Rfe | Rfi | Rfwo | Rfwu | Rfde | Rfue | Rfme => 5,
++        _ => 0,
++    }
++}
++
+ pub(crate) fn control_price(op: Op, taken: bool) -> u32 {
+     use Op::*;
      match op {
          J | Call0 | Call4 | Call8 | Call12 | Ret | RetN | Retw | RetwN => 2,
          Jx | Callx0 | Callx4 | Callx8 | Callx12 => 5,
@@ -2274,7 +2315,7 @@ index a0dcd30..2513641 100644
          Quou | Quos => 3,
          Remu | Rems => 4,
          Rfe | Rfi | Rfwo | Rfwu | Rfde | Rfue | Rfme => 2,
-@@ -524,7 +526,8 @@ pub(crate) fn exec_insn<B: Bus>(cpu: &mut Cpu, bus: &mut B, i: &Insn) -> Result<
+@@ -524,7 +542,8 @@ pub(crate) fn exec_insn<B: Bus>(cpu: &mut Cpu, bus: &mut B, i: &Insn) -> Result<
      match i.op {
          // ------------------------------------------------------------ control
          Ill | IllN => return Err(cpu.raise(exc::ILLEGAL)),
@@ -2284,7 +2325,7 @@ index a0dcd30..2513641 100644
          Break | BreakN => return Err(cpu.raise_debug(1 << 3)),
          Syscall => return Err(cpu.raise(exc::SYSCALL)),
          Simcall => { cpu.pc = next; return Err(Trap::Simcall); }
-@@ -639,6 +642,7 @@ pub(crate) fn exec_insn<B: Bus>(cpu: &mut Cpu, bus: &mut B, i: &Insn) -> Result<
+@@ -639,6 +658,7 @@ pub(crate) fn exec_insn<B: Bus>(cpu: &mut Cpu, bus: &mut B, i: &Insn) -> Result<
          S16i => { let a = ar!(s).wrapping_add(immu); st!(cpu, bus, write16, a, ar!(t) as u16); }
          S32i | S32iN | S32ri => { let a = ar!(s).wrapping_add(immu); st!(cpu, bus, write32, a, ar!(t)); }
          S32c1i => {
@@ -2292,7 +2333,7 @@ index a0dcd30..2513641 100644
              let a = ar!(s).wrapping_add(immu);
              let old = ld!(cpu, bus, read32, a);
              if old == cpu.scompare1 { st!(cpu, bus, write32, a, ar!(t)); }
-@@ -707,7 +711,17 @@ pub(crate) fn exec_insn<B: Bus>(cpu: &mut Cpu, bus: &mut B, i: &Insn) -> Result<
+@@ -707,7 +727,17 @@ pub(crate) fn exec_insn<B: Bus>(cpu: &mut Cpu, bus: &mut B, i: &Insn) -> Result<
          Rems => { let d = ar!(t) as i32; if d == 0 { return Err(cpu.raise(exc::DIVIDE_BY_ZERO)); } set!(r, (ar!(s) as i32).wrapping_rem(d) as u32); }
  
          // ------------------------------------------------------------ special / user registers
@@ -2984,6 +3025,78 @@ index 66e7beb..082544b 100644
      if cpu.cpenable & (1 << 3) == 0 { return Err(cpu.raise(exc::COPROCESSOR0_DISABLED + 3)); }
      // The optional PIE cost hypotheses are charged in the table executor only.
      if i.r & PACKED != 0 && cpu.approximate_pie_mode == 0 { return exec_packed(cpu, bus, i); }
+diff --git a/xtensa-lx7/src/state.rs b/xtensa-lx7/src/state.rs
+index 5ac78d3..6c88a4d 100644
+--- a/xtensa-lx7/src/state.rs
++++ b/xtensa-lx7/src/state.rs
+@@ -165,6 +165,9 @@ pub struct Cpu {
+     /// EX147: instruction-fetch cache for flash-mapped code, 64 sets x 8 ways x 32-byte lines,
+     /// one for both cores; `icache_fill` cycles per missing line (0 = off). Tags hold line + 1.
+     pub icache_fill: u32, pub icache_misses: u64,
++    /// Priced cycles by cause (`PRICE_CAUSES`), counted on the single-step path only: run with an
++    /// observer that wants every instruction to fill it.
++    pub price_causes: [u64; PRICE_CAUSES.len()],
+     pub fetch_cache: SharedFetchCache,
+     /// Executed instruction byte ranges in a bounded compiled call (written by
+     /// generated code, drained by `jit::run`).
+@@ -178,6 +181,14 @@ impl Default for Cpu {
+     fn default() -> Self { Self::new(0) }
+ }
+ 
++/// What each slot of `Cpu::price_causes` counts.
++pub const PRICE_CAUSES: [&str; 10] = [
++    "taken branch", "jump, call, return", "indirect jump or call", "loop setup", "divide",
++    "return from exception", "interlock", "fetch-word straddle", "fetch miss", "exception entry",
++];
++pub const CAUSE_FETCH_MISS: usize = 8;
++pub const CAUSE_EXCEPTION_ENTRY: usize = 9;
++
+ /// Fetch tags shared only by the cores and bus of one machine.
+ #[derive(Clone)]
+ pub struct SharedFetchCache(std::sync::Arc<std::sync::Mutex<[[u32; 8]; 64]>>);
+@@ -201,7 +212,7 @@ impl Cpu {
+         for line in lo >> 5..=hi >> 5 {
+             let set = &mut shared[(line & 63) as usize];
+             if set[0] == line + 1 { continue; }   // already the most recent line of its set
+-            let way = match set.iter().position(|&t| t == line + 1) { Some(w) => w, None => { self.timing_extra += self.icache_fill; self.icache_misses += 1; 7 } };
++            let way = match set.iter().position(|&t| t == line + 1) { Some(w) => w, None => { self.timing_extra += self.icache_fill; self.icache_misses += 1; self.price_causes[CAUSE_FETCH_MISS] += u64::from(self.icache_fill); 7 } };
+             set.copy_within(0..way, 1);
+             set[0] = line + 1;
+         }
+@@ -225,7 +236,7 @@ impl Cpu {
+             icache: vec![crate::decode::CacheEntry::EMPTY; crate::decode::ICACHE_SIZE],
+             #[cfg(target_arch = "wasm32")]
+             jit_helped: false,
+-            blocks: crate::block::BlockCache::new(), boundary_bloom: 0, jit_trap: None, timing_extra: 0, price_control: false, icache_fill: 0, icache_misses: 0, fetch_cache: SharedFetchCache::default(),
++            blocks: crate::block::BlockCache::new(), boundary_bloom: 0, jit_trap: None, timing_extra: 0, price_control: false, icache_fill: 0, icache_misses: 0, price_causes: [0; PRICE_CAUSES.len()], fetch_cache: SharedFetchCache::default(),
+             #[cfg(target_arch = "wasm32")]
+             fetch_ring: [[0; 2]; 64],
+             #[cfg(target_arch = "wasm32")]
+diff --git a/xtensa-lx7/tests/pricing.rs b/xtensa-lx7/tests/pricing.rs
+index aa9b45b..a7b4f09 100644
+--- a/xtensa-lx7/tests/pricing.rs
++++ b/xtensa-lx7/tests/pricing.rs
+@@ -148,3 +148,20 @@ fn r4_fetch_step_vs_block_and_early_exit() {
+     assert_eq!((extra_block, misses_block), (5, 1), "only the executed instruction's line is fetched");
+     assert_eq!((extra_step, b.icache_misses), (extra_block, misses_block), "step must charge the same fetch");
+ }
++
++/// The single-step path files every priced cycle under one cause, and the causes add up.
++#[test]
++fn price_causes_add_up_to_the_charge() {
++    // l32i a5,a4,0 ; add a6,a5,a3 (load-use) ; j BASE+12 (taken jump) ; movi a2,1
++    let prog = vec![0x52, 0x24, 0x00, 0x30, 0x65, 0x80, 0x86, 0x00, 0x00, 0x00, 0x00, 0x00, 0x22, 0xa0, 0x01];
++    let (mut cpu, mut ram) = cpu_at(&prog);
++    cpu.price_control = true;
++    cpu.set_ar(4, BASE + 0x100);
++    for _ in 0..4 { xtensa_lx7::step(&mut cpu, &mut ram); }
++    assert_eq!(cpu.pc, BASE + 15);
++    let names = xtensa_lx7::state::PRICE_CAUSES;
++    let by_name = |n: &str| cpu.price_causes[names.iter().position(|&c| c == n).unwrap()];
++    assert_eq!(by_name("interlock"), 1, "load-use");
++    assert_eq!(by_name("jump, call, return"), 2, "taken J");
++    assert_eq!(cpu.price_causes.iter().sum::<u64>(), u64::from(cpu.take_timing_extra()));
++}
 diff --git a/xtensa-lx7/tests/semantics.rs b/xtensa-lx7/tests/semantics.rs
 index 79588c1..e28cbae 100644
 --- a/xtensa-lx7/tests/semantics.rs
