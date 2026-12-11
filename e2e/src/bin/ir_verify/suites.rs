@@ -11,6 +11,7 @@ use stickwalker_e2e::pad_physics::{
     InfraredObservation, PadParams, PayloadMode, SiliconChannel, INFRARED_OBSERVATION_RECONFIGURE,
 };
 use stickwalker_e2e::Rig;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1970,17 +1971,29 @@ impl esp_soc::Observer<esp32s3::S3> for Cpu0Census {
     }
 }
 
+/// Draws per CPU-check scenario.
+const HEADROOM_DRAWS: u32 = 8;
+
+/// One draw of a CPU-check scenario: its printed lines, and whether the ring overflowed or
+/// passed half full.
+struct HeadroomDraw {
+    out: String,
+    failed: bool,
+    peak: u32,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn daylight_headroom_one(
     rom: &[u8],
     image: &[u8],
     elf: &[u8],
-    name: &str,
     pad: PadParams,
     amb: f64,
     sig: f64,
     frame: &[u8],
-) -> usize {
+    draw: u32,
+) -> HeadroomDraw {
+    let mut out = String::new();
     let mut rig = Rig::new(rom, image, true, false, 3910).expect("rig");
     rig.machine.add_symbols(elf).expect("symbols");
     {
@@ -1989,9 +2002,9 @@ fn daylight_headroom_one(
         opt.pad_override = Some(pad);
         opt.ambient_override_ua = Some(amb);
         opt.signal_override_ua = Some(sig);
-        opt.stress_seed = 1;
+        opt.stress_seed = 1 + draw;
     }
-    rig.run(2200).expect("boot");
+    rig.run(2200 + u64::from(draw)).expect("boot");
     for _ in 0..80 {
         if rig.frame().iter().any(|&p| p != 0) { break; }
         rig.run(100).expect("home wait");
@@ -2031,21 +2044,21 @@ fn daylight_headroom_one(
                 if !seen.contains(&tag) { seen.push(tag); }
             }
         }
-        println!("    trace: {}", seen.join(" "));
+        let _ = writeln!(out, "    trace: {}", seen.join(" "));
     }
     let opened_ok = open_receiver(&mut rig, opened_addr);
     if let Ok(dir) = stickwalker_e2e::knobs::var("HANG_SNAP") { rig.snapshot(std::path::Path::new(&dir), "after-open").ok(); }
     if !opened_ok {
-        println!("  HEADROOM FAIL [{name}]: IR receiver never opened (home screen drawn: {})", rig.frame().iter().any(|&p| p != 0));
+        let _ = writeln!(out, "  HEADROOM FAIL: IR receiver never opened (home screen drawn: {})", rig.frame().iter().any(|&p| p != 0));
         {
             for n in ["session_started", "session_diode_icon", "transmitter_enabled", "eeprom_owner", "ir_failed"] {
-                if let Ok(a) = rig.symbol(n) { let v = rig.machine.bus.read8(a).ok(); println!("    {n}={v:?}"); }
+                if let Ok(a) = rig.symbol(n) { let v = rig.machine.bus.read8(a).ok(); let _ = writeln!(out, "    {n}={v:?}"); }
             }
             let wt = rig.symbol("worker_task").ok();
             let b = &mut rig.machine.bus;
             let (r0, r1, r2) = (b.read32(rx_addr).ok(), b.read32(rx_addr + 4).ok(), b.read32(rx_addr + 8).ok());
             let wv = wt.and_then(|a| b.read32(a).ok());
-            println!("    receiver: requested={r0:?} actual={r1:?} init_failed={r2:?} worker_task={wv:?} rx@{rx_addr:#x}");
+            let _ = writeln!(out, "    receiver: requested={r0:?} actual={r1:?} init_failed={r2:?} worker_task={wv:?} rx@{rx_addr:#x}");
         }
         for _ in 0..6 {
             rig.run(5).expect("stuck");
@@ -2053,9 +2066,9 @@ fn daylight_headroom_one(
             let name = rig.machine.symbols.range(..=pc0).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
             let pc1 = rig.machine.cores[1].pc;
             let name1 = rig.machine.symbols.range(..=pc1).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
-            println!("    stuck: cpu0={name} cpu1={name1}");
+            let _ = writeln!(out, "    stuck: cpu0={name} cpu1={name1}");
         }
-        return 1;
+        return HeadroomDraw { out, failed: true, peak: 0 };
     }
     // The probe transmit and noise measurement finish before the packet.
     if stickwalker_e2e::knobs::var_os("HEADROOM_SETTLE_CURVE").is_some() {
@@ -2067,7 +2080,7 @@ fn daylight_headroom_one(
             let r = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
             c += &format!(" {}", w.wrapping_sub(r));
         }
-        println!("    settle curve:{c}");
+        let _ = writeln!(out, "    settle curve:{c}");
     } else {
         rig.run(20).expect("settle");
     }
@@ -2117,6 +2130,7 @@ fn daylight_headroom_one(
     let mut peak_backlog = 0u32;
     let profile = stickwalker_e2e::knobs::var("HEADROOM_PROFILE").is_ok();
     let mut hist: std::collections::BTreeMap<(usize, String), u32> = Default::default();
+    let mut ipc_last = (0u64, 0u64, 0u32);
     for ms in 0..35usize {
         if profile {
             for _ in 0..1000 {
@@ -2138,23 +2152,22 @@ fn daylight_headroom_one(
             rig.run(1).expect("rx step");
             rig.log_observations();
             if stickwalker_e2e::knobs::var("HEADROOM_IPC").is_ok() {
-                thread_local! { static LAST: std::cell::Cell<(u64, u64, u32)> = const { std::cell::Cell::new((0, 0, 0)) }; }
                 let insns = rig.machine.cores[0].insn_count;
                 let cycles = rig.machine.bus.cycles;
                 let rc = rig.machine.bus.read32(rx_addr + 16).unwrap_or(0);
-                let (li, lc, lr) = LAST.with(|l| l.get());
+                let (li, lc, lr) = ipc_last;
                 if li != 0 && rc != lr {
                     let n = f64::from(rc.wrapping_sub(lr));
-                    println!("    {ms}ms cpu0 {:.0} insns/obs {:.0} cycles/obs over {n} obs", (insns - li) as f64 / n, (cycles - lc) as f64 / n);
+                    let _ = writeln!(out, "    {ms}ms cpu0 {:.0} insns/obs {:.0} cycles/obs over {n} obs", (insns - li) as f64 / n, (cycles - lc) as f64 / n);
                 }
-                LAST.with(|l| l.set((insns, cycles, rc)));
+                ipc_last = (insns, cycles, rc);
             }
             if stickwalker_e2e::knobs::var("HEADROOM_PC").is_ok() {
                 let pc0 = rig.machine.cores[0].pc;
                 let name = rig.machine.symbols.range(..=pc0).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
                 let pc1 = rig.machine.cores[1].pc;
                 let name1 = rig.machine.symbols.range(..=pc1).next_back().map(|(_, n)| n.clone()).unwrap_or_default();
-                println!("    {ms}ms cpu0={name} cpu1={name1}");
+                let _ = writeln!(out, "    {ms}ms cpu0={name} cpu1={name1}");
             }
         }
         let wc = rig.machine.bus.read32(rx_addr + 12).unwrap_or(0);
@@ -2163,21 +2176,21 @@ fn daylight_headroom_one(
         if let Ok(a) = rig.symbol("trace_rx_peak_depth") { depth_max = depth_max.max(rig.machine.bus.read32(a).unwrap_or(0) as i32); }
         curve.push_str(&format!(" {}", wc.wrapping_sub(rc)));
     }
-    if stickwalker_e2e::knobs::var("HEADROOM_CURVE").is_ok() { println!("    curve:{curve}"); }
+    if stickwalker_e2e::knobs::var("HEADROOM_CURVE").is_ok() { let _ = writeln!(out, "    curve:{curve}"); }
     if census {
         census_armed.set(false);
         let consumed = f64::from(decoded_addr.map_or(0, |a| rig.machine.bus.read32(a).unwrap_or(0)).wrapping_sub(census_rc0)).max(1.0);
         let _ = rig.machine.reports();
         let (insns, traps) = census_out.borrow().clone();
         let total: u64 = insns.iter().map(|x| x.0).sum();
-        println!("    CPU0 {:.0} insns/obs over {consumed} obs", total as f64 / consumed);
+        let _ = writeln!(out, "    CPU0 {:.0} insns/obs over {consumed} obs", total as f64 / consumed);
         if let (Some(a), Some(c0)) = (cost_addr, cost0) {
             let c1 = read_cost(&mut rig, a);
             let d: Vec<u64> = (0..6).map(|k| c1[k] - c0[k]).collect();
-            println!("    work: readings={} decides={} fits={} visits={} tracked={} tracked_fits={}", d[0], d[1], d[2], d[3], d[4], d[5]);
+            let _ = writeln!(out, "    work: readings={} decides={} fits={} visits={} tracked={} tracked_fits={}", d[0], d[1], d[2], d[3], d[4], d[5]);
         }
-        for (n, name) in insns.iter().take(stickwalker_e2e::knobs::var("HEADROOM_BLOCK_PCS").ok().map_or(14, |v| v.parse().unwrap_or(60))) { println!("      {:6.1} insns/obs  {name}", *n as f64 / consumed); }
-        for (n, name) in traps.iter().take(8) { println!("      {:6.2} traps/obs  {name}", *n as f64 / consumed); }
+        for (n, name) in insns.iter().take(stickwalker_e2e::knobs::var("HEADROOM_BLOCK_PCS").ok().map_or(14, |v| v.parse().unwrap_or(60))) { let _ = writeln!(out, "      {:6.1} insns/obs  {name}", *n as f64 / consumed); }
+        for (n, name) in traps.iter().take(8) { let _ = writeln!(out, "      {:6.2} traps/obs  {name}", *n as f64 / consumed); }
     }
     if causes {
         let consumed = f64::from(decoded_addr.map_or(0, |a| rig.machine.bus.read32(a).unwrap_or(0)).wrapping_sub(census_rc0)).max(1.0);
@@ -2185,17 +2198,17 @@ fn daylight_headroom_one(
         let core = &rig.machine.cores[0];
         let priced: Vec<u64> = core.price_causes.iter().zip(causes0).map(|(a, b)| a - b).collect();
         let (insns, cycles) = (core.insn_count - insns0, rig.machine.bus.cycles - cycles0);
-        println!("    CPU0 cycles per reading: {:.1} = {:.1} instructions", per(cycles), per(insns));
-        for (n, name) in priced.iter().zip(xtensa_lx7::state::PRICE_CAUSES) { if *n != 0 { println!("      + {:6.1}  {name}", per(*n)); } }
-        println!("      + {:6.1}  bus penalties and waiting", per(cycles.saturating_sub(insns + priced.iter().sum::<u64>())));
+        let _ = writeln!(out, "    CPU0 cycles per reading: {:.1} = {:.1} instructions", per(cycles), per(insns));
+        for (n, name) in priced.iter().zip(xtensa_lx7::state::PRICE_CAUSES) { if *n != 0 { let _ = writeln!(out, "      + {:6.1}  {name}", per(*n)); } }
+        let _ = writeln!(out, "      + {:6.1}  bus penalties and waiting", per(cycles.saturating_sub(insns + priced.iter().sum::<u64>())));
     }
-    println!("    peak_depth={depth_max}");
+    let _ = writeln!(out, "    peak_depth={depth_max}");
     if profile {
         for win in 0..7usize {
             let mut v: Vec<_> = hist.iter().filter(|((w, _), _)| *w == win).map(|((_, n), c)| (*c, n.clone())).collect();
             v.sort_by_key(|a| std::cmp::Reverse(a.0));
             let top: Vec<String> = v.iter().take(6).map(|(c, n)| format!("{n}:{c}")).collect();
-            println!("    {}-{}ms: {}", win * 5, win * 5 + 5, top.join("  "));
+            let _ = writeln!(out, "    {}-{}ms: {}", win * 5, win * 5 + 5, top.join("  "));
         }
     }
     let fills_rx = rig.machine.bus.approximate_cache_stats().map_or(0, |s| s.line_fills) - fills_before;
@@ -2206,15 +2219,9 @@ fn daylight_headroom_one(
     let implied_c = 243.0 * (1.0 + f64::from(growth) / 11_660.0);
     // docs/infrared-requirements.md: the ring stays under half full, so the rest of
     // the firmware's preemption has room; losing observations fails outright.
-    let ok = session_ovf == 0 && peak_backlog < 4096;
-    // Sunlight past the 160 uA gate (docs/infrared-requirements.md) is telemetry.
-    let gated = amb <= 160.0;
-    if gated { println!("REPORT cpu.{name}.peak_pct={pct:.1} gate<50"); } else { println!("REPORT cpu.{name}.peak_pct={pct:.1}"); }
-    println!(
-        "  CPU0-priced headroom [{name}]: {} | peak={peak_backlog}/8192 ({pct:.1}%) pre={pre_backlog} c~{implied_c:.0}cyc/obs fills={fills_rx} fetch_misses={fetch_misses} session_ovf={session_ovf}",
-        if ok { "PASS" } else if gated { "FAIL" } else { "TELEMETRY" }
-    );
-    usize::from(!ok && gated)
+    let failed = session_ovf != 0 || peak_backlog >= 4096;
+    let _ = writeln!(out, "    draw {draw}: peak={peak_backlog}/8192 ({pct:.1}%) pre={pre_backlog} c~{implied_c:.0}cyc/obs fills={fills_rx} fetch_misses={fetch_misses} session_ovf={session_ovf}");
+    HeadroomDraw { out, failed, peak: peak_backlog }
 }
 
 /// The pad corners the requirements accept: trip at the S3's V_IL and V_IH, and
@@ -2252,42 +2259,84 @@ pub fn run_cpu0_priced_daylight_headroom(rom_path: &Path, fw_dir: &Path) -> usiz
         trip_v: 2.10, contact_ohm: 400.0, ..day
     };
     let rnd: Vec<u8> = (0..136u8).map(|i| (i.wrapping_mul(53).wrapping_add(0x3a)) ^ 0xaa).collect();
-    let mut f = 0;
     let exploring = ["HEADROOM_SIGS", "HEADROOM_AMB", "HEADROOM_LENS", "HEADROOM_WIRES"]
         .iter()
         .chain(&["HEADROOM_PAD"])
         .any(|v| stickwalker_e2e::knobs::var_os(v).is_some());
+    let mut scenarios: Vec<(String, PadParams, f64, f64, Vec<u8>)> = Vec::new();
     if !exploring {
         // The longest packet in the dark, room light and daylight, from a moderate
         // signal to a close-range one, plus a sunlit high-trip pad.
         for (amb, sig) in [(1.5, 80.0), (1.5, 10_000.0), (20.0, 80.0), (20.0, 500.0), (20.0, 2000.0), (160.0, 80.0), (160.0, 500.0)] {
-            f += daylight_headroom_one(&rom, &image, &elf, &format!("amb{amb}-sig{sig}"), day, amb, sig, &rnd);
+            scenarios.push((format!("amb{amb}-sig{sig}"), day, amb, sig, rnd.clone()));
         }
         // Daylight at the pad's corners (docs/infrared-requirements.md): the trip
         // voltage sets each reading's charge and the capacitance its length, so
         // both move the reading rate the decoder must keep up with.
         for (name, pad) in daylight_pad_corners() {
             for sig in [80.0, 500.0] {
-                f += daylight_headroom_one(&rom, &image, &elf, &format!("amb160-sig{sig}-{name}"), pad, 160.0, sig, &rnd);
+                scenarios.push((format!("amb160-sig{sig}-{name}"), pad, 160.0, sig, rnd.clone()));
             }
         }
-        return f + daylight_headroom_one(&rom, &image, &elf, "sun-contact-high-trip-180uA", sun_ht, 180.0, 80.0, &rnd);
+        scenarios.push(("sun-contact-high-trip-180uA".into(), sun_ht, 180.0, 80.0, rnd.clone()));
+    } else {
+        // Exploration: HEADROOM_AMB, HEADROOM_SIGS, HEADROOM_LENS and HEADROOM_WIRES (hex byte or "rnd").
+        let amb: f64 = stickwalker_e2e::knobs::var("HEADROOM_AMB").ok().and_then(|v| v.parse().ok()).unwrap_or(160.0);
+        // HEADROOM_PAD=trip0.825 (or any name daylight_pad_corners() gives) prices that pad.
+        let day = stickwalker_e2e::knobs::var("HEADROOM_PAD").ok()
+            .and_then(|n| daylight_pad_corners().into_iter().find(|(name, _)| *name == n).map(|(_, p)| p))
+            .unwrap_or(day);
+        let sigs: Vec<f64> = stickwalker_e2e::knobs::var("HEADROOM_SIGS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![80.0]);
+        let lens: Vec<usize> = stickwalker_e2e::knobs::var("HEADROOM_LENS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![136]);
+        let wires: Vec<String> = stickwalker_e2e::knobs::var("HEADROOM_WIRES").ok().map(|v| v.split(',').map(String::from).collect()).unwrap_or(vec!["rnd".into()]);
+        for &sig in &sigs { for &len in &lens { for w in &wires {
+            let frame: Vec<u8> = match w.as_str() {
+                "rnd" => rnd[..len].to_vec(),
+                hex => vec![u8::from_str_radix(hex, 16).unwrap(); len],
+            };
+            scenarios.push((format!("amb{amb}-sig{sig}-len{len}-wire{w}"), day, amb, sig, frame));
+        }}}
     }
-    // Exploration: HEADROOM_AMB, HEADROOM_SIGS, HEADROOM_LENS and HEADROOM_WIRES (hex byte or "rnd").
-    let amb: f64 = stickwalker_e2e::knobs::var("HEADROOM_AMB").ok().and_then(|v| v.parse().ok()).unwrap_or(160.0);
-    // HEADROOM_PAD=trip0.825 (or any name daylight_pad_corners() gives) prices that pad.
-    let day = stickwalker_e2e::knobs::var("HEADROOM_PAD").ok()
-        .and_then(|n| daylight_pad_corners().into_iter().find(|(name, _)| *name == n).map(|(_, p)| p))
-        .unwrap_or(day);
-    let sigs: Vec<f64> = stickwalker_e2e::knobs::var("HEADROOM_SIGS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![80.0]);
-    let lens: Vec<usize> = stickwalker_e2e::knobs::var("HEADROOM_LENS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![136]);
-    let wires: Vec<String> = stickwalker_e2e::knobs::var("HEADROOM_WIRES").ok().map(|v| v.split(',').map(String::from).collect()).unwrap_or(vec!["rnd".into()]);
-    for &sig in &sigs { for &len in &lens { for w in &wires {
-        let frame: Vec<u8> = match w.as_str() {
-            "rnd" => rnd[..len].to_vec(),
-            hex => vec![u8::from_str_radix(hex, 16).unwrap(); len],
-        };
-        f += daylight_headroom_one(&rom, &image, &elf, &format!("amb{amb}-sig{sig}-len{len}-wire{w}"), day, amb, sig, &frame);
-    }}}
+    // A peak depends on where noise bursts and the packet fall against the decoder's work,
+    // which nothing on a real Stick fixes. Each draw changes the noise seed and the boot
+    // length; a scenario gates on its worst draw.
+    let draws: Vec<u32> = match stickwalker_e2e::knobs::var("HEADROOM_DRAW") {
+        Ok(d) => vec![d.parse().expect("HEADROOM_DRAW")],
+        Err(_) => (0..HEADROOM_DRAWS).collect(),
+    };
+    let jobs: Vec<(usize, u32)> = (0..scenarios.len()).flat_map(|i| draws.iter().map(move |&d| (i, d))).collect();
+    let results: Vec<Mutex<Option<HeadroomDraw>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&(i, d)) = jobs.get(k) else { break };
+                let (_, pad, amb, sig, frame) = &scenarios[i];
+                *results[k].lock().unwrap() = Some(daylight_headroom_one(&rom, &image, &elf, *pad, *amb, *sig, frame, d));
+            });
+        }
+    });
+    let mut results = results.into_iter().map(|r| r.into_inner().unwrap().unwrap());
+    let mut f = 0;
+    for (name, _, amb, _, _) in &scenarios {
+        let runs: Vec<HeadroomDraw> = results.by_ref().take(draws.len()).collect();
+        for r in &runs { print!("{}", r.out); }
+        let worst = runs.iter().map(|r| r.peak).max().unwrap_or(0);
+        let pct = f64::from(worst) / 8192.0 * 100.0;
+        let failed = runs.iter().any(|r| r.failed);
+        // docs/infrared-requirements.md: the ring stays under half full, so the rest of
+        // the firmware's preemption has room; losing observations fails outright.
+        // Sunlight past the 160 uA gate is telemetry.
+        let gated = *amb <= 160.0;
+        if gated { println!("REPORT cpu.{name}.peak_pct={pct:.1} gate<50"); } else { println!("REPORT cpu.{name}.peak_pct={pct:.1}"); }
+        println!(
+            "  CPU0-priced headroom [{name}]: {} | worst of {} draws: peak={worst}/8192 ({pct:.1}%)",
+            if !failed { "PASS" } else if gated { "FAIL" } else { "TELEMETRY" },
+            runs.len()
+        );
+        f += usize::from(failed && gated);
+    }
     f
 }

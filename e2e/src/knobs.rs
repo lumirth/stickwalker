@@ -33,6 +33,7 @@ pub const IR_VERIFY: &[(&str, &str)] = &[
     ("HEADROOM_BLOCK_PCS", "with HEADROOM_BLOCKS, count by address too"),
     ("HEADROOM_IPC", "print CPU0's instructions per cycle each millisecond"),
     ("HEADROOM_STEP", "CYCLES: run the CPU check in host steps of this size"),
+    ("HEADROOM_DRAW", "N: run only this draw of each CPU-check scenario"),
 ];
 
 /// Read by the journey rig (`stickwalker-e2e`, run by `e2e/journeys.py` and `e2e/connections.py`).
