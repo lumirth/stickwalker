@@ -41,7 +41,73 @@ target for its tests or requirement to reproduce its internals.
 
 [Run the nine scenarios](sim/README.md) independently with no optical setup,
 private firmware symbols or previous outputs. Keep these checks independent
-when Connect returns. Step 3 is next. Leave sampler and decoder choices open.
+when Connect returns. Leave sampler and decoder choices open.
+
+## 2.25. Source inventory complete
+
+- [x] Inventory firmware, SDK, emulator experiments, hardware documents and
+  original peer software. [Fetch and verify the references](SOURCES.md#local-copies)
+  separately from building or running the project.
+- [x] Trace the [board](docs/hardware/sticks3.md), [two optical paths](docs/hardware/infrared.md)
+  and [peer evidence](docs/hardware/peers.md). Record conflicting evidence,
+  operating conditions and open questions.
+- [x] Identify [where timing assumptions enter Step 2](docs/hardware/esp32s3.md)
+  and choose independent checks for Step 2.5.
+
+## 2.5. Build a reusable StickS3 simulator
+
+### A. Fork esp32sim
+
+- [ ] Fork esp32sim in a separate repository with upstream history. Review
+  each Step 2 patch change against the source, move the necessary behavior
+  into the fork and test it there. Preserve the upstream license.
+- [ ] Use Cargo dependencies pinned to a reachable commit and document an
+  explicit local override. Remove the extraction, patch and generated tree
+  checks. Verify both clean checkout and local development workflows.
+
+### B. Establish time and execution
+
+- [ ] Start with the [RTC source and calibration test](docs/hardware/esp32s3.md#a-clock-discrepancy-that-survives-the-sleep-test).
+  Check the crystal, RC sources, CPU frequency changes and locks, APB,
+  timers, interrupt delivery and sleep across clock changes. Recheck single
+  ticks against jumps only after independent expectations pass.
+- [ ] Audit LX7 execution, both cores, memory and cache, GPIO routing, bus
+  arbitration and DMA. Use small programs with known instruction sequences,
+  programmed clocks and external events. Bound uncertain costs and identify
+  conclusions that change under those bounds.
+- [ ] Check SPI3 busy and completion against bits divided by SCLK. Exercise
+  overlapping interrupts and DMA. Model flash busy, polling and availability
+  through sleep and power loss. Check USB at 1 ms host frames, including
+  missed ticks, suspend, disconnect, reset and enumeration.
+
+### C. Build the board in esp32sim
+
+- [ ] Instantiate the [K150 circuit](docs/hardware/sticks3.md) with the
+  correct package, memory, rails, PM1, controls, IMU, display, codec, amp,
+  expansion pins and IR hardware. Give each device its own state, clock,
+  reset and power behavior. Check boot straps and both normal and download
+  startup. Boot unrelated S3 firmware on this board.
+- [ ] Check both valid alternatives and failures at each boundary. Vary BMI270
+  upload sizes, try polling for ready, violate the power-save wait, cut the
+  shared LCD/audio supply, tap Power between reads, omit a watchdog feed
+  and disconnect a routed signal. Check what a program can observe.
+  Report a violated specification separately when the resulting behavior
+  is undocumented.
+
+### D. Challenge the product
+
+- [ ] Replace Stickwalker's simulated hardware and sleep internals with
+  the board in the fork. Keep firmware, user actions, external diode,
+  optical scene, peers and outcome checks here. Require no firmware hooks.
+- [ ] Rerun the Step 2 cases. Deliberately break the firmware in disposable
+  builds and show the relevant checks fail for the predicted reason.
+  Investigate discrepancies on both sides. Keep device tests fast and time
+  full boots separately. Document coverage, costs and remaining assumptions.
+
+**Done when** a clean checkout boots with the pinned fork, independent
+programs distinguish correct from faulty configurations, and the product
+scenarios run on the same reusable board. A passing scenario establishes
+only the behavior covered by its hardware model. Keep receiver choices open.
 
 ## 3. Establish what the peers actually require
 
@@ -63,8 +129,7 @@ to decide whether to accept what it received.
 ## 4. Find out what the Stick can observe and emit
 
 - [ ] Trace both directions from schematics, component data, ESP32-S3
-  documentation and original software. Use the local hardware notes
-  (`~/Desktop/stickwalker-hardware-notes/NOTES.md`) as leads.
+  documentation and original software in the [source guide](SOURCES.md).
   Separate specified limits, estimates and unknowns. Keep alternative peer
   transceivers plausible where the part identification is uncertain.
 - [ ] Work from the shortest useful pulse and tightest turnaround. Compare

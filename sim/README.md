@@ -41,6 +41,11 @@ two RTC counters and their checksums to advance, and validate both mirrors.
 
 ## Simulator boundary
 
+Read the [S3 timing audit](../docs/hardware/esp32s3.md) and
+[board notes](../docs/hardware/sticks3.md) before interpreting timings.
+The firmware selects RC_FAST/256 for the RTC. The current model uses a
+fixed 150 kHz for calibration and sleep. Both runs below share that assumption.
+
 [The runner](run) extracts five crates from
 [esp32sim](https://github.com/mikroverk/esp32sim/tree/088308a5b7723eebfb3381d1888e0e920d1a44b9)
 and applies [one patch](esp32sim.patch). The generated tree must match the

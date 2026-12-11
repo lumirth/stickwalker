@@ -19,6 +19,6 @@ Hold Power for 1.5 seconds when the screen is on to open **Stick Settings**. [Bu
 
 ## Development
 
-[Build and test](docs/building.md) · [Simulate the Stick](sim/README.md) · [Architecture](docs/architecture.md) · [USB recovery](docs/recovery.md) · [Contributing](CONTRIBUTING.md)
+[Build and test](docs/building.md) · [Simulate the Stick](sim/README.md) · [Hardware and sources](SOURCES.md) · [Architecture](docs/architecture.md) · [USB recovery](docs/recovery.md) · [Contributing](CONTRIBUTING.md)
 
 By [lumirth](https://github.com/lumirth). [MIT license](LICENSE) · [Credits](docs/references.md)

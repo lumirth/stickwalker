@@ -1,5 +1,7 @@
 # Credits
 
+See [Sources](../SOURCES.md) for hardware documents, original software and research findings.
+
 Stickwalker builds on [lumirth/pw](https://github.com/lumirth/pw), my matching reconstruction of the Pokéwalker firmware.
 
 UnrealPowerz's [pw_firm](https://github.com/UnrealPowerz/pw_firm) inspired the reconstruction. h4lfheart's [PocketWalker](https://github.com/h4lfheart/PocketWalker) inspired the initial Pokéwalker work.

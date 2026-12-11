@@ -52,12 +52,15 @@ build/dmg-tools/bin/python tools/package.py desktop
 ```sh
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
+python3 tests/sources.py
 python3 tests/port.py
 python3 tests/firmware.py
 python3 tools/lint_text.py
 tools/build.sh build
 sim/run
 ```
+
+The [source guide](../SOURCES.md) checks run offline without downloading reference material.
 
 The [port workflow](../pokewalker/README.md) tests use Python and Git. The firmware tests need a C compiler with address and undefined-behavior sanitizers and zlib. They exercise boot recovery, native record layouts, button mappings and USB commands. They interrupt flash operations and check the recovered image with the Desktop reader. The USB checks call the command handler directly, bypassing the serial transport.
 
