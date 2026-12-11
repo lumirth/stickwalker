@@ -1987,8 +1987,8 @@ fn daylight_headroom_one(
         if rig.frame().iter().any(|&p| p != 0) { break; }
         rig.run(100).expect("home wait");
     }
-    // sdkconfig's I-cache, and a GD25Q64E line fill at QIO 80 MHz: ~60 cycles of
-    // command, address and dummy plus 192 of transfer.
+    // sdkconfig's I-cache, and a line fill at QIO 80 MHz on any flash chip (no HPM or
+    // timing tuning at 80 MHz): ~60 cycles of command, address and dummy plus 192 of transfer.
     let s3_flash_cache = esp32s3::approximate_cache::CacheConfig {
         capacity_bytes: 16384,
         line_bytes: 32,
@@ -1997,6 +1997,10 @@ fn daylight_headroom_one(
         fill_cycles: 252,
         writeback_cycles: 96,
     };
+    // Before the cache model is on: reads through it would charge CPU0 for the fills.
+    // The rig keeps one name per address, so _etext can lose to another symbol: end past the last one.
+    let text_end = rig.machine.symbols.range(0x4200_0000..0x4400_0000).next_back().map_or(0x4200_0000, |(&a, _)| a + 0x1000);
+    let code: Vec<u8> = (0x4200_0000..text_end).map(|a| rig.machine.bus.read8(a).unwrap_or(0)).collect();
     rig.machine.bus.enable_approximate_cache(s3_flash_cache);
     rig.machine.bus.set_approximate_cache_fast_internal(true);
     let rx_addr = rig.symbol("receiver").expect("receiver");
@@ -2064,6 +2068,10 @@ fn daylight_headroom_one(
     let mut curve = String::new();
     let census_armed = std::rc::Rc::new(std::cell::Cell::new(false));
     let census_out = std::rc::Rc::new(std::cell::RefCell::new((Vec::new(), Vec::new())));
+    let mut fetches = stickwalker_e2e::warm_icache::FlashFetches::new(&s3_flash_cache, code);
+    fetches.armed = census_armed.clone();
+    let (icache, cpu1_flash_pc) = (fetches.sim.clone(), fetches.cpu1_flash_pc.clone());
+    rig.machine.add_observer(Box::new(fetches));
     let census = stickwalker_e2e::knobs::var_os("HEADROOM_BLOCKS").is_some();
     if census {
         rig.machine.add_observer(Box::new(Cpu0Census {
@@ -2089,7 +2097,7 @@ fn daylight_headroom_one(
         c
     };
     let cost0 = cost_addr.map(|a| read_cost(&mut rig, a));
-    census_armed.set(census);
+    census_armed.set(true);
     let mut depth_max = 0i32;
 
     let fills_before = rig.machine.bus.approximate_cache_stats().map_or(0, |s| s.line_fills);
@@ -2177,13 +2185,23 @@ fn daylight_headroom_one(
     let implied_c = 243.0 * (1.0 + f64::from(growth) / 11_660.0);
     // docs/infrared-requirements.md: the ring stays under half full, so the rest of
     // the firmware's preemption has room; losing observations fails outright.
-    let ok = session_ovf == 0 && peak_backlog < 4096;
+    // The emulator prices fetches as I-cache hits; the misses count against the same gate.
+    let icache = icache.borrow();
+    let miss_backlog = stickwalker_e2e::warm_icache::unpriced_backlog(&icache, &s3_flash_cache, implied_c);
+    let worst = f64::from(peak_backlog) + miss_backlog;
+    println!("    I-cache: {} lines, {} misses LRU, {} round-robin: up to {miss_backlog:.0} more readings behind",
+        icache.distinct_lines.len(), icache.misses_lru, icache.misses_round_robin);
+    let cpu1_flash = stickwalker_e2e::warm_icache::cpu1_in_flash(cpu1_flash_pc.get());
+    if let Some(why) = &cpu1_flash { println!("    I-CACHE: {why}"); }
+    let ok = session_ovf == 0 && worst < 4096.0 && cpu1_flash.is_none();
     // Sunlight past the 160 uA gate (docs/infrared-requirements.md) is telemetry.
     let gated = amb <= 160.0;
-    if gated { println!("REPORT cpu.{name}.peak_pct={pct:.1} gate<50"); } else { println!("REPORT cpu.{name}.peak_pct={pct:.1}"); }
+    let worst_pct = worst / 8192.0 * 100.0;
+    if gated { println!("REPORT cpu.{name}.peak_pct={worst_pct:.1} gate<50"); } else { println!("REPORT cpu.{name}.peak_pct={worst_pct:.1}"); }
     println!(
-        "  CPU0-priced headroom [{name}]: {} | peak={peak_backlog}/8192 ({pct:.1}%) pre={pre_backlog} c~{implied_c:.0}cyc/obs fills={fills_rx} session_ovf={session_ovf}",
-        if ok { "PASS" } else if gated { "FAIL" } else { "TELEMETRY" }
+        "  CPU0-priced headroom [{name}]: {} | peak={peak_backlog}/8192 ({pct:.1}%) with misses {:.1}% pre={pre_backlog} c~{implied_c:.0}cyc/obs fills={fills_rx} session_ovf={session_ovf}",
+        if ok { "PASS" } else if gated { "FAIL" } else { "TELEMETRY" },
+        worst_pct
     );
     usize::from(!ok && gated)
 }
