@@ -82,6 +82,12 @@ The host supplies a digital transmit pattern and imposes its effects
 on the node separately. Compare with `python3 tests/peers.py --turns`
 for the timing of the original conversations.
 
+Append `-- --conversation` for the [assembled measurement and desktop
+reader](../infrared/conversation.md#what-the-processor-has-actually-done).
+Check issue times, reprice the same program and compare a visible stall
+with an equally long delay confined to the pad. The separate continuous
+peer experiment runs with `python3 tests/peers.py --life`.
+
 ## Working on esp32sim
 
 [Cargo.toml](Cargo.toml) pins all direct emulator dependencies to one

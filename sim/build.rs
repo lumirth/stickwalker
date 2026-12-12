@@ -19,6 +19,7 @@ fn main() {
         .chain([(180, 1, 0), (600, 1, 27), (600, 0, 27)])
         .map(|(g, p, e)| (g, p, e, false))
         .chain([(249, 1, 0, true)])
+        .chain((12..=144).step_by(3).map(|e| (249, 1, e, true)))
     {
         let name = format!("programs-{cadence}-{packed}-{early}-{monitor}.bin");
         let compact = packed != 0;
@@ -97,6 +98,8 @@ fn main() {
             "../infrared/stream.c",
             "../infrared/phase.c",
             "../infrared/joint.c",
+            "../infrared/listen.c",
+            "../infrared/clock_fit.c",
             "../infrared/headroom.c",
             "../tests/receiver/reference.c",
             "../tests/receiver/world.c",

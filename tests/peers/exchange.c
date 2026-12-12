@@ -327,10 +327,26 @@ static void check_wrong_token(void) {
 
 void check_physical(void);
 void turns(void);
+void check_listener(void);
+void check_twins(void);
+void frontier(void);
+void conversations(bool nonlinear);
 void standard(bool expanded);
 void substitute(unsigned stride);
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--life")) {
+        conversations(true);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--frontier")) {
+        frontier();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--conversation")) {
+        conversations(false);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--turns")) {
         turns();
         return 0;
@@ -349,6 +365,8 @@ int main(int argc, char **argv) {
     }
     assert(argc == 1);
     standard(false);
+    check_listener();
+    check_twins();
     check_physical();
     check_lost_response(22, true); // First jitter draw is zero.
     check_lost_response(1, false); // Seven units of backoff.

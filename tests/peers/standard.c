@@ -10,7 +10,7 @@ typedef struct {
     double cm, lateral, yaw, throughput;
     double drive[2];       // Independent optical output factors, not battery voltages
     double sensitivity[2]; // Independent threshold factors
-    double dc, khz, drift;
+    double dc, khz, drift, alternate;
     bool filtered, broad;
     int width_limit; // -1 short, +1 long, 0 typical
     double latency[2], multiple;
@@ -98,7 +98,13 @@ typedef struct {
     unsigned mask; // bit 0 left, bit 1 right
     double response, service;
     unsigned n, passed, wrong, phantom, rejected, received, retries;
-    double max_delta;
+    double max_delta, request_delay;
+    Scene scene[2];
+    unsigned later, uncertain, invalid, borrowed_train, searches;
+    unsigned accepted, triple, independent, faint, flashes, peak;
+    int needed, single, multiple;
+    char requester;
+    bool verbose;
 } Comparison;
 
 static Result trial(bool report, const char *name, bool ds, Trial t, Comparison *compare) {
@@ -123,6 +129,7 @@ static Result trial(bool report, const char *name, bool ds, Trial t, Comparison 
     }
     configure(left, t, 0);
     configure(right, t, 1);
+    right->alternate = t.alternate;
     if (compare) {
         // Recompute both paths. 2.1 mW/sr, 10 degree outgoing half-angle.
         // The receiver response to 940 nm is an independent scenario.
@@ -141,6 +148,14 @@ static Result trial(bool report, const char *name, bool ds, Trial t, Comparison 
                 e->part.tx.width = 3e6 / (16 * e->part.tx.baud);
                 if (!target)
                     e->path.transmission *= compare->response;
+                if (compare->scene[side].period) {
+                    double rate = e->clock.baud / 115200.;
+                    Scene scene = compare->scene[side];
+                    scene.background += t.dc * (scene.unit ? .045 : .055);
+                    e->scope = instrument(scene, rate, target ? .060 : .055, e->start);
+                    e->delivery = compare->service / rate;
+                    continue;
+                }
                 e->pad = calloc(1, sizeof(*e->pad));
                 assert(e->pad);
                 prepare_pad(e->pad, e->clock.baud / 115200., target ? .060 : .055, e->start);
@@ -190,9 +205,50 @@ static Result trial(bool report, const char *name, bool ds, Trial t, Comparison 
                t.filtered, t.origin == STOP_END ? "stop" : "light", t.width_limit);
     }
     if (compare) {
+        compare->requester = !request ? '-' : request == left->first_request ? 'L' : 'R';
         Endpoint *ends[] = {left, right};
         for (unsigned i = 0; i < 2; i++) {
             Endpoint *e = ends[i];
+            if (e->scope) {
+                Scope *p = e->scope;
+                Listener *q = &p->rx;
+                listen_break(q);
+                compare->received += e->decoded;
+                compare->wrong += e->wrong;
+                compare->phantom += e->phantom;
+                compare->rejected += q->refused;
+                compare->later += q->later;
+                if (q->needed > compare->needed)
+                    compare->needed = q->needed;
+                if (q->accepted && (!compare->accepted || q->single < compare->single))
+                    compare->single = q->single;
+                if (q->accepted && (!compare->accepted || q->multiple < compare->multiple))
+                    compare->multiple = q->multiple;
+                compare->accepted += q->accepted;
+                if (q->peak > compare->peak)
+                    compare->peak = q->peak;
+                compare->triple += q->triple;
+                compare->independent += q->independent;
+                compare->faint += q->faint;
+                compare->flashes += q->flashes;
+                compare->uncertain += q->uncertain;
+                compare->searches += p->searches;
+                compare->invalid += q->invalid;
+                compare->borrowed_train += q->borrowed;
+                assert(!e->serial.overruns);
+                if (compare->verbose) {
+                    printf("  %u placed %.1f early %d pull %d up %d read %d, %u gates %u tx %u "
+                           "saturated, %u "
+                           "trains %u eager %u withheld %u invalid %u late %u borrowed %u "
+                           "wrong %u phantom\n",
+                           i, p->ready, p->placement.setting.early, p->placement.setting.pull,
+                           p->placement.setting.up, p->placement.setting.read, p->gates,
+                           p->tx_gates, p->saturated, q->trains, q->decided, q->refused, q->invalid,
+                           q->later, q->borrowed, e->wrong, e->phantom);
+                }
+                free(p);
+                continue;
+            }
             if (!e->pad)
                 continue;
             compare->wrong += e->wrong;
@@ -228,8 +284,10 @@ static Result ordinary(bool ds, bool report, Trial t, Comparison *c) {
         c->n++;
         c->passed += v.complete && !v.retries;
         c->retries += v.retries;
-        if (v.complete)
+        if (v.complete) {
+            c->request_delay = fmax(c->request_delay, v.linked - r.linked);
             c->max_delta = fmax(c->max_delta, v.elapsed - r.elapsed);
+        }
         if (!v.complete || v.retries)
             printf("  row %u: %s retries=%u drift=%g cm=%g yaw=%g\n", c->n,
                    v.complete ? "complete" : "failed", v.retries, t.drift, t.cm, t.yaw);
@@ -559,4 +617,169 @@ void turns(void) {
     t = facing;
     t.drift = .0087;
     chronology("drift", t, false);
+}
+
+static void summary(const char *name, Comparison c) {
+    printf("%-18s %u/%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d %d %d\n", name, c.passed,
+           c.n, c.received, c.wrong, c.phantom, c.rejected, c.uncertain, c.later, c.invalid,
+           c.borrowed_train, c.searches, c.triple, c.independent, c.accepted, c.faint, c.flashes,
+           c.peak, c.needed, c.single, c.multiple);
+    fflush(stdout);
+    assert(!c.wrong && !c.phantom &&
+           "Inspect the whole wire train before relying on a completed conversation");
+}
+static bool paired(const char *name, bool ds, Trial t, Comparison c) {
+    Result original = run(false, name, ds, t);
+    Result sub = trial(false, name, ds, t, &c);
+    printf("original=%d sub=%d retries=%u/%u request=%c ", original.complete, sub.complete,
+           original.retries, sub.retries, c.requester);
+    if (original.complete && sub.complete)
+        printf("extra_us=%.1f/%.1f ", sub.linked - original.linked, sub.elapsed - original.elapsed);
+    c.passed = sub.complete && !sub.retries;
+    c.n = 1;
+    summary(name, c);
+    return c.passed;
+}
+void conversations(bool nonlinear) {
+    Scene a = {.period = 249,
+               .contrast = 2,
+               .motion = 60,
+               .split = true,
+               .tune = true,
+               .assist = true,
+               .adapt = true,
+               .step = nonlinear ? .001 : 0};
+    Scene b = a;
+    b.unit = 1;
+    b.background = .3;
+    Comparison c = {.scene = {a, b}, .response = 1, .service = 10, .mask = 1, .verbose = nonlinear};
+    puts("trial first bytes wrong unmatched withheld uncertain rescued invalid borrow searches "
+         "triple flexible sealed weak flashes peak needed single multiple");
+    if (!nonlinear) {
+        for (int i = 0; i < 4; i++) {
+            Comparison ordinary = c;
+            ordinary.mask = i == 3 ? 1 : i + 1;
+            study(i == 3, false, &ordinary);
+            summary((const char *[]){"left", "right", "both", "HGSS"}[i], ordinary);
+            printf("  max added time among completions (us) request %.1f finish %.1f\n",
+                   ordinary.request_delay, ordinary.max_delta);
+        }
+        // Two bus edges on either side, holding the edge allowance
+        // fixed just beyond the single-character ambiguity at 249.
+        for (int g = 243; g <= 255; g += 6) {
+            Comparison both = c;
+            both.mask = 3;
+            both.scene[0].motion = both.scene[1].motion = 63;
+            both.scene[0].period = both.scene[1].period = g;
+            study(false, false, &both);
+            printf("G=%d extra_us=%.1f/%.1f ", g, both.request_delay, both.max_delta);
+            summary("both allow 63", both);
+        }
+        Trial yaw = facing;
+        yaw.throughput = .25;
+        yaw.yaw = 15;
+        Comparison right = c;
+        right.mask = 2;
+        right.boost = 3;
+        paired("yaw TX x3", false, yaw, right);
+        right = c;
+        right.response = .1;
+        paired("940 gain .1", false, facing, right);
+    }
+    Trial dim = facing;
+    dim.drive[1] = 1. / 16;
+    c.scene[0] = b;
+    c.scene[0].echo = 1500;
+    bool weak = paired("weak walker", false, dim, c);
+    assert(weak && "Recheck split placement and turn timing at the original's direct threshold");
+    Trial mixed = dim;
+    mixed.filtered = true;
+    mixed.alternate = .8;
+    paired("alternating", false, mixed, c);
+    Comparison shift = c;
+    shift.scene[0].mv = 2;
+    paired("static 2mV", false, dim, shift);
+    if (nonlinear) {
+        Comparison wider = shift;
+        wider.scene[0].motion = 63;
+        paired("allow 63", false, dim, wider);
+        wider.scene[0].motion = 66;
+        paired("allow 66", false, dim, wider);
+    }
+    shift.scene[0].mv = 0;
+    shift.scene[0].ripple = 2;
+    bool two = paired("alternating 2mV", false, dim, shift);
+    shift.scene[0].one_phase = true;
+    bool one = paired("one phase", false, dim, shift);
+    assert(two != one && two == nonlinear &&
+           "Check both quiet phases and compare both circuit models");
+    shift.scene[0].one_phase = false;
+    shift.scene[0].contrast = 3;
+    paired("contrast 3", false, dim, shift);
+    if (nonlinear) {
+        Trial hot = dim;
+        hot.filtered = true;
+        hot.dc = 1000;
+        Comparison sun = c;
+        sun.scene[0].background = 0;
+        sun.scene[0].mv = -5;
+        paired("bright weak", false, hot, sun);
+        sun.scene[0].bank = TIGHT_BANK;
+        sun.scene[0].contrast = 5;
+        paired("bright deep", false, hot, sun);
+        sun.scene[0].ripple = 2;
+        sun.scene[0].half_wave = 3;
+        sun.scene[0].bank = AUTO_BANK;
+        sun.scene[0].contrast = 3;
+        paired("recenter deep", false, hot, sun);
+        sun.scene[0].contrast = 2;
+        bool recentered = paired("recenter shallow", false, hot, sun);
+        sun.scene[0].binary = 4;
+        bool earlier = paired("recenter fourth", false, hot, sun);
+        assert(recentered && !earlier && "Compare margins after moving the read bank");
+        sun.scene[0].binary = 0;
+        sun.scene[0].bank = WIDE_BANK;
+        sun.scene[0].contrast = 3;
+        paired("bright varying", false, hot, sun);
+        sun.scene[0].contrast = 2;
+        paired("bright shallow", false, hot, sun);
+        sun.scene[0].binary = 4;
+        bool fourth = paired("fourth read", false, hot, sun);
+        assert(fourth && "Check the earlier quiet high under the delayed pull-up");
+        sun.scene[0].binary = 3;
+        paired("third read", false, hot, sun);
+        paired("HGSS", true, facing, c);
+        Trial warm = facing;
+        warm.filtered = true;
+        warm.dc = 490;
+        paired("background", false, warm, c);
+        c.scene[0] = a;
+        c.scene[0].unit = 2;
+        c.scene[0].drive = 4;
+        c.scene[0].background = .1;
+        paired("tail", false, facing, c);
+        c.scene[0] = a;
+        c.mask = 3;
+        paired("unlike", false, facing, c);
+        return;
+    }
+    Comparison slow = c;
+    slow.service = 100;
+    paired("100us service", false, facing, slow);
+    slow.service = 600;
+    paired("600us service", false, facing, slow);
+    dim.width_limit = -1;
+    paired("short weak", false, dim, c);
+    dim.width_limit = 0;
+    dim.drive[1] = 1. / 20;
+    dim.filtered = true;
+    paired("filtered weak", false, dim, c);
+    dim.drive[1] = 1. / 16;
+    dim.dc = 490;
+    paired("warm weak", false, dim, c);
+    c.scene[0].shift = 5;
+    bool adjusted = paired("changed", false, facing, c);
+    c.scene[0].adapt = false;
+    bool fixed = paired("fixed", false, facing, c);
+    assert(adjusted && !fixed && "Test a fresh placement during local transmission after clipping");
 }

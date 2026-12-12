@@ -38,7 +38,6 @@
     .rept early-10
     nop.n
     .endr
-7:
     s32i a4, a3, 0
     memw
     .endif

@@ -18,6 +18,8 @@ const PULL: u32 = 0x80;
 const UP: u32 = 0x100;
 #[path = "g5/ambient.rs"]
 mod ambient;
+#[path = "g5/conversation.rs"]
+mod conversation;
 #[path = "g5/placement.rs"]
 mod placement;
 #[path = "g5/turn.rs"]
@@ -1332,6 +1334,10 @@ fn main() {
         drive: 500., // 2 kΩ recharge stress
         scene: 0,
     };
+    if std::env::args().any(|s| s == "--conversation") {
+        conversation::run(base);
+        return;
+    }
     if std::env::args().any(|s| s == "--turn") {
         turn::run(base);
         return;

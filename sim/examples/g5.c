@@ -1,4 +1,5 @@
 #include "joint.h"
+#include "listen.h"
 // The external circuit owns voltage. The board supplies its own specimen's
 // loading and limits once. No passive Pad::segment on this connection.
 #include "peer.h"
@@ -182,4 +183,43 @@ double g5_free_reserve(const Fixture *f, unsigned period, unsigned drive, unsign
     }
     assert(false && "Recheck read times against the quiet crossing");
     return 0;
+}
+
+// The host chooses the next image from observations in guest SRAM.
+// Replay the short calibration transcript to avoid sharing C layout.
+int g5_place(const Reading *words, unsigned count, int *settings) {
+    Placement p;
+    locate(&p, 249);
+    p.split = true;
+    p.tune = true;
+    p.assist = true;
+    for (unsigned i = 0; i < count; i++)
+        answer(&p, words[i].code);
+    settings[0] = p.setting.read;
+    settings[1] = p.setting.pull;
+    settings[2] = p.setting.early;
+    settings[3] = p.setting.up;
+    settings[4] = p.setting.extra;
+    return p.failed ? -1 : p.ready;
+}
+
+int g5_listen(const Reading *words, unsigned count, uint8_t *out) {
+    Listener rx;
+    listen_begin(&rx, 249, 2, 60);
+    int n = 0;
+    for (unsigned i = 0; i < count; i++) {
+        Reading w = words[i];
+        if (i && (w.start - words[i - 1].start != 249 ||
+                  w.end - w.start != words[0].end - words[0].start))
+            return -1;
+        listen_count(&rx, w.code);
+        if (rx.sealed) {
+            if (n)
+                return -2;
+            n = rx.sealed;
+            for (int j = 0; j < n; j++)
+                out[j] = rx.bytes[j];
+        }
+    }
+    return n;
 }

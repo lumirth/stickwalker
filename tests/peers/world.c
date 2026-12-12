@@ -29,8 +29,25 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
         e->tx_start = start;
         e->written = 0;
     }
+    unsigned first = e->output.count;
     Transmission tx = transmit(&e->output, e->path, e->part.tx, start + e->pulse_delay, wire, n);
+    if (e->alternate) {
+        // Same change for both kinds of receiver. Vary every other flash
+        // of the emitted waveform, preserving duration and serial timing.
+        unsigned pulse = 0;
+        for (unsigned i = first; i < e->output.count; i++) {
+            Span *x = &e->output.spans[i];
+            if (i == first || x->start > e->output.spans[i - 1].end)
+                pulse++;
+            if (!(pulse & 1)) {
+                x->from *= e->alternate;
+                x->to *= e->alternate;
+            }
+        }
+    }
     e->tx_end = tx.end - e->pulse_delay;
+    if (e->scope)
+        sending(e->scope, e->part.tx, start, wire, n);
     if (e->observer) {
         Sends *log = e->observer;
         assert(log->count < 128 && n <= 184);
@@ -44,6 +61,9 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
     for (unsigned i = 0; i < n; i++) {
         assert(e->written < 184);
         e->ledger[e->written].end = start + (i + 1) * 1e7 / e->part.tx.baud;
+        e->ledger[e->written].offset = i;
+        e->ledger[e->written].last = i + 1 == n;
+        e->ledger[e->written].matched = false;
         e->ledger[e->written++].data = wire[i];
     }
     e->sent += n;
@@ -64,9 +84,22 @@ static void run_walker(Endpoint *e) {
     } else {
         int byte = read_data(&e->serial);
         if (e->drain) {
+            if (e->scope && byte != NO_BYTE)
+                e->scope->pending = 0;
             e->drained += byte != NO_BYTE;
             e->drain = false;
             byte = NO_BYTE;
+        }
+        if (e->scope && e->scope->pending && byte >= 0) {
+            // Desktop batch delivery. Charge its cost before publication.
+            // Byte calls only append to the foreground buffer, never dispatch.
+            Scope *p = e->scope;
+            for (unsigned j = 0; j + 1 < p->pending; j++) {
+                poll_walker(w, e->tick, p->packet[j]);
+                assert(!w->done && !w->tx.size && "Check the receive capacity before delivery");
+                e->received++;
+            }
+            p->pending = 0;
         }
         e->received += byte != NO_BYTE;
         poll_walker(w, e->tick, byte);
@@ -138,6 +171,12 @@ static void service(Endpoint *e, double now) {
 
 static double boundary_at(Endpoint *e, double now) {
     double at = fmin(e->next, fmin(boundary(&e->signal, now), boundary(&e->interference, now)));
+    if (e->scope && now >= e->start && !e->walker->done) {
+        at = fmin(at, e->scope->next);
+        at = fmin(at, boundary(&e->scope->reflection, now));
+        if (e->tx_end > now)
+            at = fmin(at, e->tx_end);
+    }
     if (e->pad && now >= e->start && !e->walker->done)
         at = fmin(at, e->pad->next);
     if (e->half_period)
@@ -162,14 +201,39 @@ static void expose(Endpoint *e, Endpoint *other, double now, double end) {
         input.to += e->modulation;
     }
     Recovery rx = now >= e->tx_start ? e->rx : (Recovery){0};
-    if (e->pad) {
-        int byte = sample_pad(e->pad, input, now >= e->tx_start && now < rx.full_at);
+    if (e->pad || e->scope) {
+        int byte;
+        if (e->scope) {
+            Span echo = incident(&e->scope->reflection, &(Ray){0}, now, end);
+            input.from += echo.from;
+            input.to += echo.to;
+            byte = sample_scope(e->scope, input, now >= e->tx_start && now < e->tx_end);
+        } else
+            byte = sample_pad(e->pad, input, now >= e->tx_start && now < rx.full_at);
         if (byte >= 0) {
             Serial *s = &e->serial;
             assert(!s->active && "Allow time for foreground delivery");
             s->active = true;
             s->shift = byte;
-            s->stop = end + e->pad->service / e->pad->rate;
+            s->stop = end + (e->scope ? e->delivery : e->pad->service / e->pad->rate);
+            if (e->scope && e->scope->pending) {
+                Scope *p = e->scope;
+                s->stop += .25 * p->pending;
+                e->decoded += p->pending;
+                // Audit only. Match the last stop, including queued cartridge writes.
+                unsigned i = 0;
+                while (i < other->written && fabs(other->ledger[i].end - end) > 25)
+                    i++;
+                if (i == other->written || i + 1 < p->pending || !other->ledger[i].last ||
+                    other->ledger[i].offset + 1u != p->pending || other->ledger[i].matched)
+                    e->phantom += p->pending;
+                else {
+                    other->ledger[i].matched = true;
+                    for (unsigned j = 0; j < p->pending; j++)
+                        e->wrong += other->ledger[i + 1 - p->pending + j].data != p->packet[j];
+                }
+                return;
+            }
             e->decoded++;
             // Only the external observer can compare a decision to the wire.
             unsigned i = 0;

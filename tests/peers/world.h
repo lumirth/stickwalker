@@ -1,6 +1,7 @@
 #pragma once
 #include "../receiver/pad.h"
 #include "hgss.h"
+#include "instrument.h"
 #include "peer.h"
 #include "walker.h"
 
@@ -33,10 +34,13 @@ typedef struct {
 typedef struct {
     Sends *observer;
     InstrumentPad *pad;
+    Scope *scope;
+    double delivery, alternate;
     // Observer ledger only. Timestamps and intended data never enter G5.
     struct {
         double end;
-        uint8_t data;
+        uint8_t data, offset;
+        bool last, matched;
     } ledger[184];
     unsigned written, wrong, phantom, decoded;
     Part part;

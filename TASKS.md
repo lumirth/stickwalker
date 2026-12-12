@@ -10,7 +10,7 @@ Our job is to discover how to give them the capabilities of the original
 infrared hardware. Preserve the game's behavior wherever possible and
 explain each adaptation the port needs.
 
-**[Step 6](#6-discover-the-receiver) is exploring how to choose a measurement on each Stick.**
+**[Step 6](#6-discover-the-receiver) has a receiver direction ready for review before production engineering.**
 Selecting Connect currently returns the player to the home screen.
 Release builds stay blocked through qualification.
 
@@ -64,48 +64,31 @@ would change the conclusion.
 
 ## 6. Discover the receiver
 
-Use the [receiver design notes](infrared/design.md) for the current
-engineering judgment and what would change it. The [experiment
-index](infrared/README.md) links the evidence and reproduction commands.
+The [conversation study](infrared/conversation.md) brings the circuit,
+calibration and inference through timed substitutions for both walkers
+and the HGSS status exchange. It includes a compact equivalent of the
+desktop clock calculation and a separate compiled K150 acquisition
+experiment. The [research index](infrared/README.md) links the supporting
+experiments and reproduction commands.
 
-The [desktop reader](infrared/joint.md) uses repeated flashes to
-interpret quiet readings. The [compiled loop](infrared/placement.md)
-can [place the read window](infrared/headroom.md) using two quiet
-transitions. Hold recharge duration fixed during this search.
-
-[Timing both edges](infrared/edges.md) favors a faster measurement
-with fewer reads per release. Even three hits can give a wrong byte
-if a later pulse is too weak to register. In darkness a brief weak
-pull-up between pull-downs distinguishes units that look identical
-under the ordinary probe. Can the Stick use that information to
-choose a simple receive setting with room for both quiet and light?
-
-[Background can drive the measurement](infrared/illumination.md).
-A pair of readings roughly half a bit apart can recover quiet during
-traffic if electrical memory is short enough. Aiming can change the
-background enough to lose a stronger signal.
-
-[Watching G46 while sampling G5](infrared/turnaround.md) dates our
-own actions. The gaps can expose lingering effects before a reply.
-Quiet can look unchanged while sensitivity moves. Can we check both
-sides of an old boundary during a turn without interrupting reception
-or depending on reflected light? Find out which evidence survives
-changing the load and servicing the transmitter.
-
-Keep electrical reserve separate from evidence about the sender. No
-experimental decoder is ready for a real save.
+Review [what we'd build and why](infrared/design.md) before adopting a
+production architecture. Favor a continuous timed measurement, electrical
+settings chosen from quiet, and whole-train decisions. Keep both edges,
+depth and explicit timing gaps. No experimental decoder is ready for a
+real save. Neither fitted outgoing power nor a bound on silent changes
+of response has been established.
 
 ## 7. Engineer the port
 
-Start with a bounded acquisition experiment on G5. Can the Stick
-recognize a usable quiet interval, check its old boundary and start
-receiving without assuming a clean prelude? Preserve crossing
-counts, local timing and explicit gaps. Establish what a producer and
-consumer can sustain through interrupts and competing bus traffic. Keep
-the sampler replaceable. Check how soon the first usable observation
-arrives after transmission and whether calibration leaves enough margin
-between adjacent read times across different units. Revisit the electrical
-schedule if the observed records cannot support the desktop decisions.
+Start with a bounded live producer and consumer. Can we sustain a packed
+G5 and G46 record and advance the clock bounds while servicing the board?
+Measure search, switching, buffer and turnaround costs together. Check
+whether a quiet setting survives the next turn. Compare nearby cadences
+on short probes and long weak replies. Count extra attempts and time to
+first request even when both peers finish. On changed timing or an
+overrun, invalidate the train and reacquire. Distinguish those observable
+failures from silent pad movement. Use the desktop result at the same
+deadline to decide which simplifications are affordable.
 
 Run the original communication task on the Stick where practical. Work
 out [where the H8 and Stick differ](docs/architecture.md#connect-during-development).

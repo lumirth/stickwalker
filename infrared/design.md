@@ -1,14 +1,51 @@
 # What makes a good Stickwalker receiver?
 
-**I'd spend complexity on calibration and keep the repeating measurement
-simple.** My first question on a new Stick would be whether G5 crosses
-on its own. If it does, start by timing that crossing. If it stays
-high, try a single pull-down and a carefully timed read, repeated fast
-enough to see several parts of a flash. I'd happily use more elaborate
-switching to choose either measurement.
+**I'd build a continuous crossing-time instrument with a small number
+of electrical settings and one reader that waits for the end of a
+contiguous transmission.** Keep the same clock through quiet, local
+transmission and reception. Change the electrical question when the
+node tells us to. Be much more reluctant to change the clock.
 
-This is our current engineering judgment. Change the recommendation
-here when the evidence changes. Keep calculations with the experiments.
+This is the direction I'd take into engineering. The [conversation
+study](conversation.md) explains the choice, including cases where
+a simpler measurement wins. The timing constants are experimental.
+The decision to commit to a production port is still open.
+
+## What I'd build first
+
+1. A short, fixed recharge followed by nine G5 reads and one local
+   G46 marker. Use the compiled 249 cycles at 240 MHz as a starting
+   point and try 243 alongside it. Keep the timestamps. Give
+   the sampler predictable access to instruction and data memory.
+   Pause discretionary display traffic during Connect if that buys
+   more electrical certainty than making inference compensate.
+2. Ask whether the node falls on its own. If it stays high, favor
+   discharging early and finishing with a short pull. Keep a single
+   late pull available. If light drives the crossing, favor floating.
+   When it happens too early, slow it with a timed pull-up. These
+   [choices](conversation.md#choosing-an-instrument) can all keep
+   the same record format and cadence.
+3. Start with a local contrast comparison and keep both ends of
+   each run. Carry the [clock bounds](conversation.md#how-much-history-does-the-proof-need)
+   online. Allow the early interpretation to be provisional. Publish
+   at the train boundary, leaving the original foreground responsible
+   for protocol decisions. Never invent a byte to complete a checksum.
+
+The strongest evidence for this direction is a combination. There
+are messages that become distinguishable only by changing the load.
+There are others where even a single count holds the distinction.
+And there are correct replies that become knowable only *after* the
+first character. The producer should preserve all three opportunities.
+
+**I'd commit to the shape of the measurement before its cadence.**
+An [extra cycle of uncertainty](conversation.md#when-even-the-length-is-ambiguous)
+can change how many characters fit the very same observations.
+Short probes are particularly revealing. At a slightly larger
+allowance [moving the cadence by six cycles](conversation.md#a-good-cadence-can-sit-near-a-bad-ambiguity)
+turned two first attempts out of thirteen into twelve. I'd favor a
+setting that keeps working across nearby clocks and thresholds. Once
+chosen, hold it fixed through a train. Let discovery retry when needed.
+Never use a successful retry as evidence for the first interpretation.
 
 ## What earns its place
 
@@ -24,7 +61,7 @@ constant, align every pad write to the same bus phase, and slide the
 reads without moving those writes. Spend spare cycles on a repeatable
 reset even if we have to vary cadence. [Variable recharge](placement.md)
 can produce a convincing background measurement in total darkness.
-I now favor trying a shorter reset. In the [charge calculation](edges.md#how-long-does-charge-persist)
+I favor a short reset where the drive allows it. In the [charge calculation](edges.md#how-long-does-charge-persist)
 several short resets erase almost all memory of the previous flash.
 The extra looks within a bit were valuable in the [edge comparison](edges.md#let-the-inference-choose-the-measurement).
 Charge left by the previous *gate* still matters, particularly when
@@ -37,12 +74,12 @@ a setting, I'd [probe on either side of the old boundary](placement.md#ask-a-sec
 An unchanged operating count can hide lost sensitivity. A changed
 boundary calls for another look. It doesn't say the link has failed.
 
-**Keep a local quiet reference.** I'd use [readings half a bit apart](illumination.md#quiet-without-knowing-the-message)
-before trusting a fixed threshold in a bright room. The gaps help us
-separate slow drift from a pulse before decoding. I'd spend a few
-spaced reads on the crossing if that's what lets us keep the reference.
-A single bit can still win when the background holds steady. We need
-to know how long the circuit remembers light before claiming a gap.
+**Use the conversation to check quiet.** [Readings half a bit apart](illumination.md#quiet-without-knowing-the-message)
+can separate slow drift from a pulse before decoding. Use two phases
+of the quiet probe. It's surprisingly easy to sample a repeating
+disturbance at exactly the same point every time. I'd use quiet
+agreement to make a provisional choice and later evidence to check
+it. A stable count alone doesn't establish sensitivity.
 
 **Keep listening while we speak.** I'd spend a sample on a
 [G46 marker](turnaround.md#keeping-a-clock-for-our-own-actions) if
@@ -82,14 +119,14 @@ particular blank. Most of that advantage disappears once an earlier
 invisible start is possible. I'd aim for three hits on the weaker
 flashes we care about. A bright start alone can [hide a wrong byte](edges.md#two-messages-with-identical-evidence).
 
-**Spend reads where they change the answer.** [The first affected
-reading](joint.md#how-much-decoding-does-that-leave) dates a flash
-remarkably well. A fast series of binary readings also gives us two
-edges. I'd still keep depth in the desktop comparison and during
-calibration. I'd pay for it in the receive loop if it helped establish
-how far later flashes could fade or caught hidden changes in quiet
-level. A bounded implementation should agree with desktop inference
-given the same evidence and deadline, including refusals.
+**Keep depth even if we decide with one bit.** Under strong background,
+an [earlier read](conversation.md#a-foil-that-wins-then-loses) can be well
+inside the separation between quiet and light. In a weak exchange it
+can erase the entire message. Only discard the other reads if the
+instrument can establish that choice from the evidence available at
+the time. Keep the first hit for timing and the last for visibility.
+A triple is especially valuable. I'd still pay for the clock bounds
+because a whole trade can succeed without a single triple.
 
 **Spend effort on disturbances the receiver cannot see.** An observed
 delay can become a gap. A late pull with an unchanged timestamp can
@@ -103,7 +140,7 @@ Its pessimism says little about how often a physical error occurs.
 
 | Approach | Current judgment | Evidence that would move it up |
 | --- | --- | --- |
-| [Two pulls or feedback chosen from possible bytes](interrogation.md) | A split pull rescues some weak signals and costs decisions elsewhere. Extra switches expose us to timing changes and injected charge. | A larger usable margin after varying the timing of each action, or a way to observe their relative timing cheaply. |
+| [Choosing actions from possible bytes](interrogation.md) | Prefer a repeating loop. A fixed split already helps weak light without a decision inside every gate. | Evidence that the next action can be chosen in time and separates possibilities the fixed settings lose. |
 | [Self-timed reset](oscillator.md) | Preserves evidence across saturation. The remaining phase change can be smaller than the uncertainty in the loop. | A phase measurement that survives plausible changes in propagation and service time. |
 | [A clock that repeats at selected bit phases](phase.md#the-attraction-of-625-cycles) | Useful when we know the relative clock closely. Exact coincidences are fragile. | The receiver can establish the required clock bound before it needs the answer. |
 | [Direct voltage or threshold timestamps](g5.md#other-ways-to-observe-g5) | Attractive if they remove software timing dependence. Acquisition load and lost pulse order matter. | A realizable schedule preserving distinctions the GPIO loop loses, including under board activity. |
@@ -116,7 +153,24 @@ light is limiting, improving G5 alone won't complete the exchange.
 Inspect what was accepted even when both games report success. The
 [original protocol](../docs/protocol.md) can accept incorrect data.
 
-I would reopen the architecture if sustained acquisition consumes the
-margin we found, if controlling it needs unavailable knowledge of the
-unit, or if ordinary changes in the physical model reverse our choice.
-A new experiment is most valuable when it can make that decision easier.
+## What still has to earn our confidence
+
+I trust the clock calculation within its assumptions. I trust the
+demonstration that a single controllable node can cover very different
+backgrounds. I would not infer a guaranteed range or error rate from
+these examples. The same light can give very different margins on two
+units and quiet can't tell us how bright the next pulse will be.
+
+The next decisive experiment is a live, bounded producer and consumer
+while the board is doing work. Price searching, changing the program,
+receiving and sending together. Try to **remove** fast disturbances by
+scheduling the board first. Model remaining variation by cause and
+duration. An observable gap should invalidate the affected train. Silent
+movement of a pull relative to the reads is a reason to reconsider
+the instrument itself.
+
+I'd change direction if measured work in the simulator makes the
+cadence untenable, if small credible disturbances defeat every setting
+we can select, or if the strong alternative works only with information
+the Stick cannot possess. Reopen transmission separately if the required
+outgoing intensity or angular coverage asks too much of G46.

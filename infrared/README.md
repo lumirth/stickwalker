@@ -17,6 +17,9 @@ Start with [what we favor in a receiver and why](design.md).
    Ask which [competing messages](joint.md) still explain the readings.
 5. [What survives our turn to speak?](turnaround.md) Follow a conversation
    through shadow, switching, recovery and the first incoming flash.
+6. [What can we know before answering?](conversation.md) Bring the
+   measurements together through a trade and find the small amount
+   of history that can settle a whole transmission.
 
 ## Reproduce the evidence
 
@@ -29,6 +32,10 @@ needs the [source cache](../SOURCES.md).
 | `python3 tests/optics.py` | [Light, RXD and serial behavior](../tests/optics/receiver.c) and [the diode circuit](../tests/optics/circuit.c), without any game code or packed game layouts |
 | `python3 tests/peers.py` | [Timed peers](../docs/protocol.md) at the byte interface and [independent endpoints](../tests/peers/physical.c) communicating through light |
 | `python3 tests/peers.py --standard > /tmp/peers.csv` | [Original pair comparisons](standard.md) including operating margins, recovery and retry behavior |
+| `python3 tests/peers.py --conversation` | [Continuous G5 receiver against the original pairs](conversation.md#from-discovery-through-the-last-write) |
+| `python3 tests/peers.py --life` | [Nonlinear circuit with weak walker, self-light and threshold changes](conversation.md#a-faint-walker-and-a-moving-instrument) |
+| `python3 tests/peers.py --frontier` | [Electrical reserve, timing and quantization across settings](conversation.md#electrical-margin-and-visibility-can-disagree) |
+| [Standalone sampler](../sim/README.md#standalone-g5-experiment) with `-- --conversation` | [Compiled placement, acquisition and timing disturbances](conversation.md#what-the-processor-has-actually-done) |
 | `python3 tests/peers.py --turns` | [Time between speakers and memory across turns](turnaround.md#how-long-do-we-have) |
 | `python3 tests/receiver.py` | [G5 measurements and desktop decoding](receiver.md), including a timing error that makes two bytes indistinguishable |
 | `python3 tests/receiver.py --sweep` | Every byte at 16 phases, [full codes versus binary decisions](g5.md#how-much-does-one-bit-throw-away) and alternative diode and pad models |
