@@ -64,7 +64,12 @@ uses [Cargo.lock](Cargo.lock) with `--locked`. See the [emulator license](ESP32S
 [Bosch image license](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/src/board/k150/BOSCH-LICENSE). No emulator checkout is required.
 
 The local override accepts a separate checkout for integration work.
-Record the independently evaluated revision before testing the application.
+Establish expected behavior from component evidence and independent programs
+in the fork. Keep Stickwalker out of model selection and calibration.
+If a firmware run exposes a discrepancy, isolate the hardware question
+with a standalone probe. Record the evaluated revision before testing
+the application. Agreement between accelerated and fine runs checks the
+optimization. It leaves the underlying timing assumptions open.
 
 ```sh
 git clone https://github.com/lumirth/esp32sim.git ../esp32sim
@@ -123,7 +128,13 @@ panel and a routed, nonzero backlight for up to five simulated seconds.
 - The [board](../docs/hardware/sticks3.md) models digital power and device
   state. The sine wave tests step counting under a known input. Battery life,
   gait accuracy, audio quality, analog wake behavior and optical reception
-  remain open. The external G5 diode and peers belong to later Connect work.
+  remain open. See the independent [rail and reset checks](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-power.md)
+  and [mixed workloads](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-challenge.md).
+- The [G5 input experiments](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-inputs.md)
+  cover selected pad and PCNT paths. Capture, ADC, touch and dedicated GPIO
+  need separate evidence before ranking them. Missing emulator behavior
+  cannot disqualify hardware. The [diode, light and peers](../docs/infrared-research.md)
+  belong here in Stickwalker, outside the K150 board model.
 
 A passing boot is evidence for the tested sequence. Establish timing margins
 with the independent probes before relying on cache, DMA or interrupt latency.

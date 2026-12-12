@@ -123,6 +123,21 @@ phase and immediate servicing the model finishes in 291.26 ms. These
 numbers exclude CPU work, EEPROM latency and discovery before that probe.
 They give a starting point for estimating exposure to errors.
 
+## What a timeout can tell us
+
+After A sends `16`, two losses in the table above look identical to A.
+If the request disappeared, B earned nothing. If only the reply disappeared,
+B earned a gift. In both trials A has the staged record, no reward and
+no incoming reply before timeout. A cannot infer B's commit from those
+observations. A later [history check](../pokewalker/upstream/src/application/pw_friend.c#L342-L372)
+compares device IDs across ten slots. It carries no transaction identifier.
+
+This limits what the port can promise. Keep local saves consistent through
+interruption and avoid awarding a second gift on retry. Check what new
+evidence a retry supplies before telling the player the remote outcome.
+The experiment establishes ambiguity at timeout. It leaves open what
+a later interaction might resolve.
+
 ## The DS game and the cartridge
 
 The [US overlay][setup] starts a worker that locks, polls once, unlocks and
@@ -206,10 +221,14 @@ interrupted transfers.
 The test verifies the pw source pin, builds a temporary native variant and
 runs its packet logic, PRNG, peer rewards, diary and history. The host
 supplies time, bytes, a reduced completion dispatcher and in-memory EEPROM
-through the port's record and mirror routines. Fixtures use zero peer step
-counters and RTC fields, nonzero status steps and distinct IDs. Tokens
-are opaque. The trial does not cover all native record representations,
-the H8 instruction stream, arbitrary malformed input or UI transitions.
+through the port's record and mirror routines. A representation error
+shared with the firmware could pass a round trip. Check consequential
+wire and stored fields against independent layouts and byte order.
+
+Fixtures use zero peer step counters and RTC fields, nonzero status steps
+and distinct IDs. Tokens are opaque. The trial does not cover all native
+record representations, the H8 instruction stream, arbitrary malformed
+input or UI transitions.
 
 One unit is 1/7372800 s. One character costs 640 units and one watch count
 225. The scheduler services every byte and every idle watch edge. The two

@@ -10,7 +10,21 @@ The game runs the Pokéwalker menus, pedometer and clock. The board supplies the
 
 ## Connect during development
 
-Both the unpaired home screen and the paired menu call `TryBeginIr`. The port returns to the home screen without starting an exchange or borrowing the save buffer. See the [Connect plan](../TASKS.md).
+Both the unpaired home screen and the paired menu call `TryBeginIr`. The port returns to the home screen without starting an exchange or borrowing the save buffer. See the [infrared port plan](../TASKS.md).
+
+The [original entry point](../pokewalker/upstream/src/application/pw_home.c#L37-L63)
+prepares two display banks and gives the foreground task to
+[`IrProtocolTick`](../pokewalker/upstream/src/support/ir.c#L307-L378).
+[Motion processing](../pokewalker/upstream/src/application/pw_main.c#L574-L585)
+yields the shared workspace. [Completion](../pokewalker/upstream/src/startup/h8_resetprg.c#L64-L188)
+uses that workspace before returning it to motion.
+
+The [host experiment](protocol.md#experiment-boundaries) runs the packet
+logic with simulated byte delivery. Production also has to preserve the
+[ordering of reads, gaps and timeouts](protocol.md#walker-time). A decoder
+may learn a byte's value after the interval in which it arrived. Keep those
+times distinct when adapting the UART and timer access. Use the
+[port workflow](../pokewalker/README.md) for changes to the original game.
 
 ## Motion and sleep
 

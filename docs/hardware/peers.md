@@ -3,9 +3,9 @@
 [Original equipment, photos and candidate datasheets](../../SOURCES.md#original-equipment-and-software) ·
 [Optical paths](infrared.md)
 
-Nintendo describes pointing two walkers at one another about 5 cm apart.
-Use that as an ordinary setup. Neither that instruction nor the nominal
-IrDA link budget determines the range of a particular cartridge and walker.
+[Operating conditions](infrared.md#operating-conditions) distinguish
+Nintendo's positioning guidance from the optical limits of the link.
+[Timed exchanges](../protocol.md) cover the software on each side.
 
 ## A byte we can follow on both sides
 

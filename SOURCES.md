@@ -9,7 +9,9 @@ show the calculations and identify where the evidence runs out.
 | Which devices share power? What does a successful write actually change? | [StickS3 wiring and components](docs/hardware/sticks3.md) |
 | What reaches G5? What does the Stick emit? | [The two optical paths](docs/hardware/infrared.md) |
 | What do we know about each Nintendo endpoint and its timing? | [Walker and cartridge](docs/hardware/peers.md) |
-| How will we check the hardware model? | [Step 2.5](TASKS.md#25-build-a-reusable-sticks3-simulator) |
+| What do the peers accept and save? | [Timed protocol experiments](docs/protocol.md) |
+| What can the board simulator establish? | [Independent K150 checks](sim/README.md#simulator-boundary) |
+| How do we know a receiver can distinguish two inputs? | [Infrared research guide](docs/infrared-research.md) |
 
 A schematic establishes connections for a board revision. A datasheet limit
 travels with its test conditions. A driver shows what one program attempts.
@@ -87,7 +89,8 @@ conclusion, report both outcomes and the assumption that separates them.
 - USB-IF [USB 2.0 package][standards/usb2.zip], `usb_20.pdf` §§7.1.12, 8.4.3
   and ch. 9. [Publication page](https://www.usb.org/document-library/usb-20-specification).
 - IrDA [Serial Infrared Physical Layer v1.4][standards/irphy.pdf] (archive
-  mirror), waveform definitions, limits and appendix B. Nintendo's messages
+  mirror), waveform definitions, limits, background conditions in §A.1 and
+  the example receiver calculations in Appendix B. Nintendo's messages
   and retries come from the endpoints.
 
 ## Local copies

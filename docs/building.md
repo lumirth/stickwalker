@@ -14,7 +14,7 @@ IDF_TOOLS_PATH="$PWD/.deps/idf-tools" .deps/esp-idf/install.sh esp32s3
 tools/build.sh build
 ```
 
-The build produces a development package in `dist/firmware/`. Open the `.swfw` file with **Device → Open Firmware…** in Stickwalker Desktop. Connect is unavailable and CMake rejects release versions until the [Connect work](../TASKS.md) is complete.
+The build produces a development package in `dist/firmware/`. Open the `.swfw` file with **Device → Open Firmware…** in Stickwalker Desktop. Connect is unavailable and CMake rejects release versions until the [infrared port](../TASKS.md) passes qualification.
 
 ### Flash a local build over USB
 

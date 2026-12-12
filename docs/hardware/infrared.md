@@ -1,7 +1,8 @@
 # The two optical paths
 
 [Component sheets](../../SOURCES.md#board) · [Peer candidates](peers.md) ·
-[Interface standards](../../SOURCES.md#interfaces)
+[Interface standards](../../SOURCES.md#interfaces) ·
+[Receiver research](../infrared-research.md)
 
 Stickwalker receives on an **external BPV10NF at G5** and transmits with
 the **onboard IR928-6C/F1 at G46**. The stock receiver on G42 is a separate
@@ -85,18 +86,55 @@ become a guaranteed threshold at 940 nm. Response there remains unknown.
 The same candidate transmits at a typical 875 nm, much closer to the
 BPV10NF's 870 nm test point in the other direction.
 
+## Operating conditions
+
+[Nintendo's instructions](../../SOURCES.md#original-equipment-and-software)
+(accessory manual §§5–6) place the devices facing each other about 5 cm
+apart and ask the player to keep them in place. They caution against
+obstructions, sunlight and nearby strong light. Start there and investigate
+closer and farther positions. The advice establishes neither a range limit
+nor a requirement to maintain communication through movement.
+
+For a receiver study, vary signal and background photocurrent, modulation,
+noise and pulse timing. Relate those currents to incident light using the
+spectrum, direction, window and response of the device being studied.
+Two sources of equal visible brightness can put different currents through
+the diode. A claim about indoor lighting needs evidence for its infrared
+content. Visible flicker alone gives no modulation amplitude at G5.
+
+[IrPHY v1.4](../../SOURCES.md#interfaces) Appendix A.1, p. 28, defines
+separate interference conditions. A.1 is normative for that standard
+unless marked otherwise. Compliance of the original peers is unestablished.
+
+| Reference condition | Optical stimulus | Where specified |
+| --- | --- | --- |
+| Sunlight surrogate | Steady 490 µW/cm² from a facing source | At the optical port |
+| Incandescent | Overhead tungsten lamps, 1000 lux | Horizontal surface supporting the equipment |
+| Fluorescent surrogate | Overhead square wave from 0 to 0.3 µW/cm², swept from 20 to 200 kHz | Horizontal surface supporting the equipment |
+
+Both surrogates specify a peak in 850–900 nm and spectral width below
+50 nm. The different reference planes matter. Applying overhead irradiance
+directly to a forward-facing detector would assume a different exposure.
+Use these as reproducible points of comparison. Supporting a particular
+condition in the port needs a separate argument from the original peers.
+
 ## What a comparison must preserve
 
-Use the same distance, aim, movement and background when substituting a
-Stick for one endpoint. Account for each emitter spectrum and angular
-intensity, window, receiver acceptance and recovery. For a point source
-in the far field, irradiance on a normal surface scales as radiant
-intensity divided by squared distance. Near contact, lens separation,
-finite apertures and alignment can dominate. Keep emitter and detector
-locations distinct and check both directions independently.
+Hold placement and illumination fixed when substituting one endpoint.
+Recompute the light reaching **both** receivers. Preserve each unit's
+clock, emitter, window, detector and electrical properties through the
+exchange. Vary the external diode separately from the board. Keep the
+cartridge's [possible write spacings](../protocol.md#what-the-game-asks-the-walker-to-save)
+separate until there is evidence to choose between them.
 
-Use a Stick pair to examine the 940 nm to BPV10NF path. That result cannot
-resolve the Nintendo receiver's spectral response. Vary uncertain quantities
-consistently per device and report when they reverse a design choice.
-The receiver gets only its own observations. Retain the stimulus separately
-to locate the first lost or ambiguous pulse.
+For a point source in the far field, irradiance on a normal surface scales
+as radiant intensity divided by squared distance. Even facing devices can
+have a lateral offset between emitter and detector. Check whether that
+offset changes the conclusion at short range before adding more geometry.
+Consider changing illumination or a brief interruption when testing recovery.
+An experiment that locates a failure boundary needn't become a condition
+for release.
+
+A Stick pair exercises the 940 nm to BPV10NF path. That result cannot
+resolve the Nintendo receiver's spectral response. If changing a plausible
+response reverses which direction fails first, report both outcomes.

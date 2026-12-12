@@ -1,7 +1,7 @@
 # ESP32-S3 timing and execution
 
 [Manuals, software pins and local copies](../../SOURCES.md#processor-and-tools) ·
-[Board](sticks3.md) · [Simulator checks](../../TASKS.md#25-build-a-reusable-sticks3-simulator)
+[Board](sticks3.md) · [Simulator checks](../../sim/README.md#simulator-boundary)
 
 The K150 uses a **PICO-1-N8R8**. PICO-1 v1.2 table 1-1 specifies 8 MB quad
 flash and 8 MB octal PSRAM at 3.3 V. Account for the package's reserved pins
@@ -11,8 +11,7 @@ ROM from the SDK. A ROM filename alone cannot establish the chip revision,
 eFuse state, memory identity or strapping of a particular board.
 
 [The K150 constructor](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/src/board/k150/mod.rs)
-sets the package, routes and boot inputs. Step 2 forced strap value 15,
-which reported both G46 and G0 high. TRM register 6.15 puts G46 in bit 2 and
+sets the package, routes and boot inputs. TRM register 6.15 puts G46 in bit 2 and
 G0 in bit 3. PICO-1 §2.3 and K150 sheet 4 indicate a pull-down on G46.
 Normal SPI boot accepts either G46 value when G0 is high. The independent
 ROM test checks normal and joint download boot, sampled straps and the
@@ -64,7 +63,7 @@ Trace the configuration through these files in the [pinned SDK](https://github.c
 
 [board_init](../../main/board/board.c) writes 255 to `RTC_CNTL_MIN_SLP_VAL`
 (TIMER5 bits 15:8, TRM ch. 10). At nominal frequency that count spans
-**3.730 ms**. At Step 2's fixed 150 kHz it spans **1.700 ms**.
+**3.730 ms**. At a fixed 150 kHz it spans **1.700 ms**.
 These are durations of a counter interval. Total sleep time, flash rail
 off-time and the time at which the CPU can execute cached code differ.
 Follow `esp_hw_support/sleep_modes.c` for the power-down decision and wake
@@ -125,8 +124,8 @@ on both cores during writes before relying on timing across save operations.
 
 ## Where to audit the emulator
 
-The original audit used the [Step 2 checkout](https://github.com/mikroverk/esp32sim/tree/088308a5b7723eebfb3381d1888e0e920d1a44b9).
-Recheck against [the current fork pin](../../sim/Cargo.toml) when changing a model.
+Check each [upstream experiment](https://github.com/mikroverk/esp32sim/tree/088308a5b7723eebfb3381d1888e0e920d1a44b9)
+against [the current fork pin](../../sim/Cargo.toml) and its active options.
 Chapter numbers refer to TRM v1.8. Begin with the documented register or
 waveform, then check what the program wrote and what the model did.
 
@@ -140,9 +139,12 @@ waveform, then check what the program wrote and what the model did.
 Consult the [experiment catalog](https://github.com/mikroverk/esp32sim/blob/088308a5b7723eebfb3381d1888e0e920d1a44b9/docs/experiments.md)
 by ID. [EX216](https://github.com/mikroverk/esp32sim/blob/088308a5b7723eebfb3381d1888e0e920d1a44b9/docs/evidence/i2c-addressing-timing/README.md)
 already schedules I²C byte/ACK deadlines. [EX235](https://github.com/mikroverk/esp32sim/blob/088308a5b7723eebfb3381d1888e0e920d1a44b9/docs/evidence/s3-spi3/README.md)
-originally committed SPI3 DMA immediately. K150 delays completion to the
-last edge and permits a variable fetch delay. The payload is still a single
-snapshot. Model progressive reads before drawing conclusions about races.
+covers SPI3 DMA. A completion event at the last clock edge alone cannot
+establish when the peripheral read each byte. The fork's optional
+[execution and DMA experiments](https://github.com/lumirth/esp32sim/blob/1a7efd6414ae60af06f4cd32a0933a8c209e9370/docs/s3-service.md)
+show that port contention can change a transmitted byte and event order
+can decide an overrun. That profile covers SPI3 and memory copies. Check
+each candidate input path separately before relying on its timing.
 
 Filter errata by chip revision, active path and SDK workaround. For example,
 RTC-126 concerns power-down of RTC peripherals on v0.0–0.2. Espressif reports

@@ -4,7 +4,7 @@ Stickwalker runs the [Pokéwalker firmware reconstruction](https://github.com/lu
 
 For the full write-up and user guide, visit [my website](https://kukas.me/stickwalker/).
 
-**Development status** — Connect is temporarily unavailable in builds from this branch. Choosing it returns to the home screen. Use a [released version](https://github.com/lumirth/stickwalker/releases) for cartridge and walker exchanges. [Development plan](TASKS.md)
+**Development status** — Connect is temporarily unavailable in builds from this branch. Choosing it returns to the home screen. Use a [released version](https://github.com/lumirth/stickwalker/releases) for cartridge and walker exchanges. [Infrared port plan](TASKS.md)
 
 ## Install a release
 
