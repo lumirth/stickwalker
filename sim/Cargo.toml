@@ -7,6 +7,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-esp32s3 = { git = "https://github.com/lumirth/esp32sim.git", rev = "316e036e3f6202b19f02af578d1471c00d74882c" }
-esp-soc = { git = "https://github.com/lumirth/esp32sim.git", rev = "316e036e3f6202b19f02af578d1471c00d74882c" }
+esp32s3 = { git = "https://github.com/lumirth/esp32sim.git", rev = "e7dad98be13aad8c53db1b19e9c1c317e45575c5" }
+esp-soc = { git = "https://github.com/lumirth/esp32sim.git", rev = "e7dad98be13aad8c53db1b19e9c1c317e45575c5" }
 crc32fast = "1"

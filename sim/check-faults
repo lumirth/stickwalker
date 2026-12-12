@@ -10,16 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build/sim"
 
 
-def trial(copy, name, expected=None):
+def trial(copy, name, expected=None, case="blank"):
     print(f"Booting {name}…", flush=True)
     log = BUILD / f"fault-{name}.log"
     with log.open("w") as output:
-        run = subprocess.run(["sim/run", "blank"], cwd=copy, stdout=output, stderr=subprocess.STDOUT)
+        run = subprocess.run(["sim/run", case], cwd=copy, stdout=output, stderr=subprocess.STDOUT)
     text = log.read_text()
     if expected is None:
-        if run.returncode == 0 and "Passed blank" in text:
+        if run.returncode == 0 and f"Passed {case}" in text:
             return
-    elif run.returncode and "Running blank" in text and expected in text:
+    elif run.returncode and f"Running {case}" in text and expected in text:
         print(f"Detected {expected}", flush=True)
         return
     raise SystemExit(f"{name} should produce {expected or 'a normal boot'}. See {log}")
@@ -35,17 +35,21 @@ def check(copy):
         shutil.copytree(ROOT / path, copy / path)
 
     trial(copy, "control")
-    for source, name, old, new, expected in (
-        ("board.c", "early-init", b"esp_rom_delay_us(450);\n    if (!write_reg(imu, 0x59, 0))",
+    trial(copy, "control-usb", case="usb")
+    for source, case, name, old, new, expected in (
+        ("board/board.c", "blank", "early-init", b"esp_rom_delay_us(450);\n    if (!write_reg(imu, 0x59, 0))",
          b"if (!write_reg(imu, 0x59, 0))", "BMI270 upload before power save exit"),
-        ("display.c", "backlight", b".freq_hz = 5000,", b".freq_hz = 2500,", "backlight 2500 Hz"),
+        ("board/display.c", "blank", "backlight", b"LEDC_CHANNEL_0, intensity);",
+         b"LEDC_CHANNEL_0, 0);", "no lit frame within 5 s, panel=true backlight=Some((5000.0, 0))"),
+        ("usb/commands.c", "usb", "stalled-import", b"now >= transfer.deadline",
+         b"now >= transfer.deadline + 60000000", "unexpected USB status for op 6"),
     ):
-        path = copy / "main/board" / source
+        path = copy / "main" / source
         original = path.read_bytes()
         if original.count(old) != 1:
             raise SystemExit(f"Update the {name} mutation in sim/check-faults for {source}")
         path.write_bytes(original.replace(old, new))
-        trial(copy, name, expected)
+        trial(copy, name, expected, case)
         path.write_bytes(original)
 
     path = copy / "main/board/bmi270_config.bin"

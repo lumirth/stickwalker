@@ -8,6 +8,21 @@ pub const IDENTIFY: u8 = 6;
 pub const SAVE_SIZE: usize = 65536;
 pub const CHUNK: usize = 4080;
 
+pub(crate) fn request_timeout(identified: bool, op: u8, payload: &[u8]) -> std::time::Duration {
+    use std::time::Duration;
+    if !identified {
+        Duration::from_millis(350)
+    } else {
+        match (op, payload) {
+            // Preparing, resetting, and the first EEPROM page can flush or erase flash.
+            (PREPARE, _) | (WRITE, []) | (READ | WRITE, [0, 0, 0, 0, ..]) => {
+                Duration::from_secs(10)
+            }
+            _ => Duration::from_secs(2),
+        }
+    }
+}
+
 pub fn frame(op: u8, sequence: u16, payload: &[u8]) -> Vec<u8> {
     let mut raw = vec![b'S', b'W', 1, op];
     raw.extend(sequence.to_le_bytes());

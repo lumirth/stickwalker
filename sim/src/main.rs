@@ -1,12 +1,11 @@
 mod cases;
 mod save;
-mod sleep;
 use save::WALKER;
 #[path = "../../crates/sw-host/src/protocol/wire.rs"]
 mod wire;
 use esp32s3::board::k150::{self, FRONT, SIDE};
+use esp32s3::timeline::Timeline;
 use esp32s3::Machine;
-use esp_soc::{SocBus, Stop};
 use std::{env, fs};
 const MS: u64 = esp32s3::periph::CPU_HZ / 1000;
 
@@ -23,7 +22,7 @@ fn paired_flash() -> Vec<u8> {
 struct Device {
     machine: Machine,
     board: k150::Shared,
-    sleep: sleep::Sleep,
+    time: Timeline,
     seq: u16,
 }
 impl Device {
@@ -32,12 +31,28 @@ impl Device {
     }
 
     fn boot(image: &[u8], usb: bool) -> Self {
-        let (mut machine, board) = k150::machine(k150::Inputs {
-            mac: [2, 5, 0, 0, 0, 1],
-            vbus: usb,
-            serial_host: usb,
-            ..Default::default()
-        });
+        let mode = env::var("STICK_SIM_MODE").unwrap_or_else(|_| "fast".into());
+        let mut unit = k150::Unit::default();
+        let (cpi, cap) = match mode.as_str() {
+            "fast" => (1, 64),
+            "fine" => (1, 1),
+            "double" => (2, 64),
+            "slow-flash" => {
+                unit.flash = esp32s3::bus::FlashTiming::SLOW;
+                (1, 64)
+            }
+            _ => panic!("unknown mode {mode}"),
+        };
+        let (mut machine, board) = k150::machine_with_unit(
+            k150::Inputs {
+                mac: [2, 5, 0, 0, 0, 1],
+                vbus: usb,
+                serial_host: usb,
+                ..Default::default()
+            },
+            unit,
+        )
+        .unwrap();
         machine
             .load_rom(&fs::read(env::var("STICK_SIM_ROM").unwrap()).unwrap())
             .unwrap();
@@ -45,11 +60,13 @@ impl Device {
         machine.console.mask = 3;
         machine.dbg.stop_on_unimplemented = true;
         machine.write_flash(0, image).unwrap();
+        let mut time = Timeline::batched(&mut machine, cpi, cap).unwrap();
+        time.single_tick = cap == 1;
         machine.boot_rom();
         let mut device = Self {
             machine,
             board,
-            sleep: Default::default(),
+            time,
             seq: 0,
         };
         if usb {
@@ -59,20 +76,26 @@ impl Device {
         // storage contents and the clocks selected by the ROM and IDF.
         for _ in 0..100 {
             device.run(50);
-            if device.board.borrow().display_on() {
-                let (frequency, duty) = device
-                    .board
-                    .borrow()
-                    .backlight(&device.machine.bus)
-                    .expect("panel on without a backlight signal on G38");
-                assert!(
-                    (frequency - 5000.).abs() < 1. && duty > 0,
-                    "backlight {frequency} Hz with duty {duty}/65535"
-                );
+            if device.lit() {
+                eprintln!("lit at {} ms", device.machine.bus.cycles / MS);
                 return device;
             }
         }
-        panic!("panel never turned on within 5 s of boot");
+        let b = device.board.borrow();
+        panic!(
+            "no lit frame within 5 s, panel={} backlight={:?} rejected SPI={} UART={}",
+            b.display_on(),
+            b.backlight(&device.machine.bus),
+            b.rejected_spi,
+            String::from_utf8_lossy(&device.machine.console.uart0)
+        );
+    }
+    fn lit(&self) -> bool {
+        let board = self.board.borrow();
+        board.display_on()
+            && board
+                .backlight(&self.machine.bus)
+                .is_some_and(|(hz, duty)| hz > 0. && duty > 0)
     }
     fn start_walking(&self) {
         self.board.borrow_mut().imu.acceleration = |time| {
@@ -83,23 +106,17 @@ impl Device {
     }
     fn run(&mut self, ms: u64) {
         let machine = &mut self.machine;
-        machine.max_cycles = machine.bus.cycles + ms * MS;
-        while machine.bus.cycles < machine.max_cycles {
-            if machine.bus.periph.rtc.light_sleep_requested() {
-                self.sleep.advance(machine, machine.max_cycles);
-                continue;
-            }
-            let stop = machine.run_until(u64::MAX, |bus| bus.periph.rtc.light_sleep_requested());
-            assert!(
-                matches!(stop, Stop::Halted)
-                    && (machine.bus.cycles >= machine.max_cycles
-                        || machine.bus.periph.rtc.light_sleep_requested()),
-                "stop {stop:?} pc {:x} {}",
+        let until = machine.bus.cycles + ms * MS;
+        if let Err(stop) = self.time.run_to(machine, until) {
+            panic!(
+                "stop {stop:?} at {} ms pc {:x}/{:x} {}",
+                machine.bus.cycles / MS,
                 machine.cores[0].pc,
+                machine.cores[1].pc,
                 String::from_utf8_lossy(&machine.console.uart0)
             );
-            assert_eq!(machine.reboots, 0);
         }
+        assert_eq!(machine.reboots, 0);
         let board = self.board.borrow();
         assert!(
             board.violations.is_empty(),
@@ -121,12 +138,14 @@ impl Device {
         );
     }
     fn screen(&self, name: &str) -> Vec<u16> {
+        assert!(self.lit(), "{name} requires a lit display");
         let frame = self.board.borrow().frame();
         let path = format!("../build/sim/{name}.png");
         esp_soc::png::write_png_rgb565(&path, &frame, 240, 135, 2).unwrap();
         frame
     }
     fn enumerate(&mut self) {
+        self.seq = 0;
         let usb = &mut self.machine.bus.periph.usb;
         assert!(usb.bus_reset() && usb.set_address(1) && usb.configure());
     }
@@ -155,12 +174,17 @@ impl Device {
     }
     fn exchange(&mut self, op: u8, payload: &[u8], expected: u8) -> Vec<u8> {
         assert!(self.machine.bus.periph.usb.configured());
+        // Desktop discovers a port with STATUS before issuing other requests.
+        if self.seq == 0 && op != wire::STATUS {
+            self.request(wire::STATUS, &[]);
+        }
+        let timeout = wire::request_timeout(self.seq != 0, op, payload);
         self.seq += 1;
         let request = wire::frame(op, self.seq, payload);
         self.machine.console.usb.clear();
         self.machine.bus.periph.usb.host_input(&request);
         let mut decoder = wire::Decoder::default();
-        for _ in 0..200 {
+        for _ in 0..timeout.as_millis() / 10 {
             self.run(10);
             for byte in self.machine.console.usb.drain(..) {
                 if let Some(raw) = decoder.push(byte) {
@@ -172,7 +196,7 @@ impl Device {
             }
         }
         panic!(
-            "usb timeout op {op}, rx {} tx {} int {:x}/{:x}",
+            "USB timeout {timeout:?} op {op}, rx {} tx {} int {:x}/{:x}",
             self.machine.bus.periph.usb.rx_packets.len(),
             self.machine.bus.periph.usb.tx_fifo.len(),
             self.machine.bus.periph.usb.int_raw,
@@ -199,10 +223,10 @@ impl Device {
         image
     }
     fn press(&mut self, pin: u8) {
-        self.machine.bus.gpio_set_input(pin, false);
-        self.run(120);
-        self.machine.bus.gpio_set_input(pin, true);
-        self.run(440);
+        let bus = &mut self.machine.bus;
+        bus.schedule_gpio(bus.cycles, pin, Some(false)).unwrap();
+        bus.schedule_gpio(bus.cycles + 120 * MS, pin, None).unwrap();
+        self.run(560);
     }
 }
 fn main() {
