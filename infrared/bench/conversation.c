@@ -39,7 +39,7 @@ static Scene receiver(int unit, bool nonlinear) {
                .motion = 60,
                .split = true,
                .tune = true,
-               .assist = true,
+               .assist = UP_TWO_TICKS,
                .adapt = true,
                .step = nonlinear ? .001 : 0};
     a.unit = unit;
@@ -148,6 +148,13 @@ void conversations(bool nonlinear) {
         dip.scene[0].ripple = 0;
         assert(paired("valley steady", false, hot, dip) &&
                "Check quiet ordering over a full bright trade");
+        // Near balance, keep the peer and the reader fixed. Can the
+        // placement learned from the quiet bank carry through a trade?
+        dip.scene[0].pull_up_kohm = 43;
+        dip.scene[0].mv = -8;
+        paired("near balance", false, hot, dip);
+        dip.scene[0].assist = UP_WORD;
+        paired("word placement", false, hot, dip);
         dip = shift;
         dip.scene[0].valley = true;
         assert(paired("valley alternating", false, dim, dip) &&

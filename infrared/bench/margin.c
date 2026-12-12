@@ -140,7 +140,7 @@ static void scan(int b, double bg, double peak, int mode, int g, Emitter tx, con
                .motion = 60,
                .split = mode != 0,
                .tune = mode >= 2,
-               .assist = mode >= 3,
+               .assist = mode >= 3 ? UP_TWO_TICKS : NO_UP,
                .bank = mode == 3   ? TIGHT_BANK
                        : mode == 4 ? WIDE_BANK
                                    : AUTO_BANK,
@@ -176,13 +176,18 @@ static void scan(int b, double bg, double peak, int mode, int g, Emitter tx, con
 // Does a correct original byte survive substitution? Hold every other
 // pulse fixed. The observer sees all nine bits through the monotonic count.
 enum { WORDS = 1150 };
-static int twin(Scene s, bool data, uint8_t record[WORDS]) {
+typedef struct {
+    int assisted, extra_gates;
+    double latest;
+} Timing;
+static int twin(Scene s, bool data, uint8_t record[WORDS], Timing *timing) {
     Scope *p = instrument(s, 1, .055, 0);
     Light l = {0};
     Emitter tx = koi6002ae.tx;
     tx.intensity = .009;
     uint8_t wire[8] = {255, 255, 255, data ? 254 : 255, 255, 255, 255, 255};
-    transmit(&l, (Path){1, 1}, tx, 210.1, wire, 8);
+    double start = 210.1 + (timing ? timing->extra_gates : 0) * s.period / p->hz;
+    transmit(&l, (Path){1, 1}, tx, start, wire, 8);
     Ray ray = {&l, 0};
     Frontend f = settled(s.background / .045);
     Serial serial = {0};
@@ -208,6 +213,15 @@ static int twin(Scene s, bool data, uint8_t record[WORDS]) {
         at = end;
     }
     assert(decoded == 8 && !serial.errors && !serial.overruns);
+    assert(p->placement.ready && p->ready < start &&
+           "Finish quiet calibration before comparing flashes");
+    assert(
+        (!p->pending || (p->pending == sizeof(wire) && !memcmp(wire, p->packet, sizeof(wire)))) &&
+        "Check both entire messages before reporting recovery");
+    if (timing && !data) {
+        timing->assisted += p->placement.setting.up != 0;
+        timing->latest = fmax(timing->latest, p->ready);
+    }
     int result = p->pending == 8 ? p->packet[3] : -1;
     free(p);
     return result;
@@ -215,9 +229,9 @@ static int twin(Scene s, bool data, uint8_t record[WORDS]) {
 
 // Sweep continuously across a quantization boundary, changing only
 // the falling threshold. Distinguish information loss from abstention.
-static int distinguish(Scene s, bool report) {
+static int distinguish(Scene s, bool report, Timing *timing) {
     uint8_t first[WORDS], second[WORDS];
-    int a = twin(s, false, first), b = twin(s, true, second);
+    int a = twin(s, false, first, timing), b = twin(s, true, second, timing);
     int changed = 0;
     for (int j = 0; j < WORDS; j++)
         changed += first[j] != second[j];
@@ -270,18 +284,35 @@ void check_twins(void) {
     for (int half = 1; half <= 2; half++) {
         s.step = .001 / half;
         s.reset_conductance = 500;
-        assert(distinguish(s, false) == 0 && "Retain the deliberately weak 2 kOhm reset control");
+        assert(distinguish(s, false, NULL) == 0 &&
+               "Retain the deliberately weak 2 kOhm reset control");
         s.reset_conductance = 0;
-        assert(distinguish(s, false) == 1 && "Check whether the G5 drive preserves the flash");
+        assert(distinguish(s, false, NULL) == 1 &&
+               "Check whether the G5 drive preserves the flash");
         assert(!blind(s, 9) && "A moving word must lie between distinct endpoint words");
         s.mv = -8;
         assert(blind(s, 9) && "Check continuous peak before attributing erasure to phase");
-        assert(distinguish(s, false) == 0 && "Look on both sides of the quiet quantizer boundary");
+        assert(distinguish(s, false, NULL) == 0 &&
+               "Look on both sides of the quiet quantizer boundary");
         s.mv = -5;
-        s.assist = true;
-        assert(distinguish(s, false) == 2 && "Place the late pull-up before decoding");
-        s.assist = false;
+        s.assist = UP_TWO_TICKS;
+        assert(distinguish(s, false, NULL) == 2 && "Place the late pull-up before decoding");
+        s.assist = NO_UP;
     }
+    // Same arrival phase, entirely different time left for the reader.
+    s.pull_up_kohm = 43;
+    s.mv = -8;
+    s.assist = UP_TWO_TICKS;
+    assert(distinguish(s, false, NULL) == 0 &&
+           "Check reach of the first load near current balance");
+    s.assist = UP_ADAPT;
+    Timing late = {.extra_gates = 100};
+    assert(distinguish(s, false, NULL) == 1 && distinguish(s, false, &late) == 2 &&
+           "Preserve the eight-slot guard after a long calibration");
+    s.assist = UP_WORD;
+    Timing fast = {0};
+    assert(distinguish(s, false, &fast) == 2 && fast.latest < late.latest &&
+           "Use all nine quiet bits to center earlier without borrowing the sender's clock");
 }
 
 static void quantization(void) {
@@ -298,9 +329,9 @@ static void quantization(void) {
     for (int i = -16; i <= 16; i++) {
         s.mv = i;
         for (int j = 0; j < 3; j++) {
-            s.assist = j == 2;
+            s.assist = j == 2 ? UP_TWO_TICKS : NO_UP;
             s.reset_conductance = j == 0 ? 500 : 0;
-            int outcome = distinguish(s, true);
+            int outcome = distinguish(s, true, NULL);
             if (j == 1 && blind(s, 9)) {
                 assert(!outcome && "Peak and quiet agree, check waveform bounds");
                 erased++;
@@ -308,6 +339,26 @@ static void quantization(void) {
         }
     }
     printf("Free discharge blind at every phase: %d of 33 offsets\n", erased);
+    s.reset_conductance = 0;
+    // Keep the calibrated unit and the falling threshold sweep. Change
+    // only its pull-up, crossing the balance at (3.3 - 1.403) / 45 µA.
+    for (int policy = UP_TWO_TICKS; policy <= UP_WORD; policy++)
+        for (unsigned k = 0; k < 5; k++) {
+            s.assist = (enum Assistance)policy;
+            s.pull_up_kohm = (double[]){37, 42, 43, 45, 52}[k];
+            int results[3] = {0};
+            Timing timing = {0};
+            for (int i = -16; i <= 16; i++) {
+                s.mv = i;
+                results[distinguish(s, false, &timing)]++;
+            }
+            const char *mode =
+                (const char *[]){"off", "two", "one", "last", "adaptive", "word"}[policy];
+            printf("assisted %s %.0f kOhm: %d placed by %.2f us, %d identical, %d undecided, %d "
+                   "both correct\n",
+                   mode, s.pull_up_kohm, timing.assisted, timing.latest, results[0], results[1],
+                   results[2]);
+        }
 }
 
 void frontier(void) {

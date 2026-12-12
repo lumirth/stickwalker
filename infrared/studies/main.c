@@ -33,13 +33,13 @@ static void report(const char *name, Counts c) {
     puts("");
 }
 
-static Board fast(void) {
-    Board b = reference;
+static SamplingTrial fast(void) {
+    SamplingTrial b = ideal;
     b.window = 2.5;
     return b;
 }
 
-static double trial(Capture *c, Board b, Instrument k, Policy p, Emitter tx, double cm,
+static double trial(Capture *c, SamplingTrial b, Instrument k, Policy p, Emitter tx, double cm,
                     double start, const uint8_t *wire, unsigned n) {
     Light l = {0};
     Transmission t = transmit(&l, (Path){cm, 1}, tx, start, wire, n);
@@ -51,7 +51,7 @@ static Outcome judge(const Capture *c, double deadline, const uint8_t *wire, uns
     return score(infer(c->gates, c->count, deadline, .25, STATIONARY), wire, n);
 }
 
-static Counts probes(Board b, Instrument k, Policy p, Emitter tx, double cm) {
+static Counts probes(SamplingTrial b, Instrument k, Policy p, Emitter tx, double cm) {
     Counts result = {0};
     double cadence = k == VOLTAGE ? b.conversion : b.window + b.reset;
     if (p != FIXED)
@@ -71,7 +71,7 @@ static void compare(void) {
             for (int p = 0; p <= (k == BALANCED ? GUARDED : FIXED); p++) {
                 char name[64];
                 snprintf(name, sizeof(name), "%dcm %s %s", cm, label[k], mode[p]);
-                Counts r = probes(reference, k, p, koi6002ae.tx, cm);
+                Counts r = probes(ideal, k, p, koi6002ae.tx, cm);
                 assert(!r.n[WRONG] && "Resolve support gaps before committing a byte");
                 if (cm == 10 && (k == LEVEL || k == EDGE))
                     assert(r.n[QUIET] == 16 &&
@@ -81,7 +81,7 @@ static void compare(void) {
 }
 
 static void challenge(bool sweep) {
-    Board b = fast();
+    SamplingTrial b = fast();
     Counts all = {0}, longer = {0};
     unsigned phases = sweep ? 16 : 1;
     for (unsigned j = 0; j < phases; j++)
@@ -127,7 +127,7 @@ static void challenge(bool sweep) {
 }
 static void variation(void) {
     for (unsigned t = 1; t <= 4; t++) {
-        Board b = fast();
+        SamplingTrial b = fast();
         b.tick = .0125 * t;
         char name[64];
         snprintf(name, sizeof(name), "%.1f ns 10cm", b.tick * 1000);
@@ -136,7 +136,7 @@ static void variation(void) {
         assert(!c.n[WRONG]);
     }
     for (unsigned i = 0; i < 10; i++) {
-        Board b = fast();
+        SamplingTrial b = fast();
         const char *names[] = {"dimmer",           "changed pad",     "steady",      "20 kHz steps",
                                "finite drive",     "one tick jitter", "coarse pull", "late action",
                                "reserve + jitter", "reserve 5cm"};
@@ -147,20 +147,20 @@ static void variation(void) {
             cm = sqrt(200);
             break;
         case 1:
-            b.diode.fixed_pf = 5.3;
-            b.diode.sensitivity = .05;
-            b.threshold = 1.21;
-            b.pull_kohm = 35;
+            b.board.diode.fixed_pf = 5.3;
+            b.board.diode.sensitivity = .05;
+            b.board.threshold = 1.21;
+            b.board.pull_kohm = 35;
             break;
         case 2:
-            b.background = .3;
+            b.board.background = .3;
             break;
         case 3:
-            b.background = .3;
+            b.board.background = .3;
             b.ripple = .0165;
             break;
         case 4:
-            b.drive_conductance = 500;
+            b.board.drive_conductance = 500;
             break;
         case 5:
             b.jitter = .0125;
@@ -192,7 +192,7 @@ static void variation(void) {
 
 static void timing_errors(void) {
     for (int i = 0; i < 4; i++) {
-        Board b = fast();
+        SamplingTrial b = fast();
         b.window -= .5 * i;
         Counts plain = {0}, guard = {0};
         for (unsigned j = 0; j < 16; j++) {
@@ -212,7 +212,7 @@ static void timing_errors(void) {
 static void evidence(void) {
     Capture a, b;
     uint8_t probe = 0x56, other = 0x57;
-    Board board = fast();
+    SamplingTrial board = fast();
     double end = trial(&a, board, BALANCED, FIXED, koi6002ae.tx, 10, 76, &probe, 1);
     trial(&b, board, BALANCED, FIXED, koi6002ae.tx, 10, 76, &other, 1);
     assert(judge(&a, end + 110, &probe, 1) == MATCH);
@@ -231,7 +231,7 @@ static void evidence(void) {
     // readings are identical even though the input differs.
     for (unsigned i = 0; i < a.count; i++)
         a.gates[i].missing = false;
-    Board disturbed = board;
+    SamplingTrial disturbed = board;
     disturbed.jitter = .0125;
     disturbed.jitter_from = 84;
     disturbed.jitter_until = 85;
@@ -300,8 +300,8 @@ static void physics(void) {
     Capture *base = calloc(16, sizeof(*base));
     assert(base);
     for (unsigned j = 0; j < 10; j++) {
-        Board b = fast();
-        Physics *p = &b.physics;
+        SamplingTrial b = fast();
+        Physics *p = &b.board.physics;
         p->step = .001;
         p->forward = j > 0;
         p->figure5 = j >= 8;
@@ -322,8 +322,8 @@ static void physics(void) {
             for (unsigned i = 0; i < 4; i++) {
                 uint8_t byte = 0x56;
                 Capture *a = &base[(d - 1) * 4 + i], c;
-                Board basic = fast();
-                basic.drive_conductance = b.drive_conductance = 500;
+                SamplingTrial basic = fast();
+                basic.board.drive_conductance = b.board.drive_conductance = 500;
                 double start = 76 + i * .625;
                 if (j == 0)
                     trial(a, basic, BALANCED, FIXED, koi6002ae.tx, d * 2.5, start, &byte, 1);
@@ -350,21 +350,21 @@ static void recharge(void) {
     // each exposure floating for longer as active recharge shrinks.
     const double resets[] = {.25, .1, .05, .025};
     for (unsigned i = 0; i < 4; i++) {
-        Board b = fast();
+        SamplingTrial b = fast();
         b.reset = resets[i];
         b.window = 2.75 - b.reset;
-        b.drive_conductance = 500;
-        b.physics.step = .001;
+        b.board.drive_conductance = 500;
+        b.board.physics.step = .001;
         unsigned changed = 0, correct = 0;
         for (unsigned j = 0; j < 4; j++) {
             uint8_t byte = 0x56;
             Capture a, c;
             double start = 76 + j * .625;
-            b.physics.forward = false;
-            b.physics.extra_forward_pf = 0;
+            b.board.physics.forward = false;
+            b.board.physics.extra_forward_pf = 0;
             trial(&a, b, BALANCED, FIXED, koi6002ae.tx, 2.5, start, &byte, 1);
-            b.physics.forward = true;
-            b.physics.extra_forward_pf = 40;
+            b.board.physics.forward = true;
+            b.board.physics.extra_forward_pf = 40;
             double end = trial(&c, b, BALANCED, FIXED, koi6002ae.tx, 2.5, start, &byte, 1);
             correct += judge(&c, end + 110, &byte, 1) == MATCH;
             changed += differences(&a, &c);
@@ -393,7 +393,6 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && !strcmp(argv[1], "--cadence")) {
         cadences();
-        joint_trials();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--shape")) {

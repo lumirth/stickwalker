@@ -8,8 +8,9 @@
 typedef struct {
     int unit, period, contrast, motion, binary;
     unsigned half_wave;
-    double background, echo, shift, reset_conductance, step, mv, ripple;
-    bool valley, adapt, split, tune, one_phase, assist;
+    double background, echo, shift, pull_up_kohm, reset_conductance, step, mv, ripple;
+    bool valley, adapt, split, tune, one_phase;
+    enum Assistance assist;
     enum ReadBank bank;
 } Scene;
 typedef struct {

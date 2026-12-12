@@ -40,7 +40,7 @@ static int measure(InstrumentPad *p, const Light *l, unsigned gate, double step)
     unsigned read = gate - 52;
     if (!step)
         return pad_code(p, l, read);
-    Board b = reference;
+    Board b = ideal.board;
     b.diode = p->circuit;
     b.physics.step = step;
     b.threshold = 1.4; // specimen B

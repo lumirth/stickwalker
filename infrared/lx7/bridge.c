@@ -14,7 +14,6 @@ typedef struct {
     Board b;
     Light l;
     ReferenceNode pad;
-    double drive;
 } Fixture;
 
 Fixture *g5_new(double supply, double pf, double leakage_na, double pull, double falling,
@@ -22,8 +21,8 @@ Fixture *g5_new(double supply, double pf, double leakage_na, double pull, double
                 double period_scale, int scene, double background, double drive) {
     Fixture *f = calloc(1, sizeof(*f));
     assert(f);
-    f->drive = drive;
     f->b = specimen(0);
+    f->b.drive_conductance = drive;
     f->b.diode.supply = supply;
     f->b.diode.fixed_pf = pf;
     f->b.background = background - leakage_na / 1000;
@@ -73,12 +72,13 @@ bool g5_step(Fixture *f, double until, bool driving, bool down, bool up, double 
     assert(!(down && up));
     Load load = {.background = f->b.background + extra};
     if (driving) {
-        load = drive_high(load.background, f->b.diode.supply, f->drive);
+        load = drive_high(load.background, f->b.diode.supply, f->b.drive_conductance);
     } else if (down)
         load.conductance = 1000 / f->b.pull_kohm;
     if (up) {
         load.bias = f->b.diode.supply;
-        load.conductance += 1000. / 45; // independent of pull-down, including during drive
+        load.conductance +=
+            1000. / f->b.pull_up_kohm; // independent of pull-down, including during drive
     }
     Board b = f->b;
     b.threshold += .001 * shift_mv;
@@ -164,7 +164,7 @@ double g5_free_reserve(const Fixture *f, unsigned period, unsigned drive, unsign
     assert(f->l.count == 0 && drive + read < period);
     Board b = f->b;
     Load floating = {.background = b.background};
-    Load reset = drive_high(b.background, b.diode.supply, f->drive);
+    Load reset = drive_high(b.background, b.diode.supply, f->b.drive_conductance);
     ReferenceNode v = {0};
     for (unsigned i = 1; i <= 8; i++) {
         evolve(&v, b, &f->l, floating, (period * i - drive) / 240.);
@@ -189,7 +189,7 @@ int g5_place(const Reading *words, unsigned count, int *settings) {
     locate(&p, 249);
     p.split = true;
     p.tune = true;
-    p.assist = true;
+    p.assist = UP_TWO_TICKS;
     for (unsigned i = 0; i < count; i++)
         answer(&p, words[i].code);
     settings[0] = p.setting.read;

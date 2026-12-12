@@ -3,58 +3,60 @@
 #include <math.h>
 
 // Coordinates for a controlled comparison, not a calibrated board.
-const Board reference = {.diode = {3.3, 2, 1, .055},
-                         .threshold = 1.65,
-                         .pull_kohm = 45,
-                         .tick = .0125,
-                         .sample_pf = 2,
-                         .conversion = 10,
-                         .window = 3.75,
-                         .reset = .25,
-                         .delivery = .1,
-                         .action = .25,
-                         .drive_conductance = INFINITY};
+const SamplingTrial ideal = {.board = {.diode = {3.3, 2, 1, .055},
+                                       .threshold = 1.65,
+                                       .pull_kohm = 45,
+                                       .pull_up_kohm = 45,
+                                       .drive_conductance = INFINITY},
+                             .tick = .0125,
+                             .sample_pf = 2,
+                             .conversion = 10,
+                             .window = 3.75,
+                             .reset = .25,
+                             .delivery = .1,
+                             .action = .25};
 
 typedef struct {
     Node q;
     ReferenceNode v;
 } Pad;
 
-static void move(Pad *n, Board b, const Light *light, Load load, double until) {
-    if (b.physics.step)
-        evolve(&n->v, b, light, load, until);
+static void move(Pad *n, SamplingTrial b, const Light *light, Load load, double until) {
+    if (b.board.physics.step)
+        evolve(&n->v, b.board, light, load, until);
     else
-        advance(b.diode, &n->q, light, load, until);
+        advance(b.board.diode, &n->q, light, load, until);
 }
 
-static int compare(Pad *n, const Light *light, Board b, double release, double pull) {
+static int compare(Pad *n, const Light *light, SamplingTrial b, double release, double pull) {
     double end = release + b.window;
-    Load load = {.background = b.background};
+    Load load = {.background = b.board.background};
     move(n, b, light, load, end - pull);
-    load.conductance = 1000 / b.pull_kohm;
+    load.conductance = 1000 / b.board.pull_kohm;
     move(n, b, light, load, end);
-    return b.physics.step ? n->v.high : voltage(b.diode, n->q) > b.threshold;
+    return b.board.physics.step ? n->v.high : voltage(b.board.diode, n->q) > b.board.threshold;
 }
 
-static int measure(Node *n, const Light *light, Board b, Instrument instrument, double release) {
-    Circuit c = b.diode;
-    Load load = {.background = b.background};
+static int measure(Node *n, const Light *light, SamplingTrial b, Instrument instrument,
+                   double release) {
+    Circuit c = b.board.diode;
+    Load load = {.background = b.board.background};
     if (instrument == LEVEL || instrument == VOLTAGE) {
         advance(c, n, light, load, release + b.window);
         if (instrument == LEVEL)
-            return voltage(c, *n) > b.threshold;
+            return voltage(c, *n) > b.board.threshold;
         share(c, n, b.sample_pf, 0);
         // Diagnostic quantizer only. No claim of SAR accuracy on G5.
         return (int)floor(256 * voltage(c, *n) / c.supply);
     }
     // Follow the first low sample until the end of the gate. The extra
     // bin distinguishes "still high" from a crossing on the last tick.
-    double trip = charge(c, b.threshold);
+    double trip = charge(c, b.board.threshold);
     unsigned ticks = (unsigned)lround(b.window / b.tick);
     unsigned fall = ticks + 1;
     for (unsigned i = 1; i <= ticks; i++) {
         if (instrument == SWEEP && i > lround((b.window - .75) / b.tick))
-            load.conductance = 1000 / b.pull_kohm;
+            load.conductance = 1000 / b.board.pull_kohm;
         advance(c, n, light, load, release + i * b.tick);
         if (n->charge <= trip && fall > ticks)
             fall = i;
@@ -62,15 +64,15 @@ static int measure(Node *n, const Light *light, Board b, Instrument instrument, 
     return (int)fall;
 }
 
-void acquire(Capture *out, const Light *light, Board b, Instrument instrument, Policy policy,
-             double until) {
+void acquire(Capture *out, const Light *light, SamplingTrial b, Instrument instrument,
+             Policy policy, double until) {
     assert(instrument != VOLTAGE || policy == FIXED);
     double period = instrument == VOLTAGE ? b.conversion : b.window + b.reset;
     Schedule schedule = {.policy = policy, .delay = b.action};
     Pad node = {0};
-    assert(!b.physics.step || instrument == BALANCED);
+    assert(!b.board.physics.step || instrument == BALANCED);
     double release = b.reset;
-    Load drive = {b.background, b.diode.supply, b.drive_conductance, 0};
+    Load drive = drive_high(b.board.background, b.board.diode.supply, b.board.drive_conductance);
     out->count = out->pull_ticks = 0;
     if (instrument == BALANCED) {
         // A quiet preamble, one GPIO read per trial. Do not use the
@@ -94,8 +96,8 @@ void acquire(Capture *out, const Light *light, Board b, Instrument instrument, P
     while (release + b.window <= until) {
         // Hold high from the last read through any skipped integration.
         move(&node, b, light, drive, release);
-        Board actual = b;
-        actual.background += b.ripple * sin(2 * acos(-1.) * .020 * release);
+        SamplingTrial actual = b;
+        actual.board.background += b.ripple * sin(2 * acos(-1.) * .020 * release);
         bool disturbed = b.jitter_until ? release >= b.jitter_from && release < b.jitter_until
                                         : out->count % 3 == 1;
         double pull = out->pull_ticks * b.tick + (disturbed ? b.jitter : 0);

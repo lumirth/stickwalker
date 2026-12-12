@@ -42,7 +42,7 @@ static void flash(Light *l, double start, double power) {
 // Independent trajectory in volts for the equal-dose comparison on A.
 // Use 4.5 us to fit an entire walker pulse on either side of the pull.
 static int voltage_code(Pulls s, const Light *l) {
-    Board b = reference;
+    Board b = ideal.board;
     b.physics.step = .00025;
     ReferenceNode n = {.volts = 3.3, .high = true};
     Load pull = {.conductance = 1000 / b.pull_kohm};

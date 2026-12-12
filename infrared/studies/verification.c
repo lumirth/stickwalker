@@ -57,7 +57,7 @@ static double overlap(Board b) {
 // Test two different questions. How quickly can a depleted node recover?
 // How much voltage is left across a driven pin supplying a standing load?
 static void recharge_scale(void) {
-    Board b = reference;
+    Board b = ideal.board;
     b.diode.fixed_pf = 4;
     b.physics = (Physics){.step = .001, .figure5 = true, .forward = true, .extra_forward_pf = 40};
     Light dark = {0};
@@ -108,7 +108,7 @@ static void recharge_scale(void) {
 
 void verify_physics(void) {
     recharge_scale();
-    Board b = reference;
+    Board b = ideal.board;
     Light light = {0};
     b.physics.step = .0001;
     double clamp = recover_high(b);
@@ -128,7 +128,7 @@ void verify_physics(void) {
            1000 * (d - l), 1000 * (dark - lit));
     assert(fabs((d - l) - (dark - lit)) < .001 && fabs(d - dark) > .005 &&
            "Recheck absolute timing and light-induced shift separately");
-    double pull = floor(dark / b.tick) * b.tick;
+    double pull = floor(dark / ideal.tick) * ideal.tick;
     printf("At %.1f ns pull, dark margins %.3f ns and %.3f ns (figure 5)\n", pull * 1000,
            (dark - pull) * 1000, (d - pull) * 1000);
     assert(d > pull && d - pull < .001 && dark - pull > .005 &&
@@ -141,7 +141,7 @@ void verify_physics(void) {
     assert(fabs(shift - other) > .001 && "Integrate the photocurrent during the pull too");
     assert(fabs(crossing(b, 0) - crossing(b, 36 * .055 * 1.7) - (d - l)) < 1e-7 &&
            "The common portion below the illuminated starting voltage must cancel");
-    b = reference;
+    b = ideal.board;
     // Compare voltages through light, pull and recharge at two step sizes.
     for (unsigned half = 1; half <= 2; half++) {
         b.physics.step = .001 / half;

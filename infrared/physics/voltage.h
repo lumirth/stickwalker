@@ -11,13 +11,8 @@ typedef struct {
 typedef struct {
     Circuit diode;
     Physics physics;
-    double threshold, background, pull_kohm, tick, sample_pf;
-    double window, reset, delivery, action, conversion;
-    double drive_conductance;
-    double ripple;    // peak µA change from ambient across gates
-    unsigned reserve; // shorten the calibrated pull by this many ticks
-    double jitter_from, jitter_until;
-    double jitter; // µs excursion of pull onset across gates
+    double threshold, background, pull_kohm, pull_up_kohm;
+    double drive_conductance; // µS override for comparison with a linear reset
 } Board;
 
 // Independent voltage integration for the calibrated GPIO experiment.

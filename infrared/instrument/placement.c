@@ -128,7 +128,19 @@ void answer(Placement *p, int q) {
     } else if (p->question == MOVE_READS) {
         if (p->setting.up)
             p->spread |= varies;
-        if (q < 5)
+        // With unit spacing, n highs place the last high at read+n-1.
+        // A clipped word leaves a one-sided bound. Use it only while
+        // the two quiet estimates agree, and verify any predicted move.
+        if (p->assist == UP_WORD && !varies && !p->setting.extra && q != 5) {
+            int target = p->index + q - 5;
+            if (q && q < 9 && target > p->low && target < p->high) {
+                p->low = target - 1;
+                p->high = target + 1;
+            } else if (q < 5)
+                p->high = q ? p->index : p->index - 4;
+            else
+                p->low = q < 9 ? p->index : p->index + 4;
+        } else if (q < 5)
             p->high = p->index;
         else
             p->low = p->index;
@@ -136,7 +148,10 @@ void answer(Placement *p, int q) {
             if (p->assist && !p->setting.up && !p->setting.pull && q == 5 &&
                 p->setting.read < 100) {
                 p->fallback = p->setting.read;
-                p->setting.up = (p->fallback + 4) / 3 * 3 - 6;
+                // Last bus edge at or before the last quiet high.
+                int edge = (p->fallback + 4) / 3 * 3;
+                int lead = p->assist == UP_LAST_EDGE ? 0 : p->assist == UP_ONE_TICK ? 1 : 2;
+                p->setting.up = edge - 3 * lead;
                 search_up(p, p->bank == WIDE_BANK ? 3 : 0);
                 return;
             }
@@ -145,6 +160,16 @@ void answer(Placement *p, int q) {
                 return;
             }
             if (p->setting.up && (q < 3 || q > 7 || p->neighbor < 3 || p->neighbor > 7)) {
+                // If even our latest reads are high, try the smallest
+                // remaining charge the quiet word lets us target.
+                int edge = (p->fallback + 4) / 3 * 3;
+                if ((p->assist == UP_ADAPT || p->assist == UP_WORD) && p->setting.up < edge &&
+                    q > 7 && p->neighbor > 7) {
+                    p->setting.up = edge;
+                    p->spread = false;
+                    search_up(p, p->bank == WIDE_BANK ? 3 : 0);
+                    return;
+                }
                 p->setting.up = 0;
                 p->setting.extra = 0;
                 p->setting.read = p->fallback;

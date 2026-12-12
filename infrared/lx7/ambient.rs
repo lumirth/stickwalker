@@ -258,7 +258,7 @@ pub(super) fn drift(t: u64) -> f64 {
     0.405 * ((t as f64 / 240. - START) / (COUNT as f64 * BYTE)).clamp(0., 1.)
 }
 
-fn compare(name: &str, unit: Unit, p: Profile, power: f64) -> Score {
+fn compare(name: &str, unit: Unit, p: Profile, power: f64) -> (Score, Score) {
     let scores = evaluate(unit, p, power);
     println!(
         "{name} {:.2} {:?} post {} pitch {} power {power} of {} {:?}",
@@ -277,7 +277,7 @@ fn compare(name: &str, unit: Unit, p: Profile, power: f64) -> Score {
         (0, 0),
         "Check monotone background and quiet spacing against the no-sender control"
     );
-    local
+    (local, dip)
 }
 
 // Hold every other probe input steady. No peer. Look at the detector
@@ -475,8 +475,8 @@ fn compare_drive(base: Profile) {
             extra_current: drift,
             ..selected
         };
-        let weak = compare("ramp", unit, ramp, 9.);
-        let normal = compare("ramp", unit, ramp, 36.);
+        let (weak, valley) = compare("ramp", unit, ramp, 9.);
+        let (normal, _) = compare("ramp", unit, ramp, 36.);
         assert_eq!(
             (normal.stray, normal.seen),
             (0, normal.flashes),
@@ -484,9 +484,14 @@ fn compare_drive(base: Profile) {
         );
         if label == "B" && bg == 45. {
             assert_eq!(
-                (weak.stray, weak.seen, weak.changed_neighbors),
-                (0, if p.drive > 0. { weak.flashes } else { 80 }, 0),
-                "Check whether the measured change in crossing still fits the read span"
+                (weak.stray, weak.changed_neighbors, valley.seen),
+                (0, 0, valley.flashes),
+                "Check quiet spacing and the depth of each weak flash against both neighbors"
+            );
+            assert_eq!(
+                weak.seen == valley.seen,
+                p.drive > 0.,
+                "Compare identical words. The weak reset masks the curvature losses at code zero"
             );
         }
     }

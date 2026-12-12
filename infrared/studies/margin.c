@@ -73,7 +73,8 @@ static unsigned separated(const History *table) {
     return kept;
 }
 
-static void record(Capture *c, Board b, Instrument kind, double cm, double at, uint8_t byte) {
+static void record(Capture *c, SamplingTrial b, Instrument kind, double cm, double at,
+                   uint8_t byte) {
     Light l = {0};
     transmit(&l, (Path){cm, 1}, koi6002ae.tx, at, &byte, 1);
     acquire(c, &l, b, kind, FIXED, 194);
@@ -83,11 +84,11 @@ static void record(Capture *c, Board b, Instrument kind, double cm, double at, u
 // With ideal recharge and no tail, light outside this gate cannot affect
 // its code. At most two adjacent data slots overlap. Four alternating
 // patterns cover every combination, including a pulse across a reset.
-static unsigned histories(History *table, Board b, Instrument kind, double cm) {
+static unsigned histories(History *table, SamplingTrial b, Instrument kind, double cm) {
     const Emitter tx = koi6002ae.tx;
     const double bit = 1e6 / tx.baud, width = tx.width + .5 * (tx.rise + tx.fall);
     const double period = kind == VOLTAGE ? b.conversion : b.window + b.reset;
-    assert(isinf(b.drive_conductance) && !b.physics.step && b.window + width < 2 * bit);
+    assert(isinf(b.board.drive_conductance) && !b.board.physics.step && b.window + width < 2 * bit);
     unsigned count = 0;
     for (unsigned phase = 0; phase < PHASES; phase++) {
         const double start = 76 + period * phase / PHASES;
@@ -132,7 +133,7 @@ static unsigned histories(History *table, Board b, Instrument kind, double cm) {
 }
 
 static void examine(const char *name, Instrument kind, double window, double cm) {
-    Board b = reference;
+    SamplingTrial b = ideal;
     b.window = window;
     if (kind == VOLTAGE)
         b.conversion = fmax(b.conversion, window + b.reset);

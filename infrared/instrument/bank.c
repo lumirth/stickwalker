@@ -32,7 +32,7 @@ int observe_bank(ReferenceNode *node, Board b, const Light *input, Setting s, do
     Load sense = s.pull ? down : floating;
     if (s.up) {
         step(p, floating, s.up);
-        sense = (Load){bias, 3.3, 1000. / 45, 0};
+        sense = (Load){bias, b.diode.supply, 1000. / b.pull_up_kohm, 0};
     }
     int code = 0;
     for (int i = 0; i < 9; i++) {
@@ -45,7 +45,7 @@ int observe_bank(ReferenceNode *node, Board b, const Light *input, Setting s, do
     }
     step(p, sense, s.period - 39);
     step(p, floating, s.period - 30);
-    step(p, drive_high(bias, 3.3, p->board.drive_conductance), s.period);
+    step(p, drive_high(bias, b.diode.supply, p->board.drive_conductance), s.period);
 
     return code;
 }

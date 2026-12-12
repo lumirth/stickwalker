@@ -8,6 +8,7 @@ Board specimen(int unit) {
     Board b = {.diode = {3.3, 2, 1, .055},
                .threshold = 1.65,
                .pull_kohm = 45,
+               .pull_up_kohm = 45,
                .physics = {.step = .001, .figure5 = true, .forward = true, .extra_forward_pf = 40}};
     if (unit == 1) {
         b.diode.fixed_pf = 4;

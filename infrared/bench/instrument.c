@@ -23,8 +23,10 @@ Scope *instrument(Scene s, double rate, double gain, double start) {
     p->release = start;
     p->next = start + s.period / p->hz;
     p->scene = s;
-    p->node = (ReferenceNode){.volts = 3.3, .high = true};
     p->board = specimen(s.unit);
+    p->node = (ReferenceNode){.volts = p->board.diode.supply, .high = true};
+    if (s.pull_up_kohm)
+        p->board.pull_up_kohm = s.pull_up_kohm;
     assert(s.step || !p->board.physics.tail_us);
     p->board.physics.step = s.step;
     p->board.drive_conductance = s.reset_conductance;

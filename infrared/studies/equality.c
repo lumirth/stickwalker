@@ -53,7 +53,7 @@ static double rising(Board b, double power) {
 }
 
 void equality(void) {
-    Board b = reference;
+    Board b = ideal.board;
     b.physics = (Physics){.step = .001, .figure5 = true};
     double base = rising(b, 0);
     for (double power = 9; power <= 576; power *= 2) {
