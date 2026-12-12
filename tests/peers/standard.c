@@ -47,12 +47,8 @@ static void configure(Endpoint *e, Trial t, int side) {
     double tx = angle + (side ? yaw : 0), rx = angle + (side ? 0 : yaw);
     double gain = lobe(tx, t.broad ? 30 : 15) * lobe(rx, 15);
     e->path = (Path){hypot(t.cm, t.lateral), gain * t.throughput};
-    if (t.width_limit) {
-        e->part.tx.width = t.width_limit < 0 ? 1.5 : (e->cart ? 2 : 1.8);
-        e->part.tx.rise = e->cart ? .6 : .1;
-        e->part.tx.fall = e->cart ? .6 : .15;
-        e->detector.rxd_width = t.width_limit < 0 ? 1.4 : (e->cart ? 3 : 4);
-    }
+    if (t.width_limit)
+        e->detector.rxd_width = pulse_limit(&e->part, t.width_limit);
     e->part.tx.intensity *= t.drive[side];
     e->part.tx.baud *= 1 + (side ? t.drift : -t.drift);
     e->clock.baud = e->part.tx.baud;
@@ -101,7 +97,7 @@ static Result run(bool report, const char *name, bool ds, Trial t) {
     a.packet_delay = t.work;
     Cartridge cart = {.period = 4000, .pause = 1000, .write_gap = 100, .game.token = 0xabcdef01};
     Endpoint *left = station(koi6002ae, 0);
-    Endpoint *right = station(ds ? koi6713 : koi6002ae, ds ? 0 : t.stagger);
+    Endpoint *right = station(ds ? koi6713bt : koi6002ae, ds ? 0 : t.stagger);
     left->walker = &a;
     if (ds) {
         right->cart = &cart;

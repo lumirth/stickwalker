@@ -18,8 +18,8 @@ disagree about weaker signals and fast replies.
 | Independent choice at each end | Intensity | Optical width | Low input | High input | Recovery |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | KOI-6002A(E) | 3.6 mW/sr | 1.7 µs | Unknown | ≥9 µW/cm² assumed | 60 typical / 200 µs maximum |
-| KOI-6713BT or B | 3.6 mW/sr | 1.9 µs | Unknown | ≥9 µW/cm² assumed | 60 typical / 200 µs maximum |
-| KOI-6002A (2008 sheet) | 3.6 mW/sr | 1.7 µs | Unknown | ≥9 µW/cm² assumed | 100 µs maximum |
+| KOI-6713BT | 3.6 mW/sr | 1.9 µs | Unknown | ≥9 µW/cm² assumed | 60 typical / 200 µs maximum |
+| KOI-6002A (2011 typical) | 3.6 mW/sr | 1.7 µs | Unknown | ≥9 µW/cm² assumed | 100 µs typical / 150 µs maximum |
 | HSDL-3208 comparison | 8 mW/sr | 1.6 µs | ≤1 µW/cm² | ≥8.1 µW/cm² | 70 µs typical |
 
 HSDL-3208 pp. 4–5 give high-power intensity at 50 mA and 25 °C and
@@ -120,7 +120,7 @@ At a 986 µs stagger a 3.5 µs shift of the reply pulses changes the
 150 µs outcome.
 
 **When does recovery begin?** The scheduler counts from the end of
-the stop bit. For the 0x56 probe, the last optical pulse ends 15.26 µs
+the stop bit. For the 0x56 probe, the last optical pulse ends 15.64 µs
 earlier with the A settings. Counting 150 µs from that pulse instead
 allows the acknowledgement at a 986 µs stagger even without shifting
 the reply. At 1 ms it still misses. [IrPHY table 4 and accompanying
@@ -131,9 +131,15 @@ establishes when these modules actually suppress RXD.
 The timing comparisons use 0.05 µs rise and 0.1 µs fall for A(E) and BT,
 1.7 and 1.9 µs widths respectively, and 60 µs typical recovery. Treat
 the tabulated edge times as full linear ramps. Exact shapes and the
-measurement levels are uncertain. The older A and HSDL comparisons
-retain symmetric 0.4 µs ramps. Holding the same
-conditional low-power levels fixed isolates timing. A and A(E) complete
+measurement levels are uncertain. HSDL retains symmetric 0.4 µs ramps.
+
+The 2011 ordinary A uses 0.02 µs typical ramps and 1.7 µs width.
+Its typical 100 µs latency equals the older maximum. Exercise 1.6 and
+1.9 µs widths with 0.6 µs ramps in both trade roles and with the BT.
+The [serial tests](../tests/optics/receiver.c) sweep all bytes in both
+clock directions for the A, A(E) and BT at their own short, typical
+and long widths. Holding the same conditional low-power levels fixed
+isolates timing. A and A(E) complete
 trades in both orders. Both also exercise the cartridge with the shared
 6713B/BT timing. The buffered refusal and partial-read results hold
 at RXD widths of 1.4, 2.2, 3 and 4 µs (BT maximum 3, B maximum 4).

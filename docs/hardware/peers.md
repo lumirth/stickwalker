@@ -92,8 +92,8 @@ modules, and which endpoint used them. Model **KOI-6002A(E) for the
 walker** and **KOI-6713BT for the cartridge** first. Package height
 helps separate the families. The suffix choices are weaker. The A(E)
 combines a 2.4 V lower limit with 0.5 µA maximum shutdown current, and
-the BT has the thinner outline. Keep the A and AL recovery times and
-the B pulse widths in the comparison. HSDL-3208 supplies an independent
+the BT has the thinner outline. The ordinary A remains a serious
+walker alternative. Keep the AL and B only as sensitivity checks. HSDL-3208 supplies an independent
 example with explicit receiver input limits.
 
 The walker and cartridge photographs each show a miniature seven-lead
@@ -165,21 +165,27 @@ pins the originals for remeasurement.
   from 11 landmarks shared with photo 10). One vertical pixel changes
   height by about 0.08 mm. The unknown visible depth, seating and camera
   geometry easily matter at this scale. Prefer a thin part and keep both
-  6713 variants. Color and reflections give no calibrated height.
+  6713 heights plausible. Color and reflections give no calibrated height.
 
 The 6002 drawings and 6713BT show LEDA, NC, TXD, RXD, SD, VCC, GND.
-The 6713B uses pin 2 for a remote-control input. The BT outline is
-interesting for the thin cartridge, but its page 3 ordering table names
-KOI-6702ATS. Treat the outline and timing as a possible design until
-the discrepancy is resolved. No board photo gives a reliable supply
-voltage at U5 or unambiguous ordering code. The catalog (PDF p. 35)
-corroborates both 6713 pinouts and heights. In photo 10 four vias
+The 6713B uses pin 2 for a remote-control input. In photo 10 four vias
 align with leads three through six from the left. Assigning the
 rightmost via to pin 2 requires confirming orientation and routing.
-An unused remote-control function alone would not eliminate the B.
+An unused function alone would not eliminate the B.
 
-The catalog gives 2.7–5.0 V for the AL, unlike the individual sheet
-above. The walker's [factory calibration](../../pokewalker/upstream/src/application/pw_selftest.c#L198-L227)
+**The BT ordering row is suspect.** It names KOI-6702ATS at 2,500 per
+reel, but [AUK's own sheet](../../SOURCES.md#original-equipment-and-software)
+for that part gives 8.6 × 2.0 × 2.0 mm and 3,000 per reel. The 6713BT
+title and 7.0 × 2.7 × 1.2 mm body agree with the catalog (PDF p. 35).
+Use the BT electrical table with its own outline. A copied ordering
+code is plausible. This does not date the part to launch.
+
+**The AL's lower supply limit depends on the document.** The two-page
+Kodenshi sheet above says 2.4–5.5 V, AUK's three-page AL sheet says
+2.7–3.6 V and the catalog says 2.7–5.0 V. Don't assume a 2.4 V
+advantage over the ordinary A. The A(E) specifies 90 µA typical idle
+and 0.5 µA maximum shutdown versus 100 and 1 µA for the 2011 A and AL.
+The walker's [factory calibration](../../pokewalker/upstream/src/application/pw_selftest.c#L198-L227)
 saves an ADC count. [BatteryCheckLow](../../pokewalker/upstream/src/application/pw_battery.c#L89-L120)
 uses the full count for the warning and [19/20 at boot](../../pokewalker/upstream/src/startup/h8_resetprg.c#L231).
 Neither threshold gives U5 supply voltage during transmission.
@@ -191,6 +197,36 @@ sheets give 60 cm typical. The other endpoint, drive and optical path
 are insufficiently specified to turn these into Nintendo range targets
 or infer absolute sensitivity. The [optical experiments](../../infrared/peers.md)
 vary timing independently of the assumed link budget.
+
+### Which RXD outputs meet the H8 input limits?
+
+At a common 3.3 V supply, compare the [sheet values](../../SOURCES.md#original-equipment-and-software)
+at 25 °C with Renesas §21.2.2 pp. 393–395. IrRXD requires at least
+2.64 V high and at most 0.66 V low. The 38606 addition changes the
+active-current entry here. The input limits stand.
+
+| Module | Minimum high | Maximum low | Load for high / low |
+| --- | ---: | ---: | --- |
+| 6002A (2011) | 3.10 V | 0.40 V | −20 µA / 1 mA |
+| 6002A(E), Kodenshi AL and B | 2.20 V | 1.10 V | −200 µA / 200 µA |
+| AUK AL and B | 2.20 V | 1.10 V | −20 µA / 1 mA |
+| 6713BT | 2.64 V | 0.66 V | Unspecified |
+
+The [walker firmware](../../pokewalker/upstream/src/support/ir.c#L65-L70)
+makes P31 an input and [selects IrRXD](../../pokewalker/upstream/src/support/ir.c#L124-L142).
+PUCR31 resets off (§8.2). No explicit write to PUCR3 appears in the
+pinned source. Pin leakage is at most 1 µA between 0.5 V and VCC−0.5 V.
+This makes a lighter load plausible. The A gives positive static margins
+under the tabulated conditions. The A(E) leaves compatibility at the
+actual load open. Board loading, relative rails and dynamic edges matter.
+
+For the cartridge, GBATEK identifies a 38600R and RXD on pin 25 on
+**Walk with Me**. Its later Black listing leaves the CPU marking unread.
+Transferring those H8 limits to HGSS is conditional. The BT matches them
+with zero specified margin at equal supply. The B's table gives weaker
+guarantees. Neither comparison proves a fitted part. The optical models
+assume RXD reaches valid logic levels. These voltages say nothing about
+the optical switching threshold.
 
 ### Does startup distinguish the parts?
 

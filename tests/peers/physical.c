@@ -16,8 +16,8 @@ static void walkers(Part first, Part second, double delay, bool filter, double d
     if (filter) {
         right->ticks_per_us *= 1.0001;
         left->front = settled(490);
-        left->detector = (Detector){first.high / 2, 1.4, true};
-        right->detector = (Detector){second.high / 2, 4, true};
+        left->detector = (Detector){first.high / 2, first.limits.short_rx, true};
+        right->detector = (Detector){second.high / 2, second.limits.long_rx, true};
     }
     left->part.tx.baud *= 1 + drift;
     left->clock.baud = left->part.tx.baud;
@@ -187,7 +187,7 @@ static void spacing(void) {
     for (unsigned phase = 0; phase < COUNT; phase++) {
         double latency = phase / 7.3728 / 5;
         double rise =
-            koi6713.tx.rise * koi6002ae.high / irradiance((Path){5, 1}, koi6713.tx.intensity);
+            koi6713bt.tx.rise * koi6002ae.high / irradiance((Path){5, 1}, koi6713bt.tx.intensity);
         // Five polls, then eight characters through the middle of the final stop bit.
         unsigned last =
             (unsigned)ceil((20000 + 5 * latency + rise) * 7.3728) + 8 * CHAR_TIME - CHAR_TIME / 20;
@@ -203,7 +203,7 @@ static void spacing(void) {
                            .pause = 150,
                            .processing = latency,
                            .write_gap = (gap + extra) / 7.3728};
-            Endpoint *left = station(koi6002ae, 0), *right = station(koi6713, 0);
+            Endpoint *left = station(koi6002ae, 0), *right = station(koi6713bt, 0);
             left->walker = &w;
             left->clock.sample16 = false;
             right->cart = &c;
@@ -258,7 +258,7 @@ static bool cart_reply(double recovery, uint32_t token, RecoveryOrigin origin) {
     provision(&w, 3);
     // Keep even a damaged 694 µs reply in one range until that poll.
     Cartridge c = {.period = 4000, .pause = 1000, .game.token = token};
-    Endpoint *left = station(koi6002ae, 0), *right = station(koi6713, 0);
+    Endpoint *left = station(koi6002ae, 0), *right = station(koi6713bt, 0);
     left->walker = &w;
     right->cart = &c;
     right->next = c.period;
@@ -294,8 +294,8 @@ static void kodenshi(void) {
     // the same incident light, then vary only the cartridge recovery.
     double widths[] = {1.4, 2.2, 3, 4};
     for (unsigned i = 0; i < sizeof(widths) / sizeof(*widths); i++) {
-        buffering(koi6002a, koi6713, widths[i]);
-        buffering(koi6002ae, koi6713, widths[i]);
+        buffering(koi6002a, koi6713bt, widths[i]);
+        buffering(koi6002ae, koi6713bt, widths[i]);
     }
 
     // The token ends the FA. Hold the UART schedule fixed and exercise
@@ -310,7 +310,7 @@ static void kodenshi(void) {
 void check_physical(void) {
     kodenshi();
     interference();
-    substitution(koi6713, true);
+    substitution(koi6713bt, true);
     substitution(koi6002ae, false);
     Part parts[] = {koi6002ae, koi6002a};
     for (unsigned i = 0; i < 2; i++)
@@ -319,6 +319,13 @@ void check_physical(void) {
             walkers(parts[i], parts[j], 1000, true, 0);
             walkers(parts[i], parts[j], 1000, true, .0087);
         }
+    for (int sign = -1; sign <= 1; sign += 2) {
+        Part a = koi6002a;
+        pulse_limit(&a, sign);
+        walkers(a, koi6002ae, 1000, true, sign * .0087);
+        walkers(koi6002ae, a, 1000, true, sign * .0087);
+        buffering(a, koi6713bt, 2.2);
+    }
     spacing();
     puts("Optical walker trades, registration refusal and partial cartridge reads passed.");
 }

@@ -95,6 +95,10 @@ conclusion, report both outcomes and the assumption that separates them.
   and [catalog][peers/kodenshi.pdf] (PDF p. 35).
   [Compare pinouts and timing](docs/hardware/peers.md#what-is-u5) before
   transferring any specification between sheets.
+- AUK [6002AL][peers/auk-6002al.pdf], [6702ATS][peers/auk-6702ats.pdf]
+  and [6713B][peers/auk-6713b.pdf] for conflicting ratings, order codes and RXD loads.
+  [GBATEK component lists](https://github.com/RigleGit/gba-ds-3ds-specs/blob/main/nds/dscartridgesencryptionfirmware.md#ds-cart-infrared-component-lists)
+  distinguish the earlier Walk with Me board from later cartridges.
 - Other candidates and comparisons include [HSDL-3208][peers/hsdl-3208.pdf],
   [HSDL-3209][peers/hsdl-3209.pdf] and [TFBS4650 rev 2.7][peers/tfbs4650.pdf].
   See also [community research and credits](docs/references.md).
@@ -144,6 +148,9 @@ out of this collection.
 [esp32s3/xtensa.pdf]: https://github.com/espressif/xtensa-isa-doc/releases/download/latest/Xtensa.pdf
 [optics/bpv10nf.pdf]: https://www.vishay.com/docs/81503/bpv10nf.pdf
 [optics/ir928-6c-f1.pdf]: https://www.endrich.com/Datenbl%C3%A4tter/Sensoren/IR928-6C_F1%286-1%29.pdf
+[peers/auk-6002al.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-UD4/DSAUD0078862.pdf
+[peers/auk-6702ats.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-UD4/DSAUD0078866.pdf
+[peers/auk-6713b.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-UD4/DSAUD0078867.pdf
 [peers/bma150.pdf]: https://media.digikey.com/pdf/Data%20Sheets/Bosch/BMA150.pdf
 [peers/kako7.jpg]: http://www.kako.com/neta/2011-011/photo7.jpg
 [peers/kako15.jpg]: http://www.kako.com/neta/2011-011/photo15.jpg

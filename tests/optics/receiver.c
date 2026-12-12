@@ -144,20 +144,30 @@ static void serial(void) {
     assert(observe(&light, d, nominal, hsdl.recovery, 0, 50).wire[0] == probe);
     assert(observe(&light, d, nominal, koi6002a.recovery, 0, 50).front.edges == 3 &&
            "Suppress RXD crossings during the configured recovery interval");
+    assert(koi6002a.tx.rise == .02 && koi6002a.tx.fall == .02 && koi6002a.limits.short_tx == 1.6 &&
+           koi6002a.limits.long_tx == 1.9 && koi6002a.limits.rise == .6 &&
+           koi6002a.limits.fall == .6 &&
+           "Use the ordinary A's own pulse range and edge times from the 2011 sheet");
     uint8_t all[128];
-    for (int sign = -1; sign <= 1; sign += 2) {
-        tx = koi6002a.tx;
-        tx.baud *= 1 + sign * .0087;
-        tx.width = sign > 0 ? 1.5 : 1.9;
-        Clock rx = {115200 * (1 - sign * .0087), .21, true};
-        d.rxd_width = sign > 0 ? 1 : 4;
-        for (unsigned base = 0; base < 256; base += sizeof(all)) {
-            for (unsigned i = 0; i < sizeof(all); i++)
-                all[i] = base + i;
-            light.count = 0;
-            transmit(&light, facing, tx, 0, all, sizeof(all));
-            r = observe(&light, d, rx, 0, 0, 50);
-            assert(!r.serial.errors && r.count == sizeof(all) && !memcmp(r.wire, all, sizeof(all)));
+    Part parts[] = {koi6002a, koi6002ae, koi6713bt};
+    for (unsigned j = 0; j < sizeof(parts) / sizeof(*parts); j++) {
+        for (int width = -1; width <= 1; width++) {
+            Part part = parts[j];
+            d.rxd_width = width ? pulse_limit(&part, width) : 2.2;
+            for (int sign = -1; sign <= 1; sign += 2) {
+                tx = part.tx;
+                tx.baud *= 1 + sign * .0087;
+                Clock rx = {115200 * (1 - sign * .0087), .21, true};
+                for (unsigned base = 0; base < 256; base += sizeof(all)) {
+                    for (unsigned i = 0; i < sizeof(all); i++)
+                        all[i] = base + i;
+                    light.count = 0;
+                    transmit(&light, facing, tx, 0, all, sizeof(all));
+                    r = observe(&light, d, rx, 0, 0, 50);
+                    assert(!r.serial.errors && r.count == sizeof(all) &&
+                           !memcmp(r.wire, all, sizeof(all)));
+                }
+            }
         }
     }
 }
@@ -356,8 +366,8 @@ int main(void) {
     outbound(hsdl);
     outbound(koi6002a);
     sensitivity(koi6002ae, (Detector){9, 2.2, false});
-    sensitivity(koi6713, (Detector){4.5, 2.2, true});
+    sensitivity(koi6713bt, (Detector){4.5, 2.2, true});
     outbound(koi6002ae);
-    outbound(koi6713);
+    outbound(koi6713bt);
     puts("Optical limits, RXD, serial errors, overlapping light and ambient response passed.");
 }

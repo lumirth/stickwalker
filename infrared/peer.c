@@ -2,13 +2,22 @@
 #include <assert.h>
 #include <math.h>
 
-// Use the earlier KOI-6002A maximum latency and the A(E) and 6713B/BT typicals.
-// Hold IrPHY low-power reference levels fixed across the timing comparison.
-// NAN indicates no independent low-input specification in these sheets.
-const Part koi6002a = {{115200, 1.7, .4, .4, 3.6}, NAN, 9, 100};
-const Part koi6002ae = {{115200, 1.7, .05, .1, 3.6}, NAN, 9, 60};
-const Part koi6713 = {{115200, 1.9, .05, .1, 3.6}, NAN, 9, 60};
-const Part hsdl = {{115200, 1.6, .4, .4, 8}, 1, 8.1, 70};
+// Kodenshi timing from p. 2 of each sheet. The 2011 A typical latency
+// equals the 2008 maximum. Use the same conditional IrPHY input and output
+// levels across parts. NAN means no independent low-input specification.
+const Part koi6002a = {{115200, 1.7, .02, .02, 3.6}, NAN, 9, 100, {1.6, 1.9, .6, .6, 1, 4}};
+const Part koi6002ae = {{115200, 1.7, .05, .1, 3.6}, NAN, 9, 60, {1.5, 1.8, .1, .15, 1.4, 4}};
+const Part koi6713bt = {{115200, 1.9, .05, .1, 3.6}, NAN, 9, 60, {1.5, 2, .6, .6, 1.4, 3}};
+const Part hsdl = {{115200, 1.6, .4, .4, 8}, 1, 8.1, 70, {0}};
+
+double pulse_limit(Part *part, int sign) {
+    assert((sign == -1 || sign == 1) && part->limits.short_tx > 0 &&
+           "Provide this part's pulse limits before sweeping the two endpoints");
+    part->tx.width = sign < 0 ? part->limits.short_tx : part->limits.long_tx;
+    part->tx.rise = part->limits.rise;
+    part->tx.fall = part->limits.fall;
+    return sign < 0 ? part->limits.short_rx : part->limits.long_rx;
+}
 
 // IrPHY v1.4 Appendix B, table 8. Input-referred RMS in µW/cm².
 // Keep the operating point separate from the decision threshold.

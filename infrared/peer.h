@@ -6,8 +6,13 @@
 typedef struct {
     Emitter tx;
     double low, high, recovery;
+    struct {
+        double short_tx, long_tx, rise, fall, short_rx, long_rx;
+    } limits; // Width extrema and maximum ramp times, µs
 } Part;
-extern const Part koi6002a, koi6002ae, koi6713, hsdl;
+extern const Part koi6002a, koi6002ae, koi6713bt, hsdl;
+// Select paired optical and RXD limits. Return RXD width in µs.
+double pulse_limit(Part *part, int sign);
 
 typedef struct {
     double decision, rxd_width;
