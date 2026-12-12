@@ -137,7 +137,7 @@ static void trade(Walker *a, Walker *b, enum Fault fault, u32 start) {
     if (fault == NORMAL) {
         assert(bursts == 53 && bytes == 3274);
         printf(
-            "From the heard probe to both completions: %u bursts, %u bytes, %.3f ms model time.\n",
+            "RAM control, heard probe through completion: %u bursts, %u bytes, %.3f ms model time.\n",
             bursts, bytes, ((a->now > b->now ? a->now : b->now) - start - 10 * COUNT) / 7372.8);
     }
     if (!a->done)
@@ -369,6 +369,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     assert(argc == 1);
+    check_storage();
     standard(false);
     check_listener();
     check_twins();

@@ -41,18 +41,6 @@ static void finish_transmit(void) {
 
 #include "src/support/ir.c"
 
-void pw_host_eeprom_read(u16 address, void *out, size_t length) {
-    assert(address + length <= sizeof(active->image));
-    memcpy(out, active->image + address, length);
-}
-
-bool pw_host_eeprom_write(u16 address, const void *bytes, size_t length) {
-    assert(address + length <= sizeof(active->image));
-    bool changed = memcmp(active->image + address, bytes, length) != 0;
-    memcpy(active->image + address, bytes, length);
-    return changed;
-}
-
 void pw_host_fault(const char *message) {
     fprintf(stderr, "%s\n", message);
     abort();
@@ -72,6 +60,7 @@ void EepromWritePage(uint address, u8 *source) {
 // Only the peer completion branch of h8_resetprg.c is exercised here.
 // Preserve the protocol result for inspection before any UI transition.
 void IrComplete(void) {
+    active->disconnected = active->now;
     active->done = true;
     if (g_work.irc.work.completionAction == IR_CMD_PEER_START) {
         // The port has a separate scratch arena. Seed it from this unit's
@@ -86,6 +75,7 @@ void IrComplete(void) {
 
 void provision(Walker *w, u8 id) {
     active = w;
+    storage(w);
     memset(w, 0, sizeof(*w));
     w->character_ticks = CHAR_TIME;
     w->state.randomState = 0x56789abc + id;
@@ -109,6 +99,7 @@ void provision(Walker *w, u8 id) {
 static void run(Walker *w, u32 now, int byte, void (*task)(void)) {
     assert(!w->done && now >= w->now);
     active = w;
+    storage(w);
     w->now = now;
     w->tx.size = 0;
     rx_byte = byte;

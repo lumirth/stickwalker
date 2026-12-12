@@ -25,11 +25,18 @@ typedef struct {
 } Burst;
 
 typedef struct {
+    bool serial;
+    u32 program, ready, bytes, pages, extra;
+} Storage;
+
+typedef struct {
+    Storage storage;
     RuntimeState state;
     Workspace work;
     PresentationState ui;
     u8 image[EEPROM_CAPACITY];
     double character_ticks;
+    u32 disconnected;      // IrFinish, before local rewards and history
     u32 now, packet_delay; // Additional work before the first byte of each packet
     bool done;
     Burst tx;
@@ -39,3 +46,5 @@ void check_gift(const Walker *w, bool awarded);
 void provision(Walker *w, u8 id);
 void begin(Walker *w, u32 now);
 void poll_walker(Walker *w, u32 now, int byte);
+void storage(Walker *w);
+void check_storage(void);

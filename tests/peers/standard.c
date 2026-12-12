@@ -15,7 +15,8 @@ typedef struct {
     int width_limit; // -1 short, +1 long, 0 typical
     double latency[2], multiple;
     RecoveryOrigin origin;
-    unsigned work;
+    unsigned work, program_us;
+    bool ram;
     Sends *history;
     double stagger;
     unsigned id;
@@ -24,7 +25,7 @@ typedef struct {
 typedef struct {
     bool complete;
     unsigned retries;
-    double linked, elapsed;
+    double linked, elapsed, disconnected;
 } Result;
 
 static const Trial facing = {.cm = 5,
@@ -63,6 +64,10 @@ static Path optical_path(Trial t, unsigned side, unsigned sticks) {
 }
 
 static void configure(Endpoint *e, Trial t, unsigned side, unsigned sticks) {
+    if (e->walker && !(sticks & (1u << side)) && !t.ram) {
+        e->walker->storage.serial = true;
+        e->walker->storage.program = lround(t.program_us * e->ticks_per_us);
+    }
     e->path = optical_path(t, side, sticks);
     if (t.width_limit)
         e->detector.rxd_width = pulse_limit(&e->part, t.width_limit);
@@ -204,8 +209,17 @@ static Result trial(bool report, const char *name, bool ds, Trial t, Comparison 
     unsigned attempts = left->probes + right->probes;
     unsigned initial = ds ? 1 : 2;
     assert(attempts >= initial && "Both walkers must start within the trial");
-    Result out = {l && r, attempts - initial, request ? request - start : -1, done - start};
+    double off = a.done ? a.disconnected / left->ticks_per_us : horizon;
+    if (!ds)
+        off = fmax(off, b.done ? start + b.disconnected / right->ticks_per_us : horizon);
+    Result out = {l && r, attempts - initial, request ? request - start : -1, done - start,
+                  off - start};
     assert(!left->front.overload && !right->front.overload);
+    if (t.history)
+        printf("%s time %.2f request %.2f off %.2f SSU bytes %u+%u extra %u+%u pages %u+%u\n", name,
+               out.elapsed, out.linked, out.disconnected, a.storage.bytes, ds ? 0 : b.storage.bytes,
+               a.storage.extra, ds ? 0 : b.storage.extra, a.storage.pages,
+               ds ? 0 : b.storage.pages);
     if (report) {
         printf("%s,%s,%.3f,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,"
                "%.4f,%u,%u,%u,%u,%d,%d,%d,%d,%u,",
@@ -215,9 +229,10 @@ static Result trial(bool report, const char *name, bool ds, Trial t, Comparison 
                t.multiple, t.work / GRID_PER_US, t.khz, start, out.linked, out.elapsed, t.drift,
                ds ? 0 : t.id, left->received, right->received, out.retries, l, r, a.done,
                ds ? !!isinf(right->next) : b.done, left->serial.errors + right->serial.errors);
-        printf("%.3f,%u,%.4g,%.4g,%.3f,%.3f,%.1f,%d,%s,%d\n", t.throughput, t.broad ? 30u : 15u,
-               t.drive[0], t.drive[1], left->detector.decision, right->detector.decision, t.dc,
-               t.filtered, t.origin == STOP_END ? "stop" : "light", t.width_limit);
+        printf("%.3f,%u,%.4g,%.4g,%.3f,%.3f,%.1f,%d,%s,%d,%.2f\n", t.throughput,
+               t.broad ? 30u : 15u, t.drive[0], t.drive[1], left->detector.decision,
+               right->detector.decision, t.dc, t.filtered, t.origin == STOP_END ? "stop" : "light",
+               t.width_limit, out.disconnected);
     }
     if (compare) {
         compare->requester = !request ? '-' : request == left->first_request ? 'L' : 'R';
@@ -314,10 +329,24 @@ static void study(bool ds, bool report, Comparison *c) {
     Result center = ordinary(ds, report, facing, c);
     // A change of an entire watch tick warrants rechecking the reference.
     const double tick = COUNT / GRID_PER_US;
-    assert(fabs(center.linked - (ds ? 8000 : 1868.65)) < tick &&
-           fabs(center.elapsed - (ds ? 20812.99 : 291205.81)) < tick &&
+    assert(fabs(center.linked - (ds ? 8000 : 3865.18)) < tick &&
+           fabs(center.elapsed - (ds ? 24841.31 : 462650.85)) < tick &&
            "Re-derive the reference timing in infrared/standard.md");
     Trial t = facing;
+    if (!c) {
+        t.program_us = 5000;
+        Result busy = run(report, "program-5ms", ds, t);
+        t.program_us = 0;
+        t.ram = true;
+        Result fast = run(report, "ram", ds, t);
+        t.ram = false;
+        assert(fast.complete && busy.complete && !busy.retries &&
+               fabs(fast.elapsed - (ds ? 20812.99 : 291205.81)) < tick &&
+               fabs(center.disconnected - (ds ? 24841.31 : 356574.46)) < tick &&
+               fabs(busy.disconnected - (ds ? 44830.32 : 369574.95)) < tick &&
+               fabs(busy.elapsed - (ds ? 44830.32 : 772951.69)) < tick &&
+               "Compare zero bus cost, SSU transfers alone and overlapping page programming");
+    }
     for (int i = 1; i <= 4; i++) {
         if (i == 2)
             continue;
@@ -540,7 +569,7 @@ void standard(bool expanded) {
              "initial_multiple,work_us,kHz,stagger_us,request_us,elapsed_us,drift,id,"
              "left_bytes,right_bytes,reprobes,left_ok,right_ok,left_done,right_done,serial_errors,"
              "throughput,tx_half_deg,left_drive,right_drive,left_threshold_uW_cm2,"
-             "right_threshold_uW_cm2,dc_uW_cm2,filtered,origin,width_limit");
+             "right_threshold_uW_cm2,dc_uW_cm2,filtered,origin,width_limit,disconnected_us");
     study(false, expanded, NULL);
     study(true, expanded, NULL);
 }
@@ -701,6 +730,13 @@ void turns(void) {
          "off_gap (us) residual_1B 8B 136B");
     chronology("trade", facing, false);
     chronology("HGSS", facing, true);
+    Trial max = facing;
+    max.program_us = 5000;
+    chronology("program", max, false);
+    chronology("programHGSS", max, true);
+    Trial fast = facing;
+    fast.ram = true;
+    chronology("ram", fast, false);
     Trial t = facing;
     t.stagger = 150;
     chronology("close", t, false);
@@ -724,7 +760,8 @@ static bool paired(const char *name, bool ds, Trial t, Comparison c) {
     printf("original=%d sub=%d retries=%u/%u request=%c ", original.complete, sub.complete,
            original.retries, sub.retries, c.requester);
     if (original.complete && sub.complete)
-        printf("extra_us=%.1f/%.1f ", sub.linked - original.linked, sub.elapsed - original.elapsed);
+        printf("delta_us(request/off/local)=%.1f/%.1f/%.1f ", sub.linked - original.linked,
+               sub.disconnected - original.disconnected, sub.elapsed - original.elapsed);
     c.passed = sub.complete && !sub.retries;
     c.n = 1;
     summary(name, c);

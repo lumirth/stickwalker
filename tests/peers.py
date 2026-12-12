@@ -46,7 +46,7 @@ with TemporaryDirectory(prefix='stick-peers-') as tmp:
         'tests/peers/listener.c',
         'infrared/phase.c', 'infrared/joint.c', 'tests/peers/world.c', 'tests/peers/standard.c',
         'tests/peers/walker.c', 'tests/peers/hgss.c', 'tests/peers/exchange.c',
-        'pokewalker/port/drivers/pw_eeprom_m95512_io.c', 'pokewalker/port/eeprom.c',
+        'pokewalker/port/drivers/pw_eeprom_m95512_io.c', 'tests/peers/storage.c',
         tree / 'src/globals.c', tree / 'src/application/pw_friend.c',
         tree / 'src/application/pw_diary.c', tree / 'src/support/lib_common.c',
         tree / 'src/support/lib_clear.c', '-lm', '-o', binary], cwd=root, check=True)
