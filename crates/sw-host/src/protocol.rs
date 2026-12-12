@@ -130,6 +130,37 @@ mod tests {
     use std::io::{self, Cursor};
 
     #[test]
+    fn budget_publication_on_the_last_upload_page() {
+        for size in [1, SAVE_SIZE % CHUNK, CHUNK] {
+            let mut page = ((SAVE_SIZE - size) as u32).to_le_bytes().to_vec();
+            page.resize(4 + size, 0);
+            assert_eq!(
+                request_timeout(true, WRITE, &page),
+                Duration::from_secs(15),
+                "allow flash publication when a WRITE completes the EEPROM image"
+            );
+            assert_eq!(
+                request_timeout(false, WRITE, &page),
+                Duration::from_millis(350)
+            );
+            page.pop();
+            assert_eq!(request_timeout(true, WRITE, &page), Duration::from_secs(2));
+        }
+        assert_eq!(
+            request_timeout(true, WRITE, &[0; 5]),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            request_timeout(true, READ, &[0; 6]),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            request_timeout(true, WRITE, &u32::MAX.to_le_bytes()),
+            Duration::from_secs(2)
+        );
+    }
+
+    #[test]
     fn a_stalled_write_resumes_at_the_first_unsent_byte() {
         struct SerialWriter {
             count: usize,

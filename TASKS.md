@@ -61,18 +61,18 @@ of the optical link. Leave sampler and decoder choices open.
 
 ## 2.5. Build a reusable StickS3 simulator
 
-**Keep the two projects independent through Step 2.5I.** Work in the esp32sim
-repository. Choose questions from the K150 schematic, chip and component
-specifications and the interfaces available to arbitrary firmware. Write
-down predictions, assumptions and alternatives before running each probe.
-Use standalone diagnostics, generated workloads and unrelated programs for
-both correctness and acceleration checks.
+The [frozen K150 model and independent checks](https://github.com/lumirth/esp32sim/commit/e7dad98be13aad8c53db1b19e9c1c317e45575c5)
+and [decision guide](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-freeze.md)
+are the basis for application testing. Earlier revisions through 2.5E saw
+Stickwalker. The [application pin](sim/Cargo.toml) stayed at 2.5D during
+the independent work that followed, through the end of 2.5I.
 
-We ran Stickwalker during 2.5D and 2.5E. Both revisions have already
-been exposed to the application. Leave the [application pin](sim/Cargo.toml)
-at 2.5D. Keep Stickwalker out of further simulator experiments, including
-routine regression runs, workload selection and decisions between plausible
-models. An unresolved hardware question can stay unresolved.
+Keep simulator experiments independent. Select questions from the K150
+schematic, component specifications and interfaces available to arbitrary
+firmware. Record predictions, assumptions and alternatives before running
+each probe. Use standalone diagnostics, generated workloads and unrelated
+programs for correctness and acceleration checks. Keep Stickwalker out of
+model selection, routine simulator regression tests and calibration.
 
 ### A. Fork esp32sim
 
@@ -160,17 +160,17 @@ peripheral path on its own merits.
 
 ### G. Complete the K150 interfaces and device variation
 
-- [ ] Finish the [board behavior](docs/hardware/sticks3.md) in the fork.
+- [x] Check the [modeled board paths](docs/hardware/sticks3.md) in the fork.
   Trace PM1 commands, L2 shutdown and restart, reset and retention, IRQ
   routes, wake, component startup and power loss. Exercise display, audio,
   motion, USB and the IR output under load, including their shared buses.
-- [ ] Map the exposed pin paths, pulls, thresholds, leakage, capacitance,
+- [x] Map the exposed pin paths, pulls, thresholds, leakage, capacitance,
   routing, sampling and buffering. Survey GPIO, timers, PCNT, RMT, ADC,
   touch and CPU sampling before choosing what needs deeper modeling.
   Require comparable evidence when eliminating candidates. An unimplemented
   simulator feature tells us nothing about a hardware limit. Keep the external
   BPV10NF on G5, illumination and peers in Stickwalker.
-- [ ] Describe coherent individual boards from component evidence.
+- [x] Describe coherent individual boards from component evidence.
   Keep each unit's characteristics through a run and across resets.
   Vary clocks, supply, startup and electrical parameters together where
   linked. Vary diode characteristics separately from distance, alignment
@@ -178,31 +178,41 @@ peripheral path on its own merits.
   output is simplified. Leave acoustics, battery chemistry, radio propagation
   and unrelated accessories outside the scope.
 
+The [rail and reset tests](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-power.md)
+and [input experiments](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-inputs.md)
+scope the results. G5 pad and PCNT tests cover selected paths. Capture,
+ADC, touch and dedicated GPIO need independent work before ranking them.
+PM1 scan phase, leakage and thresholds are sensitivity inputs.
+
 ### H. Challenge the board without Stickwalker
 
-- [ ] Keep independent diagnostics fast. Sweep event phases, fill buffers,
+- [x] Keep independent diagnostics fast. Sweep event phases, fill buffers,
   collide interrupts, change clock locks and run both cores. Minimize each
   counterexample into a reproducible case. Then combine display DMA, audio,
   motion, flash writes, clock switching and timed pin changes in one
   independently built workload. Measure missed events and lost data.
-- [ ] Verify sources, licenses and revisions before choosing unmodified
+- [x] Verify sources, licenses and revisions before choosing unmodified
   programs. Candidates include M5Stack power-off and timer restart,
   microphone and speaker examples, `mongonta0716/M5StickS3_Demo` and
   `martinciu/sticky`. Check specific observable effects and concurrent
   activity. Record unsupported operations even when a program boots.
-- [ ] Run in the fork with this repository absent. Challenge the tests with
+- [x] Run in the fork with this repository absent. Challenge the tests with
   broken firmware and broken models. Time full boots separately.
+
+The [mixed workload and program controls](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-challenge.md)
+include IDF GPIO and two unmodified sticky examples. Microphone receive
+remains unsupported. Speaker traffic alone cannot establish audio quality.
 
 ### I. Decide which predictions are defensible
 
-- [ ] For each decision, record its observable, evidence, limits and
+- [x] For each decision, record its observable, evidence, limits and
   sensitivity to plausible boards and unresolved behavior. If a conclusion
   changes, narrow the uncertainty or leave the question open.
-- [ ] Compare fast execution against a finer reference over the relevant
+- [x] Compare fast execution against a finer reference over the relevant
   workloads, including failures and boundary cases. Report differences in
   ordering, missed events and timing as well as runtime. Agreement checks
   the optimization. Independent evidence checks the underlying model.
-- [ ] Freeze a specific fork revision together with its independent checks,
+- [x] Freeze a specific fork revision together with its independent checks,
   supported predictions and unresolved assumptions. Reproduce the results
   without this checkout or any Stickwalker artifacts.
 
@@ -212,17 +222,23 @@ into Steps 3 and 4. A successful boot alone cannot establish a timing bound.
 
 ## 2.6. Test Stickwalker against the frozen board
 
-- [ ] Revisit what each existing scenario asserts. Derive expectations from
+- [x] Revisit what each existing scenario asserts. Derive expectations from
   the product requirements and original software. Retire assumptions that
   merely preserve today's behavior. Record the firmware revision, inputs
   and expected observations before the first run against the frozen model.
-- [ ] Update the adapter and Cargo pin together. Run the application as a
+- [x] Update the adapter and Cargo pin together. Run the application as a
   held-out workload and report surprises, including broken firmware and
   unsupported behavior. Passing a scenario cannot validate the simulator.
-- [ ] If a result is disputed, reproduce the hardware question with a
+- [x] If a result is disputed, reproduce the hardware question with a
   minimal standalone probe and independent evidence. Keep firmware,
   simulator and test defects separate. If the evidence cannot distinguish
   them, preserve the uncertainty and the original result.
+
+[The first trial](sim/held-out.md) records the original expectations,
+two failures and the follow-up tests. A sleep check overlooked a minute
+counter in the original game. Desktop could time out while the last page
+of a recovery import was still publishing. The corrections are in the
+application harness and Desktop. The firmware and frozen model are unchanged.
 
 ## 3. Establish what the peers actually require
 

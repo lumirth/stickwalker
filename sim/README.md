@@ -1,9 +1,9 @@
 # Booting the StickS3 firmware
 
-This is the application harness from Step 2.5D. During the
-[independent simulator work](../TASKS.md#25-build-a-reusable-sticks3-simulator),
-leave this integration at that revision. Use the fork's [standalone checks](https://github.com/lumirth/esp32sim/blob/9eb283dfb9de9e0d4302e1033d50dcbfe05cf3c9/docs/k150.md#reproduce-the-checks)
-for the board. Reassess the application checks in Step 2.6.
+The harness boots Stickwalker on [the frozen K150](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-freeze.md).
+[The first trial](held-out.md) records the predictions, failures and follow-up
+checks. Use the fork's [independent workloads](https://github.com/lumirth/esp32sim/tree/b97347db/docs/evidence/k150-freeze)
+to evaluate the board itself.
 
 Run from the repo root with the [firmware SDK](../docs/building.md#firmware),
 Rust from rustup and Python 3.11 or newer. Cargo fetches the pinned esp32sim commit.
@@ -13,7 +13,16 @@ No serial port, cartridge, game ROM, personal save or previous run is needed.
 sim/run                  # all scenarios
 sim/run connect          # one cold boot
 sim/run usb recovery     # a selection
+sim/run --fine sleep     # one instruction per core, one sleeping RTC edge
+sim/run --double-cost motion
+sim/run --slow-flash recovery
+sim/run --slow-flash --fine recovery
 ```
+
+The default schedule allows 64 instructions per core at one cycle each.
+`--fine` changes scheduling, `--double-cost` changes issue cost and
+`--slow-flash` changes program and erase times. Combine them to investigate
+a timing-sensitive result. Keep a given board profile through cold boots.
 
 Each case starts with a fresh 8 MiB flash image. The runner builds the current
 development firmware, places the files at the offsets in IDF's
@@ -41,18 +50,21 @@ the original record layouts. Stripes identify Home. A small bar at a distinct
 x coordinate identifies each menu choice. These markers let the tests check
 where a button press landed without looking at game variables. The USB driver
 uses [Desktop's frame encoder and decoder](../crates/sw-host/src/protocol/wire.rs)
-through the emulated USB Serial/JTAG peripheral. Image comparisons allow the
-two RTC counters and their checksums to advance, and validate both mirrors.
+through the emulated USB Serial/JTAG peripheral. The runner uses the same
+[reply budgets](../crates/sw-host/src/protocol/wire.rs) as Desktop and polls
+every 10 simulated ms. EEPROM comparisons validate both mirrors and their
+checksums. The calendar may advance. The sleep case also requires the
+original game’s minute counter to tick once.
 
 ## Working on esp32sim
 
 [Cargo.toml](Cargo.toml) pins both direct emulator dependencies to one
 commit of [the fork](https://github.com/lumirth/esp32sim). The normal run
 uses [Cargo.lock](Cargo.lock) with `--locked`. See the [emulator license](ESP32SIM-LICENSE) and the
-[Bosch image license](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/src/board/k150/BOSCH-LICENSE). No emulator checkout is required.
+[Bosch image license](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/src/board/k150/BOSCH-LICENSE). No emulator checkout is required.
 
-For later integration work, the local override accepts a separate checkout.
-Use it after recording the independently evaluated emulator revision.
+The local override accepts a separate checkout for integration work.
+Record the independently evaluated revision before testing the application.
 
 ```sh
 git clone https://github.com/lumirth/esp32sim.git ../esp32sim
@@ -68,45 +80,39 @@ the fork's evidence.
 
 ## Test cost
 
-Start with the independent register and device tests in the [fork guide](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/docs/k150.md).
-On a local release build the clock, SPI3/USB and flash test binaries each
-finished in 10 ms or less after compilation. The K150 tests including the
-two Hello World ROM paths took about 100 ms. The separate IDF lock probe
-requires its own firmware build.
-
-One warm `sim/run` took 80 seconds including the firmware build check.
-The nine scenarios accounted for about 61 seconds, including 29 seconds for
-the two sleep runs. Under concurrent builds the scenarios took 181 seconds.
-Use the per-case times printed by the runner for planning. Host seconds
-do not measure device latency.
+Use `cargo test --locked --manifest-path sim/Cargo.toml` for the save
+comparison tests and `cargo test --locked -p sw-host` for Desktop. Neither
+needs a ROM. Use a single scenario for routine integration work. Every
+restart runs a fresh boot from the mask ROM. The runner reports wall time
+per case separately from simulated milliseconds. Polling resolution limits
+the timing claims. See [the trial](held-out.md) for measured costs.
 
 ## Challenge the checks
 
 Run `sim/check-faults` separately. It uses the pinned fork and disposable
-copies of the firmware. A clean control must pass first. Each independent
+copies of the firmware. Clean blank and USB controls must pass first. Each independent
 edit must reach the scenario and produce the expected diagnostic. A build
 failure or an unrelated timeout fails the check. Logs stay in `build/sim/`.
 
 | Change in the copy | What catches it |
 | --- | --- |
 | Remove the first 450 µs wait after clearing power save | The BMI270 reports an early initialization attempt. The resulting device behavior is undocumented. |
-| Change G38 PWM to 2.5 kHz | The board reports the routed signal. The application test expects 5 kHz. |
+| Force G38 PWM duty to zero | The panel is enabled but has no illumination. |
+| Hold the unfinished import for another minute | Identify still reports busy after reconnect. |
 | Flip one bit of the embedded BMI270 image | The board compares the uploaded bytes with its independently sourced Bosch profile. |
 
 ## Simulator boundary
 
-[The K150 guide](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/docs/k150.md) gives the board constructor,
-primary sources, probe commands and timing sensitivity results. Independent
-programs and the runner use the same package, straps, clock inputs and
-devices. Stickwalker supplies the flash contents, host actions, motion and
-outcome checks. Boot waits up to five simulated seconds for panel enable
-and checks the routed backlight. PNGs show the glass window in RGB565.
+The [same K150 constructor](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/src/board/k150/mod.rs)
+supplies package, straps, clocks, rails and devices to Stickwalker and
+independent programs. The app harness supplies flash contents, USB host
+actions, button presses, motion and observations. Boot polls for an enabled
+panel and a routed, nonzero backlight for up to five simulated seconds.
 
-- The [S3 model](../docs/hardware/esp32s3.md) follows CPU and APB selections.
-  One second spans 240 million reference ticks. The sleep scenario checks
-  10 and 80 MHz residency, RC_FAST/256 selection and both wake sources.
-  [Sleep observations](src/sleep.rs) compare one-edge and batched advancement
-  for elapsed time, RTC count, pixels, status, exported save and flash.
+- The [S3 timeline](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/src/timeline.rs)
+  schedules button contacts and releases, active execution and RTC wakes.
+  Tests check visible actions, timer and GPIO wakes and saved time.
+  Instruction timing, oscillator bounds and wake races need [separate evidence](../docs/hardware/esp32s3.md).
 - The USB host supplies completed reset, address and configuration requests
   at attach. The firmware sees 1 ms frame events. This leaves host-specific
   enumeration latency and electrical reattachment untested.

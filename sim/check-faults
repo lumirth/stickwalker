@@ -40,9 +40,9 @@ def check(copy):
         ("board/board.c", "blank", "early-init", b"esp_rom_delay_us(450);\n    if (!write_reg(imu, 0x59, 0))",
          b"if (!write_reg(imu, 0x59, 0))", "BMI270 upload before power save exit"),
         ("board/display.c", "blank", "backlight", b"LEDC_CHANNEL_0, intensity);",
-         b"LEDC_CHANNEL_0, 0);", "no lit frame within 5 s, panel=true backlight=Some((5000.0, 0))"),
+         b"LEDC_CHANNEL_0, 0);", "panel enabled but dark: check the G38 backlight duty"),
         ("usb/commands.c", "usb", "stalled-import", b"now >= transfer.deadline",
-         b"now >= transfer.deadline + 60000000", "unexpected USB status for op 6"),
+         b"now >= transfer.deadline + 60000000", "unexpected USB status 1 for op 6"),
     ):
         path = copy / "main" / source
         original = path.read_bytes()

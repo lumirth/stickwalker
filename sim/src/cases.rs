@@ -147,7 +147,10 @@ fn recovery() {
     assert!(error.iter().any(|p| *p != error[0]));
     let mut updated = save::paired(54321);
     updated[0x4000..0x4100].copy_from_slice(&[0xc0, 0xdb].repeat(128));
+    stick.machine.bus.flash_log = Some(Vec::new());
     stick.import(&updated);
+    let writes = stick.machine.bus.flash_log.take().unwrap();
+    eprintln!("{} completed flash changes during recovery", writes.len());
     stick.run(500);
     stick.status(0);
     course(&stick, "imported");
@@ -249,7 +252,7 @@ fn sleep_wake() {
     stick.run(350);
     stick.status(0);
     let save = stick.export();
-    save::same_game(&save::paired(12345), &save);
+    save::same_game(&save::after_minute(12345), &save);
     let seconds = save::seconds(&save);
     eprintln!(
         "timer={} gpio={} elapsed={} ms saved={seconds} s",

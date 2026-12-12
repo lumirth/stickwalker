@@ -61,6 +61,14 @@ pub fn paired(id: u32) -> Vec<u8> {
     verify(&e);
     e
 }
+// pw_rtc.c increments pokemonMinutes even when the Pokémon slot is empty.
+// These trials start at midnight and finish before the first hour.
+pub fn after_minute(id: u32) -> Vec<u8> {
+    let mut e = paired(id);
+    e[PROGRESS + 16..PROGRESS + 18].copy_from_slice(&1u16.to_be_bytes());
+    mirror(&mut e, PROGRESS, 24);
+    e
+}
 pub fn trainer(e: &[u8]) -> u32 {
     u32::from_le_bytes(e[STATUS + 12..STATUS + 16].try_into().unwrap())
 }
@@ -81,5 +89,25 @@ pub fn same_game(a: &[u8], b: &[u8]) {
         if !matches!(i,0x15e..=0x161|0x16e|0x25e..=0x261|0x26e) {
             assert_eq!(a[i], b[i], "EEPROM changed at {i:#06x}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_slot_still_advances_both_minute_counters() {
+        let expected = after_minute(12345);
+        verify(&expected);
+        for at in [0x166, 0x266] {
+            assert_eq!(&expected[at..at + 2], &[0, 1]);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "EEPROM changed at 0x0167")]
+    fn a_missing_minute_must_not_pass_as_clock_rounding() {
+        same_game(&after_minute(12345), &paired(12345));
     }
 }

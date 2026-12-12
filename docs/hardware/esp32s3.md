@@ -10,7 +10,7 @@ holds its CS inactive. The [runner](../../sim/run) checks a revision 0 mask
 ROM from the SDK. A ROM filename alone cannot establish the chip revision,
 eFuse state, memory identity or strapping of a particular board.
 
-[The K150 constructor](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/src/board/k150/mod.rs)
+[The K150 constructor](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/src/board/k150/mod.rs)
 sets the package, routes and boot inputs. Step 2 forced strap value 15,
 which reported both G46 and G0 high. TRM register 6.15 puts G46 in bit 2 and
 G0 in bit 3. PICO-1 §2.3 and K150 sheet 4 indicate a pull-down on G46.
@@ -18,7 +18,7 @@ Normal SPI boot accepts either G46 value when G0 is high. The independent
 ROM test checks normal and joint download boot, sampled straps and the
 PSRAM density register. G3 defaults to an assumed low sample.
 
-[Reproduce the probes](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/docs/k150.md)
+[Reproduce the probes](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/docs/k150.md)
 for this pin. At 80 MHz, a one-microsecond deadline for 64 retired jumps
 changes outcome between one and two cycles per instruction. A simultaneous
 second-core miss changes the result again for a cold 32-byte read. Treat
@@ -27,8 +27,9 @@ bounded for a specific path.
 
 ## Which events can firmware see?
 
-This section describes the scheduler in the Step 2.5E fork revision. The
-[application pin](../../sim/Cargo.toml) remains at Step 2.5D.
+The [application pin](../../sim/Cargo.toml) uses the frozen K150 timeline.
+The [decision guide](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-freeze.md)
+records where changing the schedule or execution costs changed observations.
 
 [Clocked S3 scheduling](https://github.com/lumirth/esp32sim/blob/9eb283dfb9de9e0d4302e1033d50dcbfe05cf3c9/docs/k150.md#scheduling-on-the-clocked-s3)
 separates elapsed reference ticks, active CPU cycles and the next instruction
@@ -71,7 +72,7 @@ delay, including short sleeps. The app explicitly calls light sleep in
 `board_wait`.
 
 The old calibration and sleep paths shared a fixed 150 kHz assumption.
-Two errors could cancel. [Independent tests](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/tests/clocks.rs)
+Two errors could cancel. [Independent tests](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/tests/clocks.rs)
 now count divided and undivided edges across 40 million crystal cycles,
 check calibration completion and timeouts, change oscillator inputs and
 exercise timer and GPIO wakes around the minimum count. The calibration
@@ -113,7 +114,7 @@ is available. Neither the exact die nor the distribution is known.
 
 Separate command transfer, internal busy time, polling, cache availability
 and persistence. Exercise typical and slow parts consistently within one
-run. Do not make a typical time a lower bound. The [S3 flash log](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/tests/flash_log.rs)
+run. Do not make a typical time a lower bound. The [S3 flash log](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/tests/flash_log.rs)
 observes completed changes. K150 uses the typical profile. Mapped accesses
 are conservatively blocked throughout busy and startup periods. Actual
 cache hits and the cost of serializing a command remain open. The [power-cut scenarios](../../sim/README.md)

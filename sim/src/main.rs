@@ -31,18 +31,12 @@ impl Device {
     }
 
     fn boot(image: &[u8], usb: bool) -> Self {
-        let mode = env::var("STICK_SIM_MODE").unwrap_or_else(|_| "fast".into());
         let mut unit = k150::Unit::default();
-        let (cpi, cap) = match mode.as_str() {
-            "fast" => (1, 64),
-            "fine" => (1, 1),
-            "double" => (2, 64),
-            "slow-flash" => {
-                unit.flash = esp32s3::bus::FlashTiming::SLOW;
-                (1, 64)
-            }
-            _ => panic!("unknown mode {mode}"),
-        };
+        if env::var("STICK_SIM_FLASH").as_deref() == Ok("slow") {
+            unit.flash = esp32s3::bus::FlashTiming::SLOW;
+        }
+        let cap = env::var("STICK_SIM_CAP").unwrap().parse().unwrap();
+        let cpi = env::var("STICK_SIM_CPI").unwrap().parse().unwrap();
         let (mut machine, board) = k150::machine_with_unit(
             k150::Inputs {
                 mac: [2, 5, 0, 0, 0, 1],
@@ -72,7 +66,7 @@ impl Device {
         if usb {
             device.enumerate();
         }
-        // Observe the board's first visible frame. Boot time depends on the
+        // Poll for a lit panel. Boot time depends on the
         // storage contents and the clocks selected by the ROM and IDF.
         for _ in 0..100 {
             device.run(50);
@@ -82,6 +76,9 @@ impl Device {
             }
         }
         let b = device.board.borrow();
+        if b.display_on() && matches!(b.backlight(&device.machine.bus), Some((_, 0))) {
+            panic!("panel enabled but dark: check the G38 backlight duty");
+        }
         panic!(
             "no lit frame within 5 s, panel={} backlight={:?} rejected SPI={} UART={}",
             b.display_on(),
@@ -184,19 +181,40 @@ impl Device {
         self.machine.console.usb.clear();
         self.machine.bus.periph.usb.host_input(&request);
         let mut decoder = wire::Decoder::default();
-        for _ in 0..timeout.as_millis() / 10 {
+        for poll in 1..=timeout.as_millis() / 10 {
             self.run(10);
+            if poll % 100 == 0 {
+                if let Some(log) = &self.machine.bus.flash_log {
+                    eprintln!(
+                        "USB op {op} at {} s, {} completed flash changes, flash available={}",
+                        poll / 100,
+                        log.len(),
+                        self.machine.bus.flash_available()
+                    );
+                }
+            }
             for byte in self.machine.console.usb.drain(..) {
                 if let Some(raw) = decoder.push(byte) {
+                    if poll >= 10 {
+                        eprintln!(
+                            "USB op {op} reply observed at {} ms (budget {timeout:?})",
+                            poll * 10
+                        );
+                    }
                     assert_eq!(raw[3], op);
                     assert_eq!(raw[4..6], self.seq.to_le_bytes());
-                    assert_eq!(raw[8], expected, "unexpected USB status for op {op}");
+                    assert_eq!(
+                        raw[8], expected,
+                        "unexpected USB status {} for op {op}",
+                        raw[8]
+                    );
                     return raw[9..raw.len() - 4].to_vec();
                 }
             }
         }
         panic!(
-            "USB timeout {timeout:?} op {op}, rx {} tx {} int {:x}/{:x}",
+            "USB timeout {timeout:?} op {op} request {} flash available={} rx {} tx {} int {:x}/{:x}",
+            self.seq, self.machine.bus.flash_available(),
             self.machine.bus.periph.usb.rx_packets.len(),
             self.machine.bus.periph.usb.tx_fifo.len(),
             self.machine.bus.periph.usb.int_raw,

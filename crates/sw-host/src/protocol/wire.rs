@@ -8,18 +8,26 @@ pub const IDENTIFY: u8 = 6;
 pub const SAVE_SIZE: usize = 65536;
 pub const CHUNK: usize = 4080;
 
+fn completes_image(payload: &[u8]) -> bool {
+    let Some((offset, data)) = payload.split_first_chunk::<4>() else {
+        return false;
+    };
+    !data.is_empty()
+        && SAVE_SIZE.checked_sub(data.len()) == Some(u32::from_le_bytes(*offset) as usize)
+}
+
 pub(crate) fn request_timeout(identified: bool, op: u8, payload: &[u8]) -> std::time::Duration {
     use std::time::Duration;
     if !identified {
-        Duration::from_millis(350)
-    } else {
-        match (op, payload) {
-            // Preparing, resetting, and the first EEPROM page can flush or erase flash.
-            (PREPARE, _) | (WRITE, []) | (READ | WRITE, [0, 0, 0, 0, ..]) => {
-                Duration::from_secs(10)
-            }
-            _ => Duration::from_secs(2),
-        }
+        return Duration::from_millis(350);
+    }
+    match (op, payload) {
+        // The final page publishes the whole image before replying. Allow
+        // for two block erases and a full image of short program commands.
+        (WRITE, page) if completes_image(page) => Duration::from_secs(15),
+        // Preparing, resetting, and the first EEPROM page can flush or erase flash.
+        (PREPARE, _) | (WRITE, []) | (READ | WRITE, [0, 0, 0, 0, ..]) => Duration::from_secs(10),
+        _ => Duration::from_secs(2),
     }
 }
 
