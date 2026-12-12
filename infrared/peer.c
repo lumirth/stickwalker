@@ -1,0 +1,96 @@
+#include "peer.h"
+#include <assert.h>
+#include <math.h>
+
+// HSDL-3208 high power. KOI-6002A uses conditional IrPHY LP levels.
+// NAN indicates no independent low-input specification in the KOI sheet.
+const Part hsdl = {{115200, 1.6, .4, 8}, 1, 8.1, 70};
+const Part koi = {{115200, 1.7, .4, 3.6}, NAN, 9, 100};
+
+// IrPHY v1.4 Appendix B, table 8. Input-referred RMS in µW/cm².
+// Keep the operating point separate from the decision threshold.
+double noise_rms(double ambient) {
+    assert(ambient >= 0);
+    // Approximate the noise bandwidth with the dominant first-order
+    // low-pass pole. Its integrated squared gain is pi/2 times f3dB.
+    double gain = 17.2e-9, bandwidth = 1.5707963267948966 * 250000;
+    return hypot(2.44e-10, sqrt(2 * 1.602176634e-19 * gain * ambient * bandwidth)) / gain;
+}
+
+// Hypothesis using the two corner frequencies from that example. For an
+// affine input x(t), each low-pass state follows x minus a lag plus a
+// decaying exponential. Their difference has at most one turning point.
+static const double fast = 6.283185307179586 * .250, slow = 6.283185307179586 * .0015;
+
+static double response(double initial, double x, double slope, double rate, double dt) {
+    return initial + slope * dt + (initial - x + slope / rate) * expm1(-rate * dt);
+}
+
+typedef struct {
+    double x, slope, a, b;
+} Ramp;
+
+static double contrast(Ramp r, double t) {
+    return response(r.a, r.x, r.slope, fast, t) - response(r.b, r.x, r.slope, slow, t);
+}
+
+static double crossing(Frontend *f, Span s, double threshold) {
+    double dt = s.end - s.start;
+    Ramp r = {s.from, (s.to - s.from) / dt, f->fast, f->slow};
+    f->fast = response(r.a, r.x, r.slope, fast, dt);
+    f->slow = response(r.b, r.x, r.slope, slow, dt);
+    double first = r.a - r.b, last = f->fast - f->slow;
+    double a = fast * (r.x - r.a) - r.slope, b = slow * (r.x - r.b) - r.slope;
+    double lo = 0, hi = dt;
+    if (a * b > 0 && fabs(a) > fabs(b)) {
+        double turn = log(a / b) / (fast - slow);
+        if (turn < dt) {
+            if (a > 0)
+                hi = turn;
+            else
+                lo = turn;
+        }
+    }
+    if ((lo ? contrast(r, lo) : first) >= threshold ||
+        (hi == dt ? last : contrast(r, hi)) < threshold)
+        return INFINITY;
+    for (unsigned i = 0; i < 36; i++) {
+        double t = (lo + hi) / 2;
+        if (contrast(r, t) < threshold)
+            lo = t;
+        else
+            hi = t;
+    }
+    return s.start + hi;
+}
+
+Frontend settled(double background) {
+    assert(background >= 0);
+    return (Frontend){.fast = background, .slow = background, .background = background};
+}
+
+Pulse detect(Frontend *f, Detector d, Span s, double ready) {
+    assert(d.decision > 0 && d.rxd_width > 0 && s.end > s.start);
+    f->overload |= fmax(s.from, s.to) > 500000;
+    double t = INFINITY;
+    if (d.bandpass) {
+        s.from += f->background;
+        s.to += f->background;
+        t = crossing(f, s, d.decision);
+    } else {
+        if (!f->above && s.from >= d.decision)
+            t = s.start;
+        if (s.from < d.decision && s.to >= d.decision)
+            t = s.start + (s.end - s.start) * (d.decision - s.from) / (s.to - s.from);
+        f->above = s.to >= d.decision;
+    }
+    if (!isfinite(t))
+        return (Pulse){0};
+    if (t < ready || t < f->low_until) {
+        f->blanked++;
+        return (Pulse){0};
+    }
+    f->edges++;
+    f->low_until = t + d.rxd_width;
+    return (Pulse){t, f->low_until};
+}

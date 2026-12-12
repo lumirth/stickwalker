@@ -26,7 +26,7 @@ with TemporaryDirectory(prefix='stick-peers-') as tmp:
         '-Wno-int-to-pointer-cast', '-Wno-unknown-pragmas', '-Ipokewalker/include',
         '-Ipokewalker/port/include', '-I', tree / 'include', '-Ipokewalker/port', '-I', tree,
         '-Iinfrared', 'infrared/light.c', 'infrared/node.c', 'tests/peers/physical.c',
-        'tests/peers/circuit.c',
+        'infrared/peer.c', 'infrared/serial.c', 'tests/peers/world.c',
         'tests/peers/walker.c', 'tests/peers/hgss.c', 'tests/peers/exchange.c',
         'pokewalker/port/drivers/pw_eeprom_m95512_io.c', 'pokewalker/port/eeprom.c',
         tree / 'src/globals.c', tree / 'src/application/pw_friend.c',

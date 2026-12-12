@@ -46,19 +46,23 @@ would change the conclusion.
 - **Step 3.** [Timed peer exchanges](docs/protocol.md) show that both
   walkers can accept incorrect data and that a lost final reply can leave
   only one reward, even after a retry. The HGSS experiment covers discovery
-  and a registration refusal. Cartridge buffering and complete DS save
-  behavior remain open.
+  and a registration refusal. Complete DS save behavior remains open.
 - **Step 4.** The [physical link experiments](infrared/README.md) follow
   discovery through both optical paths. Cartridge write spacing and
   walker clock phase together decide whether two writes merge. At G5
   the timing of a recharge can preserve or erase the bit we need.
   The Stick's emitted intensity and the peers' response to its spectrum
   remain independent variables.
+- **Step 4.5.** [Independent peers](infrared/peers.md) can collide, retry
+  and finish trades through light. The tests distinguish input limits from
+  possible switching points and show when timing and cartridge buffering
+  change the outcome. Keep the peer choices independent. Carry disagreements
+  into the comparison.
 
 ## 5. Establish the standard
 
 What can the originals do, and how much care do they ask of the player?
-Work this out alongside Step 4, before choosing a receiver. Start with
+Work this out before choosing a receiver. Start with
 stationary, facing devices around 5 cm. Investigate how far the originals
 can communicate and under which [lighting conditions](docs/hardware/infrared.md#operating-conditions).
 Explore physical limits freely. Justify which conditions belong in

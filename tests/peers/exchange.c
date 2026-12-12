@@ -86,7 +86,7 @@ static void check_limits(void) {
     assert(w.state.irResult == IR_RESULT_CONNECTION_ERROR && !w.work.irc.work.timeoutRetryCount);
 }
 
-static void check_gift(const Walker *w, bool awarded) {
+void check_gift(const Walker *w, bool awarded) {
     WalkData walk;
     memcpy(&walk, w->image + EEPROM_WALK, sizeof(walk));
     u8 id = w->image[EEPROM_OWN_RECORDS + offsetof(PeerRecords, deviceId)];

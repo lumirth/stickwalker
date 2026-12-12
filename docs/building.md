@@ -54,6 +54,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 python3 tests/sources.py
 python3 tests/port.py
+python3 tests/optics.py
 python3 tests/peers.py
 python3 tests/firmware.py
 python3 tools/lint_text.py
@@ -63,9 +64,13 @@ sim/run
 
 The [source guide](../SOURCES.md) checks run offline without downloading reference material.
 
+The [optics tests](../infrared/README.md) run with Python and a C compiler
+with address and undefined-behavior sanitizers. They require no original
+game sources or assets.
+
 The [peer tests](protocol.md) run offline with Git, Python and a C compiler with
 address and undefined-behavior sanitizers. They use temporary synthetic saves
-and include the [physical link experiments](../infrared/README.md).
+and include [continuous optical exchanges](../infrared/peers.md).
 The incorrect acceptance they report is an observed limitation of the original
 checksum. The test checks the exact bytes stored after the error.
 

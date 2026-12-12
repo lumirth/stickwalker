@@ -4,7 +4,7 @@ Run `python3 tests/peers.py` offline. It runs two instances of the walker
 foreground task with separate RAM and EEPROM, then checks both images. A second
 experiment pairs a walker with a small translation of one US HGSS branch.
 The byte-level trials below isolate the protocol. The same command runs
-[optical trials](../infrared/README.md#what-the-original-peers-see) with
+[optical trials](../infrared/peers.md) with
 the same peer software.
 
 **A successful exchange can still save the wrong bytes.** Two opposite bit
@@ -154,9 +154,10 @@ busy checks.
 [Command 1][read] obtains a count, treats counts over `B9` as zero and
 reads that many bytes with XOR removal. The zero path performs a dummy
 read. [Command 2][write] writes the already masked range. Neither tells
-the game when the last optical pulse leaves the cartridge. There is no
-evidence here that successive writes must stay separate on air, or that
-one received burst always maps to one read.
+the game when the last optical pulse leaves the cartridge.
+The [controller evidence](hardware/peers.md#a-byte-we-can-follow-on-both-sides)
+favors whole packets on reads. The delay between two writes on air
+remains a separate question.
 
 [Filtering and timeout][filter] run before application dispatch. Empty
 polls, filtered single bytes and lengths 2–3 check pending or connected
@@ -232,10 +233,10 @@ and distinct IDs. Tokens are opaque. The trial does not cover all native
 record representations, the H8 instruction stream, arbitrary malformed
 input or UI transitions.
 
-One unit is 1/7372800 s. One character costs 640 units and one watch count
-225. The scheduler services every byte and every idle watch edge. The two
+In the byte trials one unit is 1/7372800 s. A character costs 640 units
+and a watch count costs 225. The scheduler services every byte and every idle watch edge. The two
 walkers share a nominal clock and phase. Sends are contiguous and turns
-do not overlap. Echo, collisions, UART overrun and drift remain open.
+do not overlap. These trials omit echo, collisions, UART overrun and drift.
 Faults alter the bytes or delivery schedule outside the endpoints. Only
 the test observer compares sent data to saved data.
 
@@ -244,8 +245,9 @@ above and selected errors. It stops at rejection or timeout. It assumes
 whole ranges and samples two nominal poll periods, about 4 and 5.43 ms,
 with no SPI latency. It executes no DS binary. Real buffering, partial
 reads, gaps between writes, polling delays and execution costs can change
-these outcomes. The [write spacing sweep](../tests/peers/physical.c) varies
-the gap and clock phase while retaining the whole-range assumption.
+these outcomes. The [optical trials](../infrared/peers.md)
+test partial reads, write gaps, clock phase, collisions and retries independently
+of the byte trials.
 
 [send]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L9-L163
 [receive]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L394-L609

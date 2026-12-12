@@ -158,7 +158,33 @@ static void sensitivity(void) {
     assert(after(fixed, 1.8) > .825);
 }
 
+// Independent sensitivity calculation after reaching zero bias. Solve
+// C*dV/dt = Is*(exp(-V/u)-1)-I with z=exp(V/u) and fixed 13 pF.
+// No S3 clamp, pad leakage, or stored minority-carrier charge.
+static double forward(double v, double dt, double light, double u, double saturation) {
+    double total = saturation + light;
+    double steady = saturation / total;
+    return u * log(steady + (exp(v / u) - steady) * exp(-total * dt / (13 * u)));
+}
+
+static void recovery(void) {
+    double excess_time = 1.6 - charge(diode, 3.3) / 17.6;
+    assert(excess_time > 0);
+    for (int n = 1; n <= 2; n++) {
+        double u = n * .0257;
+        // Open circuit 410 mV at 850 nm. Assume 50 µA short-circuit
+        // current there by borrowing the typical at 870 nm.
+        double is = 50 / expm1(.410 / u);
+        near(forward(0, 100, 50, u, is), -.410);
+        double end = forward(0, excess_time, 17.6, u, is);
+        double next = forward(end, 1e6 / 115200 - 1.6, 0, u, is);
+        assert(end > -.090 && end < -.089 && next > end && next < 0);
+        assert(fabs(next - (n == 1 ? -.0893 : -.0597)) < .0001);
+    }
+}
+
 void check_circuit(void) {
+    recovery();
     sensitivity();
     limits();
     trajectory();

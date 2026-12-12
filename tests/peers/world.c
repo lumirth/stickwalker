@@ -1,0 +1,158 @@
+#include "world.h"
+#include <assert.h>
+#include <math.h>
+#include <stdlib.h>
+
+Endpoint *station(Part part, double start) {
+    Endpoint *e = calloc(1, sizeof(*e));
+    assert(e && start >= 0);
+    e->part = part;
+    e->detector = (Detector){part.high, 2, false};
+    e->clock = (Clock){part.tx.baud, 0, true};
+    e->path = (Path){5, 1};
+    e->ticks_per_us = 7.3728;
+    e->start = e->next = start;
+    e->signal.light = &e->output;
+    return e;
+}
+
+static double wall(const Endpoint *e, unsigned tick) {
+    return e->start + tick / e->ticks_per_us;
+}
+
+static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n, bool append) {
+    assert(start >= e->tx_end && "Specify arbitration for overlapping writes from one unit");
+    // Keep a second queued cartridge write in the same half-duplex interval.
+    if (!append) {
+        e->output.count = e->signal.next = 0;
+        e->tx_start = start;
+    }
+    double end = transmit(&e->output, e->path, e->part.tx, start + e->pulse_delay, wire, n);
+    e->tx_end = end - e->pulse_delay;
+    e->ready = e->tx_end + e->part.recovery;
+    e->sent += n;
+    e->last_command = wire[0] ^ 0xaa;
+    e->last_argument = n > 1 ? wire[1] ^ 0xaa : 0;
+}
+
+static void run_walker(Endpoint *e) {
+    Walker *w = e->walker;
+    if (!e->started) {
+        e->started = true;
+        w->character_ticks = 1e7 * e->ticks_per_us / e->part.tx.baud;
+        begin(w, 0);
+    } else {
+        int byte = read_data(&e->serial);
+        if (e->drain) {
+            e->drained += byte != NO_BYTE;
+            e->drain = false;
+            byte = NO_BYTE;
+        }
+        e->received += byte != NO_BYTE;
+        poll_walker(w, e->tick, byte);
+    }
+    if (w->tx.size) {
+        schedule(e, wall(e, w->tx.start), w->tx.wire, w->tx.size, false);
+        e->drain = w->tx.size > 1;
+    }
+    // The native call can include a blocking send or a randomized wait.
+    // Keep the UART running while the foreground is busy.
+    e->tick = w->now > e->tick ? w->now : (w->now / COUNT + 1) * COUNT;
+    e->next = w->done ? INFINITY : wall(e, e->tick);
+}
+
+static void poll_cart(Endpoint *e, double now) {
+    Cartridge *c = e->cart;
+    Hgss *ds = &c->game;
+    unsigned n = (c->partial || now - c->last >= c->pause) ? c->used : 0;
+    if (c->polls < sizeof(c->lengths) / sizeof(*c->lengths))
+        c->lengths[c->polls] = n;
+    c->polls++;
+    if (n)
+        c->used = 0;
+    double at = now + (2 + (n ? n : 1)) * c->spi_byte + c->processing;
+    read_range(ds, (uint64_t)(at * 33514 / 64000), n, c->fifo);
+    for (unsigned i = 0; i < ds->writes; i++) {
+        at += 9 * c->spi_byte; // Command and eight data bytes through CS release
+        double start = i ? fmax(at, e->tx_end + c->write_gap) : at;
+        schedule(e, start, ds->wire[i], 8, i != 0);
+    }
+    e->next = ds->state <= LINKED ? at + c->period : INFINITY;
+}
+
+static void service(Endpoint *e, double now) {
+    Serial *s = &e->serial;
+    latch(s, now);
+    if (e->cart) {
+        Cartridge *c = e->cart;
+        if (s->full) {
+            assert(c->used < sizeof(c->fifo) && "Cartridge receive capacity exceeded");
+            assert((!c->used || now - c->last < c->pause || c->partial) &&
+                   "Two complete ranges before a poll require a queue policy");
+            c->fifo[c->used++] = s->data;
+            if (c->observed < sizeof(c->stream))
+                c->stream[c->observed++] = s->data;
+            c->last = now;
+            e->received++;
+        }
+        read_data(s);
+        if (now == e->next)
+            poll_cart(e, now);
+    } else if (e->walker) {
+        if (e->started && !e->walker->done && s->full && !e->drain) {
+            unsigned tick = (unsigned)ceil((now - e->start) * e->ticks_per_us);
+            if (tick < e->tick && tick >= e->walker->now) {
+                e->tick = tick;
+                e->next = wall(e, tick);
+                if (e->next < now)
+                    e->next = now;
+            }
+        }
+        if (now == e->next)
+            run_walker(e);
+    } else {
+        // A test source has an externally specified light history.
+        e->next = INFINITY;
+    }
+}
+
+static double boundary_at(Endpoint *e, double now) {
+    double at = fmin(e->next, fmin(boundary(&e->signal, now), boundary(&e->interference, now)));
+    if (e->serial.active)
+        at = fmin(at, e->serial.stop);
+    if (e->tx_start > now)
+        at = fmin(at, e->tx_start);
+    if (e->ready > now)
+        at = fmin(at, e->ready);
+    if (e->start > now)
+        at = fmin(at, e->start);
+    return at;
+}
+
+static void expose(Endpoint *e, Endpoint *other, double now, double end) {
+    if (now < e->start || (!e->walker && !e->cart) || (e->walker && e->walker->done))
+        return;
+    Span input = incident(&other->signal, &e->interference, now, end);
+    double ready = now >= e->tx_start ? e->ready : 0;
+    Pulse p = detect(&e->front, e->detector, input, ready);
+    if (p.end > p.start)
+        edge(&e->serial, e->clock, p);
+}
+
+void simulate(Endpoint *a, Endpoint *b, double until) {
+    double now = 0;
+    for (;;) {
+        service(a, now);
+        service(b, now);
+        if (now == until)
+            return;
+        double end = fmin(until, fmin(boundary_at(a, now), boundary_at(b, now)));
+        // A previously idle receiver could see a new edge inside this
+        // segment. Stop before even the fastest such frame can finish.
+        end = fmin(end, now + 9e6 / fmax(a->clock.baud, b->clock.baud));
+        assert(end > now && "An endpoint scheduled an event in the past");
+        expose(a, b, now, end);
+        expose(b, a, now, end);
+        now = end;
+    }
+}

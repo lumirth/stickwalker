@@ -31,9 +31,20 @@ issue command 2. Trace byte waits, status and SPI busy transitions separately
 from optical transmission. The 0x32 arguments at `ov112_021E5964` configure
 initial library waits. [Worker setup](https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L3557-L3564)
 sets both byte waits to zero if the second status read returns 0xaa.
-Neither setting specifies the cartridge's IR turnaround. The
-controller's internal timing, buffering and partial-frame behavior remain
-open. Keep any stand-in explicit at that boundary.
+Neither setting specifies the cartridge's IR turnaround.
+
+[GBATEK](https://problemkaputt.de/gbatek-ds-cart-infrared-cartridge-spi-commands.htm)
+distinguishes two controller versions. Its newer version answers command 8
+with 0xaa. [CARD_SpiWaitGetStatus](https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/lib/asm/libirc.s#L347-L455)
+sends 8, and HGSS tests precisely that response. This supports using the
+newer version as the leading hypothesis. GBATEK reports 0xb8 bytes of
+capacity, half-duplex operation, empty reads until a pause closes the
+packet and transmission after chip select releases a completed write.
+The game's 0xb9 guard and the controller's reported capacity are separate.
+GBATEK also reports suspending IR polling during SPI block transfers.
+It leaves the [packet gap and write queue](../../infrared/peers.md#when-does-the-cartridge-make-data-available)
+unresolved. The status check alone cannot establish the internal behavior
+of a particular cartridge.
 
 ## Walker clocks
 

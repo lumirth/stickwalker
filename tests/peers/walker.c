@@ -4,6 +4,7 @@
 #include "pokewalker_host.h"
 #include "support/scratch.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,9 +30,9 @@ static void emit(u8 wire) {
 }
 
 static void finish_transmit(void) {
-    active->now += active->tx.size * CHAR_TIME;
+    active->now += (u32)ceil(active->tx.size * active->character_ticks);
     wait_counts(2);
-    // No echo or overlapping sends in this experiment. The drain is empty.
+    // The optical scheduler drains the separate UART at this time.
 }
 
 #include "src/support/ir.c"
@@ -82,6 +83,7 @@ void IrComplete(void) {
 void provision(Walker *w, u8 id) {
     active = w;
     memset(w, 0, sizeof(*w));
+    w->character_ticks = CHAR_TIME;
     w->state.randomState = 0x56789abc + id;
     w->state.save.totalSteps = 0x012345;
     w->state.save.watts = 0x123;

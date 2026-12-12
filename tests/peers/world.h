@@ -1,0 +1,41 @@
+#pragma once
+#include "hgss.h"
+#include "peer.h"
+#include "walker.h"
+
+// All endpoint times except the walker's native counters are in µs.
+typedef struct {
+    double period, pause, spi_byte, processing, write_gap;
+    bool partial; // Counterfactual: expose a prefix at every poll
+    Hgss game;
+    uint8_t fifo[0xb8];
+    unsigned used;
+    double last;
+    // Observer only. Compare the prefix before any SPI packet grouping.
+    unsigned polls, lengths[16], observed;
+    uint8_t stream[184];
+} Cartridge;
+
+typedef struct {
+    Part part;
+    Detector detector;
+    Clock clock;
+    double start, ticks_per_us, pulse_delay;
+    Path path; // Outbound, including response to this emitter
+    Walker *walker;
+    Cartridge *cart;
+
+    Ray interference;
+    Frontend front;
+    Serial serial;
+    Light output;
+    Ray signal;
+    double next, tx_start, tx_end, ready;
+    unsigned tick;
+    bool started, drain;
+    unsigned sent, received, drained;
+    uint8_t last_command, last_argument; // Observer only
+} Endpoint;
+
+Endpoint *station(Part part, double start);
+void simulate(Endpoint *a, Endpoint *b, double until);

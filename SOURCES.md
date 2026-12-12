@@ -66,6 +66,9 @@ conclusion, report both outcomes and the assumption that separates them.
   [Native adaptations](pokewalker/README.md) are separate.
   [pret's HGSS reconstruction](https://github.com/pret/pokeheartgold/tree/1bb969ba758933a0bc319bbf4017ea0a2ffda588)
   supplies the game side, especially overlay 112.
+- Martin Korth's [GBATEK cartridge SPI notes](https://problemkaputt.de/gbatek-ds-cart-infrared-cartridge-spi-commands.htm)
+  describe controller versions and packet buffering. Cross-check the
+  [status command against HGSS](docs/hardware/peers.md#a-byte-we-can-follow-on-both-sides).
 - Renesas [H8/38602R hardware manual rev 3.00][peers/h8.pdf] with the
   [H8/38606 addition TN-H8*-A414A/E][peers/h8-38606.pdf]. Read together.
 - Nintendo's [accessory manual][peers/pokewalker.pdf] and

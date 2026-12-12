@@ -18,6 +18,7 @@ work out which conclusions hold across them and which depend on a choice.
 | --- | --- | --- |
 | What does a walker send? | [Original software and H8 clock derivation](hardware/peers.md#a-byte-we-can-follow-on-both-sides) | Nominal serial timing leaves optical pulse shape and turnaround open. |
 | Which transceiver receives it? | [Package geometry and wiring](hardware/peers.md#what-is-u5) | Several parts fit. Keep the walker and cartridge choices independent. |
+| Which receiver conclusions survive changes of model? | [Independent optical and serial tests](../infrared/peers.md) | An input specification can constrain several responses with very different behavior in between. |
 | How much light does G5 need? | [Diode and pad specifications](hardware/infrared.md#peer-to-stick) | A current at a specified bias and wavelength cannot by itself predict a GPIO transition. |
 | What can firmware observe? | [S3 timing experiments](hardware/esp32s3.md#which-events-can-firmware-see) | An edge, a peripheral event and a result available to code can occur at different times. |
 | Did both sides succeed? | [Timed exchanges and saved records](protocol.md#two-walkers) | A valid checksum, a local completion and matching durable outcomes are separate claims. |

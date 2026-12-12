@@ -1,10 +1,16 @@
 # From light to a reply
 
-Run `python3 tests/peers.py` offline from the repository root. The
-[exchange experiments](../tests/peers/physical.c) connect the
-[original walker task and HGSS stand-in](../docs/protocol.md) through
-light. The [circuit experiments](../tests/peers/circuit.c) ask which
-differences survive at G5. All results below are conditional calculations.
+Run both experiments offline from the repository root.
+
+| Command | What it tests |
+| --- | --- |
+| `python3 tests/optics.py` | [Light, RXD and serial behavior](../tests/optics/receiver.c) and [the diode circuit](../tests/optics/circuit.c), without any game code or packed game layouts |
+| `python3 tests/peers.py` | [Timed peers](../docs/protocol.md) at the byte interface and [independent endpoints](../tests/peers/physical.c) communicating through light |
+
+See [what the peer models support](peers.md) before interpreting an
+exchange. Here we ask what reaches the Stick in one direction and how
+much it must emit in the other. Observing the circuit in these experiments
+doesn't imply that firmware can obtain the same observations.
 
 ## Where did the bit go?
 
@@ -39,8 +45,21 @@ difference are both unknown.
 Doubling intensity to 8 mW/sr exposes another problem. Leaving G5 floating
 from the beginning exhausts the modeled reverse bias on the start pulse
 alone. Recharging between slots makes the inputs distinguishable again.
-The conclusion about clipping depends on how we treat zero bias. Test
-forward conduction and recovery before relying on what happens past it.
+The node solver flags the first excursion outside its voltage range.
+Voltage equality after that point is a property of its clamp.
+
+**Could the pad retain a difference past zero?** Consider just the first
+rectangular pulse at 17.6 µA. It removes 28.16 pC against roughly 27 pC
+of initial charge. For the excess time only, try a floating diode with
+constant 13 pF and forward current $I_s(\exp(-V/u)-1)$. Substituting
+$z=\exp(V/u)$ gives a linear equation $C u\,dz/dt=I_s-(I_s+I_{light})z$.
+BPV10NF p. 2 gives 410 mV typical open circuit at 850 nm and 1 mW/cm².
+Borrowing 50 µA from the 870 nm short-circuit example gives
+$I_s=50/(\exp(0.410/u)-1)$ µA. The [alternative calculation](../tests/optics/circuit.c)
+with $u$ of 25.7 or 51.4 mV leaves about −89 or −60 mV at the next slot.
+Those choices illustrate uncertainty in the diode law. Pad protection,
+leakage, diffusion capacitance and stored charge could change recovery.
+Use the solver up to clipping and keep later observability open.
 
 ## What the node stores
 
@@ -85,60 +104,6 @@ short-circuit proxy of 0.050 instead gives 17.6 pC at 1.6 µs. Adding
 2 pF requires another 4.95 pC, enough to miss that region even at 1.8 µs.
 The actual GPIO switching point remains unknown.
 
-## What the original peers see
-
-[Candidate parts](../docs/hardware/peers.md#what-is-u5) ·
-[IrPHY v1.4](../SOURCES.md#interfaces) · [Optical and serial model](light.c)
-
-Serialize already masked bytes as 115200 baud 8N1. Each zero requests
-one pulse. Model symmetric trapezoids starting at the slot boundary,
-with width measured at half height. The receiver gets only a sequence
-of linear irradiance spans. Gaps are dark. A listen interval starts idle.
-
-| Independent choice at each end | Intensity | Optical width | Decision level | Recovery |
-| --- | ---: | ---: | ---: | ---: |
-| HSDL-3208 scenario | 8 mW/sr | 1.6 µs | 8.1 µW/cm² | 70 µs |
-| KOI-6002A scenario | 3.6 mW/sr | 1.7 µs | 9 µW/cm² | 100 µs |
-
-HSDL-3208 pp. 4–5 give high-power intensity at 50 mA and 25 °C, width
-at 1.6 µs TXD, an in-band high input specification and typical latency.
-KOI-6002A pp. 1–2 give width at 1.63 µs TXD and maximum latency. For
-KOI the intensity and decision level come from **assuming** IrPHY low
-power at the limits in tables 3–4. Neither row identifies the installed
-part or measures its switching threshold. The trials assume awake units,
-0.4 µs ramps and no optical propagation or electronic delay beyond the
-threshold crossing and specified model blanking.
-
-A rising crossing after recovery from the last transmitted character
-starts an active-low RXD pulse. Ignore other crossings while low. Treat
-a steady residual already above threshold as no contrast. Actual ambient
-rejection, overload, gain control and wake transients remain open. H8
-§14.6.2 accepts even a short pulse as zero. After input inversion, assign
-edges to the nearest local slot from the first edge, discard a character
-with a pulse in the stop slot and report completion after ten local bits.
-Slot phase tolerance, framing recovery and the cartridge UART are
-hypotheses. A sweep checks every byte at opposing ±0.87% clock offsets
-with 1 and 4 µs RXD widths. A weak slot 1 changes 56 into 57. A probe
-80 µs after sending retains five edges with 70 µs recovery and three
-with 100 µs.
-
-At 5 cm with unit transmission and no background, all four combinations
-reach a shared walker token through FC, FA and F8. The cartridge trial
-reads whole ranges at 4, 8 and 24 ms, then varies the optical gap between
-the [36 and F4 writes](../docs/protocol.md#what-the-game-asks-the-walker-to-save).
-The walker sees completed bytes rounded up to its next simulation unit.
-Its task polls on those arrivals and idle watch edges.
-
-**When do two writes become one?** If the last byte of 36 was read
-$r$ units after a watch edge, dispatch is due in $5×225-r$ units.
-The first byte of F4 takes 640 units after the gap. A pending byte wins
-a tie. The first whole-unit gap giving separate handling is therefore
-$486-r$ units. Testing both sides for every phase $0…224$ gives **35.54
-to 65.92 µs** at the nominal clocks. On the short side the walker sees
-one bad checksum and times out. On the long side it finishes with a
-clean refusal. This constrains the effect of cartridge buffering while
-leaving its actual timing open.
-
 ## What G46 must deliver
 
 [Emitter, rail and spectral evidence](../docs/hardware/infrared.md#stick-to-peer)
@@ -158,7 +123,7 @@ cm, use the far-field approximation $E=1000 I T/d^2$. For a receiver
 with effective response $g$ to the F1 spectrum relative to an in-band
 reference, the intensity needed to reach decision level $H$ in darkness
 is $H d^2/(1000 T g)$. Zero response or transmission prevents detection.
-At 5 cm and unit transmission the two rows require **0.2025/g** and
+At 5 cm and unit transmission the [two high-input scenarios](peers.md) require **0.2025/g** and
 **0.225/g mW/sr**. At 2.1 mW/sr and 10% response one receives the probe
 and the other misses. Those inputs deliberately straddle the decision.
 
@@ -166,7 +131,7 @@ How much could the short-wavelength tail matter? Integrate the plotted
 F1 spectrum (Everlight rev 4 figure 2, 20 mA, 25 °C) by trapezoids at
 10 nm intervals. Try an imaginary receiver with unit sensitivity through
 a cutoff and zero above it, normalized to a unit-response reference.
-The [experiment](../tests/peers/physical.c) prints the following estimates.
+The [experiment](../tests/optics/receiver.c) prints the following estimates.
 
 | Assumed cutoff | Fraction of plotted area | HSDL scenario at 5 cm | KOI scenario at 5 cm |
 | --- | ---: | ---: | ---: |

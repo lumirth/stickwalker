@@ -16,11 +16,13 @@ typedef struct {
     Workspace work;
     PresentationState ui;
     u8 image[EEPROM_CAPACITY];
+    double character_ticks;
     u32 now;
     bool done;
     Burst tx;
 } Walker;
 
+void check_gift(const Walker *w, bool awarded);
 void provision(Walker *w, u8 id);
 void begin(Walker *w, u32 now);
 void poll_walker(Walker *w, u32 now, int byte);

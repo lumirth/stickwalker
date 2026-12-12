@@ -10,7 +10,7 @@ typedef struct {
 
 typedef struct {
     unsigned count;
-    Span spans[136 * 9 * 3];
+    Span spans[184 * 9 * 3];
 } Light;
 
 typedef struct {
@@ -31,20 +31,12 @@ void illuminate(Light *light, Span span);
 double transmit(Light *light, Path path, Emitter tx, double start, const uint8_t *wire,
                 unsigned size);
 
+// Cursor through a single source. Outside its spans the contribution is zero.
 typedef struct {
-    double threshold; // In-band equivalent µW/cm²
-    double response;  // Relative to in-band for this source
-    double residual;  // In-band equivalent background after rejection
-    double ready;     // End of blanking, absolute time
-    double rxd_width;
-    double baud;
-} Receiver;
+    const Light *light;
+    unsigned next;
+} Ray;
 
-typedef struct {
-    unsigned edges, errors, count;
-    uint8_t wire[256];
-    double at[256];
-} Reception;
-
-// Observe one listen interval, starting idle and ending at 'until'.
-Reception receive(const Light *light, Receiver rx, double until);
+double boundary(Ray *ray, double now);
+Span incident(Ray *ray, Ray *other, double now, double end);
+Path displaced(double axial_cm, double lateral_cm, double throughput);

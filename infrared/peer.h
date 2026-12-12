@@ -1,0 +1,49 @@
+#pragma once
+#include "light.h"
+
+// All light levels are in-band equivalent µW/cm². Part data and hypothetical
+// switching parameters have separate homes. See README for test conditions.
+typedef struct {
+    Emitter tx;
+    double low, high, recovery;
+} Part;
+extern const Part hsdl, koi;
+
+typedef struct {
+    double decision, rxd_width;
+    bool bandpass;
+} Detector;
+
+typedef struct {
+    double fast, slow;
+    double background; // Steady ambient at the port, separate from modulation
+    double low_until;
+    bool above, overload;
+    unsigned edges, blanked;
+} Frontend;
+
+typedef struct {
+    double start, end; // RXD active low
+} Pulse;
+
+// Contiguous intervals, split at changes in slope or transmitter state.
+// 'ready' is an absolute time. INFINITY blanks the entire interval.
+Frontend settled(double background);
+Pulse detect(Frontend *f, Detector detector, Span input, double ready);
+double noise_rms(double ambient);
+
+typedef struct {
+    double baud, phase; // phase in µs of the local sampling clock
+    bool sample16;      // align start to next tick, otherwise keep edge time
+} Clock;
+
+typedef struct {
+    double start, stop;
+    uint8_t shift, data;
+    bool active, bad_stop, full, framing, overrun;
+    unsigned errors, overruns, bytes;
+} Serial;
+
+void edge(Serial *s, Clock clock, Pulse pulse);
+void latch(Serial *s, double now);
+int read_data(Serial *s); // Clear errors, read RDR if full, otherwise -1
