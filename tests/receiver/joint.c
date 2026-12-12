@@ -5,48 +5,17 @@
 #include <math.h>
 #include <stdio.h>
 
-typedef struct {
-    unsigned right, wrong, phantom, rejected, unsupported, inconsistent, carried, checked;
-} Score;
-
-static void burst(Score *s, int unit, unsigned stride, Emitter tx, const uint8_t *wire,
+static void burst(BurstScore *s, int unit, unsigned stride, Emitter tx, const uint8_t *wire,
                   unsigned size, double power, double offset, int error, bool carry) {
     InstrumentPad p;
     prepare_specimen(&p, unit);
     p.error = error;
     if (stride)
         use_joint(&p, stride);
-    Light l = {0};
-    Ray r = {&l, 0};
-    double start = 150 + offset;
-    tx.intensity = power * .001;
-    Transmission t = transmit(&l, (Path){1, 1}, tx, start, wire, size);
-    int last = -1;
-    while (p.next < t.end + 100) {
-        double end = p.next;
-        int got = read_gate(&p, &r, false);
-        if (!carry)
-            p.joint.longest = 0;
-        if (got < 0)
-            continue;
-        double pos = (end - start) * tx.baud / 1e7;
-        int i = (int)lround(pos) - 1;
-        if (i < 0 || i >= (int)size || i <= last || fabs(pos - i - 1) * 1e7 / tx.baud > 20)
-            s->phantom++;
-        else if (got != wire[i])
-            s->wrong++;
-        else
-            s->right++;
-        last = i;
-    }
-    s->rejected += p.reader.rejected + p.joint.rejected;
-    s->unsupported += p.joint.unsupported;
-    s->inconsistent += p.joint.inconsistent;
-    s->carried += p.joint.borrowed;
-    s->checked += p.joint.checked;
+    score_burst(s, &p, tx, wire, size, power, offset, carry);
 }
 
-static void print_score(int unit, unsigned stride, double power, Score s) {
+static void print_score(int unit, unsigned stride, double power, BurstScore s) {
     printf("%c %3u %5.2f %3u %3u %3u %3u %3u %3u %3u %3u\n", 'A' + unit, stride, power, s.right,
            s.wrong, s.phantom, s.rejected, s.unsupported, s.inconsistent, s.carried, s.checked);
 }
@@ -169,7 +138,7 @@ static void alphabet(void) {
     for (int unit = 0; unit < 2; unit++) {
         for (int source = 0; source < 3; source++) {
             Emitter tx = source == 0 ? koi6002ae.tx : source == 1 ? koi6713bt.tx : koi6002a.tx;
-            Score s = {0};
+            BurstScore s = {0};
             for (int clock = -1; clock <= 1; clock++) {
                 Emitter adjusted = tx;
                 adjusted.baud /= 1 + clock * .017;
@@ -253,7 +222,7 @@ void joint_trials(void) {
     for (int unit = 0; unit <= 1; unit++)
         for (unsigned i = 0; i < sizeof strides / sizeof *strides; i++)
             for (double power = 2.25; power <= 36; power *= 2) {
-                Score s = {0};
+                BurstScore s = {0};
                 burst(&s, unit, strides[i], koi6002ae.tx, wire, 136, power, .17, 0, true);
                 print_score(unit, strides[i], power, s);
                 if (strides[i])
@@ -263,7 +232,7 @@ void joint_trials(void) {
 
     puts("forget coverage after each byte");
     for (int unit = 0; unit < 2; unit++) {
-        Score s = {0};
+        BurstScore s = {0};
         burst(&s, unit, 201, koi6002ae.tx, wire, 136, 4.5, .17, 0, false);
         print_score(unit, 201, 4.5, s);
     }
@@ -271,7 +240,7 @@ void joint_trials(void) {
     puts("one-count error allowance");
     for (int unit = 0; unit < 2; unit++)
         for (double power = 9; power <= 144; power *= 2) {
-            Score s = {0};
+            BurstScore s = {0};
             burst(&s, unit, 201, koi6002ae.tx, wire, 136, power, .17, 1, true);
             print_score(unit, 201, power, s);
         }

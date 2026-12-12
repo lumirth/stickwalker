@@ -1,6 +1,6 @@
 # How to evaluate an infrared receiver
 
-[Port plan](../TASKS.md) · [Source guide](../SOURCES.md) · [Peer experiments](protocol.md) · [Comparison standard](../infrared/standard.md)
+[Receiver design](../infrared/design.md) · [Port plan](../TASKS.md) · [Source guide](../SOURCES.md) · [Peer experiments](protocol.md) · [Comparison standard](../infrared/standard.md)
 
 Suppose the Stick misses a Pokéwalker probe. Did the light reach the diode?
 Could the circuit distinguish it from silence? Did the chosen measurement

@@ -17,7 +17,7 @@ typedef struct {
     Sample last;
     Stream reader;
     Joint joint;
-    unsigned stride, tune_count;
+    unsigned stride, tune_count, read;
     int error;
     unsigned clipped, gates;
 } InstrumentPad;
@@ -28,3 +28,10 @@ void prepare_specimen(InstrumentPad *p, int unit);
 int sample_pad(InstrumentPad *p, Span input, bool muted);
 int pad_code(InstrumentPad *p, const Light *light, unsigned read);
 int read_gate(InstrumentPad *p, Ray *r, bool muted);
+
+typedef struct {
+    unsigned right, wrong, phantom, rejected, unsupported, inconsistent, carried, checked;
+} BurstScore;
+
+void score_burst(BurstScore *s, InstrumentPad *p, Emitter tx, const uint8_t *wire, unsigned size,
+                 double power, double offset, bool carry);

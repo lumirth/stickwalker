@@ -12,7 +12,8 @@ endpoints themselves are included.
 This argument needs neither a calibrated gain nor an exact sender clock.
 It needs a reason to trust both hits and to expect the response to repeat.
 Missing samples, motion, varying pulse widths and residual charge can
-break it. A single hit leaves the width open.
+break it. A single hit leaves the width open. [Depth and spacing](headroom.md#what-a-received-character-can-establish)
+can establish how much width could be lost and still guarantee a hit.
 
 Run `python3 tests/receiver.py --cadence` for the [desktop experiment](../tests/receiver/cadence.c).
 The [compiled control](#the-other-clock) uses the same inference on a

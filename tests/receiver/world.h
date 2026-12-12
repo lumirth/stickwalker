@@ -49,3 +49,4 @@ void shaping(void);
 void feedback(bool plan);
 void oscillator(void);
 void joint_trials(void);
+void electrical_margin(bool expanded);

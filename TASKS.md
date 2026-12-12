@@ -10,9 +10,9 @@ Our job is to discover how to give them the capabilities of the original
 infrared hardware. Preserve the game's behavior wherever possible and
 explain each adaptation the port needs.
 
-**[Step 6](#6-discover-the-receiver) has a candidate for bounded acquisition.** Selecting Connect
-currently returns the player to the home screen. Release builds stay blocked
-through qualification.
+**[Step 6](#6-discover-the-receiver) is exploring electrical margin.**
+Selecting Connect currently returns the player to the home screen.
+Release builds stay blocked through qualification.
 
 ## How we work
 
@@ -64,56 +64,24 @@ would change the conclusion.
 
 ## 6. Discover the receiver
 
-**Carry timing and magnitude forward.** The [diode](infrared/receiver.md)
-stores charge. A reset can erase a pulse, divide it into two useful
-observations or reveal an edge even when the readings saturate. The
-[desktop experiments](infrared/discovery.md) show how equal exposures
-can cancel unknown electrical properties and how repeated start bits
-can constrain a clock without knowing the response curve.
+Use the [receiver design notes](infrared/design.md) for the current
+engineering judgment and what would change it. The [experiment
+index](infrared/README.md) links the evidence and reproduction commands.
 
-The [dedicated GPIO probe](infrared/g5.md#keeping-the-bits) can keep
-all ten G5 bits and both timestamps in four bytes per group within
-its timing bounds. A slow voltage read can erase pulse order before
-quantization. A rising-edge timer has
-a different dependence on light and clock alignment. Keep exploring
-other measurements when they offer information this one loses.
+The [desktop reader](infrared/joint.md) uses repeated flashes to
+interpret quiet readings. A single pull and 201 cycles between releases
+are a useful starting point. [Moving the read window](infrared/headroom.md)
+using two quiet transitions recovers weak bursts on nearby simulated
+units. Depth and spacing can put a conditional bound on how much a
+later flash may vary. In darkness even the entire quiet response can
+leave two units indistinguishable.
 
-A [split flash](infrared/phase.md) can establish visibility across
-arrival phases when equal exposures repeat. [Quiet levels](infrared/phase.md#learning-quiet-while-receiving)
-can be learned during traffic even before framing. Find out which
-electrical operations make weak flashes distinguishable across units,
-which observations can be reinterpreted later and what evidence of
-repeatability the receiver can obtain during an exchange.
-
-Treat electrical actions and interpretation as one problem. The
-[feedback experiment](infrared/interrogation.md) uses the remaining possible
-messages to choose when to draw current. Its exact decisions are
-fragile between tested arrival times. The [split pull](infrared/interrogation.md#move-the-load-while-the-light-arrives)
-can give weak flashes more influence with two extra register writes.
-The gain can vanish if both pull durations vary independently. Favor
-the single pull while that timing remains unobserved. A [whole bus
-tick](infrared/interrogation.md#can-a-reading-date-its-own-pull) can
-hide a data flash even in the full record. Find out which changes in
-pull timing the CPU can observe before adding a second timer.
-
-A [self-timed reset](infrared/oscillator.md) can carry a flash forward
-in the timing of later cycles. Even a group of all-low reads can help
-establish a phase change. Look for ways to retain that information
-without relying on a particular GPIO propagation delay.
-
-The [online reader](infrared/stream.c) completes most [ordinary
-substitutions](infrared/standard.md#substituting-the-stick) and accepts
-wrong bytes when a pulse can disappear. The [desktop reader](infrared/joint.md)
-uses the same flash in adjacent readings to establish when quiet means
-blank. On intact records a simple timing rule extracts the same accepted
-bytes. Keep magnitudes to challenge the underlying assumptions.
-
-Take the single pull at 201 cycles forward as a working point. The
-desktop reader works across the tested exchanges except for an outgoing
-light limit. Nearby thresholds can still make a flash invisible after
-calibration. Missing the start during local transmission can make a data
-pulse indistinguishable from a start. No experimental decoder is ready
-to deliver data to a real save.
+Find out whether [compiled G5 acquisition](infrared/g5.md#keeping-the-bits)
+can place those boundaries with finite recharge and realistic bus phase
+changes. Can it recognize when the background no longer supplies a useful
+reference? Compare a longer exposure in low background. Preserve the
+distinction between electrical margin and what the Stick can establish
+from its readings. No experimental decoder is ready for a real save.
 
 ## 7. Engineer the port
 

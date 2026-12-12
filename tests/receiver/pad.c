@@ -33,12 +33,14 @@ void prepare_pad(InstrumentPad *p, double rate, double gain, double start) {
     p->threshold = charge(p->circuit, 1.65);
     p->reader.cadence = 2.5;
     p->first = 7;
+    p->read = 548;
     p->cached = -1;
 }
 
 void use_joint(InstrumentPad *p, unsigned stride) {
     assert(!p->gates && stride >= 180 && stride <= 600);
     p->stride = stride;
+    p->read = stride - 52;
     p->tune_count = quiet_span(stride, 1);
     assert(p->tune_count);
     p->next = p->release + stride / (240 * p->rate);
@@ -107,17 +109,17 @@ int sample_pad(InstrumentPad *p, Span input, bool muted) {
     // the circuit result only, never substitute the estimated background.
     int code;
     if (p->incident.count)
-        code = pad_code(p, &p->incident, stride - 52);
+        code = pad_code(p, &p->incident, p->read);
     else {
         if (p->cached < 0 || p->cached_background != p->pull.background) {
-            p->cached = pad_code(p, &p->incident, stride - 52);
+            p->cached = pad_code(p, &p->incident, p->read);
             p->cached_background = p->pull.background;
         }
         code = p->cached;
     }
     p->gates++;
     p->incident.count = 0;
-    double center = p->release * p->rate + (stride - 48) / 480.;
+    double center = p->release * p->rate + (p->read + 4) / 480.;
     p->release = p->next;
     p->next += stride / (240 * p->rate);
     if (!p->reader.quiet) {
@@ -148,4 +150,36 @@ int read_gate(InstrumentPad *p, Ray *r, bool muted) {
         now = until;
     } while (now < end);
     return got;
+}
+
+void score_burst(BurstScore *s, InstrumentPad *p, Emitter tx, const uint8_t *wire, unsigned size,
+                 double power, double offset, bool carry) {
+    Light l = {0};
+    Ray r = {&l, 0};
+    double start = 150 + offset;
+    tx.intensity = power * .001;
+    Transmission t = transmit(&l, (Path){1, 1}, tx, start, wire, size);
+    int last = -1;
+    while (p->next < t.end + 100) {
+        double end = p->next;
+        int got = read_gate(p, &r, false);
+        if (!carry)
+            p->joint.longest = 0;
+        if (got < 0)
+            continue;
+        double pos = (end - start) * tx.baud / 1e7;
+        int i = (int)lround(pos) - 1;
+        if (i < 0 || i >= (int)size || i <= last || fabs(pos - i - 1) * 1e7 / tx.baud > 20)
+            s->phantom++;
+        else if (got != wire[i])
+            s->wrong++;
+        else
+            s->right++;
+        last = i;
+    }
+    s->rejected += p->reader.rejected + p->joint.rejected;
+    s->unsupported += p->joint.unsupported;
+    s->inconsistent += p->joint.inconsistent;
+    s->carried += p->joint.borrowed;
+    s->checked += p->joint.checked;
 }

@@ -91,6 +91,11 @@ the counts and timestamps while engineering the port.
 
 ## How much margin is there?
 
+The [electrical margin experiment](headroom.md) moves the read window
+using the quiet transitions and bounds how much a repeat can change.
+The comparisons below keep the read window fixed relative to the next
+release.
+
 The burst sends 136 bytes, byte i equal to 97i modulo 256, using
 the A(E) emitter shape. Compare the two [circuits](discovery.md) under
 fixed light. A uses 2 pF extra load, 45 kΩ, 1.65 V and 0.055 µA per

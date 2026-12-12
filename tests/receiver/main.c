@@ -375,6 +375,10 @@ static void recharge(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--headroom")) {
+        electrical_margin(true);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--joint")) {
         joint_trials();
         return 0;
@@ -419,5 +423,6 @@ int main(int argc, char **argv) {
         oscillator();
         cadences();
         joint_trials();
+        electrical_margin(false);
     }
 }
