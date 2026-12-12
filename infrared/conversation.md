@@ -352,12 +352,14 @@ only among completions, against the original pair in the same row.
 The independent observer found no incorrect or unmatched publication
 in 83,776 bytes. It matches the last stop within 25 µs and checks train
 boundaries and every byte. A correct publication doesn't imply the
-other device heard a reply. The right Stick at 15° yaw through quarter
-transmission sends about 4.4 µW/cm² against the conditional 9 threshold.
-Tripling only its output recovers the trade. Even on axis, reducing
-the original's response to 940 nm to a tenth loses the trade at 5 cm.
-See [the outgoing budget](standard.md#substituting-the-stick). Neither
-the fitted intensity nor this spectral response is known.
+other device heard a reply. The outgoing fixture supplies 2.1 mW/sr
+with unit relative gain. At 15° right yaw through quarter transmission
+the right Stick needs **4.325 mW/sr effective**. That explains both the
+miss and recovery on tripling only its output. Reducing the response
+to a tenth leaves 0.21 against 0.225 required on axis at 5 cm.
+Use the [outgoing budget](standard.md#what-must-the-stick-send)
+to compare other emitters or receivers. The [start phase comparison](standard.md#when-a-completed-trade-hides-a-weakness)
+shows why passing a trade at one start can also mislead.
 
 Across the unlike Sticks, 23 character prefixes lacked a proof when
 their bytes were due. Refusing to resume until the next train would

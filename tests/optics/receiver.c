@@ -172,15 +172,34 @@ static void serial(void) {
     }
 }
 
-static Observation dense(double peak, Detector d, double dc, double step) {
+static Observation dense_train(Emitter tx, Detector d, double dc, double step) {
     Light light = {0};
-    Emitter tx = {115200, 1.41, .4, .4, peak};
     uint8_t bytes[24] = {0};
     transmit(&light, (Path){10, .1}, tx, 0, bytes, sizeof(bytes));
     return observe(&light, d, nominal, 0, dc, step);
 }
 
+static Observation dense(double peak, Detector d, double dc, double step) {
+    return dense_train((Emitter){115200, 1.41, .4, .4, peak}, d, dc, step);
+}
+
 static void sensitivity(Part part, Detector d) {
+    if (part.limits.short_tx) {
+        // Hold FWHM, peak and charge fixed. Compare a full-ramp reading
+        // of the maximum edge times with IrPHY's 10-90 percent convention.
+        pulse_limit(&part, -1);
+        part.tx.intensity = part.high;
+        for (int i = 0; i < 2; i++) {
+            Emitter tx = part.tx;
+            if (i) {
+                tx.rise /= .8;
+                tx.fall /= .8;
+            }
+            Observation o = dense_train(tx, d, 490, .2);
+            assert(o.count == 24 && o.front.edges == 216 && !memcmp(o.wire, (uint8_t[24]){0}, 24) &&
+                   "Recheck minimum signal on short pulses under both ramp conventions");
+        }
+    }
     // Use the specified levels as probes, independently of the chosen
     // switching point. The lower limit is specific to the HSDL sheet.
     if (isfinite(part.low))

@@ -13,6 +13,9 @@ endpoints through light. No Stick code or receiver score selects a row.
 These are deterministic comparisons. Counting rows gives no estimate
 of how frequently players encounter a condition.
 
+Run `python3 tests/peers.py --envelope` for the [optical limits](#two-ways-to-account-for-loss),
+the [output needed at each placement](#what-must-the-stick-send)
+and the [phase comparison](#when-a-completed-trade-hides-a-weakness).
 Use `python3 tests/peers.py --turns` to examine [when each endpoint
 can hear back](turnaround.md#how-long-do-we-have) during selected
 successful exchanges.
@@ -56,11 +59,12 @@ rows `ordinary`.
 
 - Test 2.5, 5, 7.5 and 10 cm on axis. Half to twice the suggested spacing
   samples a sixteenfold range of incident power while keeping margin in
-  the reference model. The range is a design choice. The actual limits are unknown.
+  the reference model. The 10 cm point retains fourfold optical margin
+  on axis under the low-power assumptions below.
 - At 5 cm pass a quarter of the light in each direction. Try aligned,
   offset by one 5.1 mm lens pitch, or with the right unit turned 15°
   (the typical half-response angle). Quarter transmission costs the same
-  power as doubling distance. Actual window loss is unknown.
+  power as doubling distance. Count this as a loss experiment.
 - Switch from direct detection to the [example filter](peers.md#how-does-background-light-enter).
   Try darkness and a 0–0.3 µW/cm² square wave at either 20 or 200 kHz
   at each port. These are reproducible modulation probes. Translating a
@@ -84,6 +88,39 @@ all probes beyond one per walker. Inspect both `ok` and `done` columns.
 The cartridge may still be listening after the walker quits. Each TX
 column gives the peak at the opposite receiver. Positive drift speeds
 the right serial clock and slows the left one.
+
+## Two ways to account for loss
+
+**Finished port.** [IrPHY 1.4](../SOURCES.md#interfaces) §1.4, §4.1,
+tables 3–4 and Appendix A specify the low-power comparison at 115.2
+kbit/s. The minimum intensity is 3.6 mW/sr throughout the required
+15° half cone. A receiver must handle 9 µW/cm² in its cone under
+the specified conditions. Windows are in place. With those limits a
+20 cm ray delivers $1000 × 3.6 / 20^2 = 9$ even at both angular
+limits. Applying two more half-power factors would turn 9 into 2.25.
+Use this reference to ask what replacing a capable original would cost.
+It does not require establishing which module Nintendo bought.
+
+**Components.** For a deliberately weaker alternative put the 3.6
+on axis before the window and the 9 at the bare receiver. Include
+the two lobes and both windows explicitly. [HSDL-3208 p. 22 and
+HSDL-3209 p. 15](../SOURCES.md#original-equipment-and-software) recommend
+at most 10% window loss at 875 nm for best performance. At that loss
+two windows pass 81%, giving 116.64 µW/cm² at 5 cm and reaching 9
+at 18 cm on axis. The quarter-path trial corresponds to 50% per window
+if they share the loss equally. Neither example identifies Nintendo's
+plastic. An exposed G5 removes one window. Keep any spectral loss
+through the peer window at 940 nm in the return budget separately.
+
+Drive, window loss and receiver sensitivity have a simple tradeoff.
+Let $q$ be the output multiplier times total path gain divided by
+the threshold multiplier, all relative to 3.6 and 9. The direct
+detector needs $q ≥ (d/20)^2$ for distance $d$ in cm. The breakpoints
+at 2.5, 5, 10 and 20 cm are **1/64, 1/16, 1/4 and 1**. This also
+describes a weak walker. At 5 cm on axis even a sixteenth of reference
+drive reaches 9 with a clear path. Through a quarter path it takes a
+quarter of reference drive. Apply the test in both directions.
+Pulse timing, overload and delayed recovery can still cost a reply.
 
 ## What changes the answer?
 
@@ -127,8 +164,9 @@ beyond the quoted angles or to very close range is speculative.
 7.2 µW/cm² and breaks the exchange. Lowering just the opposite decision
 to 6.75 restores it. Both pairs tolerate the short and long pulse
 experiments at full transmission. These combine the sheet width limits
-and maximum edge times (`width_limit` −1 and +1). Their joint occurrence
-and the actual spread of drive and sensitivity are unknown.
+and maximum edge times (`width_limit` −1 and +1). Keep these as
+endpoints. Assigning a frequency to either would require evidence
+about the population.
 
 **Battery.** The early 6002A sheet p. 1 suggests 20 Ω at 2.7 V and
 30 Ω at 3.3 V. Assuming equal current implies 60 mA and a fixed 1.5 V
@@ -145,8 +183,93 @@ Both pairs finish at 5, 10 and 20 cm under this hypothesis (CSV
 A sudden increase can still produce a false start in the filter.
 At 25 cm a fixed upward threshold shift of three [example RMS noise levels](peers.md#how-does-background-light-enter)
 from 4.50 to 4.685 µW/cm² breaks both exchanges. At 24 cm both still
-finish. This tests sensitivity to a perturbation. Actual noise, saturation,
-gain control and performance under sunlight remain unresolved.
+finish. This locates a change in the example filter. A sudden step
+and a steady facing source are different stimuli even at equal peak
+power. Keep [the source geometry and spectrum](illumination.md)
+with each comparison.
+
+## What must the Stick send?
+
+Solve for **effective axial intensity**, the product of the Stick's
+axial intensity and the peer's response to its spectrum relative to
+in-band light. Hold pulse shape fixed and assume linear spectral gain.
+Each row keeps the original pair and replaces one endpoint. The right
+endpoint turns. The Stick keeps its modeled 10° TX and 20° RX half
+angles even when the original has the full finished-port guarantee.
+
+| Geometry | Replaced | Signal at G5 after angular weighting, µW/cm² | Effective mW/sr to deliver 9 to peer |
+| --- | --- | ---: | ---: |
+| 5 cm aligned, finished ports | Either | 144 | 0.225 |
+| 5 cm, 15°, finished ports | Left | 144 | 0.225 |
+| Same | Right | 97.86 | 1.081 |
+| 20 cm, 15°, finished ports | Left | 9 | 3.600 |
+| Same | Right | 6.12 | 17.299 |
+| 5 cm, 15°, component lobes and quarter path | Left | 18 | 1.800 |
+| Same | Right | 24.46 | 4.325 |
+
+The two right-hand columns move differently. In the quarter-path
+case the turned Stick sees **more** light than the straight Stick
+but needs **2.40 times** the effective output. In the finished-port
+comparison turning the Stick costs **4.81 times** on TX. Keep a
+separate column for each direction even when scoring a single trade.
+
+Check the smooth lobes against [the component plots](../SOURCES.md#board).
+At 15°, Vishay figure 7 reads roughly 0.76 of axial sensitivity versus
+0.68 in the model. That would lift the 6.12 entry to 6.84. Everlight
+figure 4 is unusually hard to read at 15°. The ray follows the thick
+line for much of the 0.15–0.32 radial interval. Try both ends as a
+sensitivity check, without interpreting line thickness as production
+spread. A turned Stick needs 0.70–1.50 mW/sr effective at 5 cm against
+a finished port, or 2.81–6.00 through the quarter path against the
+aligned component. Both ends still put the 2.1 fixture below the
+quarter-path requirement. The precise penalty depends on the beam,
+but the conclusion about that comparison survives.
+
+The [experiment](../tests/peers/standard.c) brackets each smooth-lobe requirement
+by ±1%. On the direct model all 12 original pairs finish first try.
+All 12 substitutions miss below and finish first try above, including
+HGSS status and refusal for each left placement. A filtered detector
+with a 4.5 decision and settled 490 background allows completions on
+both sides of 9 in all three further comparisons. Nine specifies a
+reference input. The bracket uses unit gain
+and no self-light. With echo, the emitted intensity can independently
+affect our own recovery. Keep it separate in that experiment.
+
+## When a completed trade hides a weakness
+
+Take the left Stick A, 20 cm, 15° right yaw, a 1 ms stagger and
+3.636 effective mW/sr. Combine the 9 signal with the 490 µW/cm²
+facing stimulus. In A's linear responsivity approximation the pulse
+adds 0.495 µA on 26.95 µA. Both originals finish first try under
+the settled filter. The table gives the substituted trade and an
+independent phase sweep of the initial walker probe.
+
+| Period, cycles | Extra probes in trade | Isolated probe accepted, linear | Voltage-dependent circuit | Largest movement budget covering every sampled start, both circuits |
+| ---: | ---: | ---: | ---: | ---: |
+| 243 | 0 | 165/243 | 181/243 | 0 cycles |
+| 249 | 20 | 171/249 | 181/249 | 24 cycles |
+| 255 | 0 | 102/255 | 118/255 | 0 cycles |
+
+At 249 the conversation changes initiator and finishes about 1.274 s
+later. Picking 255 from that result would favor the *least* phase
+coverage here. The [isolated experiment](../tests/peers/instrument.c)
+places the read bank in quiet, then sweeps one period at one-cycle
+spacing, starting half a cycle in. It checks publication by 130 µs
+after the sweep origin with the reader's 60-cycle [edge movement
+allowance](conversation.md#when-even-the-length-is-ambiguous).
+There is no local TX or protocol feedback in this control.
+
+Every record contains the expected number of pulse runs. Replaying
+the same counts with zero edge movement admitted gives the right
+byte at every sampled phase. The table reports how far that allowance
+can grow before the first lost proof. At 249 in darkness the linear
+case allows **62** cycles. Under the facing stimulus a one-bit foil
+(`57` instead of `56`) brings the 24 down to **zero**. The sampler
+kept enough information for a more restrictive model. That alone
+cannot justify telling a reader that edges never move. Evaluate the
+margin across arrivals before choosing a cadence. These are controlled
+phases. No distribution of arrival times or requirement for use in
+direct sunlight follows from this control.
 
 ## Substituting the Stick
 
@@ -161,9 +284,10 @@ the Stick 2.1 mW/sr at 940 nm, a 10° half-intensity angle, a 3/16-bit
 pulse with the reference ramps and a 20° receiving half-angle. Use the
 same 60 µs mute after local transmission. Use 0.055 µA per µW/cm²
 for the original emitters and 0.060 for another Stick. Give the original
-receivers full response to Stick light here. These are scenarios.
-[Actual output and spectral overlap](README.md#what-g46-must-deliver)
-remain uncertain.
+receivers full response to Stick light here. The 2.1 is a
+[discrimination fixture](README.md#what-g46-must-deliver) chosen to
+separate HSDL and KOI at 10% response. Use the bracket above for
+the required output.
 
 The circuit runs online with ideal recharge. The first four gates at
 each pull setting estimate the quiet crossing from the largest high

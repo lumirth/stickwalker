@@ -82,7 +82,7 @@ intensity or optical turn-off time in this board. Do not extrapolate a
 drive recommendation from the 20 mA voltage. Resolve these limits before
 selecting a transmit policy.
 
-**The biggest gap is spectral.** IrPHY v1.4 specifies an 850–900 nm peak.
+**Budget the return path separately.** IrPHY v1.4 specifies an 850–900 nm peak.
 The [leading Kodenshi candidates](peers.md#which-kodenshi-sheet-applies)
 give typical peaks of 875 nm for emission and 880 nm for reception.
 Their sheets give no lower bound on gain for the Stick LED at 940 nm.
@@ -90,7 +90,10 @@ The HSDL-3208 p. 4 note 11 and HSDL-3209 p. 3 note 3 condition their
 receiver specifications on that range and compliant pulses. TFBS4650
 p. 5 also specifies 850–900 nm for sensitivity. The Stick LED's typical
 940 nm peak is outside it. HSDL-3208's 8.1 µW/cm² in-band figure cannot
-become a guaranteed threshold at 940 nm. Response there remains unknown.
+become a guaranteed threshold at 940 nm. For the 9 µW/cm² KOI reference,
+the [effective intensity](../../infrared/standard.md#what-must-the-stick-send)
+needed at 5 cm is 0.225 mW/sr on axis. Any intensity and relative
+response with that product give the same input in the linear model.
 The same candidate transmits at a typical 875 nm, much closer to the
 BPV10NF's 870 nm test point in the other direction.
 The [G46 experiment](../../infrared/README.md#what-g46-must-deliver)
@@ -119,7 +122,9 @@ for two spectra at equal illuminance and the effect of a facing shadow.
 
 [IrPHY v1.4](../../SOURCES.md#interfaces) Appendix A.1, p. 28, defines
 separate interference conditions. A.1 is normative for that standard
-unless marked otherwise. Compliance of the original peers is unestablished.
+unless marked otherwise. Use the [finished-port limits](../../infrared/standard.md#two-ways-to-account-for-loss)
+as a reference. Nintendo documents placement and cautions, without
+certifying these assemblies against IrPHY.
 
 | Reference condition | Optical stimulus | Where specified |
 | --- | --- | --- |

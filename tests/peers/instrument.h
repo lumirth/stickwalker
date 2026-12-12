@@ -40,3 +40,4 @@ Scope *instrument(Scene scene, double rate, double gain, double start);
 
 void sending(Scope *, Emitter, double, const uint8_t *, unsigned);
 int sample_scope(Scope *, Span, bool);
+void probe_phases(Scene, Path);

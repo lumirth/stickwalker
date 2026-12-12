@@ -11,7 +11,7 @@ Endpoint *station(Part part, double start) {
     e->initial_multiple = INFINITY;
     e->clock = (Clock){part.tx.baud, 0, true};
     e->path = (Path){5, 1};
-    e->ticks_per_us = 7.3728;
+    e->ticks_per_us = GRID_PER_US;
     e->start = e->next = start;
     e->signal.light = &e->output;
     return e;

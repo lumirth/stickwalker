@@ -3,8 +3,21 @@
 #include "support/ir.h"
 #include <stdbool.h>
 
-// 7,372,800 units/s. Each UART character includes the start and stop bits.
-enum { COUNT = 225, CHAR_TIME = 640, NO_BYTE = -1 };
+// The simulation grid represents both a whole SCI3 bit and a watch
+// tick exactly. One H8 system clock period spans two simulation units.
+enum {
+    H8_HZ = 3686400,
+    SCI_BAUD = H8_HZ / 32,
+    WATCH_HZ = 32768,
+    GRID_HZ = 2 * H8_HZ,
+    COUNT = GRID_HZ / WATCH_HZ,
+    CHAR_TIME = 10 * GRID_HZ / SCI_BAUD,
+    NO_BYTE = -1
+};
+#define GRID_PER_US (GRID_HZ / 1e6)
+_Static_assert(SCI_BAUD == 115200 && COUNT * WATCH_HZ == GRID_HZ &&
+                   CHAR_TIME * SCI_BAUD == 10 * GRID_HZ,
+               "Derive SCI3 from H8 phi, then choose a grid exact for both SCI3 and Timer W");
 typedef struct {
     u32 start;
     unsigned size;

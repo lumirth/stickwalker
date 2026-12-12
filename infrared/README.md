@@ -32,6 +32,7 @@ needs the [source cache](../SOURCES.md).
 | `python3 tests/optics.py` | [Light, RXD and serial behavior](../tests/optics/receiver.c) and [the diode circuit](../tests/optics/circuit.c), without any game code or packed game layouts |
 | `python3 tests/peers.py` | [Timed peers](../docs/protocol.md) at the byte interface and [independent endpoints](../tests/peers/physical.c) communicating through light |
 | `python3 tests/peers.py --standard > /tmp/peers.csv` | [Original pair comparisons](standard.md) including operating margins, recovery and retry behavior |
+| `python3 tests/peers.py --envelope` | [Finished ports, required Stick output and discovery margin across start phases](standard.md#two-ways-to-account-for-loss) |
 | `python3 tests/peers.py --conversation` | [Continuous G5 receiver against the original pairs](conversation.md#from-discovery-through-the-last-write) |
 | `python3 tests/peers.py --life` | [Nonlinear circuit with weak walker, self-light and threshold changes](conversation.md#a-faint-walker-and-a-moving-instrument) |
 | `python3 tests/peers.py --frontier` | [Electrical reserve, timing and quantization across settings](conversation.md#electrical-margin-and-visibility-can-disagree) |
@@ -86,8 +87,12 @@ gives a typical 40 mA high-drive point at 2.64 V with 3.3 V supply.
 As a sensitivity check, replace the ideal clamp with a resistor through
 that point, 16.5 Ω. At 8.8 µA the largest steady droop is only 145 µV.
 This model retains a smaller, nonzero difference at the end of the ramp.
-The output curve near the rail and the ability to observe such a small
-difference are both unknown.
+During drive both voltages are above the 2.475 V guaranteed high level.
+Even the larger modeled droop would need to grow by over 5,600 times
+to leave that region. A later discharge might reveal a residual as
+a time shift. At 7 pF and 8.8 µA, 145 µV buys just 0.12 ns, versus
+4.17 ns between adjacent S3 reads. Give a pulse wholly inside recharge
+no credit in the digital link budget.
 
 Doubling intensity to 8 mW/sr exposes another problem. Leaving G5 floating
 from the beginning exhausts the modeled reverse bias on the start pulse
@@ -149,7 +154,10 @@ From 3.3 V down to 0.825 V the curve needs about **18.25 pC**. A fixed
 reaches the guaranteed low region in this example. Using the 870 nm
 short-circuit proxy of 0.050 instead gives 17.6 pC at 1.6 µs. Adding
 2 pF requires another 4.95 pC, enough to miss that region even at 1.8 µs.
-The actual GPIO switching point remains unknown.
+A guarantee across the pad limits needs the full swing. A calibrated
+instrument can instead [place reads relative to its own quiet crossing](placement.md)
+and check [how much the next flash can change](headroom.md). Neither
+calculation requires assigning a universal switching voltage.
 
 ## What G46 must deliver
 
@@ -173,7 +181,9 @@ is $H d^2/(1000 T g)$. Zero response or transmission prevents detection.
 At 5 cm and unit transmission the [high-input scenarios](peers.md) require
 **0.2025/g mW/sr** for HSDL and **0.225/g mW/sr** for Kodenshi.
 At 2.1 mW/sr and 10% response one receives the probe and the other
-misses. Those inputs deliberately straddle the decision.
+misses. Those inputs deliberately straddle the decision. For the
+[placement comparison](standard.md#what-must-the-stick-send) solve for
+the product $I g$ directly.
 
 How much could the short-wavelength tail matter? Integrate the plotted
 F1 spectrum (Everlight rev 4 figure 2, 20 mA, 25 °C) by trapezoids at

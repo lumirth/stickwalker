@@ -42,15 +42,18 @@ capacity, half-duplex operation, empty reads until a pause closes the
 packet and transmission after chip select releases a completed write.
 The game's 0xb9 guard and the controller's reported capacity are separate.
 GBATEK also reports suspending IR polling during SPI block transfers.
-It leaves the [packet gap and write queue](../../infrared/peers.md#when-does-the-cartridge-make-data-available)
-unresolved. The status check alone cannot establish the internal behavior
-of a particular cartridge.
+For queued writes, use the [35.54–65.92 µs transition](../../infrared/peers.md#when-does-the-cartridge-make-data-available)
+to decide when the gap matters in the walker scheduler. The status
+check identifies neither write spacing nor the receive pause.
 
 ## Walker clocks
 
 Read Renesas REJ09B0152-0300 with the 38606 addition notice for variant
 differences. Dmitry Grinberg reports a 3.6864 MHz system clock. The following
 timings are derived for that clock and the configuration in `IrConfigure`.
+The [simulation grid](../../tests/peers/walker.h) runs at twice that
+rate, 7,372,800 units/s. This puts 64 units in a serial bit and 225
+in a watch tick with no rounding. An H8 clock takes **two** units.
 
 - SCI3 sets SMR3, SEMR and BRR3 to zero. With asynchronous ABCS = 0,
   n = 0 and N = 0, §14's divisor is 32. This gives 115200 baud, 8N1,

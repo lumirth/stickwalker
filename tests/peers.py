@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser(description=__doc__)
 mode = parser.add_mutually_exclusive_group()
+mode.add_argument('--envelope', action='store_true', help='compare port limits and required effective output')
 mode.add_argument('--life', action='store_true', help='nonlinear continuous conversation controls')
 mode.add_argument('--frontier', action='store_true', help='compare coverage across measurement schedules')
 mode.add_argument('--conversation', action='store_true', help='continuous desktop instrument and original peers')
@@ -32,7 +33,7 @@ with TemporaryDirectory(prefix='stick-peers-') as tmp:
     binary = tree / 'peers'
     subprocess.run([
         os.environ.get('CC', 'cc'), '-std=c11', '-g',
-        *(['-O3'] if args.conversation or args.frontier or args.life
+        *(['-O3'] if args.conversation or args.frontier or args.life or args.envelope
           else ['-O1', '-fsanitize=address,undefined']),
         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
         '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections',

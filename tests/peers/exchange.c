@@ -197,7 +197,7 @@ static void check_trade(enum Fault fault) {
 // Assume a whole burst becomes a range at the first poll after its last
 // character. Use a possible nominal poll interval, ignoring SPI costs.
 static uint64_t os_ticks(u32 at) {
-    return (uint64_t)at * 33514 * 1000 / (7372800 * 64);
+    return (uint64_t)at * 33514 * 1000 / (GRID_HZ * 64);
 }
 
 static Burst console_poll(Hgss *ds, Burst b, u32 period) {
@@ -331,10 +331,15 @@ void check_listener(void);
 void check_twins(void);
 void frontier(void);
 void conversations(bool nonlinear);
+void envelope(void);
 void standard(bool expanded);
 void substitute(unsigned stride);
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--envelope")) {
+        envelope();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--life")) {
         conversations(true);
         return 0;

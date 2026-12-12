@@ -11,7 +11,7 @@ typedef struct {
     double drive[2];       // Independent optical output factors, not battery voltages
     double sensitivity[2]; // Independent threshold factors
     double dc, khz, drift, alternate;
-    bool filtered, broad;
+    bool filtered, broad, port_floor;
     int width_limit; // -1 short, +1 long, 0 typical
     double latency[2], multiple;
     RecoveryOrigin origin;
@@ -43,11 +43,27 @@ static double lobe(double radians, double half_degrees) {
     return pow(fmax(0, cos(radians)), log(.5) / log(cos(half_degrees * degree)));
 }
 
-static void configure(Endpoint *e, Trial t, int side) {
+// IrPHY 1.4 tables 3 and 4 specify the signal at the *finished*
+// port for every direction in the cone. The separate component
+// model includes angular rolloff and any assumed window loss.
+static Path optical_path(Trial t, unsigned side, unsigned sticks) {
     double angle = atan2(t.lateral, t.cm), yaw = t.yaw * acos(-1.) / 180;
     double tx = angle + (side ? yaw : 0), rx = angle + (side ? 0 : yaw);
-    double gain = lobe(tx, t.broad ? 30 : 15) * lobe(rx, 15);
-    e->path = (Path){hypot(t.cm, t.lateral), gain * t.throughput};
+    bool stick_tx = sticks & (1u << side), stick_rx = sticks & (1u << (1 - side));
+    if (t.port_floor) {
+        assert(t.throughput == 1 && !t.broad &&
+               "Use the component model to apply window losses or change the beam");
+        double limit = acos(-1.) / 12;
+        assert((stick_tx || fabs(tx) <= limit) && (stick_rx || fabs(rx) <= limit) &&
+               "Use the component model outside the 15 degree IrPHY reference cone");
+    }
+    double emitted = stick_tx ? lobe(tx, 10) : t.port_floor ? 1 : lobe(tx, t.broad ? 30 : 15);
+    double detected = stick_rx ? lobe(rx, 20) : t.port_floor ? 1 : lobe(rx, 15);
+    return (Path){hypot(t.cm, t.lateral), t.throughput * emitted * detected};
+}
+
+static void configure(Endpoint *e, Trial t, unsigned side, unsigned sticks) {
+    e->path = optical_path(t, side, sticks);
     if (t.width_limit)
         e->detector.rxd_width = pulse_limit(&e->part, t.width_limit);
     e->part.tx.intensity *= t.drive[side];
@@ -94,7 +110,9 @@ static void check_status(const Cartridge *c) {
 
 typedef struct {
     unsigned stride, unsupported, inconsistent, borrowed, loaded;
-    double boost;
+    // Source intensity explicitly chosen by each experiment. Response
+    // converts Stick light to peer-equivalent irradiance only for a KOI.
+    double stick_mw_sr, boost;
     unsigned mask; // bit 0 left, bit 1 right
     double response, service;
     unsigned n, passed, wrong, phantom, rejected, received, retries;
@@ -127,24 +145,21 @@ static Result trial(bool report, const char *name, bool ds, Trial t, Comparison 
         b.packet_delay = t.work;
         right->walker = &b;
     }
-    configure(left, t, 0);
-    configure(right, t, 1);
+    configure(left, t, 0, compare ? compare->mask : 0);
+    configure(right, t, 1, compare ? compare->mask : 0);
     right->alternate = t.alternate;
     if (compare) {
-        // Recompute both paths. 2.1 mW/sr, 10 degree outgoing half-angle.
-        // The receiver response to 940 nm is an independent scenario.
+        assert(compare->stick_mw_sr > 0 && compare->response > 0 &&
+               "Specify Stick intensity and peer gain or run the effective output bracket");
         Endpoint *ends[] = {left, right};
         for (unsigned side = 0; side < 2; side++) {
             Endpoint *e = ends[side];
             bool stick = compare->mask & (1u << side);
             bool target = compare->mask & (1u << (side ^ 1));
-            double angle = atan2(t.lateral, t.cm), yaw = t.yaw * acos(-1.) / 180;
-            double tx = angle + (side ? yaw : 0), rx = angle + (side ? 0 : yaw);
-            e->path.transmission =
-                t.throughput * lobe(tx, stick ? 10 : 15) * lobe(rx, target ? 20 : 15);
             if (stick) {
                 assert(e->walker);
-                e->part.tx.intensity = 2.1 * (side && compare->boost ? compare->boost : 1);
+                e->part.tx.intensity =
+                    compare->stick_mw_sr * (side && compare->boost ? compare->boost : 1);
                 e->part.tx.width = 3e6 / (16 * e->part.tx.baud);
                 if (!target)
                     e->path.transmission *= compare->response;
@@ -197,7 +212,7 @@ static Result trial(bool report, const char *name, bool ds, Trial t, Comparison 
                ds ? "HGSS" : "trade", name, t.cm, t.lateral, t.yaw,
                irradiance(left->path, left->part.tx.intensity),
                irradiance(right->path, right->part.tx.intensity), t.latency[0], t.latency[1],
-               t.multiple, t.work / 7.3728, t.khz, start, out.linked, out.elapsed, t.drift,
+               t.multiple, t.work / GRID_PER_US, t.khz, start, out.linked, out.elapsed, t.drift,
                ds ? 0 : t.id, left->received, right->received, out.retries, l, r, a.done,
                ds ? !!isinf(right->next) : b.done, left->serial.errors + right->serial.errors);
         printf("%.3f,%u,%.4g,%.4g,%.3f,%.3f,%.1f,%d,%s,%d\n", t.throughput, t.broad ? 30u : 15u,
@@ -298,7 +313,7 @@ static Result ordinary(bool ds, bool report, Trial t, Comparison *c) {
 static void study(bool ds, bool report, Comparison *c) {
     Result center = ordinary(ds, report, facing, c);
     // A change of an entire watch tick warrants rechecking the reference.
-    const double tick = COUNT / 7.3728;
+    const double tick = COUNT / GRID_PER_US;
     assert(fabs(center.linked - (ds ? 8000 : 1868.65)) < tick &&
            fabs(center.elapsed - (ds ? 20812.99 : 291205.81)) < tick &&
            "Re-derive the reference timing in infrared/standard.md");
@@ -463,7 +478,62 @@ static void study(bool ds, bool report, Comparison *c) {
     }
 }
 
+// Chosen to straddle HSDL and KOI at 5 cm with 10% spectral response.
+// Keep the physical intensity of the fitted F1 out of this experiment.
+static const double diagnostic_mw_sr = 2.1;
+
+// Check the 20 cm corner independently of Stick light. Keep both
+// endpoint angles at the limit, with the full range measured along the ray.
+static void check_ports(void) {
+    Trial t = facing;
+    t.port_floor = true;
+    double a = acos(-1.) / 12;
+    t.cm = 20 * cos(a);
+    t.lateral = 20 * sin(a);
+    for (unsigned i = 0; i < 2; i++) {
+        Path p = optical_path(t, i, 0);
+        assert(fabs(irradiance(p, koi6002ae.tx.intensity) - 9) < 1e-10 &&
+               "At 15 degrees use the finished-port intensity and sensitivity once");
+        assert(fabs(required_intensity(p, koi6713bt.high, 1) - 3.6) < 1e-10);
+    }
+    t.port_floor = false;
+    assert(fabs(irradiance(optical_path(t, 0, 0), 3.6) - 2.25) < 1e-10 &&
+           "Keep two independent half-power lobes in the weak component experiment");
+    t = facing;
+    t.throughput = .90 * .90;
+    t.cm = 18;
+    assert(fabs(irradiance(optical_path(t, 0, 0), 3.6) - 9) < 1e-10 &&
+           "Apply the example 875 nm window transmission once per component");
+    t = facing;
+    t.port_floor = true;
+    t.yaw = 15;
+    assert(fabs(required_intensity(optical_path(t, 1, 2), 9, 1) - 1.0812) < .0001 &&
+           "Retain the Stick beam when replacing the turned endpoint");
+    // Everlight F1 figure 4, independent of the smooth lobe.
+    // At 15 degrees bracket the F1 between 15% and 32% of axial intensity.
+    for (int i = 0; i < 2; i++) {
+        double gain = i ? .32 : .15;
+        double budget = required_intensity((Path){5, gain}, 9, 1);
+        assert(budget > .225 && budget / .25 > diagnostic_mw_sr &&
+               "Recheck the direction of the quarter-path loss against the F1 plot");
+    }
+    t.cm = 20;
+    for (int ds = 0; ds < 2; ds++) {
+        t.filtered = false;
+        t.dc = 0;
+        Result edge = run(false, "port", ds, t);
+        assert(edge.complete && !edge.retries &&
+               "Check 9 uW/cm2 at both finished ports before comparing substitutions");
+        t.filtered = true;
+        t.dc = 490;
+        Result bright = run(false, "port", ds, t);
+        assert(bright.complete && !bright.retries &&
+               "Check minimum signal together with the settled facing background");
+    }
+}
+
 void standard(bool expanded) {
+    check_ports();
     if (expanded)
         puts("pair,trial,cm,offset_cm,yaw_deg,left_tx_uW_cm2,right_tx_uW_cm2,left_recovery_us,"
              "right_recovery_us,"
@@ -475,12 +545,20 @@ void standard(bool expanded) {
     study(true, expanded, NULL);
 }
 
+static void describe_fixture(void) {
+    printf("Conditional substitution uses %.1f mW/sr and component lobes. "
+           "See --envelope for required output.\n",
+           diagnostic_mw_sr);
+}
+
 void substitute(unsigned stride) {
+    describe_fixture();
     for (unsigned row = 1; row <= (stride ? 6u : 4u); row++) {
         unsigned mask = row > 4 ? 3 : row;
         Comparison c = {.loaded = row > 4 ? row - 4 : 0,
                         .stride = stride,
                         .mask = mask == 4 ? 1 : mask,
+                        .stick_mw_sr = diagnostic_mw_sr,
                         .response = 1,
                         .service = 10};
         study(mask == 4, false, &c);
@@ -504,8 +582,12 @@ void substitute(unsigned stride) {
         t.yaw = 15;
         for (unsigned mask = 2; mask <= 3; mask++)
             for (int f = 1; f <= 3; f++) {
-                Comparison c = {
-                    .stride = stride, .mask = mask, .response = 1, .service = 10, .boost = f};
+                Comparison c = {.stride = stride,
+                                .mask = mask,
+                                .stick_mw_sr = diagnostic_mw_sr,
+                                .response = 1,
+                                .service = 10,
+                                .boost = f};
                 Result r = trial(false, "direction", false, t, &c);
                 printf("yaw mask %u right light x%d: complete %u retries %u decisions %u wrong %u "
                        "phantom %u refused %u\n",
@@ -514,14 +596,22 @@ void substitute(unsigned stride) {
     }
     for (unsigned i = 0; i < 4; i++) {
         const double us[] = {0, 10, 40, 80};
-        Comparison c = {.stride = stride, .mask = 1, .response = 1, .service = us[i]};
+        Comparison c = {.stride = stride,
+                        .mask = 1,
+                        .stick_mw_sr = diagnostic_mw_sr,
+                        .response = 1,
+                        .service = us[i]};
         Result a = trial(false, "service", false, facing, &c);
         Result b = trial(false, "service", true, facing, &c);
         printf("delivery %.0f us: trade %d HGSS %d, %u wrong %u phantom\n", us[i], a.complete,
                b.complete, c.wrong, c.phantom);
     }
     for (int ds = 0; ds < 2; ds++) {
-        Comparison c = {.stride = stride, .mask = 1, .response = .1, .service = 10};
+        Comparison c = {.stride = stride,
+                        .mask = 1,
+                        .stick_mw_sr = diagnostic_mw_sr,
+                        .response = .1,
+                        .service = 10};
         Result a = trial(false, "spectral", ds, facing, &c);
         printf("10%% return response: %s completion %d\n", ds ? "HGSS" : "trade", a.complete);
     }
@@ -640,7 +730,7 @@ static bool paired(const char *name, bool ds, Trial t, Comparison c) {
     summary(name, c);
     return c.passed;
 }
-void conversations(bool nonlinear) {
+static Scene receiver(int unit, bool nonlinear) {
     Scene a = {.period = 249,
                .contrast = 2,
                .motion = 60,
@@ -649,10 +739,20 @@ void conversations(bool nonlinear) {
                .assist = true,
                .adapt = true,
                .step = nonlinear ? .001 : 0};
-    Scene b = a;
-    b.unit = 1;
+    a.unit = unit;
+    return a;
+}
+
+void conversations(bool nonlinear) {
+    describe_fixture();
+    Scene a = receiver(0, nonlinear), b = receiver(1, nonlinear);
     b.background = .3;
-    Comparison c = {.scene = {a, b}, .response = 1, .service = 10, .mask = 1, .verbose = nonlinear};
+    Comparison c = {.scene = {a, b},
+                    .stick_mw_sr = diagnostic_mw_sr,
+                    .response = 1,
+                    .service = 10,
+                    .mask = 1,
+                    .verbose = nonlinear};
     puts("trial first bytes wrong unmatched withheld uncertain rescued invalid borrow searches "
          "triple flexible sealed weak flashes peak needed single multiple");
     if (!nonlinear) {
@@ -782,4 +882,90 @@ void conversations(bool nonlinear) {
     c.scene[0].adapt = false;
     bool fixed = paired("fixed", false, facing, c);
     assert(adjusted && !fixed && "Test a fresh placement during local transmission after clipping");
+}
+
+// Solve for the product of axial intensity and peer spectral gain.
+// The old 2.1 mW/sr discrimination probe plays no part in this calculation.
+static void bracket(Trial t, const char *name, bool ds, unsigned side) {
+    unsigned mask = 1u << side;
+    assert(!ds || !side);
+    Result base = run(false, name, ds, t);
+    Path outgoing = optical_path(t, side, mask);
+    double needed = required_intensity(outgoing, ds ? koi6713bt.high : koi6002ae.high, 1);
+    double incoming = irradiance(optical_path(t, 1 - side, mask),
+                                 ds ? koi6713bt.tx.intensity : koi6002ae.tx.intensity);
+    printf("%s %s %.4f %.4f %d", name,
+           ds     ? "HGSS"
+           : side ? "right"
+                  : "left",
+           incoming, needed, base.complete && !base.retries);
+    for (int sign = -1; sign <= 1; sign += 2) {
+        Comparison c = {
+            .stick_mw_sr = needed * (1 + sign * .01), .mask = mask, .response = 1, .service = 10};
+        c.scene[side] = receiver(side, false);
+        Result r = trial(false, name, ds, t, &c);
+        assert(!c.wrong && !c.phantom && "Check G5 publications against the independent sender");
+        if (!t.filtered) {
+            assert(base.complete && !base.retries &&
+                   "Confirm original first attempts before interpreting the direct comparison");
+            if (sign < 0)
+                assert(!r.complete && "The direct peer must miss light below its decision level");
+            else
+                assert(r.complete && !r.retries &&
+                       "Check both directions and the phase before revising the direct bracket");
+        }
+        printf(" %d/%u/%u", r.complete, r.retries, c.received);
+    }
+    putchar('\n');
+    fflush(stdout);
+}
+
+// Hold the light, peer and TX budget fixed while changing only
+// the circuit calculation and the sampler cadence.
+static void background_control(Trial t, bool nonlinear, int g) {
+    double needed = required_intensity(optical_path(t, 0, 1), koi6002ae.high, 1);
+    Comparison c = {
+        .stick_mw_sr = needed * 1.01, .mask = 1, .response = 1, .service = 10, .verbose = true};
+    c.scene[0] = receiver(0, nonlinear);
+    c.scene[0].period = g;
+    printf("A on left, %s, %d cycles, %g background\n", nonlinear ? "curve" : "linear", g, t.dc);
+    paired("weak and bright", false, t, c);
+    Scene isolated = c.scene[0];
+    isolated.background = t.dc * .055;
+    probe_phases(isolated, optical_path(t, 1, 1));
+}
+
+void envelope(void) {
+    check_ports();
+    puts("path peer G5_uW_cm2 effective_mW_sr_for_9 original_first "
+         "99pct(done/probes_added/bytes) 101pct(done/probes_added/bytes)");
+    for (unsigned i = 0; i < 3; i++) {
+        bool ds = i == 2;
+        unsigned side = i == 1;
+        Trial t = facing;
+        t.port_floor = true;
+        bracket(t, "port-5", ds, side);
+        t.yaw = 15;
+        bracket(t, "port-5-yaw", ds, side);
+        t.cm = 20;
+        bracket(t, "port-20-yaw", ds, side);
+        t.filtered = true;
+        t.dc = 490;
+        bracket(t, "filtered-20-yaw-490", ds, side);
+        t = facing;
+        t.yaw = 15;
+        t.throughput = .25;
+        bracket(t, "quarter-5-yaw", ds, side);
+    }
+    Trial t = facing;
+    t.port_floor = true;
+    t.filtered = true;
+    t.cm = 20;
+    t.yaw = 15;
+    background_control(t, false, 249);
+    t.dc = 490;
+    for (int g = 243; g <= 255; g += 6) {
+        background_control(t, false, g);
+        background_control(t, true, g);
+    }
 }

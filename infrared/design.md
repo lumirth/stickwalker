@@ -172,5 +172,7 @@ the instrument itself.
 I'd change direction if measured work in the simulator makes the
 cadence untenable, if small credible disturbances defeat every setting
 we can select, or if the strong alternative works only with information
-the Stick cannot possess. Reopen transmission separately if the required
-outgoing intensity or angular coverage asks too much of G46.
+the Stick cannot possess. Evaluate [outgoing coverage](standard.md#what-must-the-stick-send)
+alongside G5. At 15° the modeled Stick needs 4.81 times as much axial
+output as on axis, while its diode retains 68% of its response. A
+better reader alone cannot recover that transmit margin.

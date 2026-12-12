@@ -17,10 +17,15 @@ disagree about weaker signals and fast replies.
 
 | Independent choice at each end | Intensity | Optical width | Low input | High input | Recovery |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| KOI-6002A(E) | 3.6 mW/sr | 1.7 µs | Unknown | ≥9 µW/cm² assumed | 60 typical / 200 µs maximum |
-| KOI-6713BT | 3.6 mW/sr | 1.9 µs | Unknown | ≥9 µW/cm² assumed | 60 typical / 200 µs maximum |
-| KOI-6002A (2011 typical) | 3.6 mW/sr | 1.7 µs | Unknown | ≥9 µW/cm² assumed | 100 µs typical / 150 µs maximum |
+| KOI-6002A(E) | 3.6 mW/sr | 1.7 µs | — | ≥9 µW/cm² assumed | 60 typical / 200 µs maximum |
+| KOI-6713BT | 3.6 mW/sr | 1.9 µs | — | ≥9 µW/cm² assumed | 60 typical / 200 µs maximum |
+| KOI-6002A (2011 typical) | 3.6 mW/sr | 1.7 µs | — | ≥9 µW/cm² assumed | 100 µs typical / 150 µs maximum |
 | HSDL-3208 comparison | 8 mW/sr | 1.6 µs | ≤1 µW/cm² | ≥8.1 µW/cm² | 70 µs typical |
+
+A dash means there is no separate specified rejection level in the
+candidate sheet. Keep the HSDL low test local to HSDL. For the KOI
+comparison everything required at 9 can be tested directly, and a
+weaker signal can be evaluated against both responses below.
 
 HSDL-3208 pp. 4–5 give high-power intensity at 50 mA and 25 °C and
 width at 1.6 µs TXD. Its input limits apply to qualifying in-band
@@ -45,9 +50,10 @@ this finite set is weaker than establishing IrPHY compliance.
   path gives a limiting distance ratio approaching $\sqrt{8.1}$ across
   that interval for a fixed source. This is sensitivity to an input,
   with no information about the population distribution.
-- **Open.** There is no supported single switching point, distance,
-  worst device, or universal lighting requirement. Report where the
-  alternatives disagree before drawing a comparison with the Stick.
+- **Use the overlap.** Start with the [finished-port comparison](standard.md#two-ways-to-account-for-loss).
+  Keep tail results for each receiver separately. For instance, a filtered
+  receiver accepting a weaker pulse is evidence for that alternative
+  even if the direct receiver misses it.
 
 [Path geometry](light.c) separates distance, projection and throughput.
 A hypothetical 5.1 mm lateral offset at 5 cm changes 320 to about
@@ -130,8 +136,16 @@ establishes when these modules actually suppress RXD.
 
 The timing comparisons use 0.05 µs rise and 0.1 µs fall for A(E) and BT,
 1.7 and 1.9 µs widths respectively, and 60 µs typical recovery. Treat
-the tabulated edge times as full linear ramps. Exact shapes and the
-measurement levels are uncertain. HSDL retains symmetric 0.4 µs ramps.
+the tabulated edge times as full linear ramps. HSDL retains symmetric
+0.4 µs ramps. IrPHY defines edges between 10% and 90%. Reading a
+Kodenshi maximum that way extends a linear ramp by 25%, e.g. from
+0.60 to 0.75 µs. For a trapezoid of fixed peak and half-height width,
+the extra area outside that width exactly replaces what was lost
+inside. The total charge at constant responsivity is invariant. A
+partial exposure can still change. At each candidate's shortest width
+and the 9 µW/cm² reference on 490 steady background, the [dense train
+test](../tests/optics/receiver.c) retains all 216 pulses and 24 bytes
+under both conventions for the responses tested here.
 
 The 2011 ordinary A uses 0.02 µs typical ramps and 1.7 µs width.
 Its typical 100 µs latency equals the older maximum. Exercise 1.6 and
@@ -191,5 +205,9 @@ Dispatch is due in $5×225-r$ units. The next byte takes 640 units after
 the gap and wins a tie. The first whole-unit gap giving separate handling
 is $486-r$. Testing both sides at every phase with continuous edge timing
 gives **35.54–65.92 µs**. The short side joins the writes and fails the
-checksum. The long side gives a clean refusal. The actual on-air gap
-between queued writes is unknown.
+checksum. The long side gives a clean refusal. For this scheduler any
+integer gap below 262 units merges at every phase and 486 or more
+separates at every phase within the reply deadline. Only the intervening
+224 gaps need a phase decision. The 100 µs reference is safely above
+this transition. Preserve the merged outcome when testing a cartridge
+that queues the writes back to back.

@@ -185,12 +185,12 @@ static void spacing(void) {
     Walker w;
     unsigned min = 999, max = 0;
     for (unsigned phase = 0; phase < COUNT; phase++) {
-        double latency = phase / 7.3728 / 5;
+        double latency = phase / GRID_PER_US / 5;
         double rise =
             koi6713bt.tx.rise * koi6002ae.high / irradiance((Path){5, 1}, koi6713bt.tx.intensity);
         // Five polls, then eight characters through the middle of the final stop bit.
-        unsigned last =
-            (unsigned)ceil((20000 + 5 * latency + rise) * 7.3728) + 8 * CHAR_TIME - CHAR_TIME / 20;
+        unsigned last = (unsigned)ceil((20000 + 5 * latency + rise) * GRID_PER_US) + 8 * CHAR_TIME -
+                        CHAR_TIME / 20;
         unsigned gap = 5 * COUNT - last % COUNT - CHAR_TIME;
         if (gap + 1 < min)
             min = gap + 1;
@@ -202,7 +202,7 @@ static void spacing(void) {
                            .period = 4000,
                            .pause = 150,
                            .processing = latency,
-                           .write_gap = (gap + extra) / 7.3728};
+                           .write_gap = (gap + extra) / GRID_PER_US};
             Endpoint *left = station(koi6002ae, 0), *right = station(koi6713bt, 0);
             left->walker = &w;
             left->clock.sample16 = false;
@@ -219,8 +219,8 @@ static void spacing(void) {
         }
     }
     assert(min == 262 && max == 486);
-    printf("First separate writes across %u phases: %.2f to %.2f us.\n", COUNT, min / 7.3728,
-           max / 7.3728);
+    printf("First separate writes across %u phases: %.2f to %.2f us.\n", COUNT, min / GRID_PER_US,
+           max / GRID_PER_US);
 }
 
 // The probing walker needs to hear the first pulse of the other unit's

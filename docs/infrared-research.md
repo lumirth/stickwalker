@@ -31,6 +31,13 @@ visible and link a way to reproduce the result. Explain what changes if
 a disputed input changes. A reader should be able to replace one assumption
 and find the decisions that depend on it.
 
+When a value is missing, solve first for what would change the answer.
+For example the [return path](../infrared/standard.md#what-must-the-stick-send)
+needs one product, the [write gap](../infrared/peers.md) needs two
+phase limits and the [quiet crossing](../infrared/placement.md) can
+be observed directly. Test either side of a consequential boundary.
+Keep a question open only for the decision that still depends on it.
+
 ## One pulse can separate two explanations
 
 The [walker probe](hardware/peers.md#walker-clocks) is `0x56` on the wire.

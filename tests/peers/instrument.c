@@ -222,6 +222,64 @@ int sample_scope(Scope *p, Span x, bool tx) {
     return p->packet[p->pending - 1];
 }
 
+// Sweep an isolated discovery byte one CPU cycle at a time. Start each
+// phase from the same settled state, without any TX or protocol feedback.
+void probe_phases(Scene s, Path path) {
+    assert(!s.binary && "Replay exactly the same nine-read counts in both listeners");
+    Scope *base = instrument(s, 1, .055, 0), *p = malloc(sizeof(*p));
+    assert(p);
+    for (int i = 0; i < 300; i++)
+        sample_scope(base, (Span){base->release, base->next, 0, 0}, false);
+    assert(base->placement.ready && !base->pending &&
+           "Check quiet calibration before sweeping phase");
+    for (unsigned byte = 0x56; byte <= 0x57; byte++) {
+        int accepted = 0, complete = 0, exact = 0, margin = s.period;
+        for (int phase = 0; phase < s.period; phase++) {
+            *p = *base;
+            Listener rigid = p->rx;
+            rigid.motion = 0;
+            Light l = {0};
+            double at = p->release;
+            transmit(&l, path, koi6002ae.tx, at + (phase + .5) / p->hz, (uint8_t[]){byte}, 1);
+            Ray ray = {&l, 0};
+            unsigned marks = 0;
+            bool replayed = false;
+            while (p->next <= base->release + 130) {
+                double end = fmin(p->next, boundary(&ray, at));
+                unsigned before = p->gates;
+                sample_scope(p, incident(&ray, &(Ray){0}, at, end), false);
+                if (before != p->gates) {
+                    if (p->rx.used)
+                        marks = p->rx.used;
+                    listen_count(&rigid, p->last_code);
+                    if (rigid.sealed) {
+                        assert(rigid.sealed == 1 && rigid.bytes[0] == byte &&
+                               "Check even the fixed-edge diagnostic against the wire");
+                        assert(!replayed && "An isolated byte must yield at most one train");
+                        replayed = true;
+                        if (rigid.single < margin)
+                            margin = rigid.single;
+                        exact++;
+                    }
+                }
+                at = end;
+            }
+            assert((!p->pending || (p->pending == 1 && p->packet[0] == byte)) &&
+                   "Compare each isolated publication with the transmitted byte");
+            if (replayed)
+                assert((rigid.single >= s.motion) == !!p->pending &&
+                       "Check the inferred movement budget against the live listener");
+            accepted += p->pending;
+            complete += marks == (byte == 0x56 ? 5 : 4);
+        }
+        printf("  isolated %02x of %d phases by 130 us: expected marks %d, accepted %d, "
+               "rigid %d, common movement budget %d cycles\n",
+               byte, s.period, complete, accepted, exact, exact == s.period ? margin : -1);
+    }
+    free(p);
+    free(base);
+}
+
 typedef struct {
     int single, deep, dark, hits;
     double quiet, reserve[3];

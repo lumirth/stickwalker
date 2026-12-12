@@ -75,8 +75,10 @@ Review [what we'd build and why](infrared/design.md) before adopting a
 production architecture. Favor a continuous timed measurement, electrical
 settings chosen from quiet, and whole-train decisions. Keep both edges,
 depth and explicit timing gaps. No experimental decoder is ready for a
-real save. Neither fitted outgoing power nor a bound on silent changes
-of response has been established.
+real save. Compare [the effective output needed in each direction](infrared/standard.md#what-must-the-stick-send)
+separately from G5. Challenge any proposed timing allowance against
+[the weakest phase](infrared/standard.md#when-a-completed-trade-hides-a-weakness)
+and the movement the instrument itself can cause.
 
 ## 7. Engineer the port
 
