@@ -1,5 +1,10 @@
 # Booting the StickS3 firmware
 
+This is the application harness from Step 2.5D. During the
+[independent simulator work](../TASKS.md#25-build-a-reusable-sticks3-simulator),
+leave this integration at that revision. Use the fork's [standalone checks](https://github.com/lumirth/esp32sim/blob/9eb283dfb9de9e0d4302e1033d50dcbfe05cf3c9/docs/k150.md#reproduce-the-checks)
+for the board. Reassess the application checks in Step 2.6.
+
 Run from the repo root with the [firmware SDK](../docs/building.md#firmware),
 Rust from rustup and Python 3.11 or newer. Cargo fetches the pinned esp32sim commit.
 No serial port, cartridge, game ROM, personal save or previous run is needed.
@@ -46,7 +51,8 @@ commit of [the fork](https://github.com/lumirth/esp32sim). The normal run
 uses [Cargo.lock](Cargo.lock) with `--locked`. See the [emulator license](ESP32SIM-LICENSE) and the
 [Bosch image license](https://github.com/lumirth/esp32sim/blob/316e036e3f6202b19f02af578d1471c00d74882c/esp32s3/src/board/k150/BOSCH-LICENSE). No emulator checkout is required.
 
-To edit the emulator alongside Stickwalker, use a separate clone.
+For later integration work, the local override accepts a separate checkout.
+Use it after recording the independently evaluated emulator revision.
 
 ```sh
 git clone https://github.com/lumirth/esp32sim.git ../esp32sim
@@ -55,10 +61,10 @@ sim/run --esp32sim ../esp32sim sleep journal power-cut
 
 The option applies Cargo path patches for this invocation, including uncommitted
 edits. Cargo keeps the development lockfile under `build/sim/local/`. Omit the
-option to return to the pin. To adopt a change, run the [fork tests](https://github.com/lumirth/esp32sim#esp32sim),
-push the emulator commit, update both `rev` values together and run
-`cargo check --manifest-path sim/Cargo.toml`. Review the lockfile and run
-`sim/run` before committing both files.
+option to return to the pin. To adopt an evaluated revision, update both
+`rev` values together and run `cargo check --manifest-path sim/Cargo.toml`.
+Review the lockfile and record the application results separately from
+the fork's evidence.
 
 ## Test cost
 

@@ -25,6 +25,25 @@ second-core miss changes the result again for a cold 32-byte read. Treat
 these as sensitivity checks until execution and arbitration costs can be
 bounded for a specific path.
 
+## Which events can firmware see?
+
+This section describes the scheduler in the Step 2.5E fork revision. The
+[application pin](../../sim/Cargo.toml) remains at Step 2.5D.
+
+[Clocked S3 scheduling](https://github.com/lumirth/esp32sim/blob/9eb283dfb9de9e0d4302e1033d50dcbfe05cf3c9/docs/k150.md#scheduling-on-the-clocked-s3)
+separates elapsed reference ticks, active CPU cycles and the next instruction
+on each core. Light sleep advances the first and freezes the other two.
+A change of frequency changes the duration of outstanding execution work.
+A register effect occurs at issue in this model. Physical bus completion,
+synchronization and interrupt entry still need separate bounds.
+
+One [LX7 probe](https://github.com/lumirth/esp32sim/blob/9eb283dfb9de9e0d4302e1033d50dcbfe05cf3c9/esp32s3/tests/timeline.rs)
+reads G5 every 12 reference ticks and sweeps a five-tick digital pulse
+through the interval. The model records two transitions and latches the
+interrupt for all 12 phases. Only five phases put a high level under a
+read. This checks event ordering using synthetic widths. It says nothing
+about the shortest pulse the physical pad or diode can deliver.
+
 ## A clock discrepancy that survives the sleep test
 
 Trace the configuration through these files in the [pinned SDK](https://github.com/espressif/esp-idf/tree/fcae32885b0296b32044cb99ecbdc50d98dddb83/components).
