@@ -21,7 +21,7 @@ const PROGRAMS: &[Image] = include!(concat!(env!("OUT_DIR"), "/programs.rs"));
 const TICKS: u64 = esp32s3::periph::CPU_HZ / 1_000_000;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reading {
     start: u32,
     end: u32,
@@ -97,6 +97,8 @@ struct Profile {
     packed: bool,
     pre: u32,
     early_ticks: u64,
+    // Additional pull delay on successive gates, in CPU cycles.
+    slip: fn(usize) -> u64,
     io: u32,
     stall_gate: Option<(usize, u32)>,
     filter: bool,
@@ -419,6 +421,7 @@ fn capture(
             change = change.next_multiple_of(3);
         }
         if a.address == MUX && a.write.is_some_and(|v| v & PULL != 0) {
+            change += (p.slip)(gate);
             if gate == 19 {
                 change -= p.early_ticks;
             }
@@ -898,6 +901,151 @@ fn storage(unit: Unit, base: Profile) {
     );
 }
 
+// At 600 cycles, every three successive gates include a quiet crossing
+// under the support/spacing bounds. A censored result cannot be that
+// crossing. Return all quiet residues consistent with every triple.
+fn quiet_candidates(codes: &[Reading]) -> u32 {
+    codes.windows(3).fold(7, |mask, w| {
+        mask & w
+            .iter()
+            .filter(|r| (1..=9).contains(&r.code))
+            .fold(0, |seen, r| seen | (1 << (r.code % 3)))
+    })
+}
+
+// An 8N1 data flash and a one-bus-tick delay erase each other in the
+// sampled record. Check both interventions separately as well as together.
+fn timing_alias(unit: Unit, p: Profile) {
+    let (log, _) = execute(unit, p, &[]);
+    let late = Profile {
+        slip: |i| if i == 4 { 3 } else { 0 },
+        ..p
+    };
+    let read = |profile, byte| capture(unit, profile, &log, &[byte], 20., 1.8, 1.);
+    let blank = read(p, 0xff);
+    let flash = read(p, 0xfe);
+    let shifted = read(late, 0xff);
+    let both = read(late, 0xfe);
+    let crossings = [&blank, &flash, &shifted, &both].map(|r| r[4].code);
+    assert_eq!(
+        crossings,
+        [3, 0, 6, 3],
+        "Isolate the first data bit in gate four"
+    );
+    // execute checked that the ten bits are determined by their count.
+    assert_eq!(
+        blank, both,
+        "Compare all G5 bits and both timestamps before claiming an alias"
+    );
+    println!(
+        "timing alias: {crossings:?}, {} matching records",
+        blank.len()
+    );
+}
+
+fn residue_probe(unit: Unit, base: Profile) {
+    let mut p = calibrate(
+        unit,
+        Profile {
+            stride: 600,
+            io: 9,
+            packed: true,
+            ..base
+        },
+    );
+    // Move from quiet 9 to 3 so that two late bus ticks still fit.
+    p.delay += 6;
+    timing_alias(unit, p);
+    p.duration_us = 4720;
+    let (log, _) = execute(unit, p, &[]);
+    let release = log.iter().find(|a| a.address == GPIO + 0x28).unwrap().tick + 3;
+    let pull = log
+        .iter()
+        .find(|a| a.address == MUX && a.write == Some(INPUT | PULL))
+        .unwrap()
+        .tick;
+    let exposure = pull + 10 + p.delay as u64 + 9 - release;
+    let support = exposure + 624;
+    assert!(
+        support < 2 * 600 && (support + 600) * 6 < 12275,
+        "Recompute the three-gate quiet bound for this instruction layout"
+    );
+
+    // Negative controls. No triple can decide between the residues
+    // introduced by these sub-bus offsets, even in darkness.
+    let dark = |p| capture(unit, p, &log, &[], 5., 1., 1.);
+    let mut control = p;
+    control.slip = |i| (i % 3) as u64;
+    assert_eq!(quiet_candidates(&dark(control)), 0b111);
+    control.slip = |i| (i % 3 == 2) as u64;
+    assert_eq!(quiet_candidates(&dark(control)), 0b011);
+
+    p.slip = |i| (i % 3 * 3) as u64;
+    let quiet = dark(p);
+    assert!(
+        quiet
+            .iter()
+            .enumerate()
+            .all(|(i, w)| w.code == 3 + (p.slip)(i) as u32),
+        "Recheck quiet crossings before relying on whole bus ticks"
+    );
+
+    // 18 start alignments, repeated at each position in the slip sequence.
+    for (byte, power) in [2.25, 4.5, 9., 12., 18., 36.]
+        .into_iter()
+        .map(|x| (255, x))
+        .chain([(0, 2.25), (0, 9.)])
+    {
+        let codes = capture(unit, p, &log, &[byte; 54], (3600f64 / power).sqrt(), 1., 1.);
+        assert!(codes.windows(2).all(|w| w[1].start - w[0].start == 600));
+        let mask = quiet_candidates(&codes);
+        assert_eq!(
+            mask.count_ones(),
+            1,
+            "Check finite recharge, quiet timing and optical support"
+        );
+        let residue = mask.trailing_zeros();
+        let learned = (3..=codes.len())
+            .find(|&n| quiet_candidates(&codes[..n]) == mask)
+            .unwrap();
+        if byte == 0 && power == 2.25 {
+            let majority = codes.windows(5).find(|w| {
+                (0..3).any(|k| k != residue && w.iter()
+                    .filter(|r| (1..=9).contains(&r.code) && r.code % 3 == k)
+                    .count() >= 3)
+            }).expect("Keep a dense burst that distinguishes triple intersection from majority voting");
+            let counts: Vec<_> = majority.iter().map(|r| r.code).collect();
+            assert_ne!(quiet_candidates(majority) & mask, 0, "Intersect possible quiet remainders across triples, even when flashes outvote quiet");
+            println!("five-gate counterexample {counts:?}, quiet remainder {residue}");
+        }
+        let mut visible = [false; 540];
+        let mut known = [false; 540];
+        assert_eq!(codes.len(), quiet.len());
+        for (r, reference) in codes.iter().zip(&quiet) {
+            assert_eq!((r.start, r.end), (reference.start, reference.end));
+            assert_eq!(residue, reference.code % 3);
+            let changed = r.code == 0 || r.code == 10 || r.code % 3 != residue;
+            assert!(r.code <= reference.code && (!changed || r.code < reference.code));
+            // Truth only for scoring. Assign affected gates to the
+            // nearest bit start, including the first partial gate.
+            if r.code < reference.code {
+                let slot = ((i64::from(r.start) - 240) * 3 + 3125) / 6250;
+                assert!(slot % 10 == 0 || (byte == 0 && slot % 10 < 9));
+                known[slot as usize] = true;
+                visible[slot as usize] |= changed;
+            }
+        }
+        let any = known.into_iter().filter(|&x| x).count();
+        let seen = visible.into_iter().filter(|&x| x).count();
+        assert_eq!(
+            any,
+            if byte == 0 { 486 } else { 54 },
+            "Check the fixed-timing comparison before attributing a loss to timing ambiguity"
+        );
+        println!("residue {byte:02x} power {power} learned in {learned} gates, flashes distinguished {seen}/{any}");
+    }
+}
+
 fn main() {
     let unit = Unit::default();
     let loaded = Unit {
@@ -914,6 +1062,7 @@ fn main() {
         packed: false,
         pre: 0,
         early_ticks: 0,
+        slip: |_| 0,
         io: 1,
         stall_gate: None,
         filter: false,
@@ -921,6 +1070,7 @@ fn main() {
         delay: 9,
         scene: 0,
     };
+    residue_probe(unit, base);
     storage(unit, base);
     split_probe(unit, base);
     phase_probe(unit, base);

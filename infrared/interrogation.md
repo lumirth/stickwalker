@@ -151,3 +151,119 @@ At power 2.25 on B, moving from 27 + 33 to 36 + 23 changed one-count
 visibility from 200 phases to zero. These calculations grant full
 recharge, no switching charge and stable light. The [compiled version](g5.md#keeping-the-bits)
 uses finite recharge and a different capacitance curve.
+
+## Can a reading date its own pull?
+
+A bus tick spans three CPU cycles at 80 and 240 MHz. Suppose a pull
+can start zero, one or two **bus ticks** late while the reads stay put.
+Place the quiet crossing at count three for an on-time pull. If delay
+simply translates the quiet crossing, the possible quiet counts are
+**3, 6 and 9**. A count of five excludes quiet even though it's above
+the lowest quiet count. A drop from six to three can hide completely.
+
+### Learn the remainder during traffic
+
+Use the [packed LX7 loop](g5.md#keeping-the-bits) with one pull,
+600 cycles per gate and nine cycles per register write. The
+[probe](../sim/examples/g5.rs) uses a quiet run to place the ten reads.
+After that, infer the quiet remainder modulo three from the lit run alone.
+
+- From release to the last read takes 557 cycles. Grant a complete
+  reset and at most 624 cycles of light per flash (2.6 µs including
+  ramps). A flash can affect gates over a span of at most 1,181 cycles,
+  less than two gate periods. With [minimum spacing](phase.md#learning-quiet-while-receiving)
+  of 12,275/6 cycles, distinct flashes can't affect adjacent gates.
+  **Every three consecutive readings include at least one quiet one.**
+- In each triple list the remainders of counts one through nine.
+  Exclude zero and ten because we required all quiet crossings to fit
+  inside the reads. Intersect the lists across triples. Keep every
+  remaining possibility. A single all-quiet triple suffices. Even with
+  a flash in every data bit, the stop bit leaves more than four gate
+  periods clear between the last possible influence and the next.
+  A majority vote over five gates can fail with two flashes.
+- This calculation assumes stable electrical response, a fixed read
+  clock and one source. The compiled run uses finite recharge. Check
+  the inferred remainder against a separate dark run with identical
+  delays. Repeating delays of 0, 1, 2 **CPU cycles** instead leave all
+  three possibilities open in darkness. An occasional one-CPU-cycle
+  shift can still masquerade as light.
+
+Delay only the electrical pull by 0, 3, 6 CPU cycles in rotation.
+Keep instruction times fixed. Start 54 consecutive FF characters at
+1 µs, covering the 18 nominal start alignments at each position in
+the rotation. The inference gets no rotation schedule. With that
+schedule an observer could use the actual quiet count for each gate.
+Every flash changed at least one count relative to that control.
+
+| Power | Gates until one remainder | Flashes excluding quiet / 54 |
+| ---: | ---: | ---: |
+| 2.25 | 4 | 54 |
+| 4.5 | 4 | 54 |
+| 9 | 3 | 38 |
+| 12 | 3 | 54 |
+| 18 | 3 | 44 |
+| 36 | 5 | 54 |
+
+With 54 characters of 00 at power 2.25, the program recorded
+**2, 6, 9, 2, 5** in one window. Three readings vote for remainder
+two. Each triple permits both zero and two. After 32 gates the
+intersection from the start of the burst leaves only the correct zero.
+Reinterpreting the initial gates then gives 486 distinctions in 486
+flashes. At power 9 the result falls to 342 of 486. The score counts
+flashes with at least one incompatible reading. It says nothing about
+framing or successful byte decisions.
+
+### An entire byte can look identical
+
+In the same program start one character at 1.8 µs at power 9. Delay
+only the fifth pull by one bus tick. That gate covers data bit zero.
+
+| Wire byte | On time | 12.5 ns late |
+| --- | ---: | ---: |
+| FF | 3 | 6 |
+| FE | 0 | 3 |
+
+**On-time FF and delayed FE match across all 84 published records**,
+including all ten bits and both timestamps in each. This ambiguity
+exists before reducing the observations modulo three. It requires
+the unobserved delay to be possible. The experiment imposes it in
+the circuit model and makes no claim about its prevalence on an S3.
+
+### What would a second timestamp buy?
+
+Run `python3 tests/receiver.py --shape`. Return to the [ideal resets](#how-much-margin-reaches-the-input)
+on A and B. Place the single pull 50 and 65 cycles before the reads
+respectively. Enumerate delays independently for each gate and each
+hypothesis. Compare the full sets of possible quiet and lit readings.
+Count an arrival phase if either gate has disjoint sets. Add a
+hypothetical marker giving the bus tick of pull onset. Compare pairs
+of (count, marker) with a fixed clock phase. In the last column allow
+all integer delays from zero to six CPU cycles and show the range
+over three marker phases.
+
+| Unit, power | Whole bus ticks | With marker | Marker skew ±1 CPU cycle at bin edge | Any CPU tick with marker |
+| --- | ---: | ---: | ---: | ---: |
+| A, 4.5 | 200 | 200 | 200 | 0 |
+| A, 9 | 118 | 200 | 118 | 81–82 |
+| B, 9 | 200 | 200 | 200 | 0 |
+| B, 18 | 136 | 200 | 136 | 133–134 |
+
+At the center of a three-cycle bin, one cycle of varying skew in
+either direction preserves the marker. At the boundary it can move
+a reading into the neighboring bin. Changing the allowed pull delays
+can matter even more than the precision of the timer.
+
+One candidate is to enable G5 input and pull-down together in
+IO_MUX_GPIO5_REG. If the charged pad produces a rising input edge,
+MCPWM capture could date it while dedicated reads locate the fall.
+See ESP32-S3 [TRM v1.8](../SOURCES.md) §§6.4.3–4 and 36.3.4.
+[ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32s3/api-reference/peripherals/gpio.html)
+specifies zero for `gpio_get_level` with input disabled. That leaves open the edge at the capture
+channel, its skew relative to pull current or the effect of enabling
+the input on stored charge. An already-low pad may produce no edge.
+The experiment grants the timestamp. It doesn't emulate that route.
+
+Keep the full readings. A differing remainder can be useful evidence,
+but matching quiet cannot certify a blank. Before spending another
+peripheral, establish which delays can escape observation at the
+write itself.

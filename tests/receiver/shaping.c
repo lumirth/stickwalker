@@ -179,6 +179,83 @@ static void coverage(Pulls s, double power) {
     puts("");
 }
 
+// Shift the single pull by up to two bus ticks. Which observations
+// could also have come from quiet? Compare the actual sets of codes,
+// including holes. A hypothetical second observation dates the pull
+// on a three-cycle grid. Grant a fixed clock phase and vary the
+// difference between the electrical action and its marker each time.
+typedef struct {
+    int step, phase, skew;
+    bool marker;
+} PullClock;
+
+static bool overlap(PullClock c, const int quiet[7], const int lit[7]) {
+    for (int i = 0; i <= 6; i += c.step)
+        for (int j = 0; j <= 6; j += c.step) {
+            if (quiet[i] != lit[j])
+                continue;
+            if (!c.marker)
+                return true;
+            // Inclusive capture bins for the earlier and later action.
+            // Shift one bus period to keep division nonnegative.
+            int a = i < j ? i : j, b = i < j ? j : i;
+            if ((3 + a + c.phase + c.skew) / 3 >= (3 + b + c.phase - c.skew) / 3)
+                return true;
+        }
+    return false;
+}
+
+static void responses(Pulls s, const Light *l, int gate, int codes[7]) {
+    for (int i = 0; i <= 6; i++)
+        codes[i] = sample(s, l, gate * PERIOD / 240., READ, 0, -i);
+}
+
+static void timing(Pulls s, int unit) {
+    Light l = {0};
+    int quiet[7];
+    responses(s, &l, 0, quiet);
+    for (int i = 0; i <= 6; i++)
+        assert(quiet[i] == 3 + i && "Place all quiet crossings inside the read window");
+    printf("%c single pull %d cycles. Power, APB alone/marked/skew edge/skew center, "
+           "CPU alone/marked at phases 0/1/2\n",
+           'A' + unit, s.tail);
+    const PullClock clocks[] = {
+        {.step = 3},
+        {.step = 3, .marker = true},
+        {.step = 3, .marker = true, .skew = 1},
+        {.step = 3, .marker = true, .skew = 1, .phase = 1},
+        {.step = 1},
+        {.step = 1, .marker = true},
+        {.step = 1, .marker = true, .phase = 1},
+        {.step = 1, .marker = true, .phase = 2},
+    };
+    enum { N = sizeof clocks / sizeof *clocks };
+    for (double power = 2.25; power <= 36; power *= 2) {
+        int count[N] = {0};
+        for (int i = 0; i < PHASES; i++) {
+            flash(&l, (i + .5) * PERIOD / (240. * PHASES), power);
+            int a[7], b[7];
+            responses(s, &l, 0, a);
+            responses(s, &l, 1, b);
+            bool distinct[N];
+            for (int j = 0; j < N; j++) {
+                distinct[j] = !overlap(clocks[j], quiet, a) || !overlap(clocks[j], quiet, b);
+                count[j] += distinct[j];
+            }
+            assert((!distinct[0] || distinct[2]) && (!distinct[2] || distinct[1]) &&
+                   distinct[1] == distinct[3] &&
+                   "A centered marker must resolve all bus shifts even with one cycle of skew");
+            for (int j = 5; j < N; j++)
+                assert((!distinct[4] || distinct[j]) && (!distinct[j] || distinct[1]) &&
+                       "Keep the full CPU delay set and its whole-bus subset consistent");
+        }
+        printf(" %5.2f", power);
+        for (int j = 0; j < N; j++)
+            printf(" %3d", count[j]);
+        puts("");
+    }
+}
+
 void shaping(void) {
     order();
     InstrumentPad p;
@@ -193,6 +270,8 @@ void shaping(void) {
             l.count = 0;
             s.tail = tune(s, &l, &used);
             int q = sample(s, &l, 0, READ, 0, 0);
+            if (!early)
+                timing((Pulls){&p, 0, 0, s.tail + q - 3}, unit);
             for (int i = 0; i < 32; i++) {
                 l.count = 0;
                 transmit(&l, (Path){1, 1}, koi6002ae.tx, i * 2.5 / 32, (uint8_t[]){0}, 1);

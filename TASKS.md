@@ -91,8 +91,10 @@ messages to choose when to draw current. Its exact decisions are
 fragile between tested arrival times. The [split pull](infrared/interrogation.md#move-the-load-while-the-light-arrives)
 can give weak flashes more influence with two extra register writes.
 The gain can vanish if both pull durations vary independently. Favor
-the single pull while that timing remains unobserved. Seek operations
-whose electrical effects stay distinguishable across units.
+the single pull while that timing remains unobserved. A [whole bus
+tick](infrared/interrogation.md#can-a-reading-date-its-own-pull) can
+hide a data flash even in the full record. Find out which changes in
+pull timing the CPU can observe before adding a second timer.
 
 The [online reader](infrared/stream.c) is a counterexample to choosing
 a decoder by completed exchanges. It permits most [ordinary substitutions](infrared/standard.md#substituting-the-stick)
