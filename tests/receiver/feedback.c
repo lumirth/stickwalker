@@ -42,8 +42,8 @@ static void probe(Rig b, Candidate *v, int now, int wait) {
     tx.intensity = v->power * .001;
     transmit(&l, (Path){1, 1}, tx, v->start, (uint8_t[]){v->byte}, 1);
     Node *n = &v->n;
-    Load idle = {.background = b.ambient}, down = {b.ambient, 0, 1000. / 45},
-         up = {b.ambient, 3.3, 1000. / 45};
+    Load idle = {.background = b.ambient}, down = {b.ambient, 0, 1000. / 45, 0},
+         up = {b.ambient, 3.3, 1000. / 45, 0};
     int i = now + wait;
     if (i > end)
         i = end;
@@ -213,7 +213,7 @@ static Rig sensor(double ambient) {
 static Node initial(Rig b, int *now) {
     Light dark = {0};
     Node start = {.charge = b.low};
-    Load up = {b.ambient, 3.3, 1000. / 45};
+    Load up = {b.ambient, 3.3, 1000. / 45, 0};
     *now = 0;
     while (start.charge < b.high)
         step(b, &start, &dark, up, ++*now);
@@ -271,7 +271,7 @@ static void cancellation(void) {
     Light l = {0};
     Load idle = {.background = b.ambient};
     step(b, &a, &l, idle, now + 1);
-    step(b, &extra, &l, (Load){b.ambient, 3.3, 1000. / 45}, now + 1);
+    step(b, &extra, &l, (Load){b.ambient, 3.3, 1000. / 45, 0}, now + 1);
     double diff = extra.charge - a.charge;
     Emitter tx = koi6002ae.tx;
     double power = diff / (tx.width * b.c.sensitivity);

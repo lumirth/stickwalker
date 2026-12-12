@@ -14,7 +14,7 @@ static bool low(Board b, unsigned ticks, unsigned pull, double pulse) {
                .spans = {{0, .1, bg, bg}, {.1, 1.8, bg + pulse, bg + pulse}, {1.8, read, bg, bg}}};
     ReferenceNode n = {.volts = b.diode.supply, .high = true};
     evolve(&n, b, &l, (Load){.background = b.background}, end);
-    evolve(&n, b, &l, (Load){b.background, 0, 1000 / b.pull_kohm}, read);
+    evolve(&n, b, &l, (Load){b.background, 0, 1000 / b.pull_kohm, 0}, read);
     return !n.high;
 }
 
@@ -48,7 +48,7 @@ static double rising(Board b, double power) {
     Light l = {.count = 1, .spans = {{0, 2, power, power}}};
     ReferenceNode n = {0};
     while (!n.high && n.time < 2)
-        evolve(&n, b, &l, (Load){0, 3.3, 1000 / b.pull_kohm}, n.time + .00025);
+        evolve(&n, b, &l, (Load){0, 3.3, 1000 / b.pull_kohm, 0}, n.time + .00025);
     return n.high ? n.time : INFINITY;
 }
 

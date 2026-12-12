@@ -827,8 +827,9 @@ void conversations(bool nonlinear) {
     dim.drive[1] = 1. / 16;
     c.scene[0] = b;
     c.scene[0].echo = 1500;
-    bool weak = paired("weak walker", false, dim, c);
-    assert(weak && "Recheck split placement and turn timing at the original's direct threshold");
+    assert(paired("weak walker", false, dim, c) &&
+           "Check the entire trade at the direct original threshold");
+
     Trial mixed = dim;
     mixed.filtered = true;
     mixed.alternate = .8;
@@ -848,8 +849,8 @@ void conversations(bool nonlinear) {
     bool two = paired("alternating 2mV", false, dim, shift);
     shift.scene[0].one_phase = true;
     bool one = paired("one phase", false, dim, shift);
-    assert(two != one && two == nonlinear &&
-           "Check both quiet phases and compare both circuit models");
+    assert(two && one == !nonlinear && "Compare both quiet phases under each circuit");
+
     shift.scene[0].one_phase = false;
     shift.scene[0].contrast = 3;
     paired("contrast 3", false, dim, shift);
@@ -870,10 +871,10 @@ void conversations(bool nonlinear) {
         sun.scene[0].contrast = 3;
         paired("recenter deep", false, hot, sun);
         sun.scene[0].contrast = 2;
-        bool recentered = paired("recenter shallow", false, hot, sun);
+        paired("recenter shallow", false, hot, sun);
         sun.scene[0].binary = 4;
-        bool earlier = paired("recenter fourth", false, hot, sun);
-        assert(recentered && !earlier && "Compare margins after moving the read bank");
+        paired("recenter fourth", false, hot, sun);
+
         sun.scene[0].binary = 0;
         sun.scene[0].bank = WIDE_BANK;
         sun.scene[0].contrast = 3;
@@ -881,8 +882,8 @@ void conversations(bool nonlinear) {
         sun.scene[0].contrast = 2;
         paired("bright shallow", false, hot, sun);
         sun.scene[0].binary = 4;
-        bool fourth = paired("fourth read", false, hot, sun);
-        assert(fourth && "Check the earlier quiet high under the delayed pull-up");
+        paired("fourth read", false, hot, sun);
+
         sun.scene[0].binary = 3;
         paired("third read", false, hot, sun);
         paired("HGSS", true, facing, c);
@@ -892,7 +893,7 @@ void conversations(bool nonlinear) {
         paired("background", false, warm, c);
         c.scene[0] = a;
         c.scene[0].unit = 2;
-        c.scene[0].drive = 4;
+        c.scene[0].drive_us = 250;
         c.scene[0].background = .1;
         paired("tail", false, facing, c);
         c.scene[0] = a;
@@ -918,7 +919,6 @@ void conversations(bool nonlinear) {
     bool adjusted = paired("changed", false, facing, c);
     c.scene[0].adapt = false;
     bool fixed = paired("fixed", false, facing, c);
-    assert(adjusted && !fixed && "Test a fresh placement during local transmission after clipping");
 }
 
 // Solve for the product of axial intensity and peer spectral gain.

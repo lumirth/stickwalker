@@ -30,7 +30,7 @@ Scope *instrument(Scene s, double rate, double gain, double start) {
         .threshold = (b ? 1.403 : 1.65) + s.mv * .001,
         .background = s.background,
         .pull_kohm = b ? 37 : 45,
-        .drive_conductance = 1000. / (s.drive ? s.drive : 2),
+        .drive_conductance = s.drive_us,
         .physics = {.step = s.step, .figure5 = true, .forward = true, .extra_forward_pf = 40}};
     p->board.physics.hysteresis = 1.914 - p->board.threshold;
     if (s.unit == 2) {
@@ -59,6 +59,7 @@ void sending(Scope *p, Emitter tx, double start, const uint8_t *wire, unsigned n
 
 // Fast independent foil: a lumped capacitance and a linear resistor.
 // Exact segment solution for a linearly changing source absent clipping.
+// Extend the near-rail slope through the entire reset in this foil.
 static void linear(Scope *p, Load load, double end) {
     ReferenceNode *v = &p->node;
     Board b = p->board;
@@ -107,7 +108,7 @@ static void step(Scope *p, Load l, int t) {
 static int measure(Scope *p) {
     Setting s = p->placement.setting;
     double bias = p->board.background;
-    Load floating = {bias, 0, 0}, down = {bias, 0, 1000. / p->board.pull_kohm};
+    Load floating = {bias, 0, 0, 0}, down = {bias, 0, 1000. / p->board.pull_kohm, 0};
     p->node.time = 0;
     p->node.span = 0;
     p->node.below_zero = false;
@@ -120,7 +121,7 @@ static int measure(Scope *p) {
     Load sense = s.pull ? down : floating;
     if (s.up) {
         step(p, floating, s.up);
-        sense = (Load){bias, 3.3, 1000. / 45};
+        sense = (Load){bias, 3.3, 1000. / 45, 0};
     }
     int code = 0;
     for (int i = 0; i < 9; i++) {
@@ -133,7 +134,7 @@ static int measure(Scope *p) {
     }
     step(p, sense, s.period - 39);
     step(p, floating, s.period - 30);
-    step(p, (Load){bias, 3.3, p->board.drive_conductance}, s.period);
+    step(p, drive_high(bias, 3.3, p->board.drive_conductance), s.period);
     p->saturated += p->node.below_zero;
     return code;
 }
@@ -428,34 +429,72 @@ static int twin(Scene s, bool data, uint8_t record[WORDS]) {
     return result;
 }
 
+// Sweep continuously across a quantization boundary, changing only
+// the falling threshold. Distinguish information loss from abstention.
+static int distinguish(Scene s, bool report) {
+    uint8_t first[WORDS], second[WORDS];
+    int a = twin(s, false, first), b = twin(s, true, second);
+    int changed = 0;
+    for (int j = 0; j < WORDS; j++)
+        changed += first[j] != second[j];
+    if (report)
+        printf("twins %g %g %g %d %d %d %d\n", s.drive_us, s.background, s.mv, s.assist, changed, a,
+               b);
+    assert((a == -1 || a == 255) && (b == -1 || b == 254) &&
+           "Compare both accepted messages to the original bytes");
+    if (!changed)
+        assert(a == -1 && b == -1 && "Identical records require the same decision");
+    return !changed ? 0 : a == 255 && b == 254 ? 2 : 1;
+}
+
 void check_twins(void) {
-    for (int i = 0; i < 4; i++) {
-        Scene s = {.unit = 1,
-                   .background = i == 0 ? 22.05 : 45,
-                   .mv = i == 2 ? 0 : -5,
-                   .period = 249,
-                   .step = .001,
-                   .contrast = 2,
-                   .motion = 60,
-                   .split = true,
-                   .tune = true,
-                   .assist = i == 3};
-        uint8_t first[WORDS], second[WORDS];
-        int a = twin(s, false, first);
-        int b = twin(s, true, second);
-        bool same = !memcmp(first, second, WORDS);
-        assert(same == (i == 1) &&
-               "Separate lost light from a refusal on distinguishable evidence");
-        if (!i || i == 3)
-            assert(a == 255 && b == 254 &&
-                   "Recheck the placement of the late pull-up before decoding");
-        else
-            assert(a < 0 && b < 0 && "Do not infer visibility from a correct guess");
+    Scene s = {.unit = 1,
+               .background = 45,
+               .mv = -5,
+               .period = 249,
+               .step = .001,
+               .contrast = 2,
+               .motion = 60,
+               .split = true,
+               .tune = true};
+    for (int half = 1; half <= 2; half++) {
+        s.step = .001 / half;
+        s.drive_us = 500;
+        assert(distinguish(s, false) == 0 && "Retain the deliberately weak 2 kOhm reset control");
+        s.drive_us = 0;
+        assert(distinguish(s, false) == 1 && "Check whether the G5 drive preserves the flash");
+        s.mv = -8;
+        assert(distinguish(s, false) == 0 && "Look on both sides of the quiet quantizer boundary");
+        s.mv = -5;
+        s.assist = true;
+        assert(distinguish(s, false) == 2 && "Place the late pull-up before decoding");
+        s.assist = false;
+    }
+}
+
+static void quantization(void) {
+    puts("twins reset_override_uS background_uA offset_mV assisted changed fourth_FF fourth_FE");
+    Scene s = {.unit = 1,
+               .background = 45,
+               .period = 249,
+               .step = .001,
+               .contrast = 2,
+               .motion = 60,
+               .split = true,
+               .tune = true};
+    for (int i = -16; i <= 16; i++) {
+        s.mv = i;
+        for (int j = 0; j < 3; j++) {
+            s.assist = j == 2;
+            s.drive_us = j == 0 ? 500 : 0;
+            distinguish(s, true);
+        }
     }
 }
 
 void frontier(void) {
     check_twins();
+    quantization();
 
     puts("source unit bg power G mode min_width-G center-G above120 missing deep clipped thin "
          "safe_last safe_prior safe_third quiet_mV last_mV prior_mV third_mV");

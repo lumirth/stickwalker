@@ -32,6 +32,8 @@ static double capacitance(Board b, double v) {
 
 static double slope(Board b, Load load, double v, double flux) {
     double current = load.conductance * (load.bias - v);
+    if (load.limit_ua && current > load.limit_ua)
+        current = load.limit_ua;
     if (b.physics.nonlinear_pull && load.bias == 0)
         current *= (1 + 1.65 / 3.3) / (1 + fmax(0, v) / 3.3);
     if (b.physics.forward && v < 0)
@@ -45,12 +47,16 @@ static double slope(Board b, Load load, double v, double flux) {
 void evolve(ReferenceNode *s, Board b, const Light *l, Load load, double end) {
     Physics p = b.physics;
     assert(p.step > 0 && p.step <= .001 && end >= s->time);
-    assert(isinf(load.conductance) || load.conductance <= 500);
+    // Resolve even the shortest high-drive RC near the rail. C(V)
+    // decreases monotonically in reverse bias for both curves.
+    double step = p.step;
+    if (isfinite(load.conductance) && load.conductance > 500)
+        step = fmin(step, capacitance(b, b.diode.supply) / (8 * load.conductance));
     while (s->time < end) {
         while (s->span < l->count && l->spans[s->span].end <= s->time)
             s->span++;
         const Span *r = s->span < l->count ? &l->spans[s->span] : NULL;
-        double until = fmin(end, s->time + p.step);
+        double until = fmin(end, s->time + step);
         double x = 0, rate = 0;
         if (r && s->time < r->start)
             until = fmin(until, r->start);
@@ -113,7 +119,7 @@ static double recover_high(Board b) {
     evolve(&n, b, &l, (Load){0}, 1.7);
     assert(n.below_zero && !n.high);
     for (unsigned i = 1; i <= 1000; i++) {
-        evolve(&n, b, &l, (Load){0, 3.3, 500}, 1.7 + i * .0001);
+        evolve(&n, b, &l, (Load){0, 3.3, 500, 0}, 1.7 + i * .0001);
         if (n.high)
             return i * .1;
     }
@@ -138,7 +144,60 @@ static double overlap(Board b) {
     return 0;
 }
 
+// Test two different questions. How quickly can a depleted node recover?
+// How much voltage is left across a driven pin supplying a standing load?
+static void recharge_scale(void) {
+    Board b = reference;
+    b.diode.fixed_pf = 4;
+    b.physics = (Physics){.step = .001, .figure5 = true, .forward = true, .extra_forward_pf = 40};
+    Light dark = {0};
+    double q = 0;
+    for (int i = 0; i < 3300; i++)
+        q += .001 * capacitance(b, (i + .5) * .001);
+    assert(fabs(q - 32.980725) < 1e-6 && "Integrate Fig. 5 and include fixed capacitance once");
+    printf("G5 to 3.3 V: %.4f pC, %.3f mA average in 125 ns\n", q, q / 125);
+    puts("reset_override_uS background_uA droop_mV history_mV (1.403 vs 3.3 V start)");
+    for (int j = 0; j < 3; j++) {
+        double us = (double[]){0, 500, 250}[j];
+        for (int k = 0; k < 3; k++) {
+            double bg = (double[]){.3, 22.05, 45}[k];
+            Load l = drive_high(bg, 3.3, us);
+            ReferenceNode low = {.volts = 1.403}, high = {.volts = 3.3, .high = true},
+                          storage = {.volts = -.41};
+            evolve(&low, b, &dark, l, .125);
+            evolve(&high, b, &dark, l, .125);
+            evolve(&storage, b, &dark, l, .125);
+            if (!us) {
+                double equilibrium = 3.3 - bg * .000132;
+                assert(fabs(storage.volts - equilibrium) < 1e-9 &&
+                       fabs(low.volts - equilibrium) < 1e-9 &&
+                       "Check both stored charge and the steady drop at 132 ohms");
+            } else
+                assert(high.volts - low.volts > .0001 && "Keep weak recharge as a history control");
+            printf("%g %.2f %.5f %.5f\n", us, bg, (3.3 - low.volts) * 1000,
+                   (high.volts - low.volts) * 1000);
+        }
+    }
+    // Independent charge-domain RK4 and voltage midpoint on the same
+    // coarse C(V), including the current limit and knee, well before settling.
+    b.physics.figure5 = false;
+    Load l = drive_high(22.05, 3.3, 0);
+    Node n = {0};
+    ReferenceNode v = {0};
+    for (int i = 1; i <= 80; i++) {
+        double t = i * .00025;
+        advance(b.diode, &n, &dark, l, t);
+        evolve(&v, b, &dark, l, t);
+        assert(fabs(voltage(b.diode, n) - v.volts) < .002 &&
+               "Resolve the current-limited ramp and RC knee in both integrators");
+        if (i == 8)
+            assert(fabs(n.charge - 9.9559) < 1e-5 &&
+                   "Limit code 0 to 5 mA during initial recharge");
+    }
+}
+
 void verify_physics(void) {
+    recharge_scale();
     Board b = reference;
     Light light = {0};
     b.physics.step = .0001;
@@ -186,7 +245,7 @@ void verify_physics(void) {
             double at = 2 + (pulse ? lit : dark);
             const double times[] = {1.7, 2, at, 2.4, 2.45, 2.65};
             for (unsigned i = 0; i < 6; i++) {
-                Load load = i < 2 ? (Load){0} : i < 4 ? pull : (Load){0, 3.3, 500};
+                Load load = i < 2 ? (Load){0} : i < 4 ? pull : (Load){0, 3.3, 500, 0};
                 advance(b.diode, &q, &light, load, times[i]);
                 evolve(&v, b, &light, load, times[i]);
                 assert(fabs(v.volts - voltage(b.diode, q)) < .001 &&

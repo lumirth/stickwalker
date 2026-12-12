@@ -28,7 +28,7 @@ void prepare_pad(InstrumentPad *p, double rate, double gain, double start) {
                          .release = start,
                          .next = start + 2.5 / rate,
                          .circuit = {3.3, 2, 1, gain},
-                         .pull = {0, 0, 1000. / 45}};
+                         .pull = {0, 0, 1000. / 45, 0}};
     p->full = charge(p->circuit, 3.3);
     p->threshold = charge(p->circuit, 1.65);
     p->reader.cadence = 2.5;

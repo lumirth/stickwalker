@@ -75,8 +75,7 @@ bool g5_step(Fixture *f, double until, bool driving, bool down, bool up, double 
     assert(!(down && up));
     Load load = {.background = f->b.background + extra};
     if (driving) {
-        load.bias = f->b.diode.supply;
-        load.conductance = f->drive;
+        load = drive_high(load.background, f->b.diode.supply, f->drive);
     } else if (down)
         load.conductance = 1000 / f->b.pull_kohm;
     if (up) {
@@ -167,7 +166,7 @@ double g5_free_reserve(const Fixture *f, unsigned period, unsigned drive, unsign
     assert(f->l.count == 0 && drive + read < period);
     Board b = f->b;
     Load floating = {.background = b.background};
-    Load reset = {.background = b.background, .bias = b.diode.supply, .conductance = f->drive};
+    Load reset = drive_high(b.background, b.diode.supply, f->drive);
     ReferenceNode v = {0};
     for (unsigned i = 1; i <= 8; i++) {
         evolve(&v, b, &f->l, floating, (period * i - drive) / 240.);

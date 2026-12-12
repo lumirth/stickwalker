@@ -70,7 +70,7 @@ void acquire(Capture *out, const Light *light, Board b, Instrument instrument, P
     Pad node = {0};
     assert(!b.physics.step || instrument == BALANCED);
     double release = b.reset;
-    Load drive = {b.background, b.diode.supply, b.drive_conductance};
+    Load drive = {b.background, b.diode.supply, b.drive_conductance, 0};
     out->count = out->pull_ticks = 0;
     if (instrument == BALANCED) {
         // A quiet preamble, one GPIO read per trial. Do not use the

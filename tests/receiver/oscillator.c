@@ -47,9 +47,9 @@ static double action(Loop b, double time) {
 }
 
 static Train run(Loop b, const Light *l) {
-    Load up = {0, b.c.supply, 1000 / b.pull};
+    Load up = {0, b.c.supply, 1000 / b.pull, 0};
     double g = up.conductance + 1e6 / b.sink;
-    Load down = {0, up.bias * up.conductance / g, g};
+    Load down = {0, up.bias * up.conductance / g, g, 0};
     Node n = {0};
     Train t;
     for (int i = -2; i < EDGES; i++) {

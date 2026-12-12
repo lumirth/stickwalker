@@ -14,6 +14,10 @@ const RAM: u32 = 0x3fca0000;
 const PC: u32 = 0x40380000;
 const MUX: u32 = 0x60009018;
 const INPUT: u32 = 0x1200;
+const _: () = assert!(
+    INPUT & (3 << 10) == 0,
+    "Update drive_high for the selected FUN_DRV"
+);
 const PULL: u32 = 0x80;
 const UP: u32 = 0x100;
 #[path = "g5/ambient.rs"]
@@ -1331,7 +1335,7 @@ fn main() {
         post: 0,
         launch: 0,
         background: 0.,
-        drive: 500., // 2 kΩ recharge stress
+        drive: 0., // use the output strength selected by the IO_MUX write
         scene: 0,
     };
     if std::env::args().any(|s| s == "--conversation") {

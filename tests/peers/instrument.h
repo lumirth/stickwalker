@@ -6,7 +6,7 @@
 typedef struct {
     int unit, period, contrast, motion, binary;
     unsigned half_wave;
-    double background, echo, shift, drive, step, mv, ripple;
+    double background, echo, shift, drive_us, step, mv, ripple;
     bool adapt, split, tune, one_phase, assist;
     enum ReadBank bank;
 } Scene;
