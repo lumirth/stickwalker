@@ -76,6 +76,12 @@ Compare floating G5 with a continuous or delayed pull-up. Each score
 lists distinct flashes detected, stray gates and flags with a changed
 reference, for two fixed thresholds and the local comparison.
 
+Append `-- --turn` to [observe G46 alongside G5](../infrared/turnaround.md).
+The sampler retains nine G5 reads and one G46 marker per word.
+The host supplies a digital transmit pattern and imposes its effects
+on the node separately. Compare with `python3 tests/peers.py --turns`
+for the timing of the original conversations.
+
 ## Working on esp32sim
 
 [Cargo.toml](Cargo.toml) pins all direct emulator dependencies to one

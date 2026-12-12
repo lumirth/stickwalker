@@ -14,11 +14,13 @@ fn main() {
     let object = out.join("g5.o");
     let mut programs = String::from("&[\n");
     let raw = [0, 600, 625, 624, 375, 250, 249, 200].map(|n| (n, 0, 0));
-    for (cadence, packed, early) in raw
+    for (cadence, packed, early, monitor) in raw
         .into_iter()
         .chain([(180, 1, 0), (600, 1, 27), (600, 0, 27)])
+        .map(|(g, p, e)| (g, p, e, false))
+        .chain([(249, 1, 0, true)])
     {
-        let name = format!("programs-{cadence}-{packed}-{early}.bin");
+        let name = format!("programs-{cadence}-{packed}-{early}-{monitor}.bin");
         let compact = packed != 0;
         let dedicated = i32::from(cadence != 0);
         let padding = (cadence - 132).max(0);
@@ -26,7 +28,7 @@ fn main() {
         let slots = 63 + padding - 18 * packed - if early > 0 { 12 + early } else { 0 };
         // All regular packed cadences share an APB phase. Allow longer
         // exposures for quiet calibration within the 11-bit span field.
-        let variants = if compact && early == 0 {
+        let variants = if compact && early == 0 && !monitor {
             1 + (2112 - cadence) / 3
         } else {
             1
@@ -38,6 +40,8 @@ fn main() {
                 &format!("dedicated={dedicated}"),
                 "--defsym",
                 &format!("packed={packed}"),
+                "--defsym",
+                &format!("last_input={}", if monitor { 6 } else { 5 }),
                 "--defsym",
                 &format!("early={early}"),
                 "--defsym",
@@ -70,7 +74,7 @@ fn main() {
             offset += 24;
             writeln!(
                 programs,
-                r#"Image {{ key: ({stride},{compact},{early}), blob: include_bytes!("{name}"), offset: {offset}, size: {size}, pad: {pad}, pull: {pull}, reads: {reads}, off: {off}, jump: {jump} }},"#
+                r#"Image {{ key: ({stride},{compact},{early},{monitor}), blob: include_bytes!("{name}"), offset: {offset}, size: {size}, pad: {pad}, pull: {pull}, reads: {reads}, off: {off}, jump: {jump} }},"#
             ).unwrap();
             offset += size;
         }

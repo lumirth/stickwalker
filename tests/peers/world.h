@@ -19,7 +19,19 @@ typedef struct {
     uint8_t stream[184];
 } Cartridge;
 
+// Optional write-only observer of the programmed bursts on one endpoint.
 typedef struct {
+    double start, end, last_off;
+    unsigned count;
+    uint8_t wire[184];
+} Sent;
+typedef struct {
+    unsigned count;
+    Sent entries[128];
+} Sends;
+
+typedef struct {
+    Sends *observer;
     InstrumentPad *pad;
     // Observer ledger only. Timestamps and intended data never enter G5.
     struct {

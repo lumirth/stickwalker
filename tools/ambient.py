@@ -3,7 +3,7 @@
 import csv
 from bisect import bisect_left
 from itertools import pairwise
-from math import atan2, expm1, hypot, radians, sin
+from math import atan2, cos, expm1, hypot, log, radians, sin
 from pathlib import Path
 
 from bpv10nf import curve, samples, trace
@@ -59,8 +59,33 @@ def angular():
 def cone(gain, blocked):
     # Fixed radiance. Normalize to unobstructed irradiance on a plane
     # facing a uniform 40 degree cone. The plotted gain includes projection.
-    angles = [radians(i / 100) for i in range(blocked * 100, 4001)]
+    angles = [blocked + (radians(40) - blocked) * i / 4000 for i in range(4001)]
     return 2 * integrate((t, gain(t) * sin(t)) for t in angles) / sin(radians(40)) ** 2
+
+
+def reflected(gain, per_klx):
+    # Centered Lambertian disk, transmitter and receiver co-located.
+    # E_patch = E_axis cos(theta)^(n+3), L = rho E_patch / pi.
+    # The detector response includes its projection. Integrate L A dOmega.
+    n = log(0.5) / log(cos(radians(10)))
+    radius, rho = 2, 0.5
+    for cm in [2.5, 5, 10, 20]:
+        edge = atan2(radius, cm)
+        angles = [edge * i / 1000 for i in range(1001)]
+        weight = (
+            2
+            * rho
+            * integrate((t, gain(t) * sin(t) * cos(t) ** (n + 3)) for t in angles)
+        )
+        # 2.1 mW/sr conditional Stick, 3.6 mW/sr reference walker.
+        axial = 2100 / cm**2
+        # A single reflection in a perpendicular plane, 4% power.
+        mirror = 0.04 * axial / 4
+        print(
+            f"{cm:g} cm, radius {radius} cm: return µA diffuse {weight * axial * 0.060:.4f}, "
+            f"mirror {mirror * 0.060:.4f}, facing walker {3600 / cm**2 * 0.045:.4f}, "
+            f"shaded {cone(gain, edge) * per_klx:.3f}"
+        )
 
 
 def crossing():
@@ -101,7 +126,7 @@ def main():
     gain = spectral()
     angle = angular()
     open_field = cone(angle, 0)
-    shaded = cone(angle, 20)
+    shaded = cone(angle, radians(20))
     print(
         f"20° ray {angle(radians(20)):.3f}, 40° cone {open_field:.3f}, masked {shaded:.3f}"
     )
@@ -116,6 +141,8 @@ def main():
         # 1 W/m² = 100 µW/cm². Use the 940 nm, 5 V typical responsivity.
         current = 100 * 0.060 * weighted
         per_klx = current * 1000 / lux
+        if name == "2856 K":
+            reflected(angle, per_klx)
         if name == "direct":
             print(
                 f"ASTM direct {lux:.0f} lx, {weighted:.1f} W/m² equivalent, {current:.1f} µA"

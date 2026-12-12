@@ -67,6 +67,9 @@ and low-side Q1. G46 reaches the gate through R3 (22 Ω), with R1 (10 kΩ)
 to ground. [Power control](sticks3.md#power-and-buttons) determines whether
 gate activity can produce any light. The companion schematic calls the
 rail 5V_VBUS. Distinguish that from detecting a USB host.
+The [G46 monitoring experiment](../../infrared/turnaround.md#keeping-a-clock-for-our-own-actions)
+separates the digital command, light reaching our own diode and
+electrical disturbances at G5.
 
 Everlight DIR-0001718 rev 4 pp. 2–4 identifies the **F1** variant, rank
 6-1 on the schematic. At 20 mA the typical peak is 940 nm, forward drop

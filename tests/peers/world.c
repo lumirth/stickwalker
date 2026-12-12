@@ -31,6 +31,14 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
     }
     Transmission tx = transmit(&e->output, e->path, e->part.tx, start + e->pulse_delay, wire, n);
     e->tx_end = tx.end - e->pulse_delay;
+    if (e->observer) {
+        Sends *log = e->observer;
+        assert(log->count < 128 && n <= 184);
+        Sent *s = &log->entries[log->count++];
+        *s = (Sent){start, e->tx_end, tx.last_pulse_end, n, {0}};
+        for (unsigned i = 0; i < n; i++)
+            s->wire[i] = wire[i];
+    }
     double origin = e->recovery_from == PULSE_END ? tx.last_pulse_end : e->tx_end;
     e->rx = recovery(e->tx_end, origin, e->part.recovery, e->initial_multiple);
     for (unsigned i = 0; i < n; i++) {

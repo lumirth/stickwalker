@@ -69,7 +69,8 @@ void g5_free(Fixture *f) {
     free(f);
 }
 
-bool g5_step(Fixture *f, double until, bool driving, bool down, bool up, double extra) {
+bool g5_step(Fixture *f, double until, bool driving, bool down, bool up, double extra,
+             double shift_mv) {
     assert(!(down && up));
     Load load = {.background = f->b.background + extra};
     if (driving) {
@@ -81,7 +82,9 @@ bool g5_step(Fixture *f, double until, bool driving, bool down, bool up, double 
         load.bias = f->b.diode.supply;
         load.conductance += 1000. / 45; // independent of pull-down, including during drive
     }
-    evolve(&f->pad, f->b, &f->l, load, until);
+    Board b = f->b;
+    b.threshold += .001 * shift_mv;
+    evolve(&f->pad, b, &f->l, load, until);
     return f->pad.high;
 }
 
@@ -155,4 +158,28 @@ void g5_joint(const Reading *words, unsigned count, unsigned cadence, int *resul
         result[i] = joint_observe(&r, (Sample){w.start / 240., (int)w.code,
                                                w.end - w.start != words[0].end - words[0].start});
     }
+}
+
+// Observer only. Resolve the fractional cycle left at the last quiet high
+// of a periodic free discharge, separately from the LX7 digital observations.
+double g5_free_reserve(const Fixture *f, unsigned period, unsigned drive, unsigned read) {
+    assert(f->l.count == 0 && drive + read < period);
+    Board b = f->b;
+    Load floating = {.background = b.background};
+    Load reset = {.background = b.background, .bias = b.diode.supply, .conductance = f->drive};
+    ReferenceNode v = {0};
+    for (unsigned i = 1; i <= 8; i++) {
+        evolve(&v, b, &f->l, floating, (period * i - drive) / 240.);
+        evolve(&v, b, &f->l, reset, period * i / 240.);
+    }
+    double at = (period * 8 + read) / 240.;
+    evolve(&v, b, &f->l, floating, at);
+    assert(v.high && "Locate the last high on the free-running G5 samples first");
+    for (int t = 1; t <= 1000; t++) {
+        evolve(&v, b, &f->l, floating, at + t / 240000.);
+        if (!v.high)
+            return t / 1000.;
+    }
+    assert(false && "Recheck read times against the quiet crossing");
+    return 0;
 }

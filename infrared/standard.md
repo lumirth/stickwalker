@@ -13,6 +13,10 @@ endpoints through light. No Stick code or receiver score selects a row.
 These are deterministic comparisons. Counting rows gives no estimate
 of how frequently players encounter a condition.
 
+Use `python3 tests/peers.py --turns` to examine [when each endpoint
+can hear back](turnaround.md#how-long-do-we-have) during selected
+successful exchanges.
+
 ## What to require
 
 | Conditions | How to judge the Stick |

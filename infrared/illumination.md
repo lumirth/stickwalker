@@ -221,10 +221,10 @@ The Stick's own G46 emitter switches a separate powered path through
 Q1. Reflected light, recovery from forward bias and electrical movement
 relative to local ground could all follow the same transmission.
 A quiet pair spanning that transition has no presumption of a common
-baseline. I'd start by comparing identical G5 actions after transmit
-with the optical return present and blocked, then separate the supply
-and timing effects. The present experiment imposes timing and current
-changes independently. It generates no such coupling from board traffic.
+baseline. [Observing our own transmission](turnaround.md) shows how
+the target can shade the diode and how to separate some of these
+effects. Both experiments impose the disturbances independently.
+Neither generates coupling from board traffic.
 
 ## What we charged for
 

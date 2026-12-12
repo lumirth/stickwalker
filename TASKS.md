@@ -82,10 +82,15 @@ choose a simple receive setting with room for both quiet and light?
 
 [Background can drive the measurement](infrared/illumination.md).
 A pair of readings roughly half a bit apart can recover quiet during
-traffic if electrical memory is short enough. Can we establish that
-interval after our own transmission, and tell when a simpler constant
-load gives enough margin? Compare changes that share a cause across
-readings with the same disturbance confined to one action.
+traffic if electrical memory is short enough. Aiming can change the
+background enough to lose a stronger signal.
+
+[Watching G46 while sampling G5](infrared/turnaround.md) dates our
+own actions. The gaps can expose lingering effects before a reply.
+Quiet can look unchanged while sensitivity moves. Can we check both
+sides of an old boundary during a turn without interrupting reception
+or depending on reflected light? Find out which evidence survives
+changing the load and servicing the transmitter.
 
 Keep electrical reserve separate from evidence about the sender. No
 experimental decoder is ready for a real save.

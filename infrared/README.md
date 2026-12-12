@@ -15,6 +15,8 @@ Start with [what we favor in a receiver and why](design.md).
 4. [When does silence mean a blank bit?](phase.md) Use [quiet gaps](illumination.md#quiet-without-knowing-the-message)
    to infer the baseline and [both edges](edges.md) to bound visibility.
    Ask which [competing messages](joint.md) still explain the readings.
+5. [What survives our turn to speak?](turnaround.md) Follow a conversation
+   through shadow, switching, recovery and the first incoming flash.
 
 ## Reproduce the evidence
 
@@ -27,6 +29,7 @@ needs the [source cache](../SOURCES.md).
 | `python3 tests/optics.py` | [Light, RXD and serial behavior](../tests/optics/receiver.c) and [the diode circuit](../tests/optics/circuit.c), without any game code or packed game layouts |
 | `python3 tests/peers.py` | [Timed peers](../docs/protocol.md) at the byte interface and [independent endpoints](../tests/peers/physical.c) communicating through light |
 | `python3 tests/peers.py --standard > /tmp/peers.csv` | [Original pair comparisons](standard.md) including operating margins, recovery and retry behavior |
+| `python3 tests/peers.py --turns` | [Time between speakers and memory across turns](turnaround.md#how-long-do-we-have) |
 | `python3 tests/receiver.py` | [G5 measurements and desktop decoding](receiver.md), including a timing error that makes two bytes indistinguishable |
 | `python3 tests/receiver.py --sweep` | Every byte at 16 phases, [full codes versus binary decisions](g5.md#how-much-does-one-bit-throw-away) and alternative diode and pad models |
 | `python3 tests/receiver.py --edges` | [Hidden starts and electrical margin](edges.md), including one-read gates and quiet probes in darkness |
@@ -41,6 +44,7 @@ needs the [source cache](../SOURCES.md).
 | `python3 tests/peers.py --substitute` | [G5 substitutions](standard.md#substituting-the-stick) against the original pairs |
 | [Standalone K150 sampler](../sim/README.md#standalone-g5-experiment) | [What the LX7 stores](g5.md) when G5 drives, floats and pulls down through a pulse |
 | [Standalone sampler](../sim/README.md#standalone-g5-experiment) with `-- --ambient` | [Quiet references during traffic and natural discharge](illumination.md) |
+| [Standalone sampler](../sim/README.md#standalone-g5-experiment) with `-- --turn` | [G46 markers, reflected light and recovery](turnaround.md#keeping-a-clock-for-our-own-actions) |
 | [Standalone sampler](../sim/README.md#standalone-g5-experiment) with `-- --placement` | [Quiet calibration on the compiled loop](placement.md), including finite recharge, restart phase and background drift |
 
 See [what the peer models support](peers.md) before interpreting an

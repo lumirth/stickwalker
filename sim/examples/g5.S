@@ -88,7 +88,8 @@
     memw
     .if packed
     // Keep the timestamp in the same instruction slot as the raw loop.
-    extui a15, a15, 5, 1
+    // Monitoring variant keeps G46 from the final read in bit nine.
+    extui a15, a15, last_input, 1
     .irp reg,14,13,12,11
     extui a\reg, a\reg, 5, 1
     addx2 a15, a15, a\reg

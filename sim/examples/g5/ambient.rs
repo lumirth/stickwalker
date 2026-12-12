@@ -27,7 +27,7 @@ fn pair(c: &[Record]) -> u32 {
 
 // Vary the placement of the reads alone. For LateUp, keep the
 // enabling write fixed by trading post-read NOPs for pull delay.
-fn place(mut p: Profile, mut ask: impl FnMut(Profile) -> u32) -> Option<Profile> {
+pub(super) fn place(mut p: Profile, mut ask: impl FnMut(Profile) -> u32) -> Option<Profile> {
     let mut lo = 0;
     let mut hi = match p.bias {
         Bias::LateUp(f) => G as usize - 59 - f,
@@ -108,7 +108,7 @@ fn choose(base: Profile, mut ask: impl FnMut(Profile) -> u32) -> Option<Profile>
     Some(free)
 }
 
-fn probes(unit: Unit, traffic: bool) -> impl FnMut(Profile) -> u32 {
+pub(super) fn probes(unit: Unit, traffic: bool) -> impl FnMut(Profile) -> u32 {
     let mut trial = 0;
     move |q| {
         let (log, _) = execute(unit, q, &[]);
@@ -157,7 +157,7 @@ fn probes(unit: Unit, traffic: bool) -> impl FnMut(Profile) -> u32 {
 // following integer contrast would be strictly less than three.
 // An all-low neighbor has no lower bound. An all-high center has
 // no upper bound. Neither can support this inference.
-fn contrast(before: u32, center: u32, after: u32) -> bool {
+pub(super) fn contrast(before: u32, center: u32, after: u32) -> bool {
     before > 0 && after > 0 && center < 10 && before + after >= 2 * center + 3
 }
 
@@ -247,7 +247,7 @@ fn evaluate(unit: Unit, p: Profile, power: f64) -> [Score; 3] {
     scores
 }
 
-fn drift(t: u64) -> f64 {
+pub(super) fn drift(t: u64) -> f64 {
     0.405 * ((t as f64 / 240. - START) / (COUNT as f64 * BYTE)).clamp(0., 1.)
 }
 

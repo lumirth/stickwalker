@@ -20,11 +20,13 @@ const UP: u32 = 0x100;
 mod ambient;
 #[path = "g5/placement.rs"]
 mod placement;
+#[path = "g5/turn.rs"]
+mod turn;
 
 // These offsets come from assembler labels. Only move complete NOPs.
 // The loop entry and the backwards jump stay where the assembler put them.
 struct Image {
-    key: (u32, bool, u32),
+    key: (u32, bool, u32, bool),
     blob: &'static [u8],
     offset: usize,
     size: usize,
@@ -99,7 +101,15 @@ unsafe extern "C" {
     fn g5_joint(words: *const Reading, count: u32, cadence: u32, result: *mut i32);
     fn g5_stream(words: *const Reading, count: u32, result: *mut i32) -> u32;
     fn g5_free(f: *mut c_void);
-    fn g5_step(f: *mut c_void, until: f64, drive: bool, down: bool, up: bool, extra: f64) -> bool;
+    fn g5_step(
+        f: *mut c_void,
+        until: f64,
+        drive: bool,
+        down: bool,
+        up: bool,
+        extra: f64,
+        shift_mv: f64,
+    ) -> bool;
     fn g5_decode(
         mhz: u32,
         codes: *const Reading,
@@ -143,6 +153,7 @@ struct Profile {
     // Target cycles at 9 cycles per MMIO. Zero selects the 80 MHz register control.
     stride: u32,
     packed: bool,
+    monitor: bool,
     pre: u32,
     early_ticks: u64,
     // Additional pull delay on successive gates, in CPU cycles.
@@ -163,7 +174,7 @@ impl Profile {
     fn program(self) -> &'static Image {
         PROGRAMS
             .iter()
-            .find(|image| image.key == (self.stride, self.packed, self.pre))
+            .find(|image| image.key == (self.stride, self.packed, self.pre, self.monitor))
             .expect("Assemble the requested cadence")
     }
     // Count the two fixed instruction sequences in g5.S.
@@ -259,6 +270,15 @@ struct Record {
 }
 
 fn observe(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<Record>) {
+    observe_inputs(unit, p, edges, &[])
+}
+
+fn observe_inputs(
+    unit: Unit,
+    p: Profile,
+    edges: &[(u64, bool)],
+    tx: &[(u64, bool)],
+) -> (Vec<Access>, Vec<Record>) {
     let (mut m, _board) = k150::machine_with_unit(Default::default(), unit).unwrap();
     if p.dma {
         // EX276 streaming DMA with its completion interrupt pending.
@@ -287,6 +307,18 @@ fn observe(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
     if p.stride != 0 {
         // TRM v1.8 table 6.11-1, route G5 to PRO_ALONEGPIO_IN5.
         m.bus.write32(GPIO + 0x154 + 4 * 226, 0x85).unwrap();
+    }
+    if p.monitor {
+        // GPIO46 input buffer and PRO_ALONEGPIO_IN6. The test supplies
+        // the digital pad history externally. No UART output is implied.
+        m.bus.write32(0x600090bc, INPUT).unwrap();
+        m.bus.write32(GPIO + 0x154 + 4 * 227, 0x80 | 46).unwrap();
+        m.bus.gpio_set_input(46, false);
+        for &(at, level) in tx {
+            m.bus.schedule_gpio(at, 46, Some(level)).unwrap();
+        }
+    } else {
+        assert!(tx.is_empty());
     }
     let image = p.program();
     let mut code = image.assemble(p.delay, p.tail, p.post);
@@ -477,6 +509,11 @@ fn replay(
     start: f64,
     period_scale: f64,
 ) -> Vec<Record> {
+    let f = circuit(unit, p, wire, cm, start, period_scale);
+    respond(unit, p, log, f, &[], |_| (0., 0.))
+}
+
+fn circuit(unit: Unit, p: Profile, wire: &[u8], cm: f64, start: f64, period_scale: f64) -> Circuit {
     let f = Circuit(unsafe {
         g5_new(
             f64::from(unit.l2_mv) / 1000.,
@@ -496,6 +533,17 @@ fn replay(
         )
     });
     assert!(!f.0.is_null());
+    f
+}
+
+fn respond(
+    unit: Unit,
+    p: Profile,
+    log: &[Access],
+    f: Circuit,
+    tx: &[(u64, bool)],
+    mut local: impl FnMut(u64) -> (f64, f64),
+) -> Vec<Record> {
     let mut high = false;
     let (mut drive, mut down, mut up, mut out) = (false, false, false, false);
     let mut edges = vec![];
@@ -503,6 +551,7 @@ fn replay(
     let mut advance = |end: u64, drive, down, up| {
         while at < end {
             at += 1;
+            let (current, shift_mv) = local(at);
             let next = unsafe {
                 g5_step(
                     f.0,
@@ -510,7 +559,8 @@ fn replay(
                     drive,
                     down,
                     up,
-                    (p.extra_current)(at),
+                    (p.extra_current)(at) + current,
+                    shift_mv,
                 )
             };
             if next != high {
@@ -555,7 +605,7 @@ fn replay(
         assert!(!drive || (out && !down));
     }
     advance(end_tick(p), drive, down, up);
-    let (actual, codes) = observe(unit, p, &edges);
+    let (actual, codes) = observe_inputs(unit, p, &edges, tx);
     assert!(
         actual == log,
         "Signal-dependent timing needs live circuit feedback"
@@ -820,7 +870,7 @@ fn outcome(words: &[i32], stride: u32, truth: u32, modes: u32) -> usize {
 // Neither the channel, the data nor the exact start is a decoder input.
 fn phase_probe(unit: Unit, base: Profile) {
     for &Image {
-        key: (stride, packed, pre),
+        key: (stride, packed, pre, _),
         ..
     } in PROGRAMS
     {
@@ -1266,6 +1316,7 @@ fn main() {
         dma: false,
         stride: 0,
         packed: false,
+        monitor: false,
         pre: 0,
         early_ticks: 0,
         slip: |_| 0,
@@ -1281,6 +1332,10 @@ fn main() {
         drive: 500., // 2 kΩ recharge stress
         scene: 0,
     };
+    if std::env::args().any(|s| s == "--turn") {
+        turn::run(base);
+        return;
+    }
     if std::env::args().any(|s| s == "--ambient") {
         ambient::run(base);
         return;

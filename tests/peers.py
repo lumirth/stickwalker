@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser(description=__doc__)
 mode = parser.add_mutually_exclusive_group()
+mode.add_argument('--turns', action='store_true', help='observe optical and serial turn boundaries')
 mode.add_argument('--standard', action='store_true', help='emit the expanded original-pair trials as CSV')
 mode.add_argument('--joint', action='store_true', help='compare desktop receivers in the original exchanges')
 mode.add_argument('--substitute', action='store_true', help='run G5 substitutions on the ordinary peer grid')

@@ -44,6 +44,23 @@ spaced reads on the crossing if that's what lets us keep the reference.
 A single bit can still win when the background holds steady. We need
 to know how long the circuit remembers light before claiming a gap.
 
+**Keep listening while we speak.** I'd spend a sample on a
+[G46 marker](turnaround.md#keeping-a-clock-for-our-own-actions) if
+we can keep the cadence. The gaps give us repeated chances to check
+an old setting. [A reversal between two gaps](turnaround.md#two-gaps-that-give-the-game-away)
+can reveal a change even when every reading fits the old range.
+A visible return can sometimes tell us more. I'd
+never require one. At a useful distance the other device may change
+our baseline more by [casting a shadow](turnaround.md#the-peer-can-shade-the-instrument)
+than by reflecting our flashes.
+
+**Carry forward the right evidence.** I'd reuse a unit's calibration
+as a starting point. Recheck the crossing after aiming or a change
+of load. The quiet count can recover before sensitivity does, and
+[useful contrast can survive both histories](turnaround.md#can-we-learn-recovery-before-the-reply).
+I'd favor continuous acquisition over a timer that discards the
+start of an independently arriving discovery probe.
+
 **Prefer a constant load.** In bright conditions a pull-up can slow
 the discharge. Leave it on if the crossing still fits. A timed pull-up
 rescues a region where neither steady load worked, but a single late
