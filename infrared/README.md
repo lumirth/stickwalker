@@ -10,6 +10,8 @@ Run the experiments offline from the repository root.
 | `python3 tests/receiver.py` | [G5 measurements and desktop decoding](receiver.md), including a timing error that makes two bytes indistinguishable |
 | `python3 tests/receiver.py --sweep` | Every byte at 16 phases, [full codes versus binary decisions](g5.md#how-much-does-one-bit-throw-away) and alternative diode and pad models |
 | `python3 tests/receiver.py --cadence` | [Flash visibility](phase.md), clock uncertainty and exposure choice from quiet readings |
+| `python3 tests/receiver.py --feedback` | [Choosing electrical actions](interrogation.md) from possible bytes and routing unseen arrivals |
+| `python3 tests/receiver.py --shape` | [Pulse order and timing margin](interrogation.md#move-the-load-while-the-light-arrives) under a changing electrical load |
 | `python3 tests/receiver.py --map` | [Split pulse counts](discovery.md) versus phase, irradiance and unit, as CSV |
 | `python3 tests/peers.py --substitute` | [G5 substitutions](standard.md#substituting-the-stick) against the original pairs |
 | [Standalone K150 sampler](../sim/README.md#standalone-g5-experiment) | [What the LX7 stores](g5.md) when G5 drives, floats and pulls down through a pulse |

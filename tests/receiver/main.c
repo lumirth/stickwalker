@@ -383,6 +383,14 @@ int main(int argc, char **argv) {
         cadences();
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "--shape")) {
+        shaping();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--feedback")) {
+        feedback(true);
+        return 0;
+    }
     bool sweep = argc == 2 && !strcmp(argv[1], "--sweep");
     assert(argc == 1 || sweep);
     puts("                         match  ambig  quiet no-fit  wrong uncal.");
@@ -397,6 +405,8 @@ int main(int argc, char **argv) {
         physics();
         margins();
         explore(false);
+        shaping();
+        feedback(false);
         cadences();
     }
 }

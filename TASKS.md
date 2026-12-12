@@ -71,10 +71,10 @@ observations or reveal an edge even when the readings saturate. The
 can cancel unknown electrical properties and how repeated start bits
 can constrain a clock without knowing the response curve.
 
-The [dedicated GPIO probe](infrared/g5.md#dedicated-input) is the first
-acquisition design worth engineering. It retains those distinctions in
-compiled LX7 experiments across the byte alphabet. A slow voltage read
-can erase pulse order before quantization. A rising-edge timer has
+The [dedicated GPIO probe](infrared/g5.md#keeping-the-bits) can keep
+all ten G5 bits and both timestamps in four bytes per group within
+its timing bounds. A slow voltage read can erase pulse order before
+quantization. A rising-edge timer has
 a different dependence on light and clock alignment. Keep exploring
 other measurements when they offer information this one loses.
 
@@ -84,6 +84,15 @@ can be learned during traffic even before framing. Find out which
 electrical operations make weak flashes distinguishable across units,
 which observations can be reinterpreted later and what evidence of
 repeatability the receiver can obtain during an exchange.
+
+Treat electrical actions and interpretation as one problem. The
+[feedback experiment](infrared/interrogation.md) uses the remaining possible
+messages to choose when to draw current. Its exact decisions are
+fragile between tested arrival times. The [split pull](infrared/interrogation.md#move-the-load-while-the-light-arrives)
+can give weak flashes more influence with two extra register writes.
+The gain can vanish if both pull durations vary independently. Favor
+the single pull while that timing remains unobserved. Seek operations
+whose electrical effects stay distinguishable across units.
 
 The [online reader](infrared/stream.c) is a counterexample to choosing
 a decoder by completed exchanges. It permits most [ordinary substitutions](infrared/standard.md#substituting-the-stick)

@@ -16,7 +16,8 @@ const MUX: u32 = 0x60009018;
 const INPUT: u32 = 0x1200;
 const PULL: u32 = 0x80;
 // Each image contains 64 delays of equal size for one assembled cadence.
-const PROGRAMS: &[(u32, &[u8])] = include!(concat!(env!("OUT_DIR"), "/programs.rs"));
+type Image = ((u32, bool, u32), &'static [u8]);
+const PROGRAMS: &[Image] = include!(concat!(env!("OUT_DIR"), "/programs.rs"));
 const TICKS: u64 = esp32s3::periph::CPU_HZ / 1_000_000;
 
 #[repr(C)]
@@ -93,9 +94,11 @@ struct Profile {
     dma: bool,
     // Target cycles at 9 cycles per MMIO. Zero selects the 80 MHz register control.
     stride: u32,
+    packed: bool,
+    pre: u32,
     early_ticks: u64,
     io: u32,
-    stall_gate: Option<usize>,
+    stall_gate: Option<(usize, u32)>,
     filter: bool,
     apb: bool,
     delay: usize,
@@ -112,7 +115,8 @@ impl Profile {
     }
     fn period(self) -> f64 {
         if self.stride != 0 {
-            f64::from(self.stride - 36 + 4 * self.io) / 240.
+            let writes = if self.pre == 0 { 4 } else { 6 };
+            f64::from(self.stride - 9 * writes + writes * self.io) / 240.
         } else {
             f64::from(86 + 14 * self.io) / 80.
         }
@@ -142,7 +146,11 @@ impl CostModel for Price {
                 });
                 let mut cost = self.profile.io;
                 if a.address == MUX && a.value & PULL != 0 {
-                    cost += u32::from(self.profile.stall_gate == Some(self.pulls));
+                    if let Some((gate, extra)) = self.profile.stall_gate {
+                        if gate == self.pulls {
+                            cost += extra;
+                        }
+                    }
                     self.pulls += 1;
                 }
                 return Ok(cost);
@@ -155,6 +163,38 @@ fn end_tick(p: Profile) -> u64 {
     p.duration_us * TICKS
 }
 fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<Reading>) {
+    let (log, records) = observe(unit, p, edges);
+    let codes = records
+        .into_iter()
+        .map(|r| {
+            assert!(
+                r.end > r.start,
+                "Packed timestamp overflow. Stop and start a new time base"
+            );
+            let code = r.bits.trailing_ones();
+            assert_eq!(
+                r.bits,
+                (1 << code) - 1,
+                "Investigate nonmonotonic G5 before reducing to a count"
+            );
+            Reading {
+                start: r.start,
+                end: r.end,
+                code,
+            }
+        })
+        .collect();
+    (log, codes)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Record {
+    start: u32,
+    end: u32,
+    bits: u32,
+}
+
+fn observe(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<Record>) {
     let (mut m, _board) = k150::machine_with_unit(Default::default(), unit).unwrap();
     if p.dma {
         // EX276 streaming DMA with its completion interrupt pending.
@@ -186,7 +226,7 @@ fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
     }
     let (_, images) = PROGRAMS
         .iter()
-        .find(|(stride, _)| *stride == p.stride)
+        .find(|(key, _)| *key == (p.stride, p.packed, p.pre))
         .expect("Assemble the requested cadence");
     assert_eq!(images.len() % 64, 0);
     let code = images.chunks_exact(images.len() / 64).nth(p.delay).unwrap();
@@ -198,6 +238,11 @@ fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
         .enumerate()
     {
         m.cores[0].set_ar(i as u8, v);
+    }
+    if p.packed {
+        m.cores[0].set_ar(15, 0);
+        m.bus.write32(RAM, 0).unwrap();
+        m.bus.write32(RAM + 4, 0).unwrap();
     }
     m.bus.gpio_set_input(EXPANSION_G5, false);
     for &(at, level) in edges {
@@ -247,31 +292,51 @@ fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
         m.cores[0].exccause,
         m.bus.observations()
     );
-    let n = (m.cores[0].get_ar(1) - RAM) / 48;
+    let bytes = m.cores[0].get_ar(1) - RAM;
+    let stride = if p.packed { 4 } else { 48 };
+    let fill = u32::from(p.packed);
+    let n = bytes / stride - fill;
     assert!(
         n >= 4
-            && (n + 1) * 48
+            && bytes + if p.packed { 8 } else { 48 }
                 <= match p.duration_us {
                     212 => 8192,
-                    11960 => 256 * 1024,
-                    _ => 32 * 1024,
+                    360 => 32 * 1024,
+                    _ => 256 * 1024,
                 },
-        "Allow an unfinished group in the capture buffer"
+        "Allow room for scratch and an unpublished gate"
     );
+    // A0..A15 are live at a stop. Read only the prefix published via a1.
+    let mut previous = Some(0);
     let codes = (0..n)
         .map(|i| {
-            let mut highs = 0;
-            for j in 0..10 {
-                let word = m.bus.read32(RAM + i * 48 + j * 4).unwrap();
-                if word & BIT != 0 {
-                    assert_eq!(highs, j, "nonmonotone readout");
-                    highs += 1;
+            let addr = RAM + (i + fill) * stride;
+            if p.packed {
+                let word = m.bus.read32(addr).unwrap();
+                let span = word >> 21;
+                let gap = (word >> 10) & 2047;
+                // No relative timestamps are usable after an overflow.
+                let start = previous.unwrap_or(0) + gap;
+                previous = if span == 0 || previous.is_none() {
+                    None
+                } else {
+                    Some(start + span)
+                };
+                Record {
+                    start,
+                    end: previous.unwrap_or(start),
+                    bits: word & 1023,
                 }
-            }
-            Reading {
-                start: m.bus.read32(RAM + i * 48 + 40).unwrap(),
-                end: m.bus.read32(RAM + i * 48 + 44).unwrap(),
-                code: highs,
+            } else {
+                let mut bits = 0;
+                for j in 0..10 {
+                    bits |= u32::from(m.bus.read32(addr + j * 4).unwrap() & BIT != 0) << j;
+                }
+                Record {
+                    start: m.bus.read32(addr + 40).unwrap(),
+                    end: m.bus.read32(addr + 44).unwrap(),
+                    bits,
+                }
             }
         })
         .collect();
@@ -638,8 +703,8 @@ fn outcome(words: &[i32], stride: u32, truth: u32, modes: u32) -> usize {
 // Give the host a three-character window after the first character.
 // Neither the channel, the data nor the exact start is a decoder input.
 fn phase_probe(unit: Unit, base: Profile) {
-    for &(stride, _) in PROGRAMS {
-        if stride == 0 {
+    for &((stride, packed, pre), _) in PROGRAMS {
+        if stride == 0 || packed || pre != 0 {
             continue;
         }
         for apb in [false, true] {
@@ -727,6 +792,112 @@ fn phase_probe(unit: Unit, base: Profile) {
     }
 }
 
+// One long burst through the finite-recharge circuit. Let the first
+// byte pass before asking about triples. The 62500-cycle displacement
+// advances the alignment by 1/6 of a gate on every triple.
+fn split_probe(unit: Unit, base: Profile) {
+    let mut wire = vec![0];
+    for _ in 0..45 {
+        wire.extend([0x91, 0xf7, 0x4a]);
+    }
+    for pre in [0, 27] {
+        let p = calibrate(
+            unit,
+            Profile {
+                stride: 600,
+                io: 9,
+                packed: true,
+                pre,
+                ..base
+            },
+        );
+        let p = Profile {
+            duration_us: 11960,
+            ..p
+        };
+        let (log, _) = execute(unit, p, &[]);
+        for power in [2.25, 4.5] {
+            let codes = capture(unit, p, &log, &wire, (3600f64 / power).sqrt(), 2.11, 1.);
+            assert!(codes.windows(2).all(|w| w[1].start - w[0].start == 600));
+            let mut counts = [0; 4];
+            let mut phases = [0; 4];
+            let mut drops = [0; 3];
+            let quiet = codes.iter().map(|r| r.code).max().unwrap();
+            for w in &codes {
+                for (i, total) in drops.iter_mut().enumerate() {
+                    *total += usize::from(quiet - w.code > i as u32);
+                }
+            }
+            for i in 0..45 {
+                // Use only complete records inside the granted interval.
+                // Rounding up a gate can include the following start.
+                let begin = 85 * 240 + i * 62500;
+                let first = codes.partition_point(|w| w.start < begin);
+                let limit = codes.partition_point(|w| w.end < begin + 62500);
+                let samples: Vec<_> = codes[first..limit].iter().map(|w| w.code as i32).collect();
+                let result = outcome(&samples, 600, 0x4af791, 1);
+                counts[result] += 1;
+                if i < 6 {
+                    phases[result] += 1;
+                }
+            }
+            println!("packed: pre {pre}, delay {}, power {power}, {} records, {} bytes with scratch, first six {phases:?}, total {counts:?}, quiet {quiet}, drops {drops:?}",p.delay,codes.len(),codes.len()*4+12);
+        }
+    }
+}
+
+fn storage(unit: Unit, base: Profile) {
+    let p = Profile {
+        stride: 600,
+        io: 9,
+        duration_us: 2600,
+        delay: 38,
+        ..base
+    };
+    let (_, blank) = observe(unit, p, &[]);
+    let mut edges = vec![];
+    for (i, w) in blank.iter().take(1024).enumerate() {
+        for j in 0..10 {
+            edges.push((u64::from(w.start) + 553 + j, i & (1 << j) != 0));
+        }
+    }
+    for pre in [0, 27] {
+        let p = Profile {
+            pre,
+            delay: 38 - pre as usize,
+            ..p
+        };
+        let (raw_log, raw) = observe(unit, p, &edges);
+        let (packed_log, packed) = observe(unit, Profile { packed: true, ..p }, &edges);
+        assert!(raw_log == packed_log, "Packing moved a GPIO action");
+        assert!(packed.len() >= 1024 && raw.len() >= packed.len());
+        for (i, (a, b)) in raw.iter().zip(&packed).enumerate() {
+            assert_eq!(a, b, "Keep all ten bits and both timestamps at gate {i}");
+            if i < 1024 {
+                assert_eq!(a.bits, i as u32, "Check the absolute sample instant");
+            }
+        }
+        println!(
+            "pre {pre}: {} raw and packed gates identical, all 1024 GPIO patterns",
+            packed.len()
+        );
+    }
+    let (_, over) = observe(
+        unit,
+        Profile {
+            packed: true,
+            duration_us: 212,
+            stall_gate: Some((7, 2048)),
+            ..p
+        },
+        &[],
+    );
+    assert!(
+        over[..7].iter().all(|r| r.start < r.end) && over[7..].iter().all(|r| r.start == r.end),
+        "Stop interpreting timestamps after a long stall"
+    );
+}
+
 fn main() {
     let unit = Unit::default();
     let loaded = Unit {
@@ -740,6 +911,8 @@ fn main() {
         duration_us: 212,
         dma: false,
         stride: 0,
+        packed: false,
+        pre: 0,
         early_ticks: 0,
         io: 1,
         stall_gate: None,
@@ -748,6 +921,8 @@ fn main() {
         delay: 9,
         scene: 0,
     };
+    storage(unit, base);
+    split_probe(unit, base);
     phase_probe(unit, base);
     let concurrent = Profile {
         dma: true,
@@ -778,7 +953,7 @@ fn main() {
         (
             "stall",
             Profile {
-                stall_gate: Some(19),
+                stall_gate: Some((19, 1)),
                 ..base
             },
         ),

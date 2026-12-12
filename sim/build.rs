@@ -13,7 +13,13 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let object = out.join("g5.o");
     let mut programs = String::from("&[\n");
-    for cadence in [0, 600, 625, 624, 375, 250, 249, 200] {
+    let raw = [0, 600, 625, 624, 375, 250, 249, 200].map(|n| (n, 0, 0));
+    for (cadence, packed, early) in raw
+        .into_iter()
+        .chain([(600, 1, 0), (600, 1, 27), (600, 0, 27)])
+    {
+        let name = format!("programs-{cadence}-{packed}-{early}.bin");
+        let compact = packed != 0;
         let dedicated = i32::from(cadence != 0);
         let padding = (cadence - 132).max(0);
         let assembled = Command::new(tools.join("xtensa-esp32s3-elf-as"))
@@ -21,6 +27,10 @@ fn main() {
                 "--no-transform",
                 "--defsym",
                 &format!("dedicated={dedicated}"),
+                "--defsym",
+                &format!("packed={packed}"),
+                "--defsym",
+                &format!("early={early}"),
                 "--defsym",
                 &format!("padding={padding}"),
                 "-o",
@@ -33,13 +43,13 @@ fn main() {
         let binary = Command::new(tools.join("xtensa-esp32s3-elf-objcopy"))
             .args(["-O", "binary", "-j", ".text"])
             .arg(&object)
-            .arg(out.join(format!("programs-{cadence}.bin")))
+            .arg(out.join(&name))
             .status()
             .unwrap();
         assert!(binary.success());
         writeln!(
             programs,
-            r#"({cadence}, include_bytes!("programs-{cadence}.bin")),"#
+            r#"(({cadence},{compact},{early}), include_bytes!("{name}")),"#
         )
         .unwrap();
     }

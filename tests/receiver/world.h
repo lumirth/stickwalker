@@ -45,3 +45,5 @@ void margins(void);
 void explore(bool csv);
 void equality(void);
 void cadences(void);
+void shaping(void);
+void feedback(bool plan);
