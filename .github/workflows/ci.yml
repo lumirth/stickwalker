@@ -57,7 +57,9 @@ jobs:
         run: python3 tests/optics.py
       - name: Exercise timed peers through bytes and light
         if: runner.os == 'Linux'
-        run: python3 tests/peers.py
+        run: |
+          python3 tests/peers.py
+          python3 tests/peers.py --substitute
       - name: Check receiver ambiguity and independent diode calculations
         if: runner.os == 'Linux'
         run: python3 tests/receiver.py --sweep

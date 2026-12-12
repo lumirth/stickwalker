@@ -1,6 +1,7 @@
 // The external circuit owns voltage. The board supplies its own specimen's
 // loading and limits once. No passive Pad::segment on this connection.
 #include "peer.h"
+#include "stream.h"
 #include "world.h"
 #include <assert.h>
 #include <stdlib.h>
@@ -51,7 +52,12 @@ Fixture *g5_new(double supply, double pf, double leakage_na, double pull, double
     default:
         assert(false);
     }
-    if (byte >= 0) {
+    if (byte >= 256) {
+        uint8_t data[136];
+        for (unsigned i = 0; i < sizeof(data); i++)
+            data[i] = i < 128 ? (i + 128 * (byte - 256)) * 37 : (i & 1 ? 0xff : 0);
+        transmit(&f->l, (Path){cm, 1}, tx, start, data, sizeof(data));
+    } else if (byte >= 0) {
         uint8_t data = byte;
         transmit(&f->l, (Path){cm, 1}, tx, start, &data, 1);
     }
@@ -79,7 +85,7 @@ bool g5_step(Fixture *f, double until, bool driving, bool down) {
 typedef struct {
     uint32_t start, end, code;
 } Reading;
-int g5_decode(const Reading *words, unsigned count, int reserve, bool reject_late) {
+int g5_decode(unsigned mhz, const Reading *words, unsigned count, int reserve, bool reject_late) {
     Gate g[256];
     assert(count >= CALIBRATION && count <= 256);
     uint32_t span = words[0].end - words[0].start;
@@ -88,7 +94,8 @@ int g5_decode(const Reading *words, unsigned count, int reserve, bool reject_lat
         int code = w.code;
         if (i >= CALIBRATION && code >= (int)words[0].code - reserve)
             code = words[0].code;
-        g[i] = (Gate){w.start / 80., w.end / 80., code, reject_late && w.end - w.start != span};
+        g[i] = (Gate){w.start / (double)mhz, w.end / (double)mhz, code,
+                      reject_late && w.end - w.start != span};
     }
     Estimate e = infer(g, count, g[count - 1].ready, .25, STATIONARY);
     if (!e.calibrated)
@@ -98,4 +105,28 @@ int g5_decode(const Reading *words, unsigned count, int reserve, bool reject_lat
     if (!resolved(&e))
         return -1;
     return e.min_bytes == 1 ? e.wire[0] : 256;
+}
+
+// Publication time stays separate from the position of a sample.
+// Return every decision to the observer. The reader never sees the wire.
+unsigned g5_stream(const Reading *words, unsigned count, int *result) {
+    assert(count >= 4);
+    int quiet = 0;
+    for (unsigned i = 0; i < 4; i++)
+        if ((int)words[i].code > quiet)
+            quiet = words[i].code;
+    if (quiet < 3)
+        return 0;
+    Stream rx = {.quiet = quiet, .cadence = (words[1].start - words[0].start) / 240.};
+    uint32_t span = words[0].end - words[0].start;
+    unsigned n = 0;
+    for (unsigned i = 0; i < count; i++) {
+        Reading w = words[i];
+        int got = observe(&rx, (Sample){w.start / 240., w.code, w.end - w.start != span});
+        if (got != G5_LISTEN)
+            result[n++] = got;
+    }
+    if (rx.active)
+        result[n++] = REFUSE;
+    return n;
 }

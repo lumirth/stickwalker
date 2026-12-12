@@ -11,7 +11,7 @@
 enum { PHASES = 16, CASES = 256 * PHASES, SAMPLES = 160 };
 typedef struct {
     uint16_t code[SAMPLES];
-    unsigned byte;
+    unsigned byte, phase;
 } History;
 
 static int compare(const void *x, const void *y) {
@@ -19,11 +19,22 @@ static int compare(const void *x, const void *y) {
     return memcmp(a->code, b->code, sizeof(a->code));
 }
 
+// Choose a reproducible witness even when the platform sort is unstable.
+static int order(const void *x, const void *y) {
+    const History *a = x, *b = y;
+    int c = compare(x, y);
+    if (c)
+        return c;
+    if (a->byte != b->byte)
+        return (int)a->byte - (int)b->byte;
+    return (int)a->phase - (int)b->phase;
+}
+
 // Count histories that another byte can produce at any sampled phase.
 // A second placement of the same byte does not constitute a collision.
 static unsigned unique(History *table) {
     unsigned kept = 0;
-    qsort(table, CASES, sizeof(*table), compare);
+    qsort(table, CASES, sizeof(*table), order);
     for (unsigned i = 0; i < CASES;) {
         unsigned j = i + 1;
         bool ok = true;
@@ -44,8 +55,6 @@ static unsigned separated(const History *table) {
     unsigned kept = 0;
     for (unsigned i = 0; i < CASES; i++) {
         const History *a = table + i;
-        if (a->byte != 0x56)
-            continue;
         bool distinct = true;
         for (unsigned j = 0; j < CASES && distinct; j++) {
             const History *b = table + j;
@@ -77,7 +86,7 @@ static void record(Capture *c, Board b, Instrument kind, double cm, double at, u
 static unsigned histories(History *table, Board b, Instrument kind, double cm) {
     const Emitter tx = koi6002ae.tx;
     const double bit = 1e6 / tx.baud, width = tx.width + .5 * (tx.rise + tx.fall);
-    const double period = kind == VOLTAGE ? 10 : b.window + b.reset;
+    const double period = kind == VOLTAGE ? b.conversion : b.window + b.reset;
     assert(isinf(b.drive_conductance) && !b.physics.step && b.window + width < 2 * bit);
     unsigned count = 0;
     for (unsigned phase = 0; phase < PHASES; phase++) {
@@ -103,11 +112,12 @@ static unsigned histories(History *table, Board b, Instrument kind, double cm) {
                 assert(!g.missing && g.code >= 0 && g.code <= UINT16_MAX);
                 History *h = table + byte * PHASES + phase;
                 h->byte = byte;
+                h->phase = phase;
                 h->code[k] = g.code;
             }
         }
         // Check a different byte at every phase, or all for a slow audit.
-        unsigned one = (phase * 37 + 0x56) % 256;
+        unsigned one = (phase * 37 + 3) % 256;
         for (unsigned i = 0; i < 256; i++) {
             if (i != one && !getenv("G5_VERIFY_ALL"))
                 continue;
@@ -124,10 +134,22 @@ static unsigned histories(History *table, Board b, Instrument kind, double cm) {
 static void examine(const char *name, Instrument kind, double window, double cm) {
     Board b = reference;
     b.window = window;
+    if (kind == VOLTAGE)
+        b.conversion = fmax(b.conversion, window + b.reset);
     History *table = calloc(CASES, sizeof(*table));
     assert(table);
     unsigned count = histories(table, b, kind, cm);
     unsigned raw = unique(table), strong = separated(table);
+    assert(strong <= raw);
+    if (raw < CASES) {
+        for (unsigned k = 1; k < CASES; k++)
+            if (!compare(table + k, table + k - 1) && table[k].byte != table[k - 1].byte) {
+                printf("  alias %02x@%02u/%02x@%02u  ", table[k - 1].byte, table[k - 1].phase,
+                       table[k].byte, table[k].phase);
+                break;
+            }
+    } else
+        printf("                     ");
     for (unsigned i = 0; i < CASES; i++) {
         uint16_t dark = table[i].code[0];
         for (unsigned j = 0; j < count; j++)
@@ -147,7 +169,7 @@ static void examine(const char *name, Instrument kind, double window, double cm)
 }
 
 void margins(void) {
-    puts("Wire histories unique /4096 (binary, full); probe >2 codes apart /16");
+    puts("Wire histories unique /4096 (binary, full); all >2 codes apart /4096");
     for (unsigned cm = 5; cm <= 10; cm += 5) {
         examine("level", LEVEL, 3.75, cm);
         examine("edge", EDGE, 3.75, cm);
@@ -156,5 +178,6 @@ void margins(void) {
         examine("balanced", BALANCED, 2.5, cm);
         examine("voltage", VOLTAGE, 3.75, cm);
         examine("voltage long", VOLTAGE, 9.75, cm);
+        examine("voltage 12 us", VOLTAGE, 11.75, cm);
     }
 }

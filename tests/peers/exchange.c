@@ -327,8 +327,13 @@ static void check_wrong_token(void) {
 
 void check_physical(void);
 void standard(bool expanded);
+void substitute(void);
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--substitute")) {
+        substitute();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--standard")) {
         standard(true);
         return 0;

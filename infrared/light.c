@@ -73,9 +73,11 @@ static void add(Span *total, Ray *ray) {
     Span s = ray->light->spans[ray->next];
     if (s.start > total->start)
         return;
-    double slope = (s.to - s.from) / (s.end - s.start);
-    total->from += s.from + slope * (total->start - s.start);
-    total->to += s.from + slope * (total->end - s.start);
+    // Preserve exact plateaus and the endpoints of falling ramps.
+    double u = (total->start - s.start) / (s.end - s.start);
+    double v = (total->end - s.start) / (s.end - s.start);
+    total->from += s.from + u * (s.to - s.from);
+    total->to += total->end == s.end ? s.to : s.from + v * (s.to - s.from);
 }
 
 Span incident(Ray *ray, Ray *other, double now, double end) {

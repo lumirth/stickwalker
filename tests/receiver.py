@@ -7,7 +7,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument(
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--map", action="store_true", help="emit split-pulse phase intervals as CSV")
+mode.add_argument(
     "--sweep",
     action="store_true",
     help="cross all byte phases and compare voltage trajectories",
@@ -33,6 +35,11 @@ with TemporaryDirectory(prefix="stick-receiver-") as tmp:
             "infrared/peer.c",
             "infrared/receive.c",
             "infrared/node.c",
+            "infrared/stream.c",
+            "infrared/envelope.c",
+            "tests/receiver/pad.c",
+            "tests/receiver/explore.c",
+            "tests/receiver/equality.c",
             "-Itests/peers",
             "tests/peers/hgss.c",
             "tests/receiver/main.c",
@@ -46,4 +53,5 @@ with TemporaryDirectory(prefix="stick-receiver-") as tmp:
         cwd=root,
         check=True,
     )
-    subprocess.run([binary, "--sweep"] if args.sweep else [binary], cwd=tmp, check=True)
+    flags = ["--sweep"] if args.sweep else ["--map"] if args.map else []
+    subprocess.run([binary, *flags], cwd=tmp, check=True)

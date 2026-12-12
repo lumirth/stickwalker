@@ -12,20 +12,27 @@ fn main() {
     let tools = root.join("tools/xtensa-esp-elf/esp-14.2.0_20241119/xtensa-esp-elf/bin");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let object = out.join("g5.o");
-    let assembled = Command::new(tools.join("xtensa-esp32s3-elf-as"))
-        .args(["--no-transform", "-o"])
-        .arg(&object)
-        .arg("examples/g5.S")
-        .status()
-        .expect("Install the pinned Xtensa tools per docs/building.md");
-    assert!(assembled.success());
-    let binary = Command::new(tools.join("xtensa-esp32s3-elf-objcopy"))
-        .args(["-O", "binary", "-j", ".text"])
-        .arg(&object)
-        .arg(out.join("programs.bin"))
-        .status()
-        .unwrap();
-    assert!(binary.success());
+    for dedicated in 0..=1 {
+        let assembled = Command::new(tools.join("xtensa-esp32s3-elf-as"))
+            .args([
+                "--no-transform",
+                "--defsym",
+                &format!("dedicated={dedicated}"),
+                "-o",
+            ])
+            .arg(&object)
+            .arg("examples/g5.S")
+            .status()
+            .expect("Install the pinned Xtensa tools per docs/building.md");
+        assert!(assembled.success());
+        let binary = Command::new(tools.join("xtensa-esp32s3-elf-objcopy"))
+            .args(["-O", "binary", "-j", ".text"])
+            .arg(&object)
+            .arg(out.join(format!("programs-{dedicated}.bin")))
+            .status()
+            .unwrap();
+        assert!(binary.success());
+    }
     for path in ["../infrared", "../tests/receiver", "examples/g5.c"] {
         println!("cargo:rerun-if-changed={path}");
     }
@@ -38,6 +45,7 @@ fn main() {
             "../infrared/node.c",
             "../infrared/peer.c",
             "../infrared/receive.c",
+            "../infrared/stream.c",
             "../tests/receiver/reference.c",
             "../tests/receiver/world.c",
             "examples/g5.c",

@@ -1,4 +1,4 @@
-// Original pairs only. See infrared/standard.md for what each comparison means.
+// Original and substituted pairs. See infrared/standard.md for what each comparison means.
 #include "world.h"
 #include <assert.h>
 #include <math.h>
@@ -91,7 +91,14 @@ static void check_status(const Cartridge *c) {
     assert(c->game.steps == 0x012345);
 }
 
-static Result run(bool report, const char *name, bool ds, Trial t) {
+typedef struct {
+    unsigned mask; // bit 0 left, bit 1 right
+    double response, service;
+    unsigned n, passed, wrong, phantom, rejected, received, retries;
+    double max_delta;
+} Comparison;
+
+static Result trial(bool report, const char *name, bool ds, Trial t, Comparison *compare) {
     Walker a, b;
     provision(&a, 1);
     a.packet_delay = t.work;
@@ -109,6 +116,31 @@ static Result run(bool report, const char *name, bool ds, Trial t) {
     }
     configure(left, t, 0);
     configure(right, t, 1);
+    if (compare) {
+        // Recompute both paths. 2.1 mW/sr, 10 degree outgoing half-angle.
+        // The receiver response to 940 nm is an independent scenario.
+        Endpoint *ends[] = {left, right};
+        for (unsigned side = 0; side < 2; side++) {
+            Endpoint *e = ends[side];
+            bool stick = compare->mask & (1u << side);
+            bool target = compare->mask & (1u << (side ^ 1));
+            double angle = atan2(t.lateral, t.cm), yaw = t.yaw * acos(-1.) / 180;
+            double tx = angle + (side ? yaw : 0), rx = angle + (side ? 0 : yaw);
+            e->path.transmission =
+                t.throughput * lobe(tx, stick ? 10 : 15) * lobe(rx, target ? 20 : 15);
+            if (stick) {
+                assert(e->walker);
+                e->part.tx.intensity = 2.1;
+                e->part.tx.width = 3e6 / (16 * e->part.tx.baud);
+                if (!target)
+                    e->path.transmission *= compare->response;
+                e->pad = calloc(1, sizeof(*e->pad));
+                assert(e->pad);
+                prepare_pad(e->pad, e->clock.baud / 115200., target ? .060 : .055, e->start);
+                e->pad->service = compare->service;
+            }
+        }
+    }
     double start = right->start;
     double horizon = start + 3000000;
     simulate(left, right, horizon);
@@ -147,22 +179,50 @@ static Result run(bool report, const char *name, bool ds, Trial t) {
                t.drive[0], t.drive[1], left->detector.decision, right->detector.decision, t.dc,
                t.filtered, t.origin == STOP_END ? "stop" : "light", t.width_limit);
     }
+    if (compare) {
+        Endpoint *ends[] = {left, right};
+        for (unsigned i = 0; i < 2; i++) {
+            Endpoint *e = ends[i];
+            if (!e->pad)
+                continue;
+            compare->wrong += e->wrong;
+            compare->phantom += e->phantom;
+            compare->received += e->decoded;
+            compare->rejected += e->pad->reader.rejected;
+            free(e->pad);
+        }
+    }
     free(left);
     free(right);
     return out;
 }
 
+static Result run(bool report, const char *name, bool ds, Trial t) {
+    return trial(report, name, ds, t, NULL);
+}
+
 // Comparisons use the same two peers and vary only the named conditions.
 // Keep the common-use rows in the fast suite as well as the CSV.
-static Result ordinary(bool ds, bool report, Trial t) {
+static Result ordinary(bool ds, bool report, Trial t, Comparison *c) {
     Result r = run(report, "ordinary", ds, t);
     assert(r.complete && !r.retries && r.linked > 0 && r.elapsed > r.linked &&
            "Check both original outcomes and first-attempt timing before changing the standard");
+    if (c) {
+        Result v = trial(false, "substitute", ds, t, c);
+        c->n++;
+        c->passed += v.complete && !v.retries;
+        c->retries += v.retries;
+        if (v.complete)
+            c->max_delta = fmax(c->max_delta, v.elapsed - r.elapsed);
+        if (!v.complete || v.retries)
+            printf("  row %u: %s retries=%u drift=%g cm=%g yaw=%g\n", c->n,
+                   v.complete ? "complete" : "failed", v.retries, t.drift, t.cm, t.yaw);
+    }
     return r;
 }
 
-static void study(bool ds, bool report) {
-    Result center = ordinary(ds, report, facing);
+static void study(bool ds, bool report, Comparison *c) {
+    Result center = ordinary(ds, report, facing, c);
     // A change of an entire watch tick warrants rechecking the reference.
     const double tick = COUNT / 7.3728;
     assert(fabs(center.linked - (ds ? 8000 : 1868.65)) < tick &&
@@ -173,38 +233,40 @@ static void study(bool ds, bool report) {
         if (i == 2)
             continue;
         t.cm = 2.5 * i;
-        ordinary(ds, report, t);
+        ordinary(ds, report, t, c);
     }
     t = facing;
     t.throughput = .25;
-    ordinary(ds, report, t);
+    ordinary(ds, report, t, c);
     t.lateral = .51;
-    ordinary(ds, report, t);
+    ordinary(ds, report, t, c);
     t.lateral = 0;
     t.yaw = 15;
-    ordinary(ds, report, t);
+    ordinary(ds, report, t, c);
     t = facing;
     t.filtered = true;
-    ordinary(ds, report, t);
+    ordinary(ds, report, t, c);
     t.dc = 490;
     Result steady = run(report, "steady", ds, t);
     assert(steady.complete && "Initialize the filter at the settled background");
     t.dc = 0;
     for (unsigned i = 20; i <= 200; i *= 10) {
         t.khz = i;
-        ordinary(ds, report, t);
+        ordinary(ds, report, t, c);
     }
     for (int sign = -1; sign <= 1; sign += 2) {
         t = facing;
         t.drift = sign * .0087;
-        ordinary(ds, report, t);
+        ordinary(ds, report, t, c);
     }
     if (!ds) {
         t = facing;
         t.stagger = 50000;
-        ordinary(ds, report, t);
+        ordinary(ds, report, t, c);
     }
 
+    if (c)
+        return;
     t = facing;
     t.latency[0] = t.latency[1] = 200;
     Result hard = run(report, "mute", ds, t);
@@ -326,6 +388,33 @@ void standard(bool expanded) {
              "left_bytes,right_bytes,reprobes,left_ok,right_ok,left_done,right_done,serial_errors,"
              "throughput,tx_half_deg,left_drive,right_drive,left_threshold_uW_cm2,"
              "right_threshold_uW_cm2,dc_uW_cm2,filtered,origin,width_limit");
-    study(false, expanded);
-    study(true, expanded);
+    study(false, expanded, NULL);
+    study(true, expanded, NULL);
+}
+
+void substitute(void) {
+    for (unsigned mask = 1; mask <= 4; mask++) {
+        Comparison c = {.mask = mask == 4 ? 1 : mask, .response = 1, .service = 10};
+        study(mask == 4, false, &c);
+        printf("%s mask %u: %u/%u first try, %u retries, %u G5 bytes, %u wrong, %u phantom, %u "
+               "refusals, max delay %.2f us\n",
+               mask == 4 ? "HGSS" : "trade", c.mask, c.passed, c.n, c.retries, c.received, c.wrong,
+               c.phantom, c.rejected, c.max_delta);
+        fflush(stdout);
+        assert(c.received &&
+               "Confirm the substituted endpoint received data before comparing outcomes");
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        const double us[] = {0, 10, 40, 80};
+        Comparison c = {.mask = 1, .response = 1, .service = us[i]};
+        Result a = trial(false, "service", false, facing, &c);
+        Result b = trial(false, "service", true, facing, &c);
+        printf("delivery %.0f us: trade %d HGSS %d, %u wrong %u phantom\n", us[i], a.complete,
+               b.complete, c.wrong, c.phantom);
+    }
+    for (int ds = 0; ds < 2; ds++) {
+        Comparison c = {.mask = 1, .response = .1, .service = 10};
+        Result a = trial(false, "spectral", ds, facing, &c);
+        printf("10%% return response: %s completion %d\n", ds ? "HGSS" : "trade", a.complete);
+    }
 }

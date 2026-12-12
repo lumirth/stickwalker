@@ -19,7 +19,7 @@
     s32i a15, a1, 40
     s32i a0, a2, 0x28
     memw
-    .rept 63-delay
+    .rept 63-delay+468*dedicated
     nop.n
     .endr
     s32i a5, a3, 0
@@ -28,7 +28,11 @@
     nop.n
     .endr
     .irp reg,6,7,8,9,10,11,12,13,14,15
+    .if dedicated
+    ee.get_gpio_in a\reg
+    .else
     l32i a\reg, a2, 0x3c
+    .endif
     .endr
     s32i a4, a3, 0
     s32i a0, a2, 0x24

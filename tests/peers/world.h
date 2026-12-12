@@ -1,4 +1,5 @@
 #pragma once
+#include "../receiver/pad.h"
 #include "hgss.h"
 #include "peer.h"
 #include "walker.h"
@@ -19,6 +20,13 @@ typedef struct {
 } Cartridge;
 
 typedef struct {
+    InstrumentPad *pad;
+    // Observer ledger only. Timestamps and intended data never enter G5.
+    struct {
+        double end;
+        uint8_t data;
+    } ledger[184];
+    unsigned written, wrong, phantom, decoded;
     Part part;
     Detector detector;
     Clock clock;

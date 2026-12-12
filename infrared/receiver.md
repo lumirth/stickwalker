@@ -141,5 +141,6 @@ hysteresis. Some change codes even when the byte survives. After a strong
 isolated pulse, rising past 1.65 V takes 12.7 ns with a clamp and 24.3 ns
 with forward conduction and 40 pF extra storage in this stress case.
 These are sensitivity probes. The [diode evidence](README.md#where-did-the-bit-go)
-leaves recovery, protection and pad loading uncertain. See [Step 6](../TASKS.md#6-discover-the-receiver)
-for the checks still needed before choosing a receiver.
+leaves recovery, protection and pad loading uncertain. See [the split-pulse
+experiments](discovery.md) for what remains observable across different
+responses and [the prototype plan](../TASKS.md#7-engineer-the-port).

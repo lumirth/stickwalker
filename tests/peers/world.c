@@ -27,11 +27,17 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
     if (!append) {
         e->output.count = e->signal.next = 0;
         e->tx_start = start;
+        e->written = 0;
     }
     Transmission tx = transmit(&e->output, e->path, e->part.tx, start + e->pulse_delay, wire, n);
     e->tx_end = tx.end - e->pulse_delay;
     double origin = e->recovery_from == PULSE_END ? tx.last_pulse_end : e->tx_end;
     e->rx = recovery(e->tx_end, origin, e->part.recovery, e->initial_multiple);
+    for (unsigned i = 0; i < n; i++) {
+        assert(e->written < 184);
+        e->ledger[e->written].end = start + (i + 1) * 1e7 / e->part.tx.baud;
+        e->ledger[e->written++].data = wire[i];
+    }
     e->sent += n;
     e->last_command = wire[0] ^ 0xaa;
     if (n == 1 && e->last_command == 0xfc)
@@ -124,6 +130,8 @@ static void service(Endpoint *e, double now) {
 
 static double boundary_at(Endpoint *e, double now) {
     double at = fmin(e->next, fmin(boundary(&e->signal, now), boundary(&e->interference, now)));
+    if (e->pad && now >= e->start && !e->walker->done)
+        at = fmin(at, e->pad->next);
     if (e->half_period)
         at = fmin(at, (floor(now / e->half_period) + 1) * e->half_period);
     if (e->serial.active)
@@ -146,6 +154,26 @@ static void expose(Endpoint *e, Endpoint *other, double now, double end) {
         input.to += e->modulation;
     }
     Recovery rx = now >= e->tx_start ? e->rx : (Recovery){0};
+    if (e->pad) {
+        int byte = sample_pad(e->pad, input, now >= e->tx_start && now < rx.full_at);
+        if (byte >= 0) {
+            Serial *s = &e->serial;
+            assert(!s->active && "Allow time for foreground delivery");
+            s->active = true;
+            s->shift = byte;
+            s->stop = end + e->pad->service / e->pad->rate;
+            e->decoded++;
+            // Only the external observer can compare a decision to the wire.
+            unsigned i = 0;
+            while (i < other->written && fabs(other->ledger[i].end - end) > 20)
+                i++;
+            if (i == other->written)
+                e->phantom++;
+            else
+                e->wrong += other->ledger[i].data != byte;
+        }
+        return;
+    }
     Pulse p = detect(&e->front, e->detector, input, rx);
     if (p.end > p.start)
         edge(&e->serial, e->clock, p);

@@ -8,6 +8,7 @@ const Board reference = {.diode = {3.3, 2, 1, .055},
                          .pull_kohm = 45,
                          .tick = .0125,
                          .sample_pf = 2,
+                         .conversion = 10,
                          .window = 3.75,
                          .reset = .25,
                          .delivery = .1,
@@ -64,7 +65,7 @@ static int measure(Node *n, const Light *light, Board b, Instrument instrument, 
 void acquire(Capture *out, const Light *light, Board b, Instrument instrument, Policy policy,
              double until) {
     assert(instrument != VOLTAGE || policy == FIXED);
-    double period = instrument == VOLTAGE ? 10 : b.window + b.reset;
+    double period = instrument == VOLTAGE ? b.conversion : b.window + b.reset;
     Schedule schedule = {.policy = policy, .delay = b.action};
     Pad node = {0};
     assert(!b.physics.step || instrument == BALANCED);

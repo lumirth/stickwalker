@@ -10,7 +10,7 @@ Our job is to discover how to give them the capabilities of the original
 infrared hardware. Preserve the game's behavior wherever possible and
 explain each adaptation the port needs.
 
-**[Step 6](#6-discover-the-receiver) is underway.** Selecting Connect
+**Next is a [Step 7](#7-engineer-the-port) prototype.** Selecting Connect
 currently returns the player to the home screen. Release builds stay blocked
 through qualification.
 
@@ -64,58 +64,34 @@ would change the conclusion.
 
 ## 6. Discover the receiver
 
-The [first desktop experiments](infrared/receiver.md) found a useful
-difference in discharge times and a case where one early pull makes
-two wire bytes indistinguishable. No measurement design has been chosen.
+**Carry timing and magnitude forward.** The [diode](infrared/receiver.md)
+stores charge. A reset can erase a pulse, divide it into two useful
+observations or reveal an edge even when the readings saturate. The
+[desktop experiments](infrared/discovery.md) show how equal exposures
+can cancel unknown electrical properties and how repeated start bits
+can constrain a clock without knowing the response curve.
 
-The [standalone K150 sampler](infrared/g5.md) obtains repeated GPIO
-reads and cycle counts through compiled LX7 instructions. Quiet calibration
-recovers one combination of diode and pad changes. Three-cycle register
-access still loses information. CPU timestamps expose a stall while the
-same electrical shift can pass unnoticed. Long voltage measurements
-retain distinctions lost by a binary decision.
+The [dedicated GPIO probe](infrared/g5.md#dedicated-input) is the first
+acquisition design worth engineering. It retains those distinctions in
+compiled LX7 experiments across the byte alphabet. A slow voltage read
+can erase pulse order before quantization. A rising-edge timer has
+a different dependence on light and clock alignment. Keep exploring
+other measurements when they offer information this one loses.
 
-**Next, find a way to preserve that information during sustained traffic.**
-
-1. Test whether a timer or a sampled voltage can retain the differences
-   lost to coarse CPU reads. Derive conversion, loading, clock, routing
-   and buffer constraints for G5 first. Check each operation independently
-   on K150. Keep one circuit in charge of the node, including pad and
-   sampler load. Verify service during DMA, interrupts and other activity.
-2. Use the magnitude of the measurement in desktop inference. Challenge
-   clock and phase estimates, overload recovery, changes in background,
-   spectrum, temperature, leakage and switching noise together. Separate
-   observable delays from changes that leave no timestamp evidence.
-   Check calibration with traffic already present. Establish limits on
-   each disturbance wherever component data leave its likelihood open.
-3. Compare surviving schedules on the [original pair cases](infrared/standard.md)
-   with online acquisition, drift, gaps, competing light and real reply
-   deadlines. Include Stick light. Report wrong bytes and false starts
-   separately from abstentions. Keep the desktop search as a reference.
-
-How much information can we extract with this hardware? Design measurement
-and inference together. Describe mathematically what each observation tells
-us, when it becomes available and how taking it affects the next one.
-Distinguish darkness from a blind interval. Compare ways to observe
-[charge, crossing times and voltage](docs/hardware/infrared.md#peer-to-stick)
-with the peripherals and CPU available to G5.
-
-Build a computationally unconstrained desktop decoder. Give it only the
-evidence available by the peer's deadline, then see what changes with
-lookahead. Explore sequence estimation with competing explanations of
-timing, background, signal strength and framing. Challenge protocol
-predictions with silence, corruption and unexpected legal messages.
-Keep the intended bytes and hidden model parameters out of the receiver.
-
-Could an earlier observation tell us **how to measure next**? Compare a
-fixed schedule with synchronous charge sampling and other ways to resolve
-[an ambiguity](docs/infrared-research.md#one-pulse-can-separate-two-explanations)
-in time. Check whether a mistaken prediction hides evidence of the mistake.
-Revisit the physics as needed. A failed search leaves recoverability open.
-Choose what to engineer once we can explain what each promising design
-gains and loses by the deadline.
+The [online reader](infrared/stream.c) is a counterexample to choosing
+a decoder by completed exchanges. It permits most [ordinary substitutions](infrared/standard.md#substituting-the-stick)
+and accepts wrong bytes when a pulse can disappear. Keep the [desktop
+inference](infrared/envelope.c) available to compare explanations at
+each deadline. Neither decoder is ready to deliver data to a real save.
 
 ## 7. Engineer the port
+
+Start with a bounded acquisition experiment on G5. Preserve the full
+crossing counts, local timing and explicit gaps. Establish what a
+producer and consumer can sustain through interrupts and competing bus
+traffic. Keep the sampler replaceable. An interesting question is whether
+the repeated starts can teach us which flashes the current schedule
+could miss, including when a response looks plausible.
 
 Run the original communication task on the Stick where practical. Work
 out [where the H8 and Stick differ](docs/architecture.md#connect-during-development).

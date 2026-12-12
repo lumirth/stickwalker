@@ -142,8 +142,9 @@ panel and a routed, nonzero backlight for up to five simulated seconds.
   remain open. See the independent [rail and reset checks](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-power.md)
   and [mixed workloads](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-challenge.md).
 - The [G5 input experiments](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-inputs.md)
-  cover selected pad and PCNT paths. Capture, ADC, touch and dedicated GPIO
-  need separate evidence before ranking them. Missing emulator behavior
+  cover selected pad and PCNT paths. The pinned fork adds
+  [dedicated input routing](../infrared/g5.md#dedicated-input) beyond that freeze.
+  Capture, ADC and touch still need independent evidence. Missing emulator behavior
   cannot disqualify hardware. The [diode, light and peers](../docs/infrared-research.md)
   belong here in Stickwalker, outside the K150 board model.
 

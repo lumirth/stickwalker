@@ -140,3 +140,45 @@ At 25 cm a fixed upward threshold shift of three [example RMS noise levels](peer
 from 4.50 to 4.685 µW/cm² breaks both exchanges. At 24 cm both still
 finish. This tests sensitivity to a perturbation. Actual noise, saturation,
 gain control and performance under sunlight remain unresolved.
+
+## Substituting the Stick
+
+Run `python3 tests/peers.py --substitute`. The [experiment](../tests/peers/standard.c)
+retains the native walker task, moves the selected endpoints to the
+[online G5 experiment](discovery.md) and recomputes both paths. It grants
+the Stick 2.1 mW/sr at 940 nm, a 10° half-intensity angle, a 3/16-bit
+pulse with the reference ramps and a 20° receiving half-angle. Use the
+same 60 µs mute after local transmission. Use 0.055 µA per µW/cm²
+for the original emitters and 0.060 for another Stick. Give the original
+receivers full response to Stick light here. These are scenarios.
+[Actual output and spectral overlap](README.md#what-g46-must-deliver)
+remain uncertain.
+
+The circuit runs online with ideal recharge. The first four gates at
+each pull setting estimate the quiet crossing from the largest high
+count. In the short-pulse model even consecutive flashes leave gaps.
+The reader sees counts and local times only. The observer matches each
+decision to a transmitted character ending within 20 µs, less than half
+a character. An unmatched decision counts separately. A quiet reader
+can miss a transmission without refusing anything.
+
+| Replaced walker | First try | G5 decisions | Extra probes | Largest added time on completion |
+| --- | ---: | ---: | ---: | ---: |
+| Left | 13/13 | 21073 | 0 | 336 µs |
+| Right | 12/13 | 19855 | 38 | 367 µs |
+| Both | 12/13 | 39307 | 38 | 367 µs |
+| Opposite HGSS | 12/12 | 288 | 0 | 31 µs |
+
+No wrong bytes, unmatched decisions or refusals were observed on this
+grid. Both incomplete rows have quarter transmission and 15° right yaw.
+The right Stick's outgoing estimate is about 4.4 µW/cm² at the opposite
+port. These comparisons include neither all legal traffic nor independent
+manufacturing variation. [Dim traffic](discovery.md#which-bits-does-a-later-character-clarify)
+can yield silently wrong bytes.
+
+Allow 10 µs from observation to delivery to the original task. Varying
+that allowance to 0, 40 and 80 µs still permits both centered 5 cm left
+substitutions. Lowering the original receiver's response to 10% instead
+prevents both. The model charges a delay per decision. It does not run
+the decoder on the LX7, service an interrupt handler or establish a CPU
+budget. The cartridge success condition remains the registration refusal.

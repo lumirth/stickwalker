@@ -14,7 +14,7 @@ typedef struct {
     Circuit diode;
     Physics physics;
     double threshold, background, pull_kohm, tick, sample_pf;
-    double window, reset, delivery, action;
+    double window, reset, delivery, action, conversion;
     double drive_conductance;
     double ripple;    // peak µA change from ambient across gates
     unsigned reserve; // shorten the calibrated pull by this many ticks
@@ -42,3 +42,5 @@ typedef struct {
 void evolve(ReferenceNode *s, Board b, const Light *l, Load load, double end);
 void verify_physics(void);
 void margins(void);
+void explore(bool csv);
+void equality(void);

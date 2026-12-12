@@ -53,7 +53,7 @@ static Outcome judge(const Capture *c, double deadline, const uint8_t *wire, uns
 
 static Counts probes(Board b, Instrument k, Policy p, Emitter tx, double cm) {
     Counts result = {0};
-    double cadence = k == VOLTAGE ? 10 : b.window + b.reset;
+    double cadence = k == VOLTAGE ? b.conversion : b.window + b.reset;
     if (p != FIXED)
         cadence = fmax(cadence, b.window + b.delivery + b.action);
     for (int i = 0; i < 16; i++) {
@@ -375,6 +375,10 @@ static void recharge(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--map")) {
+        explore(true);
+        return 0;
+    }
     bool sweep = argc == 2 && !strcmp(argv[1], "--sweep");
     assert(argc == 1 || sweep);
     puts("                         match  ambig  quiet no-fit  wrong uncal.");
@@ -388,5 +392,6 @@ int main(int argc, char **argv) {
         recharge();
         physics();
         margins();
+        explore(false);
     }
 }

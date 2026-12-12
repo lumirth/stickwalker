@@ -350,6 +350,11 @@ static void outbound(Part part) {
 
 void check_circuit(void);
 int main(void) {
+    // The end of a falling ramp is exactly dark, even when subdivided
+    // at a gate boundary whose time has a large absolute offset.
+    Light ramp = {.count = 1, .spans = {{40001, 40001.1, 1.64, 0}}};
+    Span tail = incident(&(Ray){&ramp, 0}, &(Ray){0}, 40001.05, 40001.1);
+    assert(tail.to == 0 && "Blend the ramp endpoints to avoid negative light at the end");
     check_circuit();
     electrical();
     relaxation();
