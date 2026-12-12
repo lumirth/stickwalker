@@ -29,7 +29,9 @@ exposes the DS side of the cartridge boundary. Reads issue command 1 and
 obtain a count. The routine treats a count above 0xb9 as zero. Writes
 issue command 2. Trace byte waits, status and SPI busy transitions separately
 from optical transmission. The 0x32 arguments at `ov112_021E5964` configure
-library waits. They do not specify the cartridge's IR turnaround. The
+initial library waits. [Worker setup](https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L3557-L3564)
+sets both byte waits to zero if the second status read returns 0xaa.
+Neither setting specifies the cartridge's IR turnaround. The
 controller's internal timing, buffering and partial-frame behavior remain
 open. Keep any stand-in explicit at that boundary.
 
@@ -58,9 +60,9 @@ timings are derived for that clock and the configuration in `IrConfigure`.
   Model counter phase, 16-bit rollover, polling and retry jitter. A strict
   comparison on a counter is not a fixed wall-clock delay from an optical edge.
 
-Step 3 should establish roles, deadlines, retries and commit behavior in
-each exchange independently. Include a missing final reply and check both
-saves. A second walker runs the walker code rather than the DS state machine.
+The [timed exchanges](../protocol.md) follow the two walkers through a lost
+final reply and a retry. The DS experiment also checks how the gap between
+two cartridge writes changes the result the walker sees.
 
 ## What is U5?
 

@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""Run the byte-level peer experiments offline against the verified pw pin."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / 'pokewalker'))
+import port
+
+with TemporaryDirectory(prefix='stick-peers-') as tmp:
+    tree = Path(tmp)
+    native = port.apply(port.verify(), port.files(port.PATCHES))
+    ir = Path('src/support/ir.c')
+    native.update(port.apply({ir: (port.UPSTREAM / ir).read_bytes()},
+                             {Path(str(ir) + '.patch'): (root / 'tests/peers/ir.c.patch').read_bytes()}))
+    port.prepare(tree, native)
+    binary = tree / 'peers'
+    subprocess.run([
+        os.environ.get('CC', 'cc'), '-std=c11', '-O1', '-g', '-fsanitize=address,undefined',
+        '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
+        '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections',
+        '-fpack-struct=2', '-fno-strict-aliasing', '-fwrapv', '-Wno-pointer-to-int-cast',
+        '-Wno-int-to-pointer-cast', '-Wno-unknown-pragmas', '-Ipokewalker/include',
+        '-Ipokewalker/port/include', '-I', tree / 'include', '-Ipokewalker/port', '-I', tree,
+        'tests/peers/walker.c', 'tests/peers/hgss.c', 'tests/peers/exchange.c',
+        'pokewalker/port/drivers/pw_eeprom_m95512_io.c', 'pokewalker/port/eeprom.c',
+        tree / 'src/globals.c', tree / 'src/application/pw_friend.c',
+        tree / 'src/application/pw_diary.c', tree / 'src/support/lib_common.c',
+        tree / 'src/support/lib_clear.c', '-o', binary], cwd=root, check=True)
+    subprocess.run([binary], cwd=tree, check=True)

@@ -240,22 +240,31 @@ counter in the original game. Desktop could time out while the last page
 of a recovery import was still publishing. The corrections are in the
 application harness and Desktop. The firmware and frozen model are unchanged.
 
-## 3. Establish what the peers actually require
+## 3. Peer requirements and first timed exchanges complete
 
-- [ ] Read the original walker protocol in `pokewalker/upstream/src/support/ir.c`
+- [x] Read the original walker protocol in `pokewalker/upstream/src/support/ir.c`
   and follow the HGSS game code and cartridge interface separately. Document
   who starts each exchange, framing, deadlines, retries, persistence and
   what each side can observe. Mark gaps in the evidence.
-- [ ] Start with one timed byte exchange between independent endpoints.
+- [x] Start with one timed byte exchange between independent endpoints.
   Run original code where practical. Label any stand-in and limit its claims
   to the behavior it implements. Check both endpoints' final state.
-- [ ] Deliver a wrong byte, lose a reply, delay a turn and disconnect around
+- [x] Deliver a wrong byte, lose a reply, delay a turn and disconnect around
   commit. Let the endpoint decide what to accept. Verify timeout, retry and
   save behavior, including a lost acknowledgement after one side commits.
 
-**Done when** we can explain a successful exchange and its failure paths
-before introducing light. A peer never gets to inspect the intended bytes
-to decide whether to accept what it received.
+[Peer evidence and experiments](docs/protocol.md) · `python3 tests/peers.py`
+
+Two native instances of the walker task finish a trade in 53 bursts from
+the heard probe. Cancelling bit errors can persist in history despite success.
+Losing the last reply leaves only one reward, and reconnecting does not
+repair it. Compare each save independently of the endpoints' acceptance
+decisions. Keep intended bytes outside the receiver.
+
+The US HGSS stand-in covers discovery and a registration refusal. Joining
+two consecutive writes changes the result. Carry both spacing hypotheses
+into Step 4. Full DS transactions and persistent DS saves remain outside
+this experiment.
 
 ## 4. Understand the physical channel in both directions
 

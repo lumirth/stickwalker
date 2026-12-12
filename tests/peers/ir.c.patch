@@ -1,0 +1,201 @@
+--- a/src/support/ir.c
++++ b/src/support/ir.c
+@@ -27,10 +27,10 @@
+     ++index;
+   }
+ 
+-  checksum = (checksum >> 16) + (uint)checksum;
++  checksum = (checksum >> 16) + (u16)checksum;
+   checksum += checksum >> 16;
+ 
+-  return checksum;
++  return (u16)checksum;
+ }
+ 
+ #include "startup/iodefine.h"
+@@ -89,7 +89,6 @@
+   IrcHeader *header;
+   u16 checksum;
+   u16 i;
+-  u16 transmitEndTicks;
+ 
+   header = (IrcHeader *)g_work.irc.packet;
+   header->command = command;
+@@ -110,14 +109,7 @@
+     i++;
+   }
+ 
+-  while (SCI3.SSR3.BIT.TEND == 0) {
+-  }
+-  transmitEndTicks = TW.TCNT;
+-  while ((TW.TCNT - transmitEndTicks) < 2) {
+-  }
+-  if (SCI3.SSR3.BIT.RDRF != 0) {
+-    g_work.irc.work.sci3RxDrainByte = SCI3.RDR3;
+-  }
++  finish_transmit();
+ }
+ 
+ /* Enable SCI3's clock, initialize the UART, allow settling time, and enable
+@@ -145,9 +137,7 @@
+ /* Wait for SCI3 TDRE, XOR the byte with the transport mask, and write TDR3. */
+ void IrTransmitByte(u8 value)
+ {
+-  while (SCI3.SSR3.BIT.TDRE == 0) {
+-  }
+-  SCI3.TDR3 = (value ^ PW_IR_TRANSPORT_XOR);
++  emit(value ^ PW_IR_TRANSPORT_XOR);
+ }
+ 
+ void IrInit(void)
+@@ -207,9 +197,8 @@
+  * and send the one-byte connection probe. */
+ void IrBegin(void)
+ {
+-  IrHardwareStart();
+   g_state.irResult = IR_RESULT_NONE;
+-  g_work.irc.work.localHandshakeToken = g_state.randomState;
++  g_work.irc.work.localHandshakeToken = __builtin_bswap32(g_state.randomState);
+   g_work.irc.work.sessionToken = g_work.irc.work.localHandshakeToken;
+   g_work.irc.work.handshakePhase = IR_PHASE_PROBING;
+   g_work.irc.work.timeoutRetryCount = 0;
+@@ -218,7 +207,7 @@
+   g_work.irc.work.sessionFlags.bits.receivedBurst = 0;
+   g_state.irReceivedBytes = 0;
+   g_work.irc.work.writeOnlyZeroByte = 0;
+-  g_state.irTimerReference = TW.TCNT;
++  g_state.irTimerReference = counter();
+   g_work.irc.work.bulkPhase = PEER_BULK_IDLE;
+   IrTransmitByte(IR_CONNECT);
+ }
+@@ -272,7 +261,7 @@
+     peerInfo->trainerName[i] = g_work.irc.statusB.status.trainerNameData[i];
+     i++;
+   } while (i < TRAINER_NAME_BYTES);
+-  EepromRead((u16)((CourseResources *)EEPROM_COURSE)->values.nickname,
++  EepromRead(PW_EEPROM_MEMBER_ADDRESS(EEPROM_COURSE, CourseResources, values.nickname),
+              peerInfo->nickname, sizeof(peerInfo->nickname));
+ }
+ 
+@@ -321,23 +310,21 @@
+   u8 command;
+   u8 argument;
+ 
+-  WatchdogService();
+-  SCI3.SSR3.BYTE &= 0xc4;
+   receivedBytes = g_state.irReceivedBytes;
+-  if (SCI3.SSR3.BIT.RDRF != 0) {
++  if (rx_byte >= 0) {
+     if (receivedBytes >= PW_IR_RX_WINDOW_CAPACITY) {
+-      g_work.irc.work.sci3RxDrainByte = SCI3.RDR3;
++      g_work.irc.work.sci3RxDrainByte = rx_byte;
+       g_state.irResult = IR_RESULT_RECEIVE_OVERFLOW;
+       IrFinish();
+       return;
+     }
+     g_work.irc.packet[g_state.irReceivedBytes++] =
+-        (SCI3.RDR3 ^ PW_IR_TRANSPORT_XOR);
+-    g_state.irTimerReference = TW.TCNT;
++        (rx_byte ^ PW_IR_TRANSPORT_XOR);
++    g_state.irTimerReference = counter();
+     return;
+   }
+ 
+-  elapsedTicks = (TW.TCNT - g_state.irTimerReference);
++  elapsedTicks = (counter() - g_state.irTimerReference);
+   if (elapsedTicks <= PW_IR_FRAME_GAP_TICKS) {
+     return;
+   }
+@@ -355,16 +342,15 @@
+     }
+     retryDelayTicks = (((RandomNext() >> 5) & PW_IR_RETRY_JITTER_MASK) *
+                        PW_IR_RETRY_JITTER_TICKS);
+-    g_state.irTimerReference = TW.TCNT;
+-    while ((TW.TCNT - g_state.irTimerReference) < retryDelayTicks) {
+-    }
++    g_state.irTimerReference = counter();
++    wait_counts(retryDelayTicks);
+     g_work.irc.work.handshakePhase = IR_PHASE_PROBING;
+     IrTransmitByte(IR_CONNECT);
+-    timerSample = TW.TCNT;
++    timerSample = counter();
+     /* Timer W bit 14 selects the raster bank. */
+     displayBank = ((timerSample >> 14) & 1);
+     DisplaySelectBank(displayBank);
+-    g_state.irTimerReference = TW.TCNT;
++    g_state.irTimerReference = counter();
+     return;
+   }
+ 
+@@ -442,12 +428,11 @@
+       case IR_PHASE_REPLY_SENT:
+         retryDelayTicks = (((RandomNext() >> 5) & PW_IR_RETRY_JITTER_MASK) *
+                            PW_IR_RETRY_JITTER_TICKS);
+-        g_state.irTimerReference = TW.TCNT;
+-        while ((TW.TCNT - g_state.irTimerReference) < retryDelayTicks) {
+-        }
++        g_state.irTimerReference = counter();
++        wait_counts(retryDelayTicks);
+         g_work.irc.work.handshakePhase = IR_PHASE_PROBING;
+         IrTransmitByte(IR_CONNECT);
+-        g_state.irTimerReference = TW.TCNT;
++        g_state.irTimerReference = counter();
+         break;
+       }
+     } else {
+@@ -631,7 +616,7 @@
+     payloadStatus = (DeviceStatus *)IrPayload();
+     EepromMirrorRead(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP,
+                      (u8 *)IrPayload(), sizeof(DeviceStatus));
+-    payloadStatus->totalSteps = g_state.save.totalSteps;
++    payloadStatus->totalSteps = __builtin_bswap32(g_state.save.totalSteps);
+     EepromMirrorWrite(EEPROM_SAVE_PRIMARY, EEPROM_SAVE_BACKUP,
+                       (u8 *)&g_state.save, sizeof(SaveData));
+     EepromWrite(PW_EEPROM_MEMBER_ADDRESS(EEPROM_WALK, WalkData, watts),
+@@ -1120,42 +1105,24 @@
+     SendPacket(0, IR_CMD_PAGE_REPLY, argument);
+     break;
+   }
+-  case IR_CMD_RAM_WRITE: {
+-    u8 *dest;
+-    u8 i;
+-
+-    dest = (u8 *)(((u16)argument << 8) + payload[0]);
+-
+-    for (i = 0; i < payloadLength - 1; i++) {
+-      *dest++ = payload[i + 1];
+-    }
+-    SendPacket(0, IR_CMD_RAM_WRITE, argument);
+-    break;
+-  }
++  case IR_CMD_RAM_WRITE:
++    abort(); /* No H8 address space on the host. */
+   default:
+     break;
+   }
+ 
+ packetDone:
+-  timerSample = TW.TCNT;
++  timerSample = counter();
+   /* Timer W bit 14 animates the two prepared connection frames. */
+   displayBank = ((timerSample >> 14) & 1);
+   DisplaySelectBank(displayBank);
+   g_state.irReceivedBytes = 0;
+-  g_state.irTimerReference = TW.TCNT;
++  g_state.irTimerReference = counter();
+ }
+ 
+ /* Stop the IR peripherals, then dispatch the session's completion action or
+  * result. */
+ void IrFinish(void)
+ {
+-  IRR1.BIT.IRRI1 = 0;
+-  IO.PDR3.BYTE = 1;
+-  SCI3.SPCR.BYTE = 1;
+-  SCI3.SCR3.BYTE = 0;
+-  CKSTPR1.BIT.S3CKSTP = 0;
+-  TW.TCRW.BIT.CCLR = 1;
+-  TW.TMRW.BIT.CTS = 0;
+-  CKSTPR2.BIT.TWCKSTP = 0;
+   IrComplete();
+ }
