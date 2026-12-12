@@ -40,7 +40,10 @@ static void finish_transmit(void) {
 }
 
 #pragma pack(push, 2)
+#include "record_io.h"
+#define IrComplete finish_walker
 #include "src/support/ir.c"
+#undef IrComplete
 #pragma pack(pop)
 _Static_assert(_Alignof(IrcHeader) <= 2, "Use the walker ABI for the in-place IR packet");
 
@@ -52,28 +55,47 @@ void pw_host_fault(const char *message) {
 void DisplaySelectBank(u8 bank) {
     (void)bank;
 }
-// Console time setting and compressed-page writes are outside these trials.
-void StatusApplyTime(void) {
-    abort();
+void RtcSetTime(u32 seconds) {
+    (void)seconds; // StatusApplyTime sets save.rtcSeconds before programming the RTC.
 }
 void EepromWritePage(uint address, u8 *source) {
-    abort();
+    pw_eeprom_write_raw(address, source, EEPROM_PAGE_BYTES);
 }
 
-// Only the peer completion branch of h8_resetprg.c is exercised here.
-// Preserve the protocol result for inspection before any UI transition.
-void IrComplete(void) {
+void WalkStartCommit(void);
+void WalkEndClear(void);
+void ClearWattsInventory(void);
+
+// Run the same game actions as IrComplete, stopping before the cutscene.
+void finish_walker(void) {
     active->disconnected = active->now;
     active->done = true;
-    if (g_work.irc.work.completionAction == IR_CMD_PEER_START) {
+    switch (g_work.irc.work.completionAction) {
+    case IR_CMD_WALK_START_COMMIT:
+        g_state.save.elapsedHours = 0;
+        WalkStartCommit();
+        break;
+    case IR_CMD_WALK_UPDATE_COMMIT:
+        WalkStartCommit();
+        EepromFill(EEPROM_EVENTS, EEPROM_EVENT_BYTES, 0);
+        break;
+    case IR_CMD_WALK_END_COMMIT:
+        WalkEndClear();
+        break;
+    case IR_CMD_GIFT_COLLECTION_COMMIT:
+        ClearWattsInventory();
+        break;
+    case IR_CMD_PEER_START:
         // The port has a separate scratch arena. Seed it from this unit's
         // overlapping H8 workspace before the only task that borrows it.
         ScratchReset();
         memcpy(ScratchAlloc(sizeof(ScratchStorage)), &g_work.motion.scratch,
                sizeof(ScratchStorage));
         PeerFinalize();
-    } else
+        break;
+    default:
         assert(g_work.irc.work.completionAction == IR_ACTION_NONE);
+    }
 }
 
 void provision(Walker *w, u8 id, StorageMode mode) {
@@ -98,6 +120,13 @@ void provision(Walker *w, u8 id, StorageMode mode) {
     course.itemIdLe[9] = 100 + id; // Equal step totals, lowest tier.
     EepromWrite(EEPROM_COURSE, &course, sizeof(course));
     w->storage.serial = mode == WALKER_SSU;
+}
+
+void provision_new(Walker *w, u8 id) {
+    provision(w, id, RAM_CONTROL);
+    DeviceStatus blank = {.firmwareRevision = 2};
+    memset(blank.deviceId, id, 40);
+    EepromMirrorWrite(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)&blank, sizeof(blank));
 }
 
 static void run(Walker *w, u32 now, int byte, void (*task)(void)) {

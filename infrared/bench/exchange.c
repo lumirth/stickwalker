@@ -1,4 +1,5 @@
 #include "hgss.h"
+#include "stroll.h"
 #include "walker.h"
 #include <assert.h>
 #include <stdio.h>
@@ -204,7 +205,7 @@ static Burst console_poll(Hgss *ds, Burst b, u32 period) {
     u32 end = b.start + b.size * CHAR_TIME;
     u32 at = ((end + period - 1) / period) * period;
     read_range(ds, os_ticks(at), b.size, b.wire);
-    Burst out = {.start = at, .size = ds->writes ? 8 : 0};
+    Burst out = {.start = at, .size = ds->writes ? ds->size[0] : 0};
     memcpy(out.wire, ds->wire[0], out.size);
     return out;
 }
@@ -361,6 +362,7 @@ int main(int argc, char **argv) {
     }
     assert(argc == 1);
     check_storage();
+    check_strolls();
     standard(false);
     check_listener();
     check_twins();

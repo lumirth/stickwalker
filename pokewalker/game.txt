@@ -20,6 +20,7 @@ src/application/pw_rtc.c
 src/application/pw_storage.c
 src/application/pw_trainer.c
 src/globals.c
+src/startup/h8_resetprg.c
 src/startup/h8_rominfo.c
 src/support/lib_clear.c
 src/support/lib_common.c

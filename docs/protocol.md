@@ -1,8 +1,9 @@
 # What each peer can know
 
 Run `infrared/run peers` offline. It runs two instances of the walker
-foreground task with separate RAM and EEPROM, then checks both images. A second
-experiment pairs a walker with a small translation of one US HGSS branch.
+foreground task with separate RAM and EEPROM, then checks both images. It also runs the
+[US HGSS link worker](../infrared/peers/hgss.c) through first registration,
+gift collection, return and the next walk.
 The byte-level trials below isolate the protocol. The same command runs
 [optical trials](../infrared/peers.md) with
 the same peer software.
@@ -74,7 +75,7 @@ can change that to “connection error”. A valid `FA` outside probing also
 causes jitter and another probe. Established sessions stop on their first
 inactivity expiry. There is no automatic resend of a missing page reply.
 
-For a future receiver, budget from the **peer's** reference through the
+Budget from the **peer's** reference through the
 first complete reply byte. With ideal polling, delivering that byte before
 3200 counts elapse avoids the inactivity edge for any phase. Allow for
 turnaround and the drain at the other end of the window. The time to infer
@@ -134,11 +135,9 @@ no incoming reply before timeout. A cannot infer B's commit from those
 observations. A later [history check](../pokewalker/upstream/src/application/pw_friend.c#L342-L372)
 compares device IDs across ten slots. It carries no transaction identifier.
 
-This limits what the port can promise. Keep local saves consistent through
-interruption and avoid awarding a second gift on retry. Check what new
-evidence a retry supplies before telling the player the remote outcome.
-The experiment establishes ambiguity at timeout. It leaves open what
-a later interaction might resolve.
+The history check prevents a duplicate. It cannot distinguish a meeting
+that just succeeded from another meeting with the same device. A local
+timeout means “no confirmation”.
 
 ## The DS game and the cartridge
 
@@ -186,11 +185,14 @@ packets let the walker report rejection. Concatenating those same two
 writes in the trial gives one bad checksum and a timeout. The SPI evidence
 supports both as hypotheses about delivery. It cannot choose between them.
 
-The following paths are source analysis. Accepted requests apply time
-settings. Start, return and update also write the mirrored save. Transfers
-can use offset writes (`0A`), ordinary pages, compressed pages (`00/80`,
-raw for exactly 128 payload bytes) and reads. The game uses `24/26` as a
-ping before the final command in these branches.
+[The full exchanges](../infrared/bench/stroll.c) start with the same status
+read. To take a Pokémon back, the game requires a paired walker carrying
+one. It checks the trainer, Pokémon compatibility and version (ignoring
+the two low version bits), and the maximum console protocol level. The
+next walk requires an empty paired walker and uses the console fields
+instead. Gift collection checks registration and protocol level. Accepted
+requests set the rollover hour and, when supplied, the clock. All four
+branches use `24/26` as a ping before the final command.
 
 | Operation | Request / acceptance | After the ping |
 | --- | --- | --- |
@@ -198,6 +200,45 @@ ping before the final command in these branches.
 | Return | `40 / 42` | DS sends `4E` and closes. Walker answers `50`, finishes and clears the walk while retaining pairing. |
 | Update | `52 / 54` | DS sends `5A`, waits for its echo. Walker finishes immediately and applies staged data. |
 | Collect | `60 / 62` | DS sends `66` and closes. Walker replies `68`, queues watts and inventory clearing until finish. |
+
+### Where the bytes go
+
+The first send writes **46,898 logical bytes**. The [page builder][writes]
+takes a source pointer, destination and count. Start at `0280` with `8C50`
+bytes of menus, sprites, text and sound. The next two blocks also serve
+subsequent sends. Write `28BE` course bytes to `D700` and 548 trainer
+bytes to `D480`, copying the walker's 40 identity bytes into the latter
+at offset 8. The three regions take **281 + 82 + 5 acknowledgements**.
+
+[Page compression][lz] starts a fresh LZ10 dictionary every 128 bytes.
+A one flag copies 3–18 earlier bytes, possibly extending a repeating
+pattern into the bytes being produced. The packed variant sends an entire
+plain slot for a partial final resource or course page. The ordinary
+variant sends just the remaining bytes. In both, the trainer block uses
+plain writes. A reader needs the actual packet boundary even when it
+knows the operation and the address.
+
+The DS reads up to 128 bytes at a time with `0C/02`. Return starts with
+42 bytes at `8F00`. Return, collection and update read 3,404 walk bytes
+at `CE80`. The game converts the watt count, daily steps and diary
+counters from big endian. Return and update read 1,736 event bytes at
+`B800`. Return and collection read ten 548-byte friends at `DE24`.
+That starts one record past the staging slot at `DC00`. Only a completed
+meeting shifts a record into the returned history.
+
+| Operation | Page writes | Read requests | Last transmission | End of local work |
+| --- | ---: | ---: | ---: | ---: |
+| First send, plain | 368 | 0 | 6.302 s | 7.668 s |
+| First send, packed | 368 | 0 | 5.050 s | 6.416 s |
+| Collect | 0 | 70 | 1.251 s | 1.370 s |
+| Return | 0 | 85 | 1.504 s | 2.252 s |
+| Next send, packed | 87 | 41 | 1.954 s | 3.403 s |
+
+These times follow the [synthetic payloads](../infrared/bench/console_data.c)
+at 5 cm, 4 ms polls plus 4 µs per SPI byte and 80 µs processing, a 1 ms
+range pause, 100 µs between queued writes and 5 ms EEPROM programming.
+164 pages compress in the packed first send. The walker's elapsed time
+includes the page copies, mirrors and history updates after communication.
 
 The [game's ping handler][ping] marks return and collection successful
 without waiting for `50` or `68`. On the walker a queued completion takes
@@ -228,10 +269,10 @@ through the port's record and mirror routines. A representation error
 shared with the firmware could pass a round trip. Check consequential
 wire and stored fields against independent layouts and byte order.
 
-Fixtures use zero peer step counters and RTC fields, nonzero status steps
-and distinct IDs. Tokens are opaque. The trial does not cover all native
-record representations, the H8 instruction stream, arbitrary malformed
-input or UI transitions.
+The console fixtures use distinct IDs, nonzero time and step fields,
+and both sparse and dense pages. Assertions compare every activated
+resource, course and trainer byte, then inspect the returned name,
+inventory, counters, friend history and event data independently.
 
 In the byte trials one unit is 1/7372800 s. A character costs 640 units
 and a watch count costs 225. The scheduler services every byte and every idle watch edge. The two
@@ -240,14 +281,13 @@ do not overlap. These trials omit echo, collisions, UART overrun and drift.
 Faults alter the bytes or delivery schedule outside the endpoints. Only
 the test observer compares sent data to saved data.
 
-The DS stand-in implements passive discovery, the registration refusal
-above and selected errors. It stops at rejection or timeout. It assumes
-whole ranges and samples two nominal poll periods, about 4 and 5.43 ms,
-with no SPI latency. It executes no DS binary. Real buffering, partial
-reads, gaps between writes, polling delays and execution costs can change
-these outcomes. The [optical trials](../infrared/peers.md)
-test partial reads, write gaps, clock phase, collisions and retries independently
-of the byte trials.
+The byte controls vary the poll interval and deliberately join or split
+the two closing writes. The [optical trials](../infrared/peers.md) test
+partial reads, write gaps, clock phase, collisions and retries independently.
+The DS worker translates the ordinary link operations to C. Its returned
+buffers and result are the observable console outcome at the link boundary.
+
+[lz]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L665-L746
 
 [send]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L9-L163
 [receive]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L394-L609

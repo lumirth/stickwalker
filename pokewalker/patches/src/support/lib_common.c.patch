@@ -45,3 +45,14 @@
  }
  
  /* Spread a batch across foreground ticks, crediting at most one step per tick.
+@@ -744,9 +743,8 @@
+         packed++;
+         back = (*packed++ + 1);
+         remaining = (remaining - length);
+-        back = -back;
+         do {
+-          *out = *(out + back);
++          *out = *(out - back);
+           out++;
+         } while (--length != 0);
+       }

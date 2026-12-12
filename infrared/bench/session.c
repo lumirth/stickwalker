@@ -126,9 +126,9 @@ static void poll_cart(Endpoint *e, double now) {
     double at = now + (2 + (n ? n : 1)) * c->spi_byte + c->processing;
     read_range(ds, (uint64_t)(at * 33514 / 64000), n, c->fifo);
     for (unsigned i = 0; i < ds->writes; i++) {
-        at += 9 * c->spi_byte; // Command and eight data bytes through CS release
+        at += (1 + ds->size[i]) * c->spi_byte;
         double start = i ? fmax(at, e->tx_end + c->write_gap) : at;
-        schedule(e, start, ds->wire[i], 8, i != 0);
+        schedule(e, start, ds->wire[i], ds->size[i], i != 0);
     }
     e->next = ds->state <= LINKED ? at + c->period : INFINITY;
 }

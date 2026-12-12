@@ -63,6 +63,8 @@ def native(tree, options):
     ]
     sources = [
         ROOT / "pokewalker/port/drivers/pw_eeprom_m95512_io.c",
+        ROOT / "pokewalker/port/drivers/boot.c",
+        tree / "src/startup/h8_resetprg.c",
         tree / "src/globals.c",
         tree / "src/application/pw_friend.c",
         tree / "src/application/pw_diary.c",
