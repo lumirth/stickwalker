@@ -48,7 +48,7 @@ jobs:
       - name: Check native pw edits and source verification
         if: runner.os == 'Linux'
         run: python3 tests/port.py
-      - name: Exercise timed peer exchanges and interrupted saves
+      - name: Exercise the optical link, timed peer exchanges and interrupted saves
         if: runner.os == 'Linux'
         run: python3 tests/peers.py
       - name: Test firmware components with ASan and UBSan

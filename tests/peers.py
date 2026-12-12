@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the byte-level peer experiments offline against the verified pw pin."""
+"""Run the optical and byte-level peer experiments offline against the verified pw pin."""
 import os
 from pathlib import Path
 import subprocess
@@ -25,9 +25,11 @@ with TemporaryDirectory(prefix='stick-peers-') as tmp:
         '-fpack-struct=2', '-fno-strict-aliasing', '-fwrapv', '-Wno-pointer-to-int-cast',
         '-Wno-int-to-pointer-cast', '-Wno-unknown-pragmas', '-Ipokewalker/include',
         '-Ipokewalker/port/include', '-I', tree / 'include', '-Ipokewalker/port', '-I', tree,
+        '-Iinfrared', 'infrared/light.c', 'infrared/node.c', 'tests/peers/physical.c',
+        'tests/peers/circuit.c',
         'tests/peers/walker.c', 'tests/peers/hgss.c', 'tests/peers/exchange.c',
         'pokewalker/port/drivers/pw_eeprom_m95512_io.c', 'pokewalker/port/eeprom.c',
         tree / 'src/globals.c', tree / 'src/application/pw_friend.c',
         tree / 'src/application/pw_diary.c', tree / 'src/support/lib_common.c',
-        tree / 'src/support/lib_clear.c', '-o', binary], cwd=root, check=True)
+        tree / 'src/support/lib_clear.c', '-lm', '-o', binary], cwd=root, check=True)
     subprocess.run([binary], cwd=tree, check=True)

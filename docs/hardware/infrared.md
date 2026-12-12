@@ -2,7 +2,7 @@
 
 [Component sheets](../../SOURCES.md#board) · [Peer candidates](peers.md) ·
 [Interface standards](../../SOURCES.md#interfaces) ·
-[Receiver research](../infrared-research.md)
+[Receiver research](../infrared-research.md) · [Link experiments](../../infrared/README.md)
 
 Stickwalker receives on an **external BPV10NF at G5** and transmits with
 the **onboard IR928-6C/F1 at G46**. The stock receiver on G42 is a separate
@@ -20,6 +20,7 @@ Vishay 81503 rev 2.3 pp. 1–3 gives the following inputs.
 
 | Specified conditions | What the sheet gives |
 | --- | --- |
+| 1 mW/cm², 870 nm, short circuit | 50 µA typical |
 | 1 mW/cm², 870 nm, 5 V reverse bias | 55 µA typical reverse light current |
 | 1 mW/cm², 940 nm, 5 V reverse bias | 30 µA minimum, 60 µA typical |
 | Dark, 0 V, 1 MHz | 11 pF typical junction capacitance |
@@ -40,8 +41,9 @@ omits board and header capacitance, bias dependence, initial voltage,
 leakage, ambient charge, pulls and active sampling. It predicts neither
 the actual switching point nor a minimum usable signal.
 
-Start the experiment with current into the circuit. During a floating
-interval the change in stored charge follows the integral of net current.
+The [node model](../../infrared/README.md#what-the-node-stores) starts with current into
+the circuit. During a floating interval the change in stored charge follows
+the integral of net current.
 Include the effects of driving the pad, releasing it, changing mux and
 connecting the sampling circuit. Carry charge and time across observations.
 Apply thresholds or conversion only after solving for the node. Two useful
@@ -85,6 +87,8 @@ p. 5 also specifies 850–900 nm for sensitivity. The Stick LED's typical
 become a guaranteed threshold at 940 nm. Response there remains unknown.
 The same candidate transmits at a typical 875 nm, much closer to the
 BPV10NF's 870 nm test point in the other direction.
+The [G46 experiment](../../infrared/README.md#what-g46-must-deliver)
+computes the required intensity as a function of spectral response.
 
 ## Operating conditions
 

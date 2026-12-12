@@ -71,11 +71,10 @@ samples in this case. A different release time, a measurable recovery tail
 or an observation of drive current would change the argument. Whether the
 Stick can obtain such evidence is a separate question.
 
-To find out whether such a blind interval exists on the modeled Stick,
-sweep pulse phase across drive, release and observation. Compare the
-incident waveform, node state and accessible observations. Check the
-solver against charge conservation and known limiting cases before
-attributing a difference to the hardware.
+The [release timing experiment](../infrared/README.md#where-did-the-bit-go)
+follows this pair through ideal drive and release. It gives two different
+reasons for identical reads. Check both against finite drive, recovery
+and the observations actually available to each peripheral.
 
 ## Give each design the evidence it could have
 

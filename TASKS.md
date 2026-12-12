@@ -10,7 +10,7 @@ Our job is to discover how to give them the capabilities of the original
 infrared hardware. Preserve the game's behavior wherever possible and
 explain each adaptation the port needs.
 
-**Next up is [Step 4](#4-simulate-the-physical-link).** Selecting Connect
+**Next up is [Step 5](#5-establish-the-standard).** Selecting Connect
 currently returns the player to the home screen. Release builds stay blocked
 through qualification.
 
@@ -48,21 +48,12 @@ would change the conclusion.
   only one reward, even after a retry. The HGSS experiment covers discovery
   and a registration refusal. Cartridge buffering and complete DS save
   behavior remain open.
-
-## 4. Simulate the physical link
-
-What reaches each receiver, and what can that receiver observe? Follow a
-timed transmission in both directions between [original peers](docs/hardware/peers.md)
-and through the [Stick's two optical paths](docs/hardware/infrared.md).
-Start with the walker's single-byte probe and its reply.
-
-Model the diode and G5 as a circuit whose state changes when we operate
-it. Investigate what the Stick can transmit and how the original receivers
-respond at 940 nm. Keep plausible parts, pulse timing and cartridge
-buffering alternatives alive where they change the outcome.
-
-We should be able to change how we operate the pad without rewriting the
-physics, and explain where different inputs can first become indistinguishable.
+- **Step 4.** The [physical link experiments](infrared/README.md) follow
+  discovery through both optical paths. Cartridge write spacing and
+  walker clock phase together decide whether two writes merge. At G5
+  the timing of a recharge can preserve or erase the bit we need.
+  The Stick's emitted intensity and the peers' response to its spectrum
+  remain independent variables.
 
 ## 5. Establish the standard
 

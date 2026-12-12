@@ -325,7 +325,10 @@ static void check_wrong_token(void) {
     assert(w.done && w.state.irResult == IR_RESULT_CONNECTION_ERROR);
 }
 
+void check_physical(void);
+
 int main(void) {
+    check_physical();
     check_lost_response(22, true); // First jitter draw is zero.
     check_lost_response(1, false); // Seven units of backoff.
     check_wrong_token();

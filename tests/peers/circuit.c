@@ -1,0 +1,166 @@
+#include "node.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+
+static const Circuit diode = {3.3, 2, 1, .055};
+static const Load floating = {0};
+static const Load drive = {.bias = 3.3, .conductance = INFINITY};
+static const Load pull = {.bias = 3.3, .conductance = 1000. / 45};
+
+static void near(double actual, double expected) {
+    if (fabs(actual - expected) <= 1e-8)
+        return;
+    fprintf(stderr, "got %.12g, expected %.12g\n", actual, expected);
+    assert(false);
+}
+
+static void limits(void) {
+    for (unsigned mv = 0; mv <= 3300; mv++) {
+        double v = mv / 1000.;
+        near(voltage(diode, (Node){.charge = charge(diode, v)}), v);
+    }
+    Circuit linear = {3.3, 13, 0, 1};
+    near(charge(linear, 2.475) - charge(linear, .825), 21.45);
+    Light empty = {0};
+    Node n = {0};
+    advance(linear, &n, &empty, pull, .585); // One time constant
+    assert(fabs(voltage(linear, n) - 3.3 * (1 - exp(-1))) < 4e-6);
+    n.charge = charge(linear, 3);
+    share(linear, &n, 13, 0);
+    near(voltage(linear, n), 1.5);
+    n = (Node){.charge = charge(diode, 2)};
+    double q = n.charge;
+    share(diode, &n, 4, .2);
+    double sampled = voltage(diode, n);
+    near(n.charge + 4 * sampled, q + .8);
+    advance(diode, &n, &empty, (Load){.background = .05}, 10);
+    near(n.charge + .5 + 4 * sampled, q + .8);
+
+    // Discharge to zero, then recharge before the ramp ends.
+    Light ramp = {0};
+    illuminate(&ramp, (Span){0, 2, 4, 0});
+    n = (Node){.charge = .5};
+    advance(linear, &n, &ramp, (Load){.background = -2}, 2);
+    assert(n.clipped);
+    near(n.charge, 1);
+}
+
+static void trajectory(void) {
+    Light light = {0};
+    illuminate(&light, (Span){0, .4, 0, 160});
+    illuminate(&light, (Span){.4, 1.6, 160, 160});
+    illuminate(&light, (Span){1.6, 2, 160, 0});
+    Node a = {.charge = charge(diode, 3.3)}, b = a;
+    advance(diode, &a, &light, floating, 2);
+    near(b.charge - a.charge, 14.08);
+    for (unsigned i = 1; i <= 200; i++)
+        advance(diode, &b, &light, floating, i * .01);
+    near(a.charge, b.charge);
+    Light rectangle = {0};
+    illuminate(&rectangle, (Span){0, 1, 256, 256});
+    Node equal = {.charge = charge(diode, 3.3)};
+    advance(diode, &equal, &rectangle, floating, 2);
+    near(a.charge, equal.charge);
+    double need = charge(diode, 3.3) - charge(diode, .825);
+    assert(fabs(need - 18.253) < .001 && fabs(voltage(diode, a) - 1.319) < .001);
+    printf("Floating from 3.3 V to 0.825 V needs %.3f pC. At 14.08 pC, %.3f V.\n", need,
+           voltage(diode, a));
+    assert(voltage(diode, a) > .825 && voltage(diode, a) < 2.475);
+    a = b = (Node){.charge = charge(diode, 3.3)};
+    advance(diode, &a, &light, pull, 2);
+    for (unsigned i = 1; i <= 2000; i++)
+        advance(diode, &b, &light, pull, i * .001);
+    assert(fabs(a.charge - b.charge) < 1e-5);
+    assert(voltage(diode, a) > 2.475);
+}
+
+// Start the clamp after the common start pulse. Move release through the
+// distinguishing pulse. The observation at 15 µs sees no later pulses.
+static Node sample(const Light *light, double release) {
+    Node n = {.charge = charge(diode, 3.3)};
+    advance(diode, &n, light, floating, 4);
+    advance(diode, &n, light, drive, release);
+    advance(diode, &n, light, floating, 15);
+    return n;
+}
+
+static void phase(void) {
+    Light a = {0}, b = {0};
+    Emitter tx = {115200, 1.6, .4, 4};
+    Path path = {5, 1};
+    transmit(&a, path, tx, 0, (uint8_t[]){0x56}, 1);
+    transmit(&b, path, tx, 0, (uint8_t[]){0x57}, 1);
+    double onset = 1e6 / 115200;
+    for (int i = -10; i <= 30; i++) {
+        double t = onset + .1 * i;
+        Node x = sample(&a, t), y = sample(&b, t);
+        assert(!x.clipped && !y.clipped);
+        double delta = y.charge - x.charge;
+        if (i <= 0)
+            near(delta, 14.08);
+        else if (i < 20)
+            assert(delta > 0 && delta < 14.08);
+        else
+            near(delta, 0);
+        if (i == 10)
+            near(delta, 7.04);
+    }
+    // Distinct voltages can still have identical comparator observations.
+    double v = voltage(diode, sample(&a, onset));
+    double dark = voltage(diode, sample(&b, onset));
+    assert(v > .825 && v < 2.475 && dark > 2.475);
+    assert((v > 1.0) == (dark > 1.0) && (v > 1.65) != (dark > 1.65));
+    // A finite output resistance can leave a difference even when driven.
+    // Use a secant through the table 3-4 high-drive point as a sensitivity
+    // experiment. The instantaneous ohmic droop bounds the voltage deficit.
+    Load finite = {.bias = 3.3, .conductance = 1e6 / 16.5};
+    Node n = {.time = onset, .charge = charge(diode, 3.3)};
+    advance(diode, &n, &a, finite, onset + 1);
+    double droop = 3.3 - voltage(diode, n);
+    assert(droop > 0 && droop <= 8.8 / finite.conductance + 1e-12);
+    advance(diode, &n, &a, finite, onset + 2);
+    assert(voltage(diode, n) < 3.3 && voltage(diode, n) > 3.3 - droop);
+    // Increase exposure. Once the common start clips, a floating node
+    // cannot retain any further discharge in this circuit approximation.
+    tx.intensity = 8;
+    a.count = b.count = 0;
+    transmit(&a, path, tx, 0, (uint8_t[]){0x56}, 1);
+    transmit(&b, path, tx, 0, (uint8_t[]){0x57}, 1);
+    Node x = {.charge = charge(diode, 3.3)}, y = x;
+    advance(diode, &x, &a, floating, 15);
+    advance(diode, &y, &b, floating, 15);
+    assert(x.clipped && y.clipped);
+    near(x.charge, y.charge);
+    assert(sample(&a, onset).charge < sample(&b, onset).charge);
+}
+
+// A 5.5 mW/sr source between the high-power minimum and typical.
+// Change one approximation at a time and follow an isolated start pulse.
+static double after(Circuit c, double width) {
+    Light light = {0};
+    Emitter tx = {115200, width, .4, 5.5};
+    transmit(&light, (Path){5, 1}, tx, 0, (uint8_t[]){0xff}, 1);
+    Node n = {.charge = charge(c, c.supply)};
+    advance(c, &n, &light, floating, 3);
+    assert(!n.clipped);
+    return voltage(c, n);
+}
+
+static void sensitivity(void) {
+    Circuit extra = diode, fixed = {3.3, 13, 0, .055}, weaker = diode;
+    extra.fixed_pf += 2;
+    weaker.sensitivity = .050;
+    assert(after(diode, 1.5) > .825);
+    assert(after(diode, 1.6) < .825);
+    assert(after(weaker, 1.6) > .825);
+    assert(after(extra, 1.8) > .825);
+    assert(after(fixed, 1.8) > .825);
+}
+
+void check_circuit(void) {
+    sensitivity();
+    limits();
+    trajectory();
+    phase();
+}
