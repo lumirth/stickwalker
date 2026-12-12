@@ -7,6 +7,8 @@ Run the experiments offline from the repository root.
 | `python3 tests/optics.py` | [Light, RXD and serial behavior](../tests/optics/receiver.c) and [the diode circuit](../tests/optics/circuit.c), without any game code or packed game layouts |
 | `python3 tests/peers.py` | [Timed peers](../docs/protocol.md) at the byte interface and [independent endpoints](../tests/peers/physical.c) communicating through light |
 | `python3 tests/peers.py --standard > /tmp/peers.csv` | [Original pair comparisons](standard.md) including operating margins, recovery and retry behavior |
+| `python3 tests/receiver.py` | [G5 measurements and desktop decoding](receiver.md), including a timing error that makes two bytes indistinguishable |
+| `python3 tests/receiver.py --sweep` | Every byte at 16 phases and the effects of alternative diode and pad models |
 
 See [what the peer models support](peers.md) before interpreting an
 exchange. Here we ask what reaches the Stick in one direction and how

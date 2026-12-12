@@ -54,6 +54,9 @@ jobs:
       - name: Exercise timed peers through bytes and light
         if: runner.os == 'Linux'
         run: python3 tests/peers.py
+      - name: Check receiver ambiguity and independent diode calculations
+        if: runner.os == 'Linux'
+        run: python3 tests/receiver.py --sweep
       - name: Test firmware components with ASan and UBSan
         if: runner.os == 'Linux'
         run: python3 tests/firmware.py

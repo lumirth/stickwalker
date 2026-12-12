@@ -10,7 +10,7 @@ Our job is to discover how to give them the capabilities of the original
 infrared hardware. Preserve the game's behavior wherever possible and
 explain each adaptation the port needs.
 
-**Next up is [Step 6](#6-discover-the-receiver).** Selecting Connect
+**[Step 6](#6-discover-the-receiver) is underway.** Selecting Connect
 currently returns the player to the home screen. Release builds stay blocked
 through qualification.
 
@@ -63,6 +63,29 @@ would change the conclusion.
   integrity even where both originals fail.
 
 ## 6. Discover the receiver
+
+The [first desktop experiments](infrared/receiver.md) found a useful
+difference in discharge times and a case where one early pull makes
+two wire bytes indistinguishable. No measurement design has been chosen.
+
+**Next, establish which differences survive the diode and pad together.**
+
+1. Bound how far we can move a read from the dark crossing while retaining
+   weak pulses. Compare differential timing, repeated measurements and
+   their cost in lost exposure. Use the actual edge and voltage codes.
+   Vary pulse overlap, pad switching and trip levels together with diode
+   response, spectrum, temperature, leakage, noise and overload recovery.
+   Identify the smallest disturbance that changes a decision wherever
+   component data leave its likelihood open.
+2. Exercise the candidate operations with independent K150 programs before
+   selecting a design. Have esp32sim expose timed drive, output enable,
+   mux, pull and sampling changes. Give the connected G5 circuit one owner
+   of voltage and charge, count pad capacitance once and return crossings
+   to the input path. Check missed events, buffering and contention.
+3. Compare surviving schedules on the [original pair cases](infrared/standard.md)
+   with online acquisition, drift, gaps, competing light and real reply
+   deadlines. Include Stick light. Report wrong bytes and false starts
+   separately from abstentions. Keep the desktop search as a reference.
 
 How much information can we extract with this hardware? Design measurement
 and inference together. Describe mathematically what each observation tells

@@ -1,0 +1,48 @@
+"""Compare G5 measurement policies and desktop inference on independent light histories."""
+
+import argparse
+import os
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument(
+    "--sweep",
+    action="store_true",
+    help="cross all byte phases and compare voltage trajectories",
+)
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1]
+with TemporaryDirectory(prefix="stick-receiver-") as tmp:
+    binary = Path(tmp) / "receiver"
+    subprocess.run(
+        [
+            os.environ.get("CC", "cc"),
+            "-std=c11",
+            "-O1",
+            "-g",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-fsanitize=address,undefined",
+            "-fno-sanitize-recover=all",
+            "-Iinfrared",
+            "infrared/light.c",
+            "infrared/peer.c",
+            "infrared/receive.c",
+            "infrared/node.c",
+            "-Itests/peers",
+            "tests/peers/hgss.c",
+            "tests/receiver/main.c",
+            "tests/receiver/world.c",
+            "tests/receiver/reference.c",
+            "-lm",
+            "-o",
+            binary,
+        ],
+        cwd=root,
+        check=True,
+    )
+    subprocess.run([binary, "--sweep"] if args.sweep else [binary], cwd=tmp, check=True)
