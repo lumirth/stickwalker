@@ -187,3 +187,53 @@ delay. A regular CCOUNT trace alone cannot certify equal exposures.
 Competing traffic can also change instruction timing. The question for
 a live sampler is which repeated measurements can establish visibility
 while the peer is already sending.
+
+## Learning quiet while receiving
+
+Suppose the timing effect repeats every three gates. At 625 cycles a
+stop still shares its start's bus phase, 30 readings later. But the
+three starts repeat their optical alignments after **100** readings.
+That moves each alignment on by one bus phase. Covering all combinations
+now takes nine starts. The same applies at 250 cycles with 75 and 250
+readings respectively. A matched start and stop can cancel a repeatable
+offset once framing is known. Can we learn the quiet level even earlier?
+
+Let $D$ be the spacing of successive readings of **the same kind**. The
+support bound above permits a flash to affect a span of at most 1200
+cycles. Suppose centers of successive flashes are separated by at least
+$T_{min}=12275/6$ cycles, even across characters. Two useful cases follow.
+
+- If $D+1200<T_{min}$, successive affected readings must share a flash.
+  At most $1+\lfloor1200/D\rfloor$ in a row can do so.
+- If $1200<D<T_{min}$, affected readings in a run must come from distinct
+  flashes. Each step moves the reading earlier relative to its flash by
+  at least $T_{min}-D$. At most $1+\lfloor1200/(T_{min}-D)\rfloor$ fit.
+  At 625 cycles, $D=1875$ and eight can fit. The ninth ensures a quiet
+  observation somewhere in the run.
+
+One more reading than the maximum run guarantees a quiet reading per
+kind. With stable baselines, light only reducing counts and no errors,
+take each kind's maximum. No frame timing or identification of individual
+quiet gates is needed. At 625, 250 and 200 cycles the sufficient windows
+cover 27, 9 and 12 total gates respectively. The first takes about 70 µs.
+
+The [compiled probe](../sim/examples/g5.rs) checks every sliding window
+after ten startup gates against the same program run without light. All
+79,680 per-phase maxima matched across both timing hypotheses and seven
+cadences. These windows overlap. The calculation grants regular sampling
+and one source. Tails, interference, changing background and incomplete
+recharge can invalidate the bound. Learning a steady count also doesn't
+tell us whether that count is sensitive to a dim flash.
+
+Give [the inference](phase.c) each phase's own baseline **and its own
+nested response intervals**. Keep the clock, flash assignments and data
+common. The same twelve triples resolve at every cadence under both
+timing hypotheses. The decoder still gets the coarse three-character
+window. Only the quiet estimate was tested without framing.
+
+There is a cost to admitting distinct responses. Try a single character
+with counts of nine everywhere except eights at readings 1 and 2. With
+one common response these two hits imply FF. Allow three repeating
+responses and **each data bit can take either value**, even though all
+three quiet levels agree. A useful split flash must teach us something
+about the exposures we will actually repeat.

@@ -5,12 +5,20 @@
 // No assumed transfer curve. For each depth of drop below quiet, a flash
 // has a single (possibly empty) interval in which it reaches that depth.
 // A response can be arbitrary inside these nested intervals.
-enum { MAX_SAMPLES = 384, LEVELS = 10, HALF_SUPPORT = 600 };
+enum {
+    MAX_SAMPLES = 384,
+    LEVELS = 10,
+    HALF_SUPPORT = 600,
+    MAX_MODES = 3,
+    MAX_PPM = 18000,
+    PERIOD_DEN = 480,
+    MIN_PERIOD_NUM = 1000000 - MAX_PPM
+};
 typedef struct {
     int sample, depth, slot;
 } Hit;
 typedef struct {
-    int cadence;
+    int cadence, modes;
     int slots, n, hits;
     int ceiling[MAX_SAMPLES];
     Hit hit[MAX_SAMPLES];
@@ -43,22 +51,27 @@ static int larger(int a, int b) {
 // of the weakest compatible response at every offset simultaneously.
 static void project(Search *s, Period p) {
     int period = p.num, spacing = s->cadence * p.den;
-    int lo[LEVELS + 1], hi[LEVELS + 1];
-    for (int d = 1; d <= LEVELS; d++) {
-        lo[d] = INT_MAX;
-        hi[d] = INT_MIN;
+    typedef struct {
+        int lo[LEVELS + 1], hi[LEVELS + 1];
+    } Response;
+    Response response[MAX_MODES];
+    for (int m = 0; m < s->modes; m++) {
+        for (int d = 1; d <= LEVELS; d++) {
+            response[m].lo[d] = INT_MAX;
+            response[m].hi[d] = INT_MIN;
+        }
     }
     uint32_t forced = 0;
     for (int j = 0; j < s->hits; j++) {
         Hit h = s->hit[j];
+        Response *r = &response[h.sample % s->modes];
         int offset = h.sample * spacing - h.slot * period;
         forced |= 1u << h.slot;
-        lo[h.depth] = smaller(lo[h.depth], offset);
-        hi[h.depth] = larger(hi[h.depth], offset);
-    }
-    for (int d = LEVELS - 1; d > 0; d--) {
-        lo[d] = smaller(lo[d], lo[d + 1]);
-        hi[d] = larger(hi[d], hi[d + 1]);
+        // Reaching this depth also reaches each shallower one.
+        for (int d = 1; d <= h.depth; d++) {
+            r->lo[d] = smaller(r->lo[d], offset);
+            r->hi[d] = larger(r->hi[d], offset);
+        }
     }
     // Can this slot contain a flash? If the weakest response exceeds
     // any observed upper bound, no other compatible response can fit.
@@ -68,13 +81,15 @@ static void project(Search *s, Period p) {
             continue;
         bool possible = true;
         if (s->hits) {
-            int from = (lo[1] + k * period + spacing - 1) / spacing;
+            // The origin can be anywhere in [0,period].
+            int from = (k * period - HALF_SUPPORT * p.den) / spacing;
             for (int i = from < 0 ? 0 : from; i < s->n; i++) {
                 int z = i * spacing - k * period;
-                if (z > hi[1])
+                if (z > period + HALF_SUPPORT * p.den)
                     break;
                 int d = s->ceiling[i] + 1;
-                if (d <= LEVELS && z >= lo[d] && z <= hi[d]) {
+                Response *r = &response[i % s->modes];
+                if (d <= LEVELS && z >= r->lo[d] && z <= r->hi[d]) {
                     possible = false;
                     break;
                 }
@@ -149,23 +164,25 @@ static void place(Search *s, int i, Period low, Period high) {
 }
 
 Possibilities phase_read(const int *code, unsigned n, unsigned cadence, unsigned frames,
-                         unsigned error, unsigned period_ppm) {
-    assert(n <= MAX_SAMPLES && frames >= 1 && frames <= 3 && cadence > 0 && cadence <= 1000 &&
-           error <= 10 && period_ppm <= 18000);
-    Search s = {.slots = (int)frames * 10, .cadence = (int)cadence, .n = (int)n};
+                         unsigned error, unsigned period_ppm, unsigned modes) {
+    assert(modes >= 1 && modes <= MAX_MODES && n <= MAX_SAMPLES && frames >= 1 && frames <= 3 &&
+           cadence > 0 && cadence <= 1000 && error <= 10 && period_ppm <= MAX_PPM);
+    Search s = {
+        .modes = (int)modes, .slots = (int)frames * 10, .cadence = (int)cadence, .n = (int)n};
     // The lowest permissible quiet code suffices. Any solution with a
     // higher baseline can be capped here, preserving the interval property.
-    int quiet = 0;
+    int peak[MAX_MODES] = {0};
     for (int i = 0; i < s.n; i++) {
         assert(code[i] <= LEVELS);
-        if (code[i] >= 0 && code[i] - (int)error > quiet)
-            quiet = code[i] - (int)error;
+        if (code[i] >= 0)
+            peak[i % s.modes] = larger(peak[i % s.modes], code[i] - (int)error);
     }
     for (int i = 0; i < s.n; i++) {
         if (code[i] < 0) {
             s.ceiling[i] = LEVELS;
             continue;
         }
+        int quiet = peak[i % s.modes];
         s.ceiling[i] = quiet - code[i] + (int)error;
         int depth = quiet - code[i] - (int)error;
         if (depth > 0)
@@ -173,6 +190,19 @@ Possibilities phase_read(const int *code, unsigned n, unsigned cadence, unsigned
     }
     // 240 MHz / 115200 = 1,000,000 / 480.
     int e = (int)period_ppm;
-    place(&s, 0, (Period){1000000 - e, 480}, (Period){1000000 + e, 480});
+    place(&s, 0, (Period){1000000 - e, PERIOD_DEN}, (Period){1000000 + e, PERIOD_DEN});
     return s.out;
+}
+
+// At -1.8% the minimum flash spacing is 12275/6 cycles.
+// Repeated readings of a mode either have to share a flash, or
+// have to walk across successive flashes by at least min_bit - dt.
+unsigned quiet_span(unsigned cadence, unsigned modes) {
+    assert(cadence > 0 && cadence <= 1000 && modes >= 1 && modes <= MAX_MODES);
+    unsigned dt = cadence * modes, width = 2 * HALF_SUPPORT;
+    if (PERIOD_DEN * (dt + width) < MIN_PERIOD_NUM)
+        return modes * (2 + width / dt);
+    if (dt > width && PERIOD_DEN * dt < MIN_PERIOD_NUM)
+        return modes * (2 + PERIOD_DEN * width / (MIN_PERIOD_NUM - PERIOD_DEN * dt));
+    return 0;
 }

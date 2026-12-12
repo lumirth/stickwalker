@@ -11,14 +11,14 @@ static void starts(void) {
     int x[100];
     for (int i = 0; i < 100; i++)
         x[i] = 9;
-    Possibilities silent = phase_read(x, 100, 625, 3, 0, 18000);
+    Possibilities silent = phase_read(x, 100, 625, 3, 0, 18000, 1);
     assert(silent.feasible && silent.flash == 0xffffff && silent.blank == 0xffffff &&
            "An invisible start cannot establish that any data slot is empty");
     x[1] = x[34] = x[68] = 8;
     const unsigned mask[] = {0xdb, 0x92, 0};
     for (unsigned f = 1; f <= 3; f++) {
-        Possibilities exact = phase_read(x, 100 * f / 3, 625, f, 0, 0);
-        Possibilities uncertain = phase_read(x, 100 * f / 3, 625, f, 0, 18000);
+        Possibilities exact = phase_read(x, 100 * f / 3, 625, f, 0, 0, 1);
+        Possibilities uncertain = phase_read(x, 100 * f / 3, 625, f, 0, 18000, 1);
         printf("%u starts: possible first-byte flashes %02x exact, %02x free\n", f,
                exact.flash & 255, uncertain.flash & 255);
         assert(exact.feasible && uncertain.feasible && (exact.blank & 255) == 255 &&
@@ -26,11 +26,11 @@ static void starts(void) {
                "Check which bit phases the observed starts actually cover");
     }
     x[11] = -1;
-    Possibilities missing = phase_read(x, 100, 625, 3, 0, 0);
+    Possibilities missing = phase_read(x, 100, 625, 3, 0, 0, 1);
     assert(missing.feasible && missing.flash == 4 && missing.blank == 0xffffff &&
            "Keep both values of an erased data slot even with a known clock");
     x[2] = x[3] = 8;
-    assert(!phase_read(x, 100, 625, 3, 0, 0).feasible &&
+    assert(!phase_read(x, 100, 625, 3, 0, 0, 1).feasible &&
            "Three consecutive drops fit neither one flash nor two at this spacing");
 }
 
@@ -245,12 +245,12 @@ static void coincidence(void) {
                     x[lit][i] = measure(&p, &l, 625, step);
                     y[lit][i] = measure(&p, &l, trim, step);
                 }
-                Possibilities raw = phase_read(x[lit], 100, 625, 3, 0, 1);
-                Possibilities nominal = phase_read(x[lit], 100, 625, 3, 0, 0);
+                Possibilities raw = phase_read(x[lit], 100, 625, 3, 0, 1, 1);
+                Possibilities nominal = phase_read(x[lit], 100, 625, 3, 0, 0, 1);
                 assert(nominal.feasible && !(nominal.flash & nominal.blank) &&
                        nominal.blank == ((lit && !skew) ? 0xbfffff : 0xffffff) &&
                        "Check the exact-clock implication against the visible starts");
-                Possibilities tuned = phase_read(y[lit], 100, 625, 3, 0, 18000);
+                Possibilities tuned = phase_read(y[lit], 100, 625, 3, 0, 18000, 1);
                 uint32_t word = lit ? 0xbfffff : 0xffffff;
                 assert(includes(raw, word) && includes(tuned, word) &&
                        !(tuned.flash & tuned.blank) &&
@@ -268,6 +268,28 @@ static void coincidence(void) {
     }
 }
 
+static void repeatability(void) {
+    int x[34];
+    for (int i = 0; i < 34; i++)
+        x[i] = 9;
+    x[1] = x[2] = 8;
+    Possibilities same = phase_read(x, 34, 625, 1, 0, 18000, 1);
+    Possibilities mixed = phase_read(x, 34, 625, 1, 0, 18000, 3);
+    assert(same.feasible && same.flash == 0 && same.blank == 255 && mixed.feasible &&
+           mixed.flash == 255 && mixed.blank == 255 &&
+           "Only infer continuous coverage from two hits of the same response");
+    // At the shortest period, eight successive flashes can cover eight
+    // samples spaced by 1875. The ninth is beyond the support interval.
+    unsigned span = quiet_span(625, 3);
+    assert(span == 27 && quiet_span(250, 3) == 9 && quiet_span(600, 1) == 4 &&
+           !quiet_span(700, 3) && "Bound repeated exposures before estimating the quiet level");
+    for (unsigned i = 0; i < span / 3; i++) {
+        int offset_sixths = 3600 - (int)i * (12275 - 6 * 1875);
+        assert((offset_sixths >= -3600) == (i + 1 < span / 3) &&
+               "Allow a full run of eight affected readings of one bus phase");
+    }
+}
+
 static void errors(void) {
     for (unsigned i = 0; i < 256; i++) {
         int x[SAMPLES];
@@ -280,7 +302,7 @@ static void errors(void) {
                 x[j] = 10;
         }
         x[i % n] = -1;
-        Possibilities v = phase_read(x, n, 375, 3, 1, 18000);
+        Possibilities v = phase_read(x, n, 375, 3, 1, 18000, 1);
         assert(includes(v, i * 0x010101) &&
                "Bounded count error and an erasure must preserve the transmitted bit values");
     }
@@ -313,11 +335,11 @@ static void compare(uint32_t word, double power, unsigned error) {
                 int x[SAMPLES];
                 double scale = (double[]){1, .9913, 1.0087}[skew];
                 unsigned n = record(x, g, power, scale, 260 + g * (i + .5) / PHASES, word);
-                Possibilities v = phase_read(x, n, g, 3, error, 18000);
+                Possibilities v = phase_read(x, n, g, 3, error, 18000, 1);
                 add(&r[2 + skew], v, word);
                 if (!skew) {
-                    Possibilities u = phase_read(x, n, g, 3, error, 0);
-                    Possibilities near = phase_read(x, n, g, 3, error, 1);
+                    Possibilities u = phase_read(x, n, g, 3, error, 0, 1);
+                    Possibilities near = phase_read(x, n, g, 3, error, 1, 1);
                     add(&r[1], near, word);
                     assert((!u.feasible || near.feasible) && (!near.feasible || v.feasible) &&
                            !(u.flash & ~near.flash) && !(u.blank & ~near.blank) &&
@@ -339,6 +361,7 @@ static void compare(uint32_t word, double power, unsigned error) {
 
 void cadences(void) {
     starts();
+    repeatability();
     windows();
     coincidence();
     headroom();

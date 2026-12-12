@@ -78,11 +78,12 @@ can erase pulse order before quantization. A rising-edge timer has
 a different dependence on light and clock alignment. Keep exploring
 other measurements when they offer information this one loses.
 
-A [single divided flash](infrared/phase.md) can establish visibility
-across arrival phases when equal exposures repeat. Exact start phases
-alone are fragile. Explore what the quiet readings, split flashes and
-local clock reveal together while a peer is already transmitting. Keep
-exposure duration independent of the interval between releases.
+A [split flash](infrared/phase.md) can establish visibility across
+arrival phases when equal exposures repeat. [Quiet levels](infrared/phase.md#learning-quiet-while-receiving)
+can be learned during traffic even before framing. Find out which
+electrical operations make weak flashes distinguishable across units,
+which observations can be reinterpreted later and what evidence of
+repeatability the receiver can obtain during an exchange.
 
 The [online reader](infrared/stream.c) is a counterexample to choosing
 a decoder by completed exchanges. It permits most [ordinary substitutions](infrared/standard.md#substituting-the-stick)

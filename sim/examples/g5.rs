@@ -35,6 +35,7 @@ struct Possibilities {
 }
 
 unsafe extern "C" {
+    fn quiet_span(cadence: u32, modes: u32) -> u32;
     fn phase_read(
         code: *const i32,
         n: u32,
@@ -42,6 +43,7 @@ unsafe extern "C" {
         frames: u32,
         error: u32,
         period_ppm: u32,
+        modes: u32,
     ) -> Possibilities;
     fn g5_new(
         supply: f64,
@@ -612,8 +614,18 @@ fn relative(samples: &[Reading]) -> Vec<i32> {
         .collect()
 }
 
-fn outcome(words: &[i32], stride: u32, truth: u32) -> usize {
-    let v = unsafe { phase_read(words.as_ptr(), words.len() as u32, stride, 3, 0, 18_000) };
+fn outcome(words: &[i32], stride: u32, truth: u32, modes: u32) -> usize {
+    let v = unsafe {
+        phase_read(
+            words.as_ptr(),
+            words.len() as u32,
+            stride,
+            3,
+            0,
+            18_000,
+            modes,
+        )
+    };
     if !v.feasible {
         2
     } else if (truth & !v.blank) != 0 || (!truth & !v.flash & 0xffffff) != 0 {
@@ -660,6 +672,15 @@ fn phase_probe(unit: Unit, base: Profile) {
                     "Fixed pad timing should give one quiet code"
                 );
             }
+            let modes = if stride % 3 == 0 { 1 } else { 3 };
+            let span = unsafe { quiet_span(stride, modes) } as usize;
+            assert!(
+                span > 0,
+                "Derive a quiet span for the selected gate interval"
+            );
+            let mut mismatch = 0;
+            let mut checked = 0;
+            let mut separate = [0; 4];
             let mut direct = [0; 4];
             let mut corrected = [0; 4];
             for power in [4.5, 9., 18., 144.] {
@@ -671,11 +692,26 @@ fn phase_probe(unit: Unit, base: Profile) {
                             && w[0].end - w[0].start == w[1].end - w[1].start),
                         "Use a regular published window for the phase experiment"
                     );
+                    // A blind sliding estimate. Only the observer has the
+                    // counterfactual unlit run. No frame boundaries here.
+                    for (index, window) in raw[10..].windows(span).enumerate() {
+                        for mode in 0..modes as usize {
+                            let peak = window[mode..]
+                                .iter()
+                                .step_by(modes as usize)
+                                .map(|r| r.code)
+                                .max()
+                                .unwrap();
+                            mismatch += usize::from(peak != dark[index + mode].code);
+                            checked += 1;
+                        }
+                    }
                     let start = raw.partition_point(|v| v.start < 83 * 240);
                     let samples = &raw[start..start + 62500usize.div_ceil(stride as usize)];
                     let truth = u32::from_le_bytes([data[1], data[2], data[3], 0]);
                     let words: Vec<_> = samples.iter().map(|v| v.code as i32).collect();
-                    direct[outcome(&words, stride, truth)] += 1;
+                    direct[outcome(&words, stride, truth, 1)] += 1;
+                    separate[outcome(&words, stride, truth, modes)] += 1;
                     let normalized = relative(samples);
                     if stride % 3 == 0 {
                         assert_eq!(
@@ -683,10 +719,10 @@ fn phase_probe(unit: Unit, base: Profile) {
                             "A single bus phase must leave counts unchanged"
                         );
                     }
-                    corrected[outcome(&normalized, stride, truth)] += 1;
+                    corrected[outcome(&normalized, stride, truth, 1)] += 1;
                 }
             }
-            println!("phase {stride} APB={apb} dark {pattern:?} [unique, ambiguous, no fit, excluded truth] {direct:?} normalized {corrected:?}");
+            println!("phase {stride} APB={apb} dark {pattern:?} [unique, ambiguous, no fit, excluded truth] {direct:?} normalized {corrected:?} separate {separate:?} quiet span {span} mismatches {mismatch}/{checked}");
         }
     }
 }
