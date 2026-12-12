@@ -10,7 +10,7 @@ Our job is to discover how to give them the capabilities of the original
 infrared hardware. Preserve the game's behavior wherever possible and
 explain each adaptation the port needs.
 
-**Next up is [Step 5](#5-establish-the-standard).** Selecting Connect
+**Next up is [Step 6](#6-discover-the-receiver).** Selecting Connect
 currently returns the player to the home screen. Release builds stay blocked
 through qualification.
 
@@ -54,23 +54,13 @@ would change the conclusion.
   The Stick's emitted intensity and the peers' response to its spectrum
   remain independent variables.
 - **Step 4.5.** [Independent peers](infrared/peers.md) can collide, retry
-  and finish trades through light. The tests distinguish input limits from
-  possible switching points and show when timing and cartridge buffering
-  change the outcome. Keep the peer choices independent. Carry disagreements
-  into the comparison.
-
-## 5. Establish the standard
-
-What can the originals do, and how much care do they ask of the player?
-Work this out before choosing a receiver. Start with
-stationary, facing devices around 5 cm. Investigate how far the originals
-can communicate and under which [lighting conditions](docs/hardware/infrared.md#operating-conditions).
-Explore physical limits freely. Justify which conditions belong in
-qualification for each pairing.
-
-Use the original pairs to set expectations before seeing the Stick's
-results. Identify which uncertainties could change those expectations.
-Judge data integrity independently even where the originals fail.
+  and finish trades through light. Use [KOI-6002A(E) and KOI-6713BT](docs/hardware/peers.md#what-is-u5)
+  as the leading walker and cartridge models. Which replies survive
+  depends on recovery of sensitivity, packet preparation and buffering.
+- **Step 5.** The [comparison standard](infrared/standard.md) fixes
+  ordinary placements, timing and outcomes for each original pair.
+  Carry disagreements at the margins into the comparison. Check data
+  integrity even where both originals fail.
 
 ## 6. Discover the receiver
 

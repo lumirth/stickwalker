@@ -80,6 +80,9 @@ drive recommendation from the 20 mA voltage. Resolve these limits before
 selecting a transmit policy.
 
 **The biggest gap is spectral.** IrPHY v1.4 specifies an 850–900 nm peak.
+The [leading Kodenshi candidates](peers.md#which-kodenshi-sheet-applies)
+give typical peaks of 875 nm for emission and 880 nm for reception.
+Their sheets give no lower bound on gain for the Stick LED at 940 nm.
 The HSDL-3208 p. 4 note 11 and HSDL-3209 p. 3 note 3 condition their
 receiver specifications on that range and compliant pulses. TFBS4650
 p. 5 also specifies 850–900 nm for sensitivity. The Stick LED's typical
@@ -98,6 +101,9 @@ apart and ask the player to keep them in place. They caution against
 obstructions, sunlight and nearby strong light. Start there and investigate
 closer and farther positions. The advice establishes neither a range limit
 nor a requirement to maintain communication through movement.
+
+The [original-pair standard](../../infrared/standard.md) sets the
+comparison points and separates indoor use from boundary experiments.
 
 For a receiver study, vary signal and background photocurrent, modulation,
 noise and pulse timing. Relate those currents to incident light using the

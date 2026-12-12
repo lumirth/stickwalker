@@ -2,13 +2,13 @@
 #include <assert.h>
 #include <math.h>
 
-// Use the earlier KOI-6002A maximum latency and the A(E) and BT typicals.
+// Use the earlier KOI-6002A maximum latency and the A(E) and 6713B/BT typicals.
 // Hold IrPHY low-power reference levels fixed across the timing comparison.
 // NAN indicates no independent low-input specification in these sheets.
-const Part koi6002a = {{115200, 1.7, .4, 3.6}, NAN, 9, 100};
-const Part koi6002ae = {{115200, 1.7, .1, 3.6}, NAN, 9, 60};
-const Part koi6713bt = {{115200, 1.9, .1, 3.6}, NAN, 9, 60};
-const Part hsdl = {{115200, 1.6, .4, 8}, 1, 8.1, 70};
+const Part koi6002a = {{115200, 1.7, .4, .4, 3.6}, NAN, 9, 100};
+const Part koi6002ae = {{115200, 1.7, .05, .1, 3.6}, NAN, 9, 60};
+const Part koi6713 = {{115200, 1.9, .05, .1, 3.6}, NAN, 9, 60};
+const Part hsdl = {{115200, 1.6, .4, .4, 8}, 1, 8.1, 70};
 
 // IrPHY v1.4 Appendix B, table 8. Input-referred RMS in µW/cm².
 // Keep the operating point separate from the decision threshold.
@@ -72,9 +72,28 @@ Frontend settled(double background) {
     return (Frontend){.fast = background, .slow = background, .background = background};
 }
 
-Pulse detect(Frontend *f, Detector d, Span s, double ready) {
+// In the hard limit no crossing survives until full sensitivity. For
+// finite loss, the threshold falls linearly from a multiple of the normal
+// threshold at origin. The UART remains half duplex in both cases.
+Recovery recovery(double tx_end, double origin, double duration, double initial_multiple) {
+    assert(origin <= tx_end && duration > 0 && initial_multiple >= 1);
+    double full = origin + duration;
+    if (isinf(initial_multiple))
+        return (Recovery){fmax(tx_end, full), full, 0};
+    return (Recovery){tx_end, full, (initial_multiple - 1) / duration};
+}
+
+Pulse detect(Frontend *f, Detector d, Span s, Recovery rx) {
     assert(d.decision > 0 && d.rxd_width > 0 && s.end > s.start);
     f->overload |= fmax(s.from, s.to) > 500000;
+    if (rx.loss_per_us && s.start < rx.full_at) {
+        assert(!d.bandpass && "Use the direct detector for the linear sensitivity experiment");
+        assert(s.end <= rx.full_at && "Split the input when full sensitivity returns");
+        // Subtract the excess threshold. The difference is linear too,
+        // including on a flat pulse while the threshold falls through it.
+        s.from -= d.decision * rx.loss_per_us * (rx.full_at - s.start);
+        s.to -= d.decision * rx.loss_per_us * (rx.full_at - s.end);
+    }
     double t = INFINITY;
     if (d.bandpass) {
         s.from += f->background;
@@ -89,7 +108,7 @@ Pulse detect(Frontend *f, Detector d, Span s, double ready) {
     }
     if (!isfinite(t))
         return (Pulse){0};
-    if (t < ready || t < f->low_until) {
+    if (t < rx.mute_until || t < f->low_until) {
         f->blanked++;
         return (Pulse){0};
     }

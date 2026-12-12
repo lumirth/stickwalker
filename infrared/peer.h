@@ -7,7 +7,7 @@ typedef struct {
     Emitter tx;
     double low, high, recovery;
 } Part;
-extern const Part koi6002a, koi6002ae, koi6713bt, hsdl;
+extern const Part koi6002a, koi6002ae, koi6713, hsdl;
 
 typedef struct {
     double decision, rxd_width;
@@ -27,9 +27,13 @@ typedef struct {
 } Pulse;
 
 // Contiguous intervals, split at changes in slope or transmitter state.
-// 'ready' is an absolute time. INFINITY blanks the entire interval.
+// Split at full sensitivity as well as at changes in incident light.
+typedef struct {
+    double mute_until, full_at, loss_per_us;
+} Recovery;
+Recovery recovery(double tx_end, double origin, double duration, double initial_multiple);
 Frontend settled(double background);
-Pulse detect(Frontend *f, Detector detector, Span input, double ready);
+Pulse detect(Frontend *f, Detector detector, Span input, Recovery rx);
 double noise_rms(double ambient);
 
 typedef struct {

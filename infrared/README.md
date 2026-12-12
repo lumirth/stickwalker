@@ -1,11 +1,12 @@
 # From light to a reply
 
-Run both experiments offline from the repository root.
+Run the experiments offline from the repository root.
 
 | Command | What it tests |
 | --- | --- |
 | `python3 tests/optics.py` | [Light, RXD and serial behavior](../tests/optics/receiver.c) and [the diode circuit](../tests/optics/circuit.c), without any game code or packed game layouts |
 | `python3 tests/peers.py` | [Timed peers](../docs/protocol.md) at the byte interface and [independent endpoints](../tests/peers/physical.c) communicating through light |
+| `python3 tests/peers.py --standard > /tmp/peers.csv` | [Original pair comparisons](standard.md) including operating margins, recovery and retry behavior |
 
 See [what the peer models support](peers.md) before interpreting an
 exchange. Here we ask what reaches the Stick in one direction and how
@@ -146,9 +147,10 @@ guaranteed minimum response. IrPHY's wavelength condition applies to
 the peak of the transmitted spectrum. Keep the gain variable.
 
 With 10% response and intensity 10% above each conditional requirement,
-the walker answers FA/02 and the DS stand-in answers FA/01. For either
-reply, with 50% return transmission, the first pulse removes 14.08 pC
-with the HSDL emitter or 6.73 pC with the KOI scenario. The pad starts
+the walker answers FA/02 and the DS stand-in answers FA/01. With 50% return
+transmission the [substitution test](../tests/peers/physical.c) gives
+72 µW/cm² and 0.055 µA per µW/cm². The first pulse removes **6.73 pC**
+from the A(E) walker or **7.52 pC** from the 6713 cartridge. The pad starts
 ideally precharged. A second Stick illuminated by the 2.1 mW/sr source has
 a separate 940 nm response. None of these experiments decodes on a Stick
 or establishes the conditions for a successful player exchange.

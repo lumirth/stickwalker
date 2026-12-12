@@ -7,7 +7,8 @@ Endpoint *station(Part part, double start) {
     Endpoint *e = calloc(1, sizeof(*e));
     assert(e && start >= 0);
     e->part = part;
-    e->detector = (Detector){part.high, 2, false};
+    e->detector = (Detector){part.high, 2.2, false};
+    e->initial_multiple = INFINITY;
     e->clock = (Clock){part.tx.baud, 0, true};
     e->path = (Path){5, 1};
     e->ticks_per_us = 7.3728;
@@ -27,11 +28,16 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
         e->output.count = e->signal.next = 0;
         e->tx_start = start;
     }
-    double end = transmit(&e->output, e->path, e->part.tx, start + e->pulse_delay, wire, n);
-    e->tx_end = end - e->pulse_delay;
-    e->ready = e->tx_end + e->part.recovery;
+    Transmission tx = transmit(&e->output, e->path, e->part.tx, start + e->pulse_delay, wire, n);
+    e->tx_end = tx.end - e->pulse_delay;
+    double origin = e->recovery_from == PULSE_END ? tx.last_pulse_end : e->tx_end;
+    e->rx = recovery(e->tx_end, origin, e->part.recovery, e->initial_multiple);
     e->sent += n;
     e->last_command = wire[0] ^ 0xaa;
+    if (n == 1 && e->last_command == 0xfc)
+        e->probes++;
+    if (!e->first_request && (e->last_command == 0x10 || e->last_command == 0x20))
+        e->first_request = start;
     e->last_argument = n > 1 ? wire[1] ^ 0xaa : 0;
 }
 
@@ -85,7 +91,7 @@ static void service(Endpoint *e, double now) {
     latch(s, now);
     if (e->cart) {
         Cartridge *c = e->cart;
-        if (s->full) {
+        if (s->full && c->game.state <= LINKED) {
             assert(c->used < sizeof(c->fifo) && "Cartridge receive capacity exceeded");
             assert((!c->used || now - c->last < c->pause || c->partial) &&
                    "Two complete ranges before a poll require a queue policy");
@@ -118,12 +124,14 @@ static void service(Endpoint *e, double now) {
 
 static double boundary_at(Endpoint *e, double now) {
     double at = fmin(e->next, fmin(boundary(&e->signal, now), boundary(&e->interference, now)));
+    if (e->half_period)
+        at = fmin(at, (floor(now / e->half_period) + 1) * e->half_period);
     if (e->serial.active)
         at = fmin(at, e->serial.stop);
     if (e->tx_start > now)
         at = fmin(at, e->tx_start);
-    if (e->ready > now)
-        at = fmin(at, e->ready);
+    if (e->rx.full_at > now)
+        at = fmin(at, e->rx.full_at);
     if (e->start > now)
         at = fmin(at, e->start);
     return at;
@@ -133,10 +141,18 @@ static void expose(Endpoint *e, Endpoint *other, double now, double end) {
     if (now < e->start || (!e->walker && !e->cart) || (e->walker && e->walker->done))
         return;
     Span input = incident(&other->signal, &e->interference, now, end);
-    double ready = now >= e->tx_start ? e->ready : 0;
-    Pulse p = detect(&e->front, e->detector, input, ready);
+    if (e->half_period && ((unsigned)(now / e->half_period) & 1)) {
+        input.from += e->modulation;
+        input.to += e->modulation;
+    }
+    Recovery rx = now >= e->tx_start ? e->rx : (Recovery){0};
+    Pulse p = detect(&e->front, e->detector, input, rx);
     if (p.end > p.start)
         edge(&e->serial, e->clock, p);
+}
+
+static bool finished(const Endpoint *e) {
+    return e->walker ? e->walker->done : e->cart && isinf(e->next);
 }
 
 void simulate(Endpoint *a, Endpoint *b, double until) {
@@ -144,7 +160,7 @@ void simulate(Endpoint *a, Endpoint *b, double until) {
     for (;;) {
         service(a, now);
         service(b, now);
-        if (now == until)
+        if (now == until || (finished(a) && finished(b)))
             return;
         double end = fmin(until, fmin(boundary_at(a, now), boundary_at(b, now)));
         // A previously idle receiver could see a new edge inside this

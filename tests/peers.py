@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Run the optical and byte-level peer experiments offline against the verified pw pin."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--standard', action='store_true', help='emit the expanded original-pair trials as CSV')
+args = parser.parse_args()
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'pokewalker'))
@@ -26,10 +31,10 @@ with TemporaryDirectory(prefix='stick-peers-') as tmp:
         '-Wno-int-to-pointer-cast', '-Wno-unknown-pragmas', '-Ipokewalker/include',
         '-Ipokewalker/port/include', '-I', tree / 'include', '-Ipokewalker/port', '-I', tree,
         '-Iinfrared', 'infrared/light.c', 'infrared/node.c', 'tests/peers/physical.c',
-        'infrared/peer.c', 'infrared/serial.c', 'tests/peers/world.c',
+        'infrared/peer.c', 'infrared/serial.c', 'tests/peers/world.c', 'tests/peers/standard.c',
         'tests/peers/walker.c', 'tests/peers/hgss.c', 'tests/peers/exchange.c',
         'pokewalker/port/drivers/pw_eeprom_m95512_io.c', 'pokewalker/port/eeprom.c',
         tree / 'src/globals.c', tree / 'src/application/pw_friend.c',
         tree / 'src/application/pw_diary.c', tree / 'src/support/lib_common.c',
         tree / 'src/support/lib_clear.c', '-lm', '-o', binary], cwd=root, check=True)
-    subprocess.run([binary], cwd=tree, check=True)
+    subprocess.run([binary, '--standard'] if args.standard else [binary], cwd=tree, check=True)

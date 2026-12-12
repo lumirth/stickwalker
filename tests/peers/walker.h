@@ -17,7 +17,7 @@ typedef struct {
     PresentationState ui;
     u8 image[EEPROM_CAPACITY];
     double character_ticks;
-    u32 now;
+    u32 now, packet_delay; // Additional work before the first byte of each packet
     bool done;
     Burst tx;
 } Walker;

@@ -20,26 +20,31 @@ void illuminate(Light *light, Span span) {
     light->spans[light->count++] = span;
 }
 
-double transmit(Light *light, Path path, Emitter tx, double start, const uint8_t *wire,
-                unsigned size) {
+Transmission transmit(Light *light, Path path, Emitter tx, double start, const uint8_t *wire,
+                      unsigned size) {
     double peak = irradiance(path, tx.intensity);
-    assert(tx.baud > 0 && tx.width > tx.edge && tx.edge >= 0);
+    double half_ramps = (tx.rise + tx.fall) / 2;
+    assert(tx.baud > 0 && tx.width > half_ramps && tx.rise >= 0 && tx.fall >= 0);
     double bit = 1e6 / tx.baud;
-    assert(tx.width + tx.edge < bit);
-    for (unsigned i = 0; i < size && peak; i++) {
+    assert(tx.width + half_ramps < bit);
+    double last = start;
+    for (unsigned i = 0; i < size; i++) {
         unsigned frame = wire[i] << 1; // Start low, stop high (no pulse)
         for (unsigned slot = 0; slot < 9; slot++) {
             if (frame & (1u << slot))
                 continue;
             double t = start + (10 * i + slot) * bit;
-            if (tx.edge)
-                illuminate(light, (Span){t, t + tx.edge, 0, peak});
-            illuminate(light, (Span){t + tx.edge, t + tx.width, peak, peak});
-            if (tx.edge)
-                illuminate(light, (Span){t + tx.width, t + tx.width + tx.edge, peak, 0});
+            last = t + tx.width + half_ramps;
+            if (!peak)
+                continue;
+            if (tx.rise)
+                illuminate(light, (Span){t, t + tx.rise, 0, peak});
+            illuminate(light, (Span){t + tx.rise, last - tx.fall, peak, peak});
+            if (tx.fall)
+                illuminate(light, (Span){last - tx.fall, last, peak, 0});
         }
     }
-    return start + size * 10 * bit;
+    return (Transmission){start + size * 10 * bit, last};
 }
 
 Path displaced(double axial_cm, double lateral_cm, double throughput) {

@@ -23,6 +23,27 @@ static void limits(void) {
     Circuit linear = {3.3, 13, 0, 1};
     near(charge(linear, 2.475) - charge(linear, .825), 21.45);
     Light empty = {0};
+    // A blocked path must still leave the emitter with its own timing.
+    Transmission tx =
+        transmit(&empty, (Path){5, 0}, (Emitter){100000, 1.8, .2, .2, 1}, 3, (uint8_t[]){0xff}, 1);
+    assert(!empty.count && "Keep local TX timing independent of the received light");
+    near(tx.last_pulse_end, 5);
+    near(tx.end, 103);
+    // With asymmetric ramps both half-height width and pulse area
+    // still equal 1.7 (peak is unity). Extinction moves independently.
+    Light flash = {0};
+    tx = transmit(&flash, (Path){10, 1}, (Emitter){100000, 1.7, .05, .1, .1}, 0, (uint8_t[]){0xff},
+                  1);
+    assert(flash.count == 3);
+    near(flash.spans[1].start, .05);
+    near(flash.spans[1].end, 1.675);
+    near(tx.last_pulse_end, 1.775);
+    double area = 0;
+    for (unsigned i = 0; i < flash.count; i++) {
+        Span s = flash.spans[i];
+        area += (s.from + s.to) * (s.end - s.start) / 2;
+    }
+    near(area, 1.7);
     Node n = {0};
     advance(linear, &n, &empty, pull, .585); // One time constant
     assert(fabs(voltage(linear, n) - 3.3 * (1 - exp(-1))) < 4e-6);
@@ -87,7 +108,7 @@ static Node sample(const Light *light, double release) {
 
 static void phase(void) {
     Light a = {0}, b = {0};
-    Emitter tx = {115200, 1.6, .4, 4};
+    Emitter tx = {115200, 1.6, .4, .4, 4};
     Path path = {5, 1};
     transmit(&a, path, tx, 0, (uint8_t[]){0x56}, 1);
     transmit(&b, path, tx, 0, (uint8_t[]){0x57}, 1);
@@ -139,7 +160,7 @@ static void phase(void) {
 // Change one approximation at a time and follow an isolated start pulse.
 static double after(Circuit c, double width) {
     Light light = {0};
-    Emitter tx = {115200, width, .4, 5.5};
+    Emitter tx = {115200, width, .4, .4, 5.5};
     transmit(&light, (Path){5, 1}, tx, 0, (uint8_t[]){0xff}, 1);
     Node n = {.charge = charge(c, c.supply)};
     advance(c, &n, &light, floating, 3);

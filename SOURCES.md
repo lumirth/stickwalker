@@ -77,7 +77,12 @@ conclusion, report both outcomes and the assumption that separates them.
   and [board photo][peers/walker.jpg], [iFixit teardown](https://www.ifixit.com/Guide/Pokewalker+Disassembly/163813)
   ([one face][peers/ifixit.jpg], [reverse][peers/ifixit-back.jpg]) and
   [Kako's comparison](http://www.kako.com/neta/2011-011/2011-011.html)
-  ([SoulSilver board][peers/soulsilver.jpg], photo 10).
+  ([cartridges][peers/kako7.jpg], [SoulSilver board][peers/soulsilver.jpg],
+  [walker][peers/kako15.jpg]).
+- For the [package estimates](tools/peer_height.py), use the
+  [Bosch BMA150 outline][peers/bma150.pdf] and mamba2410's
+  [bare 01][peers/bare-01.jpg], [bare 03][peers/bare-03.jpg],
+  [wires 01][peers/wires-01.jpg] and [wires 03][peers/wires-03.jpg].
 - [Asia Economy, 5 November 2009](https://www.asiae.co.kr/article/2009110515320698020)
   reports Korea Kodenshi supplying Nintendo DS infrared communication
   components from Q3 2009. Compare the [Japanese HGSS release](https://www.pokemon.co.jp/game/ds/hgss/),
@@ -139,6 +144,13 @@ out of this collection.
 [esp32s3/xtensa.pdf]: https://github.com/espressif/xtensa-isa-doc/releases/download/latest/Xtensa.pdf
 [optics/bpv10nf.pdf]: https://www.vishay.com/docs/81503/bpv10nf.pdf
 [optics/ir928-6c-f1.pdf]: https://www.endrich.com/Datenbl%C3%A4tter/Sensoren/IR928-6C_F1%286-1%29.pdf
+[peers/bma150.pdf]: https://media.digikey.com/pdf/Data%20Sheets/Bosch/BMA150.pdf
+[peers/kako7.jpg]: http://www.kako.com/neta/2011-011/photo7.jpg
+[peers/kako15.jpg]: http://www.kako.com/neta/2011-011/photo15.jpg
+[peers/bare-01.jpg]: https://raw.githubusercontent.com/mamba2410/reverse-pokewalker/7a409ff625e95457a55832a4e89ebdefa0c7cec6/pics/sideb-bare-01.jpg
+[peers/bare-03.jpg]: https://raw.githubusercontent.com/mamba2410/reverse-pokewalker/7a409ff625e95457a55832a4e89ebdefa0c7cec6/pics/sideb-bare-03.jpg
+[peers/wires-01.jpg]: https://raw.githubusercontent.com/mamba2410/reverse-pokewalker/7a409ff625e95457a55832a4e89ebdefa0c7cec6/pics/sideb-wires-01.jpg
+[peers/wires-03.jpg]: https://raw.githubusercontent.com/mamba2410/reverse-pokewalker/7a409ff625e95457a55832a4e89ebdefa0c7cec6/pics/sideb-wires-03.jpg
 [peers/h8-38606.pdf]: https://www.renesas.com/en/document/tcu/addition-h838606-group
 [peers/h8.pdf]: https://www.renesas.com/en/document/mah/h838602r-group-hardware-manual?r=1052456
 [peers/hsdl-3208.pdf]: https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/2381/HSDL-3208.pdf

@@ -3,6 +3,8 @@
 #include "peer.h"
 #include "walker.h"
 
+typedef enum { STOP_END, PULSE_END } RecoveryOrigin;
+
 // All endpoint times except the walker's native counters are in µs.
 typedef struct {
     double period, pause, spi_byte, processing, write_gap;
@@ -21,19 +23,25 @@ typedef struct {
     Detector detector;
     Clock clock;
     double start, ticks_per_us, pulse_delay;
+    RecoveryOrigin recovery_from;
+    double initial_multiple;
+    Recovery rx;
     Path path; // Outbound, including response to this emitter
     Walker *walker;
     Cartridge *cart;
 
     Ray interference;
+    double half_period, modulation; // Additional at-port square wave, µs and µW/cm²
     Frontend front;
     Serial serial;
     Light output;
     Ray signal;
-    double next, tx_start, tx_end, ready;
+    double next, tx_start, tx_end;
     unsigned tick;
     bool started, drain;
     unsigned sent, received, drained;
+    unsigned probes;
+    double first_request;                // Observer only, first status request after handshake
     uint8_t last_command, last_argument; // Observer only
 } Endpoint;
 

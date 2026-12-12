@@ -30,6 +30,10 @@ static void emit(u8 wire) {
 }
 
 static void finish_transmit(void) {
+    // Charge work such as checksum generation before the first TXD pulse.
+    // Bare discovery probes do not pass through SendPacket.
+    active->tx.start += active->packet_delay;
+    active->now += active->packet_delay;
     active->now += (u32)ceil(active->tx.size * active->character_ticks);
     wait_counts(2);
     // The optical scheduler drains the separate UART at this time.

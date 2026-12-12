@@ -34,7 +34,7 @@ static Observation observe(const Light *light, Detector d, Clock clock, double r
             end = fmin(end, out.serial.stop);
         Span s = incident(&ray, &other, now, end);
 
-        Pulse p = detect(&out.front, d, s, ready);
+        Pulse p = detect(&out.front, d, s, (Recovery){.mute_until = ready});
         if (p.end > p.start)
             edge(&out.serial, clock, p);
         latch(&out.serial, end);
@@ -81,20 +81,46 @@ static void electrical(void) {
 
     Frontend f = {0};
     Detector d = {4, 2, false};
-    Pulse p = detect(&f, d, (Span){0, 1, 0, 8}, 0);
+    Pulse p = detect(&f, d, (Span){0, 1, 0, 8}, (Recovery){0});
     close_to(p.start, .5);
     close_to(p.end, 2.5);
-    detect(&f, d, (Span){1, 2, 0, 8}, 0);
+    detect(&f, d, (Span){1, 2, 0, 8}, (Recovery){0});
     assert(f.edges == 1 && f.blanked == 1);
-    detect(&f, d, (Span){2, 3, 0, 500001}, 0);
+    detect(&f, d, (Span){2, 3, 0, 500001}, (Recovery){0});
     assert(f.overload);
+}
+
+static void relaxation(void) {
+    Detector d = {9, 2.2, false};
+    Recovery ramp = recovery(100, 100, 200, 5);
+    Recovery hard = recovery(100, 100, 200, INFINITY);
+    // At 200 us the threshold is 27. A constant 27 crosses there
+    // regardless of subdivision. A weaker pulse still has to wait.
+    for (int pieces = 1; pieces <= 13; pieces++) {
+        Frontend f = {0};
+        for (int i = 0; i < pieces; i++) {
+            Span s = {190 + i * 20. / pieces, 190 + (i + 1) * 20. / pieces, 27, 27};
+            Pulse p = detect(&f, d, s, ramp);
+            if (p.end)
+                close_to(p.start, 200);
+        }
+        assert(f.edges == 1 && "Solve the crossing against the changing threshold");
+    }
+    Frontend f = {0};
+    assert(!detect(&f, d, (Span){90, 92, 144, 144}, ramp).end);
+    assert(!detect(&f, d, (Span){200, 202, 12, 12}, ramp).end);
+    assert(detect(&f, d, (Span){210, 212, 144, 144}, ramp).end);
+    assert(!detect(&f, d, (Span){220, 222, 0, 144}, hard).end);
+    assert(detect(&f, d, (Span){300, 302, 0, 9}, hard).end);
+    // Extinction may precede the stop bit by more than all of recovery.
+    close_to(recovery(100, 15, 60, INFINITY).mute_until, 100);
 }
 
 static void serial(void) {
     const uint8_t probe = 0x56;
     Light light = {0};
     Emitter tx = hsdl.tx;
-    tx.edge = 0;
+    tx.rise = tx.fall = 0;
     transmit(&light, facing, tx, 1, &probe, 1);
     const unsigned slots[] = {0, 1, 4, 6, 8};
     assert(light.count == 5);
@@ -138,7 +164,7 @@ static void serial(void) {
 
 static Observation dense(double peak, Detector d, double dc, double step) {
     Light light = {0};
-    Emitter tx = {115200, 1.41, .4, peak};
+    Emitter tx = {115200, 1.41, .4, .4, peak};
     uint8_t bytes[24] = {0};
     transmit(&light, (Path){10, .1}, tx, 0, bytes, sizeof(bytes));
     return observe(&light, d, nominal, 0, dc, step);
@@ -185,21 +211,22 @@ static void ambient(void) {
         Frontend mod = settled(490);
         for (int i = 0; i < 200; i++) {
             double level = i % 2 ? .3 : 0;
-            detect(&mod, ac, (Span){500. * i / khz, 500. * (i + 1) / khz, level, level}, 0);
+            detect(&mod, ac, (Span){500. * i / khz, 500. * (i + 1) / khz, level, level},
+                   (Recovery){0});
         }
         assert(!mod.edges);
     }
     // Filter response peaks within a constant segment. A DC step can
     // trigger once. After settling, no more edges appear without contrast.
     Frontend f = {0};
-    Pulse p = detect(&f, ac, (Span){0, 5000, 490, 490}, 0);
+    Pulse p = detect(&f, ac, (Span){0, 5000, 490, 490}, (Recovery){0});
     assert(p.start > 0 && p.start < 1);
-    detect(&f, ac, (Span){5000, 6000, 490, 490}, 0);
+    detect(&f, ac, (Span){5000, 6000, 490, 490}, (Recovery){0});
     assert(f.edges == 1);
     Frontend split = {0};
     double first = 0;
     for (int i = 0; i < 6000; i++) {
-        Pulse part = detect(&split, ac, (Span){i, i + 1, 490, 490}, 0);
+        Pulse part = detect(&split, ac, (Span){i, i + 1, 490, 490}, (Recovery){0});
         if (part.end)
             first = part.start;
     }
@@ -223,7 +250,7 @@ static void geometry(void) {
 // rank code gives no conversion from gate time to absolute light.
 static void stick(Light *light, double intensity, bool rail, bool gate, uint8_t wire) {
     double width = 3e6 / (16 * 115200);
-    Emitter tx = {115200, width, .4, rail && gate ? intensity : 0};
+    Emitter tx = {115200, width, .4, .4, rail && gate ? intensity : 0};
     light->count = 0;
     transmit(light, facing, tx, 1000, &wire, 1);
 }
@@ -315,6 +342,7 @@ void check_circuit(void);
 int main(void) {
     check_circuit();
     electrical();
+    relaxation();
     serial();
     geometry();
     ambient();
@@ -327,5 +355,9 @@ int main(void) {
     spectrum();
     outbound(hsdl);
     outbound(koi6002a);
+    sensitivity(koi6002ae, (Detector){9, 2.2, false});
+    sensitivity(koi6713, (Detector){4.5, 2.2, true});
+    outbound(koi6002ae);
+    outbound(koi6713);
     puts("Optical limits, RXD, serial errors, overlapping light and ambient response passed.");
 }

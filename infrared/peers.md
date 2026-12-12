@@ -3,9 +3,10 @@
 [Experiments and commands](README.md) · [Candidate parts](../docs/hardware/peers.md#what-is-u5) ·
 [Game behavior](../docs/protocol.md) · [Sources](../SOURCES.md#original-equipment-and-software)
 
-Start with the [Kodenshi family](../docs/hardware/peers.md#what-is-u5).
+The [original-pair standard](standard.md) uses a KOI-6002A(E) walker
+with another A(E) walker or a KOI-6713BT cartridge.
 At 5 cm, facing each other with unit transmission, the simulated walkers
-complete a trade for all four pairings of KOI-6002A and HSDL-3208.
+complete a trade for all four pairings of KOI-6002A(E) and the earlier KOI-6002A.
 The tests check session tokens, both stored records and both gifts.
 They exercise ideal background rejection and a filtered receiver,
 including opposing ±0.87% serial clock offsets in the filtered case.
@@ -16,15 +17,17 @@ disagree about weaker signals and fast replies.
 
 | Independent choice at each end | Intensity | Optical width | Low input | High input | Recovery |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| KOI-6002A(E) | 3.6 mW/sr | 1.7 µs | Unknown | ≥9 µW/cm² assumed | 60 typical / 200 µs maximum |
+| KOI-6713BT or B | 3.6 mW/sr | 1.9 µs | Unknown | ≥9 µW/cm² assumed | 60 typical / 200 µs maximum |
 | KOI-6002A (2008 sheet) | 3.6 mW/sr | 1.7 µs | Unknown | ≥9 µW/cm² assumed | 100 µs maximum |
 | HSDL-3208 comparison | 8 mW/sr | 1.6 µs | ≤1 µW/cm² | ≥8.1 µW/cm² | 70 µs typical |
 
 HSDL-3208 pp. 4–5 give high-power intensity at 50 mA and 25 °C and
 width at 1.6 µs TXD. Its input limits apply to qualifying in-band
-signals. KOI-6002A pp. 1–2 give width at 1.63 µs input. Its intensity
-and high input in this table assume the [IrPHY v1.4](../SOURCES.md#interfaces)
-low-power limits in tables 3–4. Both scenarios flag signal levels above
-500,000 µW/cm² as outside the comparison. Neither establishes gain for
+signals. The Kodenshi sheets give width for a 1.63 µs
+test pulse. For each we borrow the intensity and high input from the
+[IrPHY v1.4](../SOURCES.md#interfaces) low-power limits in tables 3–4. All scenarios flag signal levels above
+500,000 µW/cm² as outside the comparison. None establishes gain for
 the [Stick's 940 nm source](README.md#what-g46-must-deliver).
 
 The [independent tests](../tests/optics/receiver.c) challenge each
@@ -33,7 +36,7 @@ ends of the high-input interval and the low level where known. They
 check RXD pulse counts, bytes and results after subdividing time. Passing
 this finite set is weaker than establishing IrPHY compliance.
 
-- **Shared result.** All five tested responses pass those probes. HSDL
+- **Shared result.** All seven tested responses pass those probes. HSDL
   scenarios use instantaneous decisions at 1.1 and 8.1 µW/cm² or a
   filtered decision at 4.05. KOI uses 9 instantaneous or 4.5 filtered.
 - **Depends on the receiver.** At 5 µW/cm² an instantaneous decision at
@@ -87,13 +90,13 @@ The [scheduler](../tests/peers/world.c) advances both endpoints to the
 next light boundary, serial completion, foreground action, or equipment
 state change. A bound of nine bit times also prevents an unseen new
 frame completing inside an interval. A device sees the other emitter
-plus local interference, with reception blanked during its own send and
-recovery. No turn list, expected byte count or incoming packet boundary
+plus local interference. It cannot receive during its own send.
+Afterward compare full suppression with [gradual recovery](standard.md#what-changes-the-answer). No turn list, expected byte count or incoming packet boundary
 schedules a reply. The original task can block during backoff or a send
 while its serial register continues to receive.
 
 - Serialize masked bytes in 8N1 with pulses for zeros. Use trapezoids
-  with 0.4 µs ramps by default and width at half height. H8 figure 14.16 draws
+  with width at half height. H8 figure 14.16 draws
   pulses within slots. Test both immediate onset and a 3.5 µs shift.
   A receiver crossing starts an active-low 1–4 µs RXD pulse. Suppress
   retriggering during that interval.
@@ -125,11 +128,25 @@ text](../SOURCES.md#interfaces) concern recovery of specified sensitivity.
 A strong signal may be detectable earlier. Neither timing convention
 establishes when these modules actually suppress RXD.
 
-The timing comparisons use 0.1 µs ramps for A(E) and BT, 1.7 and 1.9 µs
-widths respectively, and 60 µs typical recovery. Holding the same
+The timing comparisons use 0.05 µs rise and 0.1 µs fall for A(E) and BT,
+1.7 and 1.9 µs widths respectively, and 60 µs typical recovery. Treat
+the tabulated edge times as full linear ramps. Exact shapes and the
+measurement levels are uncertain. The older A and HSDL comparisons
+retain symmetric 0.4 µs ramps. Holding the same
 conditional low-power levels fixed isolates timing. A and A(E) complete
-trades in both orders. Both also exercise the cartridge with BT timing.
+trades in both orders. Both also exercise the cartridge with the shared
+6713B/BT timing. The buffered refusal and partial-read results hold
+at RXD widths of 1.4, 2.2, 3 and 4 µs (BT maximum 3, B maximum 4).
 These settings do not reproduce the vendor distance tests.
+
+**Does the last byte matter?** In the [cartridge test](../tests/peers/physical.c)
+the A(E) acknowledgement starts 127.33 µs after the end of FA. With
+200 µs of hard blanking from the last pulse, only wire endings FE and
+FF of the 256 tested leave enough darkness to link at this phase.
+Counting from the stop bit loses even FF. The experiment varies the
+token's high byte, polls at 4 and 8 ms and groups the entire reply
+with a 1 ms pause threshold even if bytes go missing. This isolates
+recovery from queue behavior. It gives no failure rate for real units.
 
 **Three other changes reverse an outcome in these experiments.**
 

@@ -88,9 +88,13 @@ the company attributed part of its growth to Nintendo DS infrared sales.
 
 That dates a supplier relationship to the right platform and quarter.
 The reports leave open which game, whether the group supplied whole
-modules, and which endpoint used them. For walker U5 start with the
-KOI-6002A family. Keep HSDL-3208 as a comparison and evaluate the
-cartridge separately.
+modules, and which endpoint used them. Model **KOI-6002A(E) for the
+walker** and **KOI-6713BT for the cartridge** first. Package height
+helps separate the families. The suffix choices are weaker. The A(E)
+combines a 2.4 V lower limit with 0.5 µA maximum shutdown current, and
+the BT has the thinner outline. Keep the A and AL recovery times and
+the B pulse widths in the comparison. HSDL-3208 supplies an independent
+example with explicit receiver input limits.
 
 The walker and cartridge photographs each show a miniature seven-lead
 two-lens part. Compare lens center spacing with the span between the first
@@ -130,12 +134,55 @@ A later archive date cannot establish when a part first shipped.
 | KOI-6713B | 2.4–3.6 | 1.3 mm | 15 / 20 | 50 / 100 | 60 / 200 | 1.9 |
 | KOI-6713BT | 2.4–3.6 | 1.2 mm | 15 / 20 | 50 / 100 | 60 / 200 | 1.9 |
 
+**Compare the same view.** In side profile the 6002A(E) and both
+6713s have a curved nose cut flat at the top and bottom. In plan
+view all three have rounded ends at 5.10 mm spacing. A curved
+highlight in the walker photo cannot separate their heights.
+[Kako](http://www.kako.com/neta/2011-011/2011-011.html) reports a
+thinner module and removal of the flex board in the Pokémon cartridge.
+[Photo 7](http://www.kako.com/neta/2011-011/photo7.jpg) supports
+prioritizing the 6713 class for that endpoint. It compares two
+cartridges, so it cannot establish the walker's module height.
+
+**Estimate height from parallax.** Run [`uv run tools/peer_height.py`](../../tools/peer_height.py)
+from the repository root. It uses recorded pixel picks. The
+[reference archive](../../SOURCES.md#original-equipment-and-software)
+pins the originals for remeasurement.
+
+- **Walker.** Register 18 board landmarks between each of four
+  mamba2410 views and each of Grinberg and Kako 15. Project the mean
+  residual shift of the two U5 edges onto the shift of U7 after removing
+  the board-plane transform. Assume the same local scale and use a
+  BMA150 as the ruler (Bosch fig. 17). The medians in opposite directions
+  are 1.69 and 1.55 mm. Taking the median of the eight pair averages
+  gives **1.62 mm**. Varying only the ruler from 0.8 to 1.0 mm gives
+  1.44–1.80 mm. The views are shared, landmark depths vary and the
+  apparent package edges can move with perspective.
+- **SoulSilver.** In Kako 7 the package spans about 94 × 22 pixels.
+  Assume 7 mm width, 1.6 mm depth and camera elevation θ above the board.
+  Solving $7×22/94=h\cos θ+1.6\sin θ$ gives **1.18 mm** at 19°
+  (hole axis ratio about 1/3) or **1.08 mm** at 23.9° (local foreshortening
+  from 11 landmarks shared with photo 10). One vertical pixel changes
+  height by about 0.08 mm. The unknown visible depth, seating and camera
+  geometry easily matter at this scale. Prefer a thin part and keep both
+  6713 variants. Color and reflections give no calibrated height.
+
 The 6002 drawings and 6713BT show LEDA, NC, TXD, RXD, SD, VCC, GND.
 The 6713B uses pin 2 for a remote-control input. The BT outline is
 interesting for the thin cartridge, but its page 3 ordering table names
 KOI-6702ATS. Treat the outline and timing as a possible design until
 the discrepancy is resolved. No board photo gives a reliable supply
-voltage at U5 or unambiguous ordering code.
+voltage at U5 or unambiguous ordering code. The catalog (PDF p. 35)
+corroborates both 6713 pinouts and heights. In photo 10 four vias
+align with leads three through six from the left. Assigning the
+rightmost via to pin 2 requires confirming orientation and routing.
+An unused remote-control function alone would not eliminate the B.
+
+The catalog gives 2.7–5.0 V for the AL, unlike the individual sheet
+above. The walker's [factory calibration](../../pokewalker/upstream/src/application/pw_selftest.c#L198-L227)
+saves an ADC count. [BatteryCheckLow](../../pokewalker/upstream/src/application/pw_battery.c#L89-L120)
+uses the full count for the warning and [19/20 at boot](../../pokewalker/upstream/src/startup/h8_resetprg.c#L231).
+Neither threshold gives U5 supply voltage during transmission.
 
 All six sheets give a typical 875 nm emission peak. Page 2 lists 20 cm
 minimum communication distance for the 6002 sheets and 30 cm for the

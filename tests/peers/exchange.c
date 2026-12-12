@@ -326,8 +326,15 @@ static void check_wrong_token(void) {
 }
 
 void check_physical(void);
+void standard(bool expanded);
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--standard")) {
+        standard(true);
+        return 0;
+    }
+    assert(argc == 1);
+    standard(false);
     check_physical();
     check_lost_response(22, true); // First jitter draw is zero.
     check_lost_response(1, false); // Seven units of backoff.

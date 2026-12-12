@@ -15,9 +15,9 @@ typedef struct {
 
 typedef struct {
     double baud;
-    double width;     // Full width at half maximum
-    double edge;      // Duration of each linear ramp
-    double intensity; // mW/sr along the ray
+    double width;      // Full width at half maximum
+    double rise, fall; // Full linear ramp durations
+    double intensity;  // mW/sr along the ray
 } Emitter;
 
 typedef struct {
@@ -28,8 +28,13 @@ typedef struct {
 double irradiance(Path path, double intensity);
 double required_intensity(Path path, double threshold, double response);
 void illuminate(Light *light, Span span);
-double transmit(Light *light, Path path, Emitter tx, double start, const uint8_t *wire,
-                unsigned size);
+// Local timing stays with the emitter, even if the path blocks all light.
+typedef struct {
+    double end, last_pulse_end;
+} Transmission;
+
+Transmission transmit(Light *light, Path path, Emitter tx, double start, const uint8_t *wire,
+                      unsigned size);
 
 // Cursor through a single source. Outside its spans the contribution is zero.
 typedef struct {

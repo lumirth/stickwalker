@@ -16,7 +16,7 @@ static void walkers(Part first, Part second, double delay, bool filter, double d
     if (filter) {
         right->ticks_per_us *= 1.0001;
         left->front = settled(490);
-        left->detector = (Detector){first.high / 2, 1, true};
+        left->detector = (Detector){first.high / 2, 1.4, true};
         right->detector = (Detector){second.high / 2, 4, true};
     }
     left->part.tx.baud *= 1 + drift;
@@ -40,12 +40,13 @@ static void walkers(Part first, Part second, double delay, bool filter, double d
     free(right);
 }
 
-static unsigned cartridge(Part walker, Part cart, Cartridge *c) {
+static unsigned cartridge(Part walker, Part cart, double cart_rxd, Cartridge *c) {
     Walker w;
     provision(&w, 3);
     Endpoint *left = station(walker, 0), *right = station(cart, 0);
     left->walker = &w;
     right->cart = c;
+    right->detector.rxd_width = cart_rxd;
     c->game.token = 0xabcdef01;
     right->next = c->period;
     simulate(left, right, 135000);
@@ -57,21 +58,21 @@ static unsigned cartridge(Part walker, Part cart, Cartridge *c) {
     return w.state.irResult;
 }
 
-static void buffering(Part walker, Part cart) {
+static void buffering(Part walker, Part cart, double cart_rxd) {
     Cartridge full = {.period = 4000, .pause = 150, .write_gap = 100};
     Cartridge partial = full, joined = full, spi = full;
     partial.partial = true;
     joined.write_gap = 0;
     spi.spi_byte = 8;
-    unsigned result = cartridge(walker, cart, &full);
+    unsigned result = cartridge(walker, cart, cart_rxd, &full);
     assert((full.polls == 5 && !full.lengths[2] && !full.lengths[3] && full.lengths[4] == 112) &&
            "Poll on the independent worker clock and withhold partial packets until a pause");
     assert(result == IR_RESULT_REJECTED && full.game.state == REGISTERED &&
            full.game.steps == 0x012345);
-    assert(cartridge(walker, cart, &spi) == IR_RESULT_REJECTED);
-    assert(cartridge(walker, cart, &joined) == IR_RESULT_CONNECTION_ERROR);
+    assert(cartridge(walker, cart, cart_rxd, &spi) == IR_RESULT_REJECTED);
+    assert(cartridge(walker, cart, cart_rxd, &joined) == IR_RESULT_CONNECTION_ERROR);
     assert(joined.game.state == REGISTERED);
-    assert(cartridge(walker, cart, &partial) == IR_RESULT_CONNECTION_ERROR);
+    assert(cartridge(walker, cart, cart_rxd, &partial) == IR_RESULT_CONNECTION_ERROR);
     assert(!memcmp(full.stream, partial.stream, 121));
     assert(partial.game.errors == 3 && partial.lengths[2] == 36 && partial.lengths[3] == 46 &&
            partial.lengths[4] == 30);
@@ -82,7 +83,7 @@ static bool discovery(double delay, Part first, double placement, const Light *e
     Walker a, b;
     provision(&a, 1);
     provision(&b, 2);
-    Endpoint *left = station(first, 0), *right = station(hsdl, delay);
+    Endpoint *left = station(first, 0), *right = station(koi6002ae, delay);
     left->walker = &a;
     right->walker = &b;
     left->interference.light = extra;
@@ -109,7 +110,7 @@ static void skew(double ratio, bool finish) {
     Walker a, b;
     provision(&a, 1);
     provision(&b, 22);
-    Endpoint *left = station(hsdl, 0), *right = station(hsdl, 0);
+    Endpoint *left = station(koi6002ae, 0), *right = station(koi6002ae, 0);
     left->walker = &a;
     right->walker = &b;
     right->ticks_per_us *= ratio;
@@ -130,8 +131,8 @@ static void interference(void) {
     skew(1.0001, false);
     skew(1.001, true);
     skew(1, false);
-    assert(!discovery(0, hsdl, 0, NULL, 2000));
-    assert(discovery(0, hsdl, 0, NULL, 800000));
+    assert(!discovery(0, koi6002ae, 0, NULL, 2000));
+    assert(discovery(0, koi6002ae, 0, NULL, 800000));
     // Only change recovery time. Then move the pulse within its slot.
     Part longer = hsdl;
     longer.recovery = koi6002a.recovery;
@@ -142,14 +143,14 @@ static void interference(void) {
     Light noise = {0};
     // Illuminate a data one while the second unit is probing.
     illuminate(&noise, (Span){1017, 1018, 12, 12});
-    assert(!discovery(1000, hsdl, 0, &noise, 1500));
-    assert(discovery(1000, hsdl, 0, NULL, 1500));
+    assert(!discovery(1000, koi6002ae, 0, &noise, 1500));
+    assert(discovery(1000, koi6002ae, 0, NULL, 1500));
 }
 
 static void substitution(Part part, bool console) {
     Walker w;
     Cartridge cart = {.game.token = 0xabcdef01, .pause = 150, .period = 4000};
-    Endpoint *peer = station(part, 0), *source = station(hsdl, 0);
+    Endpoint *peer = station(part, 0), *source = station(part, 0);
     if (console) {
         peer->cart = &cart;
         peer->next = cart.period;
@@ -159,7 +160,7 @@ static void substitution(Part part, bool console) {
     }
     peer->path.transmission = .5;
     double need = required_intensity((Path){5, 1}, part.high, .1);
-    Emitter tx = {115200, 3e6 / (16 * 115200), .4, 1.1 * need};
+    Emitter tx = {115200, 3e6 / (16 * 115200), .4, .4, 1.1 * need};
     // Static spectral gain for the 940 nm source. The reply uses a
     // separate path. Observe the first pulse using knowledge of its time.
     transmit(&source->output, (Path){5, .1}, tx, 1000, (uint8_t[]){0x56}, 1);
@@ -185,7 +186,8 @@ static void spacing(void) {
     unsigned min = 999, max = 0;
     for (unsigned phase = 0; phase < COUNT; phase++) {
         double latency = phase / 7.3728 / 5;
-        double rise = hsdl.tx.edge * hsdl.high / 320;
+        double rise =
+            koi6713.tx.rise * koi6002ae.high / irradiance((Path){5, 1}, koi6713.tx.intensity);
         // Five polls, then eight characters through the middle of the final stop bit.
         unsigned last =
             (unsigned)ceil((20000 + 5 * latency + rise) * 7.3728) + 8 * CHAR_TIME - CHAR_TIME / 20;
@@ -201,7 +203,7 @@ static void spacing(void) {
                            .pause = 150,
                            .processing = latency,
                            .write_gap = (gap + extra) / 7.3728};
-            Endpoint *left = station(hsdl, 0), *right = station(hsdl, 0);
+            Endpoint *left = station(koi6002ae, 0), *right = station(koi6713, 0);
             left->walker = &w;
             left->clock.sample16 = false;
             right->cart = &c;
@@ -223,7 +225,8 @@ static void spacing(void) {
 
 // The probing walker needs to hear the first pulse of the other unit's
 // FA. Vary its recovery while keeping both clocks and the light fixed.
-static bool turnaround(Part part, double recovery, double start, double placement) {
+static bool turnaround(Part part, double recovery, double start, double placement,
+                       RecoveryOrigin origin) {
     Walker a, b;
     provision(&a, 1);
     provision(&b, 2);
@@ -232,6 +235,7 @@ static bool turnaround(Part part, double recovery, double start, double placemen
     right->walker = &b;
     left->pulse_delay = placement;
     right->part.recovery = recovery;
+    right->recovery_from = origin;
     right->detector.rxd_width = 2.2;
     simulate(left, right, 2250);
     assert(left->last_command == 0xfa);
@@ -248,39 +252,72 @@ static bool turnaround(Part part, double recovery, double start, double placemen
     return ack;
 }
 
+// Stop after the second poll, when the cartridge has checked the F8.
+static bool cart_reply(double recovery, uint32_t token, RecoveryOrigin origin) {
+    Walker w;
+    provision(&w, 3);
+    // Keep even a damaged 694 µs reply in one range until that poll.
+    Cartridge c = {.period = 4000, .pause = 1000, .game.token = token};
+    Endpoint *left = station(koi6002ae, 0), *right = station(koi6713, 0);
+    left->walker = &w;
+    right->cart = &c;
+    right->next = c.period;
+    right->part.recovery = recovery;
+    right->recovery_from = origin;
+    right->detector.rxd_width = 2.2;
+    simulate(left, right, 2 * c.period);
+    assert(left->last_command == 0xf8 && c.polls == 2);
+    bool linked = c.game.state == LINKED;
+    if (linked)
+        assert(right->last_command == 0x20 && !right->front.blanked && c.lengths[1] == 8);
+    else
+        assert(c.game.state == PENDING && right->front.blanked && c.lengths[1] < 8);
+    free(left);
+    free(right);
+    return linked;
+}
+
 static void kodenshi(void) {
     // A archived in 2008, then the maximum in the 2011 A and AL sheets.
-    assert(turnaround(koi6002a, koi6002a.recovery, 1000, 0));
-    assert(!turnaround(koi6002a, 150, 1000, 0));
+    assert(turnaround(koi6002a, koi6002a.recovery, 1000, 0, STOP_END));
+    assert(!turnaround(koi6002a, 150, 1000, 0, STOP_END));
     // Move the first reply pulse across the 150 µs boundary.
-    assert(!turnaround(koi6002a, 150, 986, 0));
-    assert(turnaround(koi6002a, 150, 986, 3.5));
-    // If recovery starts at LED extinction, credit the dark tail of
-    // this probe only. Wire 0x56 ends in a zero MSB then a stop bit.
-    Emitter tx = koi6002a.tx;
-    double dark = 2e6 / tx.baud - tx.width - tx.edge;
-    assert(!turnaround(koi6002a, 150 - dark, 1000, 0));
-    assert(turnaround(koi6002a, 150 - dark, 986, 0));
+    assert(!turnaround(koi6002a, 150, 986, 0, STOP_END));
+    assert(turnaround(koi6002a, 150, 986, 3.5, STOP_END));
+    // Count the dark tail of the probe towards recovery.
+    assert(!turnaround(koi6002a, 150, 1000, 0, PULSE_END));
+    assert(turnaround(koi6002a, 150, 986, 0, PULSE_END));
     // A(E) typical and maximum. Keep wake time separate from latency.
-    assert(turnaround(koi6002ae, koi6002ae.recovery, 1000, 0));
-    assert(!turnaround(koi6002ae, 200, 1000, 0));
-    buffering(koi6002a, koi6713bt);
-    buffering(koi6002ae, koi6713bt);
-    walkers(koi6002a, koi6002ae, 1000, false, 0);
-    walkers(koi6002ae, koi6002a, 1000, false, 0);
+    assert(turnaround(koi6002ae, koi6002ae.recovery, 1000, 0, STOP_END));
+    assert(!turnaround(koi6002ae, 200, 1000, 0, STOP_END));
+    // B and BT share typical SIR timing. Compare their RXD limits with
+    // the same incident light, then vary only the cartridge recovery.
+    double widths[] = {1.4, 2.2, 3, 4};
+    for (unsigned i = 0; i < sizeof(widths) / sizeof(*widths); i++) {
+        buffering(koi6002a, koi6713, widths[i]);
+        buffering(koi6002ae, koi6713, widths[i]);
+    }
+
+    // The token ends the FA. Hold the UART schedule fixed and exercise
+    // all 256 possible last bytes. Only FE and FF on the wire give the
+    // cartridge at least 200 µs after its last pulse in this phase.
+    assert(cart_reply(60, 0xabcdef01, STOP_END));
+    assert(!cart_reply(200, 0x55cdef01, STOP_END));
+    for (uint32_t top = 0; top < 256; top++)
+        assert(cart_reply(200, (top << 24) | 0xcdef01, PULSE_END) == (top == 0x54 || top == 0x55));
 }
 
 void check_physical(void) {
     kodenshi();
     interference();
-    Part parts[] = {koi6002a, hsdl};
+    substitution(koi6713, true);
+    substitution(koi6002ae, false);
+    Part parts[] = {koi6002ae, koi6002a};
     for (unsigned i = 0; i < 2; i++)
         for (unsigned j = 0; j < 2; j++) {
-            substitution(parts[i], j != 0);
             walkers(parts[i], parts[j], 1000, false, 0);
             walkers(parts[i], parts[j], 1000, true, 0);
             walkers(parts[i], parts[j], 1000, true, .0087);
-            buffering(parts[i], parts[j]);
         }
     spacing();
     puts("Optical walker trades, registration refusal and partial cartridge reads passed.");
