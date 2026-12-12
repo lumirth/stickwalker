@@ -44,6 +44,12 @@ void pw_host_eeprom_read(uint16_t address, void *out, size_t length);
 bool pw_host_eeprom_write(uint16_t address, const void *bytes, size_t length);
 bool pw_host_commit(void);
 
+/* Connect owns the EEPROM image until the terminal command or rollback.
+ * Stage changes between turns, then publish them with the new runtime. */
+bool pw_host_exchange_begin(void);
+bool pw_host_exchange_step(void);
+bool pw_host_exchange_end(bool publish);
+
 /* The applied calendar timestamp is the last whole second reflected in state. */
 bool pw_host_runtime_load(PwRuntimeState *state);
 void pw_host_runtime_checkpoint(const PwRuntimeState *state);

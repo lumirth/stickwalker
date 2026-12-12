@@ -130,6 +130,75 @@ static void check_read_failures(void) {
 
 void check_usb(const uint8_t *previous, const uint8_t *updated);
 
+static void staged_walk(void) {
+    assert(pw_host_exchange_begin());
+    assert(!save_begin_import(false) && !save_commit() && !save_cancel_import());
+    for (unsigned i = 0; i < 2048; i += 128) {
+        pw_host_eeprom_write(0xd700 + i, expected + 0xd700 + i, 128);
+        pw_host_eeprom_write(0x8f00 + i, expected + 0x8f00 + i, 128);
+        assert(pw_host_exchange_step());
+    }
+    // A repeated write can replace staged data before publication.
+    pw_host_eeprom_write(0xd700, (uint8_t[128]){0}, 128);
+    pw_host_eeprom_write(0xd700, expected + 0xd700, 128);
+    pw_host_eeprom_write(0x80, expected + 0x80, 384);
+    pw_host_runtime_checkpoint(&(PwRuntimeState){.present = 1, .daily_steps = 56789});
+    assert(pw_host_exchange_end(true));
+}
+
+static void check_staging(void) {
+    memcpy(previous, eeprom, sizeof(previous));
+    memcpy(prepared, flash, sizeof(flash));
+    memcpy(expected, eeprom, sizeof(expected));
+    memset(expected + 0x80, 0, 384);
+    memset(expected + 0xd700, 47, 2048);
+    memset(expected + 0x8f00, 123, 2048);
+    programs = 0;
+    staged_walk();
+    unsigned total = programs;
+    boot_store();
+    assert(!memcmp(expected, eeprom, sizeof(eeprom)) && store.runtime.daily_steps == 56789);
+    assert(pw_host_exchange_begin() && pw_host_exchange_end(true)); // Empty collection.
+    for (unsigned half = 0; half < 2; half++) {
+        for (unsigned target = 1; target <= total; target++) {
+            memcpy(flash, prepared, sizeof(flash));
+            boot_store();
+            programs = 0;
+            cut_program = target;
+            cut_half = half;
+            if (!setjmp(cut)) {
+                staged_walk();
+                assert(!"Cut every provisional and terminal program");
+            }
+            cut_program = 0;
+            boot_store();
+            bool published = store.runtime.daily_steps == 56789;
+            assert(published == (!half && target == total));
+            assert(!memcmp(published ? expected : previous, eeprom, sizeof(eeprom)) &&
+                   "Tie runtime, status, staged bytes and activated course to one publication");
+        }
+    }
+    memcpy(flash, prepared, sizeof(flash));
+    boot_store();
+    for (unsigned error = 0; error < 3; error++) {
+        assert(pw_host_exchange_begin());
+        pw_host_eeprom_write(0x80, expected + 0x80, 384);
+        pw_host_eeprom_write(0xd700, expected + 0xd700, 2048);
+        fail_program = error == 1;
+        assert(pw_host_exchange_step() == (error != 1));
+        if (error == 2) {
+            flash[store.base + store.tail + sizeof(Record) + 7] ^= 1;
+            assert(!pw_host_exchange_end(true));
+        } else {
+            assert(pw_host_exchange_end(false));
+        }
+        assert(!memcmp(previous, eeprom, sizeof(eeprom)) && !store.dirty);
+        boot_store();
+        assert(!memcmp(previous, eeprom, sizeof(eeprom)));
+    }
+    printf("Connect kept saves atomic across %u power cuts, cancellation and write faults\n", total * 2);
+}
+
 int main(void) {
     memset(flash, 0xff, sizeof(flash));
     for (unsigned i = 0; i < 65536; ++i)
@@ -441,5 +510,6 @@ int main(void) {
     assert(pw_host_runtime_load(&loaded) && loaded.daily_steps == 123);
     printf("Warm-reset RTC_NOINIT_ATTR recovery verified across %zu byte-corruption cases\n",
            sizeof(Retained));
+    check_staging();
     return 0;
 }

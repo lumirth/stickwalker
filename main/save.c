@@ -57,7 +57,7 @@ static struct {
     PwRuntimeState runtime;
     PwRuntimeState saved_runtime;
     bool mounted;
-    bool importing;
+    bool editing, linking;
     bool failed;
 } store;
 static const esp_partition_t *partition;
@@ -65,6 +65,11 @@ static RTC_NOINIT_ATTR Retained retained;
 static uint8_t eeprom[EEPROM_SIZE];
 // One bit would suffice; byte flags keep range merging simple.
 static uint8_t dirty_ranges[EEPROM_SIZE / 128];
+static struct {
+    uint8_t start[EEPROM_SIZE / 128], end[EEPROM_SIZE / 128];
+    size_t bytes, buffered;
+    uint32_t sum;
+} pending;
 static Record record;
 static uint8_t block_check[SECTOR];
 
@@ -322,7 +327,7 @@ static size_t changed_bytes(void) {
 }
 
 bool save_begin_import(bool recovery) {
-    if (!partition || store.importing) return false;
+    if (!partition || store.editing) return false;
     if (recovery) {
         // A replacement must leave the most recent readable bank intact.
         memset(&store, 0, sizeof(store));
@@ -332,7 +337,7 @@ bool save_begin_import(bool recovery) {
     } else if (!store.mounted || store.dirty || store.failed) {
         return false;
     }
-    store.importing = true;
+    store.editing = true;
     return true;
 }
 
@@ -366,7 +371,7 @@ static bool commit(void) {
 }
 
 bool save_commit(void) {
-    if (!store.mounted || store.importing) return false;
+    if (!store.mounted || store.editing) return false;
     // A failed write can leave a partially programmed tail. Retry from RAM
     // in the other bank instead of appending to that tail.
     store.failed = !commit();
@@ -374,8 +379,8 @@ bool save_commit(void) {
 }
 
 bool save_cancel_import(void) {
-    if (!store.importing) return false;
-    store.importing = false;
+    if (!store.editing || store.linking) return false;
+    store.editing = false;
     if (!store.mounted) return true; // Already in recovery. No game to resume.
     PwRuntimeState runtime = store.saved_runtime;
     uint32_t generation = store.generation;
@@ -392,15 +397,145 @@ bool save_cancel_import(void) {
 }
 
 bool save_finish_import(void) {
-    if (!store.importing) return false;
+    if (!store.editing || store.linking) return false;
     store.runtime = (PwRuntimeState){0};
     if (!commit()) {
         if (!save_cancel_import()) pw_host_fault("Could not reload the save after import failure");
         return false;
     }
-    store.importing = false;
+    store.editing = false;
     store.mounted = true;
     return true;
+}
+
+// During Connect the game borrows the working image, just as it does for
+// an import. Append spans while waiting for each turn to finish. Until the
+// final length is programmed the entire record is an invalid tail. A reset
+// therefore replays either the prior game or the entire new one.
+bool pw_host_exchange_begin(void) {
+    size_t reserve = RECORD_BYTES + 2 * sizeof(Record);
+    if (!store.mounted || store.editing || store.dirty || store.failed) return false;
+    if (!store.generation || store.tail + reserve > BANK_SIZE) {
+        if (!publish_bank(next_bank())) return false;
+    }
+    if (!reserve_log(store.tail + reserve)) return false;
+    memset(&pending, 0, sizeof(pending));
+    store.editing = store.linking = true;
+    return true;
+}
+
+// EEPROM pages are the unit of work. A diary clear changes one byte in a
+// page. Sending that byte alone keeps the terminal turn short on slow flash.
+static void mark_edit(size_t address, const uint8_t *source, size_t length) {
+    while (length) {
+        unsigned page = address / 128;
+        unsigned start = address % 128;
+        unsigned n = 128 - start;
+        if (n > length) n = length;
+        unsigned first = 0, last = n;
+        while (first < last && eeprom[address + first] == source[first]) first++;
+        while (last > first && eeprom[address + last - 1] == source[last - 1]) last--;
+        if (first < last) {
+            if (!pending.end[page] || pending.start[page] > start + first)
+                pending.start[page] = start + first;
+            if (pending.end[page] < start + last) pending.end[page] = start + last;
+        }
+        address += n;
+        source += n;
+        length -= n;
+    }
+}
+
+static bool flush_edit(size_t length) {
+    if (!length) return true;
+    if (pending.bytes + length > RECORD_BYTES) return false;
+    size_t at = store.base + store.tail;
+    if (!pending.bytes) {
+        const uint32_t magic = RECORD_MAGIC;
+        if (!write_at(at, &magic, sizeof(magic))) return false;
+    }
+    if (!write_at(at + sizeof(Record) + pending.bytes, block_check, length)) return false;
+    pending.sum = crc(pending.sum, block_check, length);
+    pending.bytes += length;
+    pending.buffered -= length;
+    memmove(block_check, block_check + length, pending.buffered);
+    return true;
+}
+
+static bool stage_edit(bool finishing) {
+    // The S3 memory SPI host issues at most 64 bytes per program command.
+    // 384 bytes leave time for the peer's reply even at 5 ms per command.
+    enum { BATCH = 384 };
+    for (unsigned i = 0; i < sizeof(pending.end); i++) {
+        if (!pending.end[i]) continue;
+        unsigned start = i * 128 + pending.start[i];
+        unsigned n = pending.end[i] - pending.start[i];
+        pending.end[i] = 0;
+        unsigned j = 0;
+        while (j < n && !eeprom[start + j]) j++;
+        Span span = {start, j == n ? n | ZERO_FILL : n};
+        memcpy(block_check + pending.buffered, &span, sizeof(span));
+        pending.buffered += sizeof(span);
+        if (j != n) {
+            memcpy(block_check + pending.buffered, eeprom + start, n);
+            pending.buffered += n;
+        }
+        if (pending.buffered >= BATCH) {
+            if (!flush_edit(BATCH)) return false;
+            if (!finishing) return true;
+        }
+    }
+    // Leave short runs buffered until useful work has accumulated.
+    return (!finishing && pending.buffered < 128) || flush_edit(pending.buffered);
+}
+
+bool pw_host_exchange_step(void) {
+    return store.linking && stage_edit(false);
+}
+
+static bool seal_edit(void) {
+    if (!stage_edit(true)) return false;
+    if (!pending.bytes) {
+        if (!commit()) return false;
+        store.linking = store.editing = false;
+        return true;
+    }
+    size_t at = store.base + store.tail;
+    record = (Record){.magic = RECORD_MAGIC, .bytes = pending.bytes, .runtime = store.runtime};
+    uint32_t check = 0;
+    record.crc = crc(0, &record, offsetof(Record, crc));
+    for (size_t i = 0; i < record.bytes;) {
+        size_t n = record.bytes - i;
+        if (n > sizeof(block_check)) n = sizeof(block_check);
+        if (!read_at(at + sizeof(Record) + i, block_check, n)) return false;
+        check = crc(check, block_check, n);
+        record.crc = crc(record.crc, block_check, n);
+        i += n;
+    }
+    if (check != pending.sum) return false;
+    size_t offset = offsetof(Record, runtime);
+    if (!write_at(at + offset, &record.runtime, sizeof(record) - offset) ||
+        !write_at(at + offsetof(Record, bytes), &record.bytes, sizeof(record.bytes))) return false;
+    store.tail += sizeof(record) + record.bytes;
+    remember_commit();
+    store.linking = store.editing = false;
+    return true;
+}
+
+bool pw_host_exchange_end(bool publish) {
+    if (!store.linking) return false;
+    if (publish && seal_edit()) return true;
+    store.linking = false;
+    if (!store.dirty) {
+        store.editing = false;
+        store.runtime = store.saved_runtime;
+        return !publish;
+    }
+    if (!save_cancel_import()) {
+        pw_host_fault("Could not recover the game after Connect");
+        return false;
+    }
+    return !publish;
 }
 
 void pw_host_eeprom_read(uint16_t address, void *out, size_t length) {
@@ -426,6 +561,7 @@ bool pw_host_eeprom_write(uint16_t address, const void *bytes, size_t length) {
             count = length;
         }
         if (memcmp(eeprom + address, source, count)) {
+            if (store.linking) mark_edit(address, source, count);
             memcpy(eeprom + address, source, count);
             memset(dirty_ranges + address / 128, 1, (address + count - 1) / 128 - address / 128 + 1);
             store.dirty = true;
@@ -448,7 +584,7 @@ bool pw_host_runtime_load(PwRuntimeState *runtime) {
 
 void pw_host_runtime_checkpoint(const PwRuntimeState *runtime) {
     store.runtime = *runtime;
-    if (!store.importing && !store.dirty) {
+    if (!store.editing && !store.dirty) {
         store.saved_runtime = *runtime;
         Retained next = {store.generation, store.published, *runtime, 0};
         next.crc = crc(0, &next, offsetof(Retained, crc));

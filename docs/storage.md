@@ -40,3 +40,24 @@ the newest readable bank until its replacement is published. The game handles
 pending walk markers inside the EEPROM separately at [boot](architecture.md#saves-and-usb).
 
 Run `python3 tests/firmware.py` to check recovery and Desktop decoding.
+
+## Connect while the game owns the save
+
+An exchange starts from a clean checkpoint. A first pairing can change almost
+every EEPROM page. The S3 [memory SPI driver](https://github.com/espressif/esp-idf/blob/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/spi_flash/memspi_host_driver.c)
+limits an individual program to 64 bytes. At [0.8 ms per program](hardware/esp32s3.md#flash-and-execution)
+a full 64 KiB takes at least 819 ms. Both peers expect a reply within about
+100 ms.
+
+Connect reserves erased journal space before probing. During a turn the
+game writes the working image as usual. Between turns the journal packs
+changed byte ranges by page, encoding zero fills in four bytes. It writes
+up to 384 bytes at a time. Spans may repeat an address. Replay applies them
+in order, so an inventory clear can supersede earlier staging writes.
+
+The first write puts the record magic on flash. Its length stays erased
+(0xffffffff), making an interrupted transfer a torn tail. Publication
+reads the payload back, verifies the running checksum and installs the new
+runtime and record CRC. Programming the length last makes the entire change
+visible. A cancelled exchange reloads the prior committed game. Neither a
+USB request nor the retained clock can publish part of the exchange.
