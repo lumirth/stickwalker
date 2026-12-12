@@ -20,4 +20,5 @@ g5 = ["dep:cc", "dep:emu-core"]
 
 [[example]]
 name = "g5"
+path = "../infrared/lx7/main.rs"
 required-features = ["g5"]

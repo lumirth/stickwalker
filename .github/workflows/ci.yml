@@ -19,7 +19,8 @@ jobs:
       - name: Exercise G5 with standalone LX7 firmware and a simulated diode
         run: |
           cargo clippy --locked --release --manifest-path sim/Cargo.toml --features g5 --example g5 -- -D warnings
-          cargo run --locked --release --manifest-path sim/Cargo.toml --features g5 --example g5
+          cargo test --locked --release --manifest-path sim/Cargo.toml --features g5 --example g5
+          infrared/run compiled
       - name: Boot and exercise the StickS3 firmware
         timeout-minutes: 15
         run: sim/run
@@ -52,18 +53,12 @@ jobs:
       - name: Check native pw edits and source verification
         if: runner.os == 'Linux'
         run: python3 tests/port.py
-      - name: Check light, circuit and serial models independently
+      - name: Check optics, independent solvers, inference and timed peers
         if: runner.os == 'Linux'
-        run: python3 tests/optics.py
-      - name: Exercise timed peers through bytes and light
+        run: infrared/run check
+      - name: Compare first attempts across the original pair grid
         if: runner.os == 'Linux'
-        run: |
-          python3 tests/peers.py
-          python3 tests/peers.py --substitute
-          python3 tests/peers.py --joint
-      - name: Check receiver ambiguity and independent diode calculations
-        if: runner.os == 'Linux'
-        run: python3 tests/receiver.py --sweep
+        run: infrared/run conversation
       - name: Test firmware components with ASan and UBSan
         if: runner.os == 'Linux'
         run: python3 tests/firmware.py

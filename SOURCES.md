@@ -80,6 +80,8 @@ conclusion, report both outcomes and the assumption that separates them.
   [status command against HGSS](docs/hardware/peers.md#a-byte-we-can-follow-on-both-sides).
 - Renesas [H8/38602R hardware manual rev 3.00][peers/h8.pdf] with the
   [H8/38606 addition TN-H8*-A414A/E][peers/h8-38606.pdf]. Read together.
+- ST [M95512-W/R/DF SPI EEPROM][peers/m95512.pdf] for page size,
+  status polling and the 5 ms programming comparison.
 - Nintendo's [accessory manual][peers/pokewalker.pdf] and
   [HGSS booklet][peers/nintendo.pdf] describe user actions and outcomes.
 - [Dmitry Grinberg's research](https://dmitry.gr/?r=05.Projects&proj=28.%20pokewalker)
@@ -181,6 +183,7 @@ out of this collection.
 [peers/koi-6002ae.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-SW12/DSASW00221006.pdf
 [peers/koi-6002al.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-SW12/DSASW00221008.pdf
 [peers/koi-6713b.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-SW12/DSASW00221017.pdf
+[peers/m95512.pdf]: https://www.st.com/resource/en/datasheet/m95512-w.pdf
 [peers/koi-6713bt.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-UD4/DSAUD0078869.pdf
 [peers/nintendo.pdf]: https://www.nintendo.com/eu/media/downloads/migration_1/BROCHURE_POK_GOLD_SILVER_EN.pdf
 [peers/pokewalker.pdf]: https://csassets.nintendo.com/noaext/image/private/t_KA_PDF/Pokewalker_Tri?_a=DATC1RAAZAA0

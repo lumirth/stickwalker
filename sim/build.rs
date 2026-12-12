@@ -5,7 +5,7 @@ fn main() {}
 fn main() {
     use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
     println!("cargo:rerun-if-env-changed=IDF_TOOLS_PATH");
-    println!("cargo:rerun-if-changed=examples/g5.S");
+    println!("cargo:rerun-if-changed=../infrared/lx7/sample.S");
     let root = env::var_os("IDF_TOOLS_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("../.deps/idf-tools"));
@@ -52,7 +52,7 @@ fn main() {
                 "-o",
             ])
             .arg(&object)
-            .arg("examples/g5.S")
+            .arg("../infrared/lx7/sample.S")
             .status()
             .expect("Install the pinned Xtensa tools per docs/building.md");
         assert!(assembled.success());
@@ -83,27 +83,29 @@ fn main() {
     }
     programs.push(']');
     fs::write(out.join("programs.rs"), programs).unwrap();
-    for path in ["../infrared", "../tests/receiver", "examples/g5.c"] {
-        println!("cargo:rerun-if-changed={path}");
+    let mut cc = cc::Build::new();
+    for group in ["physics", "peers", "reader", "instrument", "lx7"] {
+        let dir = format!("../infrared/{group}");
+        println!("cargo:rerun-if-changed={dir}");
+        cc.include(dir);
     }
-    cc::Build::new()
-        .std("c11")
-        .include("../infrared")
-        .include("../tests/receiver")
-        .files([
-            "../infrared/light.c",
-            "../infrared/node.c",
-            "../infrared/peer.c",
-            "../infrared/receive.c",
-            "../infrared/stream.c",
-            "../infrared/phase.c",
-            "../infrared/joint.c",
-            "../infrared/listen.c",
-            "../infrared/clock_fit.c",
-            "../infrared/headroom.c",
-            "../tests/receiver/reference.c",
-            "../tests/receiver/world.c",
-            "examples/g5.c",
-        ])
-        .compile("diode");
+    for source in [
+        "physics/light",
+        "physics/node",
+        "physics/voltage",
+        "peers/peer",
+        "reader/receive",
+        "reader/stream",
+        "reader/phase",
+        "reader/joint",
+        "reader/listen",
+        "reader/clock_fit",
+        "reader/headroom",
+        "instrument/placement",
+        "physics/specimen",
+        "lx7/bridge",
+    ] {
+        cc.file(format!("../infrared/{source}.c"));
+    }
+    cc.std("c11").compile("diode");
 }

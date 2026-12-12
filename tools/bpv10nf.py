@@ -96,7 +96,7 @@ def samples(pts):
 
 
 if __name__ == "__main__":
-    table = Path(__file__).resolve().parents[1] / "tests/receiver/fig5.inc"
+    table = Path(__file__).resolve().parents[1] / "infrared/physics/fig5.inc"
     values = list(samples(curve()))
     saved = [
         tuple(map(float, re.findall(r"[0-9.]+", row)))
@@ -108,6 +108,6 @@ if __name__ == "__main__":
         for v, pf in values:
             print(f"{{{v:g}, {pf:.3f}}},")
         raise SystemExit(
-            "Verify the PDF revision and replace tests/receiver/fig5.inc with the reviewed samples."
+            "Verify the PDF revision and replace infrared/physics/fig5.inc with the reviewed samples."
         )
     print(f"Verified {len(values)} capacitance samples against Vishay figure 5")
