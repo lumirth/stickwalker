@@ -1,0 +1,16 @@
+name: References
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the source catalog, local links and comments
+        run: |
+          python3 tests/sources.py
+          python3 tools/lint_text.py

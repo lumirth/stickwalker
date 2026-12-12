@@ -58,35 +58,15 @@ original game’s minute counter to tick once.
 
 ## Standalone G5 experiment
 
-With the [firmware SDK](../docs/building.md#firmware) installed, run
-the [independent sampler](examples/g5.S) with a simulated photodiode.
-The optional feature uses the Xtensa assembler and a native C compiler.
-It needs neither the ROM nor the game. See [what the readouts mean](../infrared/g5.md).
+With the [firmware SDK](../docs/building.md#firmware) and a native C
+compiler, run `infrared/run compiled`. The [LX7 loop](../infrared/lx7/sample.S)
+samples a simulated photodiode and stores the results in guest memory.
+The [host](../infrared/g5.md) checks timing and reads the words. This
+experiment needs neither the game nor the ROM.
 
-```sh
-cargo run --release --locked --manifest-path sim/Cargo.toml --features g5 --example g5
-```
-
-Append `-- --placement` to run the [compiled quiet calibration
-study](../infrared/placement.md) separately. It expands the short
-controls with threshold, recharge, background and dark exposure sweeps.
-
-Append `-- --ambient` to study [background-driven crossings](../infrared/illumination.md).
-Compare floating G5 with a continuous or delayed pull-up. Each score
-lists distinct flashes detected, stray gates and flags with a changed
-reference, for two fixed thresholds and the local comparison.
-
-Append `-- --turn` to [observe G46 alongside G5](../infrared/turnaround.md).
-The sampler retains nine G5 reads and one G46 marker per word.
-The host supplies a digital transmit pattern and imposes its effects
-on the node separately. Compare with `python3 tests/peers.py --turns`
-for the timing of the original conversations.
-
-Append `-- --conversation` for the [assembled measurement and desktop
-reader](../infrared/conversation.md#what-the-processor-has-actually-done).
-Check issue times, reprice the same program and compare a visible stall
-with an equally long delay confined to the pad. The separate continuous
-peer experiment runs with `python3 tests/peers.py --life`.
+Use `infrared/run assembly placement ambient turn` for the extended
+controls. The [lab guide](../infrared/README.md#run-the-lab) covers
+the experiments and the separate live peer comparisons.
 
 ## Working on esp32sim
 
@@ -166,7 +146,7 @@ panel and a routed, nonzero backlight for up to five simulated seconds.
   cover selected pad and PCNT paths. The pinned fork adds
   [dedicated input routing](../infrared/g5.md#dedicated-input) beyond that freeze.
   Capture, ADC and touch still need independent evidence. Missing emulator behavior
-  cannot disqualify hardware. The [diode, light and peers](../docs/infrared-research.md)
+  cannot disqualify hardware. The [diode, light and peers](../infrared/README.md)
   belong here in Stickwalker, outside the K150 board model.
 
 A passing boot is evidence for the tested sequence. Establish timing margins

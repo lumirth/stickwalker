@@ -1,7 +1,7 @@
 # Stickwalker sources
 
 Start with the question. The linked notes follow the circuit or software path,
-show the calculations and identify where the evidence runs out.
+show the calculations and connect each estimate to its operating conditions.
 
 | Question | Start here |
 | --- | --- |
@@ -11,7 +11,7 @@ show the calculations and identify where the evidence runs out.
 | What do we know about each Nintendo endpoint and its timing? | [Walker and cartridge](docs/hardware/peers.md) |
 | What do the peers accept and save? | [Timed protocol experiments](docs/protocol.md) |
 | What can the board simulator establish? | [Independent K150 checks](sim/README.md#simulator-boundary) |
-| How do we know a receiver can distinguish two inputs? | [Infrared research guide](docs/infrared-research.md) |
+| How do we know a receiver can distinguish two inputs? | [Infrared research guide](infrared/README.md) |
 
 A schematic establishes connections for a board revision. A datasheet limit
 travels with its test conditions. A driver shows what one program attempts.

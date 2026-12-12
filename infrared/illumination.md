@@ -17,9 +17,9 @@ irradiance on a plane facing a distant source. Integrate it twice.
   940 nm. Each equivalent W/m² gives 100 µW/cm². Use 0.060 µA per
   µW/cm² at 940 nm as a typical 5 V scale.
 
-Here are three ways to deliver the same **unobstructed** 1,000 lux to
-the plane. The last column then covers the middle of the field with a
-dark object, leaving the remaining radiance unchanged.
+Illuminate a plane to **1,000 lux** with either an axial beam or a
+uniform cone. In the last column a dark object blocks the center of
+that cone. Leave the remaining radiance unchanged.
 
 | Spectrum | Axial beam | Uniform cone out to 40° | Same cone with central 20° blocked |
 | --- | ---: | ---: | ---: |
@@ -40,19 +40,16 @@ These examples use the [pinned spectra](../SOURCES.md#illumination)
 and [BPV10NF](https://www.vishay.com/docs/81503/bpv10nf.pdf) figures
 on p. 3. Run `python3 tools/sources.py fetch` once, then
 [`python3 tools/ambient.py`](../tools/ambient.py) with Poppler installed.
-The calculation truncates the response to 400–1099 nm, separates angle
-from wavelength and ignores bias dependence. Neither cone describes
-a particular device's shadow. The spectra say little about a particular
-LED lamp. Unattenuated direct sun would extrapolate to about 1.1 mA,
+The calculation integrates 400–1099 nm with separable angle and
+wavelength response at fixed bias. Unattenuated direct sun would extrapolate to about 1.1 mA,
 far beyond the use I'd make of this linear calculation.
 
 The [IrPHY facing surrogate](../docs/hardware/infrared.md#operating-conditions)
-gives 22.05 or 26.95 µA using the two receiver gains below. Its overhead
+gives 22.05 or 26.95 µA using the two receiver gains for [B and A](node.md). Its overhead
 tungsten condition specifies a different plane. I'd investigate tens
 of µA because a lit scene can put us there and the [original-pair
 model](standard.md) can still communicate at the facing reference.
-Use 45–60 µA to study what happens as background takes over. We
-don't know how often players encounter those currents.
+Use 45–60 µA to study the transition through pull-up balance.
 
 ## What sets the time?
 
@@ -71,7 +68,7 @@ For B with a full reset, figure 5 plus 4 pF gives 16.83 pC.
 | 60 µA | 67.31 | 0.45 |
 
 **An earlier crossing can invalidate a perfectly repeatable calibration.**
-In the [full-reset calculation](headroom.md#place-the-boundary), take
+In the [full-reset calculation](measurement.md#place-the-boundary), take
 B at 1.403 V and 25 µA. Float, then pull down. Each row has nine quiet
 highs. The last extra float keeping read nine high is zero cycles and
 for read eight it's three. Both calibration brackets agree on all rows.
@@ -83,10 +80,10 @@ for read eight it's three. Both calibration brackets agree on all rows.
 | 98 / 21 | 8.47 mV | 4.91 mV | −1.39 mV |
 | 101 / 20 | 5.10 mV | 8.75 mV | 2.25 mV |
 
-Our search chooses the first. It misses all 128 phases of a 9 µW/cm²
+This single-pull search chooses the first. It misses all 128 phases of a 9 µW/cm²
 A(E) pulse. The last sees at least two hits on every tested phase.
 The three-cycle control step has become too coarse. See
-[`bright`](../tests/receiver/headroom.c) in the `--headroom` run.
+[`bright`](studies/headroom.c) in the `infrared/run headroom` run.
 
 **Change the slope.** A pull-up supplies $(V_{dd}-V)/R$. At B's
 threshold and 45 kΩ this offsets 42.16 µA. Below that background the
@@ -112,8 +109,8 @@ This even works when an illuminated probe falls and rises again
 under the pull-up. Reduce to a crossing count only after checking
 the reconstructed word has a single high prefix. In these trials
 we pair releases four periods apart, 996 cycles or 4.15 µs.
-[One earlier bound](phase.md#learning-quiet-while-receiving) allows
-1,200 cycles of influence, too wide to justify this trick in general.
+Check this choice against a sender-free replay. For instance, an
+interval 1200 cycles wide would invalidate it.
 
 What about a drifting room? Take three counts $a,b,c$ separated by
 $D$. Express crossing time in read spacings from the first sample.
@@ -135,9 +132,24 @@ identifies **two particular quiet observations** under every possible
 byte interpretation. A blank gives no such guarantee. This is a way
 to learn from the gaps even while frame alignment remains open.
 
+### A weaker assumption in another direction
+
+If the **quiet count** is monotone over the three instants, its middle
+value lies between its neighbors. Light can only lower a neighbor.
+Consequently
+
+$$b < \min(a,c)$$
+
+also proves that the center changed. Even a one-count dip suffices.
+This test rejects an arbitrarily large monotone step, handles clipped
+counts and uses two comparisons. Curvature handles a different shape.
+It can tolerate a little reversal and recognize a center that ties one
+neighbor on a steep ramp. The two tests agree in a steady room on a
+drop of two. A periodic disturbance can defeat both.
+
 ## A calibration the Stick could ask for
 
-The [experiment](../sim/examples/g5/ambient.rs) slides ten reads
+The [experiment](lx7/ambient.rs) slides ten reads
 until five are high under free discharge. Try enabling the pull-up
 two APB ticks before that crossing, rounding down to a bus edge.
 Move the enable one bus tick later and locate the new crossing. If
@@ -150,50 +162,42 @@ Each query starts a fresh 15 µs trial. During calibration send a zero
 byte at 5 cm, alternating its start between 3.6 and 7.8 µs. OR words
 3 and 7, indexed from zero. Every answer and setting matched a separate
 run without the sender. The search sees only those answers and knows
-its schedule. Reprogramming, settling and keeping up with a live
-conversation through a search remain open.
+its schedule.
 
-For reception use a nominal A(E) burst starting at 25 µs, sixteen
-bytes $97i$ modulo 256 from $i=0$. Score the 88 flashes individually.
-Compare steady background with a rise of 0.405 µA over the 1.389 ms
-burst. Use a weak 9 µW/cm² signal, equivalent to the same increment
-on B. The local comparison produced zero stray flags in these rows.
+Run `infrared/run ambient`. Send sixteen bytes (97i modulo 256) at
+9 µW/cm². Increase background by 0.405 µA across the 1.389 ms train.
+The [compiled loop](lx7/sample.S) collects ten reads, the host compares
+the same words four ways. The observer repeats each run with the peer
+removed, checks that the changed readings line up with occupied slots
+and counts distinct flashes seen out of 88. Neither local rule flagged
+a stray gate in these rows.
 
-| Unit and background (µA) | Pull-up onset after release | Read spacing in cycles | Steady hits | Rising hits |
-| --- | ---: | ---: | ---: | ---: |
-| A 26.95 | Off | 1 | 88 | 77 |
-| B 22.05 | Off | 1 | 88 | 88 |
-| B 25 | Off | 1 | 88 | 88 |
-| B 45 | 69 | 4 | 88 | 88 |
-| B 50 | 60 | 2 | 88 | 88 |
-| B 60 | 45 | 1 | 0 | 40 |
-| B plus 3 pF, 50 | 72 | 2 | 88 | 88 |
-| B plus 3 pF, 60 | 54 | 1 | 88 | 87 |
+| Circuit, µA | Up onset / read spacing in cycles | Curvature, steady | Curvature, ramp | Valley, ramp |
+| --- | --- | ---: | ---: | ---: |
+| A, 26.95 | Off / 1 | 88 | 64 | 88 |
+| B, 22.05 | Off / 1 | 88 | 88 | 88 |
+| B, 25 | Off / 1 | 88 | 88 | 88 |
+| B, 45 | 84 / 6 | 88 | 80 | 88 |
+| B, 50 | 75 / 3 | 0 | 23 | 88 |
+| B, 60 | 60 / 2 | 0 | 0 | 82 |
+| B plus 3 pF, 50 | 102 / 3 | 88 | 76 | 88 |
+| B plus 3 pF, 60 | Off / 1 | 0 | 0 | 66 |
 
-Three comparisons shape my judgment.
+At 50 µA, even the first fixed read rule (fewer than five highs)
+sees every flash on the ramp, along with **567 stray gates**. Local
+order rescues the shallow evidence. At 60 µA leaving the pull-up on
+continuously with consecutive reads recovers all 88 on B with the
+valley rule. With the extra capacitance, calibration falls back to
+floating. The ramp moves the crossing into a useful interval.
 
-- At 45 µA, floating loses every weak flash and continuous pull-up
-  can't place the crossing. With delayed pull-up, moving enable by
-  three cycles shifts the crossing by 17. Consecutive reads see only
-  33 flashes on the ramp. Four-cycle spacing sees 88. A fixed test
-  for fewer than five highs sees 88 too, plus 860 stray readings.
-- At 50 µA leaving the pull-up on throughout gives 80 hits on the
-  ramp with consecutive reads and 88 at spacing two. I'd favor that
-  simpler electrical action here. At 60 µA spacing two loses every
-  weak flash, even on steady background.
-- At 60 µA the selected setting gives a useful single-bit distinction
-  on all 88 steady flashes. The conservative comparison rejects every
-  one. Drift can move a crossing *into* a more useful quantization
-  interval. Adding capacitance can help by lengthening the discharge,
-  though it also changes reset and the chosen timing. We cannot infer
-  which effect dominates from this substitution.
-
-At 36 µW/cm² all eight selected settings register all 88 flashes on
-the ramp without stray flags. At 576 on steady B at 22.05, 45 and
-60 µA the same holds. With 3.6 mW/sr and the [ideal path](standard.md),
-9, 36 and 576 µW/cm² correspond to 20, 10 and 2.5 cm respectively.
-We have tested specific clocks and phases, counting flashes. Byte
-correctness, repeatability and usable range require other evidence.
+The [reset](node.md#recharge-separates-two-questions) matters. Repeat
+with the slow 4 kΩ control. At 45 µA the chosen pull-up moves to 69
+cycles and spacing to four. Curvature now finds all 88 on the ramp.
+At 50 µA it also finds all 88. A good result with this driver alone
+would make the cost of discarding one-count dips nearly invisible.
+At 36 µW/cm² curvature finds all 88 on the ramp on every row with
+both drivers. I'd use strong light to check timing and weak light
+to decide which numerical distinctions deserve to survive.
 
 ## What can impersonate a flash?
 
@@ -205,52 +209,23 @@ $k$ of the rail contributes $-k C(V_t)\,dV$. On ideal floating B at
 22.05 µA, +10 mV at reset alone delays crossing 0.90 cycles. At the
 threshold supply alone it advances it 0.45. Together they delay it
 0.45. A shared displacement of all potentials leaves the differences
-unchanged. These are sensitivities. We have no measured rail spectrum
-or lead impedance.
+unchanged.
 
-With no peer on B at 45 µA, delay the pull-up by three cycles every
-time. Quiet count moves from five to one and local contrast stays
-silent. Delay it once and obtain a false hit. Both interventions have
-identical guest timestamps to the undisturbed run. A sudden 0.405 µA
-step produces three false hits while the equal ramp produces none.
-Even the [filtered peer model](../tests/optics/receiver.c) can read
-an abrupt 9 µW/cm² increase as FF and ignore the ramp. A false hit
-alone tells us little about acceptance of a frame.
-
-The Stick's own G46 emitter switches a separate powered path through
-Q1. Reflected light, recovery from forward bias and electrical movement
-relative to local ground could all follow the same transmission.
-A quiet pair spanning that transition has no presumption of a common
-baseline. [Observing our own transmission](turnaround.md) shows how
-the target can shade the diode and how to separate some of these
-effects. Both experiments impose the disturbances independently.
-Neither generates coupling from board traffic.
+Delay every pull-up on B at 45 µA by three cycles. Quiet moves from
+five highs to one, still locally quiet. Delay it once and it looks
+like a flash. Both runs keep identical guest timestamps. A single
+0.405 µA step takes quiet from five to three on the code-zero model
+and five to two on the 4 kΩ control. Curvature flags zero and three
+times respectively. Neither transition crosses below both neighbors.
+[Our own transmitter](turnaround.md) gives a useful clock for changes
+that follow our actions.
 
 ## What we charged for
 
-Run the [standalone G5 experiment](../sim/README.md#standalone-g5-experiment)
-with `-- --ambient`. The [compiled loop](g5.md#keeping-the-bits) writes
-one 32-bit record every 249 cycles, about 3.86 MB/s at 240 MHz. We move
-assembled NOPs between dedicated reads. All four register writes remain,
-even for constant bias. Price those at nine cycles apiece, other
-instructions at one, pad action three cycles after issue rounded up to
-an APB edge. Pricing writes at six or twelve instead changes the guest
-timestamps and gives quiet counts nine or one on the same 45 µA setting.
-The host does inference. This run charges no concurrent service,
-cache misses or buffer drain.
-
-Use the [voltage solver](placement.md) with a 30-cycle, 4 kΩ reset stress,
-3.3 V supply and rising threshold 1.914 V. A and B use respectively
-2 and 4 pF additional load, 1.65 and 1.403 V falling thresholds,
-0.055 and 0.045 µA per µW/cm². Use a separate linear 45 kΩ pull-up.
-These are hypotheses. Shot noise, switching charge, supply coupling
-and an optical tail are absent here.
-
-Replay the identical actions with the peer removed. Check that each
-changed count decreased and maps to an occupied nearest bit slot.
-Count a flash once if any flagged reading changed in its slot.
-Count every other flag as stray. No comparison pair changed at both
-ends in these replays. A release as late as 796 cycles after onset
-still changed on B at 60 µA. A pulse width plus one extra release
-period would have underestimated its reach. The observer can audit
-this assumption. A Stick cannot replay the conversation without light.
+The [sampler](g5.md#keeping-the-bits) publishes one word per 249 cycles.
+Use 240 MHz, nine cycles per bus write, one per other instruction,
+a three-cycle delay to the pad rounded up to an 80 MHz edge and a
+30-cycle drive. Use the [voltage model](node.md) with a 1.914 V rising
+threshold and a separate 45 kΩ pull-up. The host selects settings
+between short queries. Continuous acquisition during a search is a
+separate [engineering problem](design.md).

@@ -19,7 +19,7 @@ reading escapes the old range.
 
 ## How long do we have?
 
-Run `python3 tests/peers.py --turns`. A [write observer](../tests/peers/world.c)
+Run `infrared/run turns`. A [write observer](bench/turns.c)
 records the bursts in the [original pair comparisons](standard.md).
 For each outgoing burst, find the next incoming start before we send
 again. Measure from the end of our last stop bit. Then ask what the
@@ -29,9 +29,18 @@ start of each zero slot at the same rate.
 | Conversation at a facing 5 cm | From end of stop, µs | From last high, µs |
 | --- | ---: | ---: |
 | Independent discovery probes, starts 150 µs apart | 63.19 | 78.93 |
-| Walker trade, 52 subsequent changes of speaker at nominal rate | 119.74–144.15 | 138.18–178.47 |
-| Same trade, rates displaced by ±0.87% in opposite directions | 125.91–146.87 | 144.18–171.50 |
-| HGSS status and registration refusal, three incoming turns | 1,458–3,913 | 1,500–3,929 |
+| Walker trade, 52 changes of speaker, RAM control | 119.74–144.15 | 138.18–178.47 |
+| Same trade, original SSU transfers | 122.45–7186.44 | 138.18–7210.86 |
+| Also overlap 5 ms page programming | 122.45–8069.23 | 138.18–8093.64 |
+| SSU with ±0.87% opposite rates | 122.73–7261.21 | 147.36–7285.41 |
+| HGSS status and refusal, three incoming turns | 2483.78–3913.19 | 2499.51–3928.93 |
+
+The [EEPROM](peers.md#a-storage-byte-costs-one-infrared-bit) gives
+us milliseconds on many turns. The first FA to F8 still turns in
+122.45 µs and the final 16 to 16 in 133.57 µs. Size the fast path
+for those. Use long gaps for maintenance only when the interaction
+itself gives us time. An independently starting probe can arrive
+while we are still sending.
 
 A final zero data bit leaves the rest of its own slot and the entire
 stop bit. Each trailing one in transmission order adds a slot. With
@@ -42,16 +51,12 @@ v1.8 §26.4.7 places the UART high in cycles 9–11 of 16. That would
 move the last fall half a bit later relative to serial completion.
 Shifting the whole train preserves the intervals between flashes.
 
-The [walker](../tests/peers/walker.c) runs the original protocol with
-a modeled clock. The receive decision follows the last byte becoming
-available, with watch-clock quantization. The sender also waits two
-counts after a packet before draining the UART. A bare discovery probe
-bypasses that path. The cartridge run assumes a 4 ms poll and a 1 ms
-pause. These are successful examples under the [peer timing
-assumptions](peers.md), far too little evidence for a fixed mute time.
-An independently starting walker owes us no processing delay at all.
-
 ## The peer can shade the instrument
+
+For the following compiled examples use B and the deliberately slow
+4 kΩ [recharge](node.md#recharge-separates-two-questions). This makes
+the history comparison demanding. The illumination change itself is
+independent of reset.
 
 Imagine aiming at a device against a bright window. Moving closer
 raises the peak of each flash but removes part of the background that
@@ -107,9 +112,9 @@ reference. A receiver comparison cannot promise a two-way link there.
 ## Keeping a clock for our own actions
 
 Run the [compiled sampler](../sim/README.md#standalone-g5-experiment)
-with `-- --turn`. The first walker handshake after discovery gives us
+with `infrared/run turn`. The first walker handshake after discovery gives us
 47 outgoing flashes in eight bytes (`50 a8 90 41 fc d2 30 17`).
-The [experiment](../sim/examples/g5/turn.rs) schedules that pattern
+The [experiment](lx7/turn.rs) schedules that pattern
 on G46, then the 46 flashes of the corresponding eight-byte reply
 122.45 µs after our nominal stop. Replay the same G5 actions with
 each source removed separately. Only the observer gets those controls.
@@ -175,7 +180,7 @@ effect on each read could only move the count down or leave it
 alone. The count went up. We can reject that explanation 447.16 µs
 after the first high marker, about 247 µs before finishing the
 packet. Neither reading has to be quiet. Neither has to exceed five.
-The [comparison](../sim/examples/g5/turn/inference.rs) uses the
+The [comparison](lx7/turn/inference.rs) uses the
 known wire pattern and elapsed cycles. It starts four low markers
 into each gap to avoid the immediate switching edges.
 
@@ -208,7 +213,6 @@ detects both directions of drift in the slow case, but also rejects
 a stationary combination of two decays that preserves the ordering.
 All six replays retain local contrast on every incoming flash.
 I'd use a reversal to **recheck placement while continuing to listen**.
-Silence from this test gives no assurance that calibration is current.
 
 ## Measuring a fraction of a count
 
@@ -243,61 +247,16 @@ D(d) = k(m + d)                 k = I/S
 We can measure the **slope** k from differences between the reads.
 Then we can ask what fraction of that slope accounts for the first
 read's exposure. A threshold jump acts too quickly to supply a
-resolved positive slope here. Adding edge charge to the current
-also spoils the fit. Failure to resolve a slope alone cannot diagnose
-a cause.
+resolved positive slope here. Added switching charge also spoils the fit.
 
-For each rise subtract the intended slot time from the first high
-marker's timestamp to get t. Absorb the constant timestamp offset
-into the unknown origin B. The previous low and current high require
-`t − 249 − 1.5 < B ≤ t + 1.5`, allowing rounding to the nearest bus
-tick. The 47 intersections leave 10.7 CPU cycles in this example.
-The read of interest is `5 + d` cycles before its marker.
-
-- A surviving high puts a lower bound on `B + D(d)`. Credit only
-  guaranteed exposure since release, less any allowed loss.
-- A low puts an upper bound on it. Credit all the time since onset,
-  even if some arrived during recharge.
-- Difference every pair of bounds and divide by their read separation
-  to bound k. Intersect the implied ranges of m with [0, 1]. These
-  are outer intervals. Overlap can mean our inference is loose.
-
-A different assumption is that one exponential response with unknown
-time constant τ up to nine cycles applies throughout. The integrated
-rise after t cycles is `t − τ + τ exp(−t/τ)` in equivalent bright
-cycles. Use one shared origin `Q = B + τ`, bounding the exponential
-remainder by its value at nine. Falling markers also constrain B.
-On the trailing side, a high implies a lower bound on `D(d) − Q`.
-For a fall y cycles after release and a read at T, the exposure is
-at least `y + τ − τ exp(−(T−y)/τ)` up to the tiny incomplete rise.
-The pulse began well before release. Leftover discharge from before
-release can only increase exposure here. A low is harder to use for
-that reason. The shared fit allows 0.1 exposure cycle for numerical
-error and previous history, a sensitivity choice.
-
-Shift the entire packet by one 80 MHz bus tick at a time through
-all 83 alignments of the sampler. For each alignment, ask whether
-the inferred lower bound for the 1.400 V unit exceeds the upper
-bound for 1.406 V. A second view means intersecting each unit's
-intervals from two replays, conditional on the same quiet reserve.
-The last column counts all ordered pairs including repetitions.
-
-| Evidence with 35 ns response | Single views separated / 83 | Two views separated / 6,889 |
-| --- | ---: | ---: |
-| Rising markers, independent loss allowance | 12 | 2,602 |
-| Rising markers, shared exponential | 20 | 3,868 |
-| Also date the falling G46 markers | 31 | 4,831 |
-| Also use surviving G5 highs at the fall | 31 | 4,831 |
-
-The useful extra evidence here was **better timing of our own
-output**. In the first alignment the last two rows give 0.712–1
-and 0.041–0.688, barely separated. An impressive result at one
-alignment tells us little about the next. The second view is a
-thought experiment about phase diversity. We don't get to repeat
-an arbitrary packet, and the instrument has to justify carrying
-the reserve forward. I'd keep this as a diagnostic. It needs a
-repeatable return of suitable strength, stable clocks and no
-competing electrical change.
+For each changed read, bracket exposure using the known pulse slots
+and the last low and first high G46 markers. Intersect the resulting
+inequalities over positive k and common timing origin. The
+[calculation](lx7/turn/inference.rs) also tries delayed light. Across
+83 launch alignments and a shared exponential response, rising markers
+alone separate the two outer thresholds in 20 views. Including falling
+markers gives 31. I'd keep the second edge for diagnosis and design
+the receiver to work without a useful reflection.
 
 ## Can we learn recovery before the reply?
 
@@ -357,7 +316,7 @@ for the reply.
 
 ## When does a previous packet matter?
 
-The [turn observer](../tests/peers/standard.c) carries three normalized
+The [turn observer](bench/turns.c) carries three normalized
 states for each sender through the entire conversation. Each starts
 at zero and follows `τ dz/dt = u − z`, with u one during our highs
 and zero otherwise. Inspect z at the next incoming start. Choose
@@ -367,36 +326,16 @@ mechanism to a power rail.
 
 | Outgoing packets on one side | 86.8 µs | 694 µs | 11.8 ms |
 | --- | ---: | ---: | ---: |
-| First two consecutive 136-byte sends, 551 then 553 flashes | 0.01667 both | 0.06221 both | 0.05534 → 0.06614 |
-| First two eight-byte acknowledgments on the other side, 37 flashes each | 0.01638 both | 0.04511 both | 0.02409 → 0.01307 |
-| 112-byte status before the last cartridge turn | 0.00000 | 0.01042 | 0.04461 |
+| First two 136-byte sends, 551 then 553 flashes | 0.00000 both | 0.01128 → 0.01157 | 0.04515 → 0.05548 |
+| First two 04 acknowledgments, 37 flashes each | 0.00000 both | 0.00860 both | 0.01302 → 0.00807 |
+| 112-byte status before the last cartridge turn | 0.00000 | 0.00162 | 0.03964 |
 
-The short histories agree to the shown precision. The long ones
-move in opposite directions on the two walkers. Even the millisecond
-cartridge pause leaves much of a slow response. Time since the last
-edge alone throws away exactly the information that distinguishes
-these cases.
+The SSU delays nearly extinguish the character-scale effect on these
+turns. The page-scale residual grows on one side and shrinks on the
+other. Time since the last falling edge alone loses that distinction.
 
-## What the simulator did
-
-The K150 runs the [sampler](../sim/examples/g5.S) under the
-[illumination study's costs](illumination.md#what-we-charged-for)
-and specimen B reset stress. The observer checks every marker at
-instruction issue and the complete reply against a no-peer replay.
-A flag compares a reading to its neighbors four gates away. Each
-changed reading must map to an occupied slot in the full reply.
-Counts of flags, changed readings and distinct flashes answer
-different questions.
-
-G46 is a scheduled digital **input** in this experiment. Both edges
-round to the nearest APB tick. The optical and electrical effects are
-separately imposed at G5, with transient currents averaged over each
-CPU cycle. We have yet to establish active output readback timing,
-driver behavior, supply interaction or how much light returns. The
-guest neither drives the UART nor pays for FIFO service, simultaneous
-board traffic or inference. Quiet placement uses fresh 15 µs queries
-outside the packet. We have no evidence yet that we can change those
-settings seamlessly while transmitting. A useful next comparison
-would keep G5 actions continuous and ask how cheaply we can check
-**both sides** of an old quiet boundary during the gaps, before the
-first possible reply.
+G46 here is an imposed digital input rounded to the nearest bus edge.
+We vary optical and electrical effects independently and average the
+transient currents over each CPU cycle. The [guest costs](illumination.md#what-we-charged-for)
+cover sampling. Timing output readback, UART service and retuning
+without a break belong in the integrated implementation.

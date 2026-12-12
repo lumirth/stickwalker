@@ -1,6 +1,6 @@
 # What each peer can know
 
-Run `python3 tests/peers.py` offline. It runs two instances of the walker
+Run `infrared/run peers` offline. It runs two instances of the walker
 foreground task with separate RAM and EEPROM, then checks both images. A second
 experiment pairs a walker with a small translation of one US HGSS branch.
 The byte-level trials below isolate the protocol. The same command runs
@@ -121,9 +121,9 @@ Add two handshake, two status, two peer information and two finish packets
 to get 52 headers plus one bare probe. The byte count is
 `1 + 52 × 8 + 2 × (104 + 384 + 320 + 548 + 56) + 11 × 3`, including the
 three-byte read requests. Serialization alone costs 284.20 ms. With the chosen watch
-phase and immediate servicing the model finishes in 291.26 ms. These
-numbers exclude CPU work, EEPROM latency and discovery before that probe.
-They give a starting point for estimating exposure to errors.
+phase and RAM storage the byte control finishes in 291.26 ms from the
+heard probe. [The clocked EEPROM](../infrared/peers.md#a-storage-byte-costs-one-infrared-bit)
+moves the last reply and local completion by different amounts.
 
 ## What a timeout can tell us
 
@@ -218,8 +218,8 @@ interrupted transfers.
 
 ## Experiment boundaries
 
-[Walker host](../tests/peers/walker.c) · [Exact adaptations](../tests/peers/ir.c.patch) ·
-[HGSS subset](../tests/peers/hgss.c) · [Delivery and assertions](../tests/peers/exchange.c)
+[Walker host](../infrared/peers/walker.c) · [Exact adaptations](../infrared/peers/ir.c.patch) ·
+[HGSS subset](../infrared/peers/hgss.c) · [Delivery and assertions](../infrared/bench/exchange.c)
 
 The test verifies the pw source pin, builds a temporary native variant and
 runs its packet logic, PRNG, peer rewards, diary and history. The host

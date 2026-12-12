@@ -54,25 +54,22 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 python3 tests/sources.py
 python3 tests/port.py
-python3 tests/optics.py
-python3 tests/peers.py
+infrared/run check conversation
 python3 tests/firmware.py
 python3 tools/lint_text.py
 tools/build.sh build
+infrared/run compiled
 sim/run
 ```
 
 The [source guide](../SOURCES.md) checks run offline without downloading reference material.
 
-The [optics tests](../infrared/README.md) run with Python and a C compiler
-with address and undefined-behavior sanitizers. They require no original
-game sources or assets.
-
-The [peer tests](protocol.md) run offline with Git, Python and a C compiler with
-address and undefined-behavior sanitizers. They use temporary synthetic saves
-and include [continuous optical exchanges](../infrared/peers.md).
-The incorrect acceptance they report is an observed limitation of the original
-checksum. The test checks the exact bytes stored after the error.
+The [infrared lab](../infrared/README.md) uses Python, Git and a C11
+compiler. `infrared/run check` runs the optics, sampling and peer checks
+with address and undefined-behavior sanitizers. The [protocol checks](protocol.md)
+verify a pair of cancelling bit errors that the game accepts and stores.
+`conversation` adds the first-attempt substitution grid. After installing
+the SDK, `compiled` exercises the independent sampler on the K150 model.
 
 The [port workflow](../pokewalker/README.md) tests use Python and Git. The firmware tests need a C compiler with address and undefined-behavior sanitizers and zlib. They exercise boot recovery, native record layouts, button mappings and USB commands. They interrupt flash operations and check the recovered image with the Desktop reader. The USB checks call the command handler directly, bypassing the serial transport.
 

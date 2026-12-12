@@ -1,24 +1,12 @@
-# What should Connect feel like?
+# The reach of a pair
 
 Face the devices, hold them still and connect on the first attempt.
-A player should have room to move closer or farther and aim imperfectly.
-Use [Nintendo's guidance](../docs/hardware/infrared.md#operating-conditions)
-as the starting point. The original pairs below set our comparison before
-we choose a Stick receiver.
+[Nintendo suggests about 5 cm](../docs/hardware/infrared.md#operating-conditions).
+How much room can a player have to move closer, farther away, or a little
+off axis? We can make a comparison before designing the Stick.
 
-Run `python3 tests/peers.py` for the ordinary cases and recovery checks.
-Run `python3 tests/peers.py --standard > /tmp/peers.csv` for the full
-[experiment](../tests/peers/standard.c). Each row runs two independent
-endpoints through light. No Stick code or receiver score selects a row.
-These are deterministic comparisons. Counting rows gives no estimate
-of how frequently players encounter a condition.
-
-Run `python3 tests/peers.py --envelope` for the [optical limits](#two-ways-to-account-for-loss),
-the [output needed at each placement](#what-must-the-stick-send)
-and the [phase comparison](#when-a-completed-trade-hides-a-weakness).
-Use `python3 tests/peers.py --turns` to examine [when each endpoint
-can hear back](turnaround.md#how-long-do-we-have) during selected
-successful exchanges.
+Run `infrared/run standard > /tmp/peers.csv` for the [original pairs](bench/standard.c).
+Run `infrared/run envelope` to price each direction of a substitution.
 
 ## What to require
 
@@ -39,7 +27,7 @@ Replace either walker in turn, then both with independently varied Sticks.
 In the HGSS comparison replace only the walker. Keep the player positions,
 start times, environment and unchanged peer fixed. Recompute both paths
 from the actual emitter and receiver positions, windows, spectra and
-orientations. In particular, the [940 nm return path](README.md#what-g46-must-deliver)
+orientations. In particular, the [940 nm return path](#spectral-leverage)
 needs its own gain. A successful Stick pair cannot answer that question
 for a cartridge. Compare like hypotheses on the same row. An adverse
 recovery assumption cannot erase a working comparison under another one.
@@ -51,7 +39,8 @@ at typical pulse widths and 60 µs hard recovery. Begin with settled
 receivers, 115200 baud and unobstructed, parallel axes. The left walker
 starts first. The second walker starts 1 ms later. The DS worker polls
 every 4 ms, closes a range after 1 ms of silence and leaves 100 µs
-between writes. SPI, processing and EEPROM operations cost zero here.
+between writes. Charge the walker for every SSU byte. Start with immediate
+page programming, SPI service and packet preparation.
 See [peer timing](peers.md) for alternative costs and controller behavior.
 
 Each bullet changes the 5 cm reference separately. The CSV marks these
@@ -72,22 +61,21 @@ rows `ordinary`.
 - Offset the serial clocks by opposing ±0.87% in both orders. Keep watch
   rates fixed. Also try a 50 ms start difference for the walkers.
 
-| Pair | First status request | Last walker finishes | Expected result |
-| --- | ---: | ---: | --- |
-| Two walkers, 13 cases | 1.869–1.910 ms | 291.206–291.583 ms | Matching session, both peer records, icons, history and gifts checked |
-| Walker and HGSS, 12 cases | 8.000 ms | 20.813–20.844 ms | All 104 status bytes correct, already registered, walker reports rejection, no gift |
+| Pair | First request | Disconnect | Local result |
+| --- | ---: | ---: | ---: |
+| Two walkers, 13 cases | 3.848–3.914 ms | 356.361–356.880 ms | 462.601–463.893 ms |
+| Walker and HGSS, 12 cases | 8.000 ms | 24.811–24.841 ms | 24.811–24.841 ms |
 
-All 25 finish with zero extra probes and zero serial errors. These times
-describe the model. The DS experiment ends at a registration refusal.
-It leaves successful console transfers and durable DS saves open.
+Every pair finishes first try without serial errors. The walkers agree on
+the session and store the other player's records and icon. Both earn a
+gift. The console receives all 104 status bytes, finds an existing
+registration and refuses the exchange. The walker reports rejection.
 
-Times start when both endpoints are present. `request_us` marks the
-first `0x10` or `0x20` command, or −1 if absent. `elapsed_us` ends at
-the last walker result or the 3 s observation limit. `reprobes` counts
-all probes beyond one per walker. Inspect both `ok` and `done` columns.
-The cartridge may still be listening after the walker quits. Each TX
-column gives the peak at the opposite receiver. Positive drift speeds
-the right serial clock and slows the left one.
+Measure from the instant both are present. `request_us` times the first
+10 or 20 command (hex), `disconnected_us` the end of the link and
+`elapsed_us` the last local result, capped at 3 s. Compare both `ok` and
+`done` flags. `reprobes` counts sends beyond one probe per walker.
+Each TX column reports the peak reaching the other side.
 
 ## Two ways to account for loss
 
@@ -133,14 +121,14 @@ Try a direct detector whose threshold falls linearly from $M H$ to its
 settled value $H$ over 200 µs after the stop bit. At $M=16$ both pairs
 finish at full transmission and fail at quarter transmission. At $M=4$
 both finish even at quarter transmission. These are competing recovery
-curves. The sheets give no such curve. Even with complete 200 µs muting,
+curves. Even with complete 200 µs muting,
 charging 61.04 µs of preparation per walker packet still fails while
 91.55 µs works for both. This tests omitted execution cost. It supplies
 no basis for adding a fixed delay to firmware.
 
 **Discovery.** At a 100 µs stagger, walker IDs 1 and 2 take 26 extra
-probes and 1.939 s. Changing the second ID to 22 gives one extra probe
-and 389 ms. At 0, 50, 145 and 100000 µs both choices fail. At 150,
+probes and 2.111 s. Changing the second ID to 22 gives one extra probe
+and 560 ms. At 0, 50, 145 and 100000 µs both choices fail. At 150,
 160 and 200 µs both finish on the first attempt. Explore start phase
 and retry jitter together before attributing missed probes to optics.
 
@@ -225,7 +213,7 @@ aligned component. Both ends still put the 2.1 fixture below the
 quarter-path requirement. The precise penalty depends on the beam,
 but the conclusion about that comparison survives.
 
-The [experiment](../tests/peers/standard.c) brackets each smooth-lobe requirement
+The [experiment](bench/conversation.c) brackets each smooth-lobe requirement
 by ±1%. On the direct model all 12 original pairs finish first try.
 All 12 substitutions miss below and finish first try above, including
 HGSS status and refusal for each left placement. A filtered detector
@@ -235,85 +223,29 @@ reference input. The bracket uses unit gain
 and no self-light. With echo, the emitted intensity can independently
 affect our own recovery. Keep it separate in that experiment.
 
-## When a completed trade hides a weakness
+## Spectral leverage
 
-Take the left Stick A, 20 cm, 15° right yaw, a 1 ms stagger and
-3.636 effective mW/sr. Combine the 9 signal with the 490 µW/cm²
-facing stimulus. In A's linear responsivity approximation the pulse
-adds 0.495 µA on 26.95 µA. Both originals finish first try under
-the settled filter. The table gives the substituted trade and an
-independent phase sweep of the initial walker probe.
+The [F1 LED](../docs/hardware/infrared.md#stick-to-peer) peaks at 940 nm.
+For a receiver with response $g$ to its spectrum relative to the in-band
+reference, reaching $H$ at distance $d$ through transmission $T$ takes
+$I=H d^2/(1000 T g)$. The nominal 5 cm requirement at $H=9$ becomes
+2.25 mW/sr even at one tenth response. This is why I'd design for
+generous aiming at the short end and prioritize G5 sensitivity at range.
 
-| Period, cycles | Extra probes in trade | Isolated probe accepted, linear | Voltage-dependent circuit | Largest movement budget covering every sampled start, both circuits |
-| ---: | ---: | ---: | ---: | ---: |
-| 243 | 0 | 165/243 | 181/243 | 0 cycles |
-| 249 | 20 | 171/249 | 181/249 | 24 cycles |
-| 255 | 0 | 102/255 | 118/255 | 0 cycles |
+How much could the short-wavelength tail matter? Integrate the plotted
+F1 spectrum (Everlight rev 4 figure 2, 20 mA, 25 °C) by trapezoids at
+10 nm intervals. Try an imaginary receiver with unit sensitivity through
+a cutoff and zero above it, normalized to a unit-response reference.
+Use 8.1 µW/cm² for the HSDL comparison and 9 for the KOI reference.
+The [experiment](checks/receiver.c) prints the required on-axis intensities.
 
-At 249 the conversation changes initiator and finishes about 1.274 s
-later. Picking 255 from that result would favor the *least* phase
-coverage here. The [isolated experiment](../tests/peers/instrument.c)
-places the read bank in quiet, then sweeps one period at one-cycle
-spacing, starting half a cycle in. It checks publication by 130 µs
-after the sweep origin with the reader's 60-cycle [edge movement
-allowance](conversation.md#when-even-the-length-is-ambiguous).
-There is no local TX or protocol feedback in this control.
+| Assumed cutoff | Fraction of plotted area | HSDL scenario at 5 cm | KOI scenario at 5 cm |
+| --- | ---: | ---: | ---: |
+| 900 nm | 2.9% | 7.09 mW/sr | 7.88 mW/sr |
+| 920 nm | 15.2% | 1.33 mW/sr | 1.48 mW/sr |
+| 940 nm | 43.9% | 0.46 mW/sr | 0.51 mW/sr |
 
-Every record contains the expected number of pulse runs. Replaying
-the same counts with zero edge movement admitted gives the right
-byte at every sampled phase. The table reports how far that allowance
-can grow before the first lost proof. At 249 in darkness the linear
-case allows **62** cycles. Under the facing stimulus a one-bit foil
-(`57` instead of `56`) brings the 24 down to **zero**. The sampler
-kept enough information for a more restrictive model. That alone
-cannot justify telling a reader that edges never move. Evaluate the
-margin across arrivals before choosing a cadence. These are controlled
-phases. No distribution of arrival times or requirement for use in
-direct sunlight follows from this control.
-
-## Substituting the Stick
-
-The [desktop receiver comparison](joint.md#through-the-game-and-through-the-compiled-loop)
-uses the same placements and service allowance as the online reader below.
-It also varies which Stick has the larger diode load.
-
-Run `python3 tests/peers.py --substitute`. The [experiment](../tests/peers/standard.c)
-retains the native walker task, moves the selected endpoints to the
-[online G5 experiment](discovery.md) and recomputes both paths. It grants
-the Stick 2.1 mW/sr at 940 nm, a 10° half-intensity angle, a 3/16-bit
-pulse with the reference ramps and a 20° receiving half-angle. Use the
-same 60 µs mute after local transmission. Use 0.055 µA per µW/cm²
-for the original emitters and 0.060 for another Stick. Give the original
-receivers full response to Stick light here. The 2.1 is a
-[discrimination fixture](README.md#what-g46-must-deliver) chosen to
-separate HSDL and KOI at 10% response. Use the bracket above for
-the required output.
-
-The circuit runs online with ideal recharge. The first four gates at
-each pull setting estimate the quiet crossing from the largest high
-count. In the short-pulse model even consecutive flashes leave gaps.
-The reader sees counts and local times only. The observer matches each
-decision to a transmitted character ending within 20 µs, less than half
-a character. An unmatched decision counts separately. A quiet reader
-can miss a transmission without refusing anything.
-
-| Replaced walker | First try | G5 decisions | Extra probes | Largest added time on completion |
-| --- | ---: | ---: | ---: | ---: |
-| Left | 13/13 | 21073 | 0 | 336 µs |
-| Right | 12/13 | 19855 | 38 | 367 µs |
-| Both | 12/13 | 39307 | 38 | 367 µs |
-| Opposite HGSS | 12/12 | 288 | 0 | 31 µs |
-
-No wrong bytes, unmatched decisions or refusals were observed on this
-grid. Both incomplete rows have quarter transmission and 15° right yaw.
-The right Stick's outgoing estimate is about 4.4 µW/cm² at the opposite
-port. These comparisons include neither all legal traffic nor independent
-manufacturing variation. [Dim traffic](discovery.md#which-bits-does-a-later-character-clarify)
-can yield silently wrong bytes.
-
-Allow 10 µs from observation to delivery to the original task. Varying
-that allowance to 0, 40 and 80 µs still permits both centered 5 cm left
-substitutions. Lowering the original receiver's response to 10% instead
-prevents both. The model charges a delay per decision. It does not run
-the decoder on the LX7, service an interrupt handler or establish a CPU
-budget. The cartridge success condition remains the registration refusal.
+These ideal filters put numbers on spectral overlap. A real response
+falls gradually. Each proposed response now has a return budget.
+For a Stick pair use
+the BPV10NF’s own 940 nm sensitivity.

@@ -51,7 +51,7 @@ check identifies neither write spacing nor the receive pause.
 Read Renesas REJ09B0152-0300 with the 38606 addition notice for variant
 differences. Dmitry Grinberg reports a 3.6864 MHz system clock. The following
 timings are derived for that clock and the configuration in `IrConfigure`.
-The [simulation grid](../../tests/peers/walker.h) runs at twice that
+The [simulation grid](../../infrared/peers/walker.h) runs at twice that
 rate, 7,372,800 units/s. This puts 64 units in a serial bit and 225
 in a watch tick with no rounding. An H8 clock takes **two** units.
 
@@ -90,8 +90,7 @@ connects Korea Kodenshi to the merged AUK group. Later that month
 the company attributed part of its growth to Nintendo DS infrared sales.
 
 That dates a supplier relationship to the right platform and quarter.
-The reports leave open which game, whether the group supplied whole
-modules, and which endpoint used them. Model **KOI-6002A(E) for the
+Model **KOI-6002A(E) for the
 walker** and **KOI-6713BT for the cartridge** first. Package height
 helps separate the families. The suffix choices are weaker. The A(E)
 combines a 2.4 V lower limit with 0.5 µA maximum shutdown current, and
@@ -116,9 +115,7 @@ correction. Re-pick the points before interpreting small differences.
 This favors the 5.10 mm geometry over the Vishay drawing. It cannot distinguish
 identical packages. The second lead from the bottom in the walker photo
 has no obvious outgoing trace. With the proposed orientation, HSDL-3208
-pin 2 is left open, whereas 3209 pin 2 is RXD. The two iFixit views can
-help trace vias near R11. A hidden route is possible. Neither continuity
-nor a resistor value follows from a photograph.
+pin 2 is left open, whereas 3209 pin 2 is RXD. The package-height estimate below gives us more leverage.
 
 ### Which Kodenshi sheet applies?
 
@@ -248,5 +245,5 @@ and 25 °C. Startup does little to distinguish these candidates.
 **Recovery after a send is a separate question.** The 2011 A and the
 2008 A disagree about the maximum even under the same part name.
 Check which [turnaround results](../../infrared/peers.md#which-side-acts-next)
-change with that choice. In-band behavior alone leaves the response
-to the Stick's 940 nm emitter open.
+change with that choice. For the 940 nm direction use the separate
+[output budget](../../infrared/standard.md#spectral-leverage).

@@ -1,0 +1,171 @@
+# The charge on G5
+
+A BPV10NF between G5 and ground gives us a capacitor, a light-controlled
+current sink and an accessible switch. Drive high to reverse bias it.
+Disconnect the driver to collect light. Ask how long a known load takes
+to carry the voltage through the digital threshold. One clock and one
+pin now measure charge.
+
+## What the node stores
+
+The state is time and stored charge in pC. Advance it to the next action
+with a specified load, retaining the position within the incident light.
+For voltage in V, capacitance in pF, conductance in µS and time in µs,
+
+$$
+Q(V)=\int_0^V [C_{fixed}+s C_{junction}(v)]\,dv,
+\qquad
+\frac{dQ}{dt}=G(V_{bias}-V)-I_{background}-k E(t).
+$$
+
+Use µW/cm² for irradiance $E$ and µA per µW/cm² for gain $k$.
+[The data sheet](../docs/hardware/infrared.md#peer-to-stick) gives
+0.055 at 870 nm and 0.060 at 940 nm, both at 5 V. The 870 nm
+short-circuit figure is 0.050. A useful bias-dependent comparison
+between those points is $k=0.050+0.001V$. Include leakage in the
+signed background. The pull is a conductance and drive can also
+limit source current.
+
+The plotted capacitance is **differential**. With 2 pF fixed and
+the [coarse curve](physics/node.c), discharging 3.3 V to the 0.825 V
+guaranteed low takes 18.25 pC. A fixed 13 pF from the zero-bias value
+would predict 32.18 pC. Each extra pF of board, connector and leads
+adds 2.475 pC. By comparison, an A(E) pulse at 5 cm and 144 µW/cm²
+removes 13.46 pC at the nominal gain. A single pulse can be immensely
+useful even when it cannot cross the full guaranteed swing.
+
+[Specimens](physics/specimen.c) are coordinates for reasoning about
+differences between units. A and B below name Stick circuits. **6002A**
+names a walker part.
+
+| Unit | Fixed pF | Pull-down kΩ | Falling V | Gain for peer light | What to learn |
+| --- | ---: | ---: | ---: | ---: | --- |
+| A | 2 | 45 | 1.65 | 0.055 | Pad-only load and typical pull |
+| B | 4 | 37 | 1.403 | 0.045 | More wiring, less signal, faster pull |
+| C | 5 | 52 | 1.32 | bias curve | Curved pull, 35 ns flux lag |
+| D | 3 | 40 | 1.80 | 0.030 | Low response comparison |
+
+A 35 ns first-order lag has a 10–90% rise of 77 ns, close to the
+diode's 80 ns at 10 V. The swing, series load and bias differ here.
+Keep a unit together through a conversation. Vary one coordinate to
+understand a mechanism. Use a different unit at the other end of a
+Stick pair. Use 45 kΩ for the weak pull-up in each case, then
+[vary it independently](measurement.md#what-a-quiet-word-buys).
+These examples span physical axes. The counts in a sweep describe
+its grid, with no population weights attached.
+
+## A difference that survives a change of diode model
+
+Start two identical nodes at 3.3 V. Float one through an isolated light
+pulse that removes charge $q$. Now pull both down with the same net
+discharge current $I(V)>0$. If the falling threshold is below both
+starting voltages and the current depends only on voltage, the two
+trajectories take exactly the same time through the lower voltage range.
+Subtracting the crossing times cancels that entire segment.
+
+$$
+t_{dark}-t_{lit}=\int_{Q_0-q}^{Q_0}\frac{dQ}{I(V(Q))}
+\approx \frac{q}{I(V_0)}.
+$$
+
+The approximation holds for small changes in current. Threshold cancels
+exactly under these conditions. Capacitance still affects the upper segment.
+Pull strength and steady background still enter the denominator.
+
+Take 36 µW/cm² for 1.7 µs with the [870 nm proxy](../docs/hardware/infrared.md#peer-to-stick),
+giving 3.366 pC. Use 2 pF fixed, a 45 kΩ pull-down, zero background
+and a 1.65 V threshold. The small-signal estimate is 45.9 ns.
+[Integrating the full curves](studies/verification.c) gives the
+following modeled times in ns. Extra digits expose numerical differences.
+
+| BPV10NF capacitance | Dark | Lit | Difference | Dark margin at 212.5 ns |
+| --- | ---: | ---: | ---: | ---: |
+| [Visual readings](physics/node.c) | 218.864 | 168.970 | 49.894 | 6.364 |
+| [Digitized figure 5](physics/fig5.inc) | 213.108 | 163.079 | 50.029 | 0.608 |
+
+Overlap half the pulse with the pull and the paths now have different
+currents over part of the shared descent. The advance becomes 31.31 ns
+at 1.65 V and 37.89 ns at 1.20 V. This is why I like measuring the
+quiet crossing on each Stick. A small error in the curve can move the
+last quiet read almost onto the threshold while leaving the **difference**
+accurate to a fraction of a nanosecond.
+
+## Recharge separates two questions
+
+How much previous signal survives? How far below the rail do we settle?
+Only the first measures electrical memory.
+
+The [LX7 experiment](lx7/main.rs) writes 0x1200 to G5 IO_MUX at
+0x60009018. Bits 11:10 select drive **zero**, about 5 mA in the
+[S3 TRM](../SOURCES.md#processor-and-tools) register 6.36. PICO-1 table 3-4 gives
+40 mA at 0.66 V drop for drive three. Scale that drop to the selected
+strength. Use the smaller of 5 mA and $(3.3-V)/132$ A during recharge.
+This estimates the knee from the other strength class. It also gives
+a scale against which we can test very different drivers.
+
+For B, integrating [figure 5](physics/fig5.inc) from zero to 3.3 V gives
+32.981 pC. Replacing that in 30 cycles at 240 MHz takes **0.264 mA**
+on average. Even with the current limit the first 2 ns supply 9.956 pC
+net at 22.05 µA. Near the rail the time constant is only 1.09 ns.
+
+| Driver for 125 ns | Droop at 0.30 µA | At 22.05 µA | At 45 µA | Difference due to starting voltage at 45 µA |
+| --- | ---: | ---: | ---: | ---: |
+| Code-zero estimate | 0.040 mV | 2.911 mV | 5.940 mV | <0.001 mV |
+| 2 kΩ | 1.739 mV | 45.232 mV | 91.124 mV | 1.173 mV |
+| 4 kΩ | 50.658 mV | 136.109 mV | 226.223 mV | 50.463 mV |
+
+Start at 1.403 V and compare with a start at 3.3 V. In the first row
+even starting at −410 mV converges to the same loaded rail. The shortfall
+is $I R$. Carry the load through reset. Favor a fixed, generous recharge
+and spend calibration on the next crossing. Relying on the previous
+gate's residual to calibrate in darkness would make the technique work
+best with an exceptionally weak driver.
+
+## When a whole bit disappears
+
+Consider the one pulse distinguishing wire bytes 56 and 57 (hex).
+At a facing 5 cm, take 4 mW/sr, unit transmission, a 1.6 µs pulse with
+0.4 µs ramps and a constant 0.055 µA per µW/cm². This gives 160 µW/cm²
+at the diode and 14.08 pC per pulse. Start at 3.3 V, float through the
+common start pulse, drive high at 4 µs and vary when we release G5. Read
+at 15 µs, before the next common pulse. Assume ideal drive, no residual
+response, no background, no leakage and the coarse capacitance curve above.
+
+| Release relative to the first data pulse | Extra discharge for 56 | What survives |
+| --- | ---: | --- |
+| At or before onset | 14.08 pC | 1.32 V versus 3.3 V. A 1.65 V comparator separates them. A 1 V comparator reads both high. |
+| 1 µs into the pulse | 7.04 pC | Half the charge difference remains. |
+| At or after 2 µs | 0 pC | Identical subsequent voltage for identical future actions and light. |
+
+Releasing early leaves a physical distinction that a late digital
+decision may discard. Releasing after the pulse loses it at the node.
+With a finite 132 Ω driver, 8.8 µA would give 1.16 mV of steady droop
+during drive, which decays again when the flash ends.
+
+A very bright start bit can also consume all the reverse bias. Try
+576 µW/cm² for 1.7 µs on A. A hard zero clamp predicts a return through
+1.65 V in 12.7 ns under the slow 2 kΩ control. A [forward diode](physics/voltage.c)
+with 40 pF extra storage takes 24.3 ns. For this comparison set the
+exponential voltage scale to 51.4 mV and set 410 mV of forward bias
+to balance 50 µA, using Vishay's open-circuit and photocurrent examples.
+The recovery difference is real within those two models. Both still
+leave room inside 125 ns.
+
+## Three useful calculations
+
+- [Charge](physics/node.c) integrates a piecewise linear C(V), inverts
+  each quadratic and conserves charge when another capacitor connects.
+  It integrates floating ramps exactly and uses RK4 for finite loads.
+- [Voltage](physics/voltage.c) advances V and delayed flux by midpoint
+  integration. Split at light and action boundaries. Resolve the fastest
+  reset with a step of at most one eighth of its rail RC and at most
+  1 ns. Run `python3 tools/bpv10nf.py` to check the digitized curve.
+- [Linear](physics/linear.c) uses 5 pF of junction capacitance, the same
+  fixed load, an uncapped resistor and an analytic solution per ramp.
+  This makes whole trades cheap. Check its successes and misses against
+  the curved circuit before using them to choose a gate.
+
+`infrared/run check` compares charge and voltage through the drive
+knee and through a pulse, pull and reset. [The checks](studies/verification.c)
+also change the curve itself. Agreement on a shared curve checks the
+numerics. Agreement across curves tells us which ideas travel well.

@@ -5,7 +5,7 @@ Report bugs and propose changes in [Issues](https://github.com/lumirth/stickwalk
 Run the [build checks](docs/building.md#checks) for the code you change. Describe which behavior you exercised and what remains unverified. For save changes, include a recovery case that checks the resulting EEPROM.
 
 For infrared work, start with the [port plan](TASKS.md) and
-[research guide](docs/infrared-research.md). Use documented evidence,
+[research guide](infrared/README.md). Use documented evidence,
 derivations and simulation. Keep physical tests and captures out of the
 development and qualification process.
 
