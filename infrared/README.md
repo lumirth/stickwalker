@@ -10,6 +10,7 @@ Run the experiments offline from the repository root.
 | `python3 tests/peers.py --standard > /tmp/peers.csv` | [Original pair comparisons](standard.md) including operating margins, recovery and retry behavior |
 | `python3 tests/receiver.py` | [G5 measurements and desktop decoding](receiver.md), including a timing error that makes two bytes indistinguishable |
 | `python3 tests/receiver.py --sweep` | Every byte at 16 phases, [full codes versus binary decisions](g5.md#how-much-does-one-bit-throw-away) and alternative diode and pad models |
+| `python3 tests/receiver.py --edges` | [Hidden starts and electrical margin](edges.md), including one-read gates and quiet probes in darkness |
 | `python3 tests/receiver.py --headroom` | [Electrical margin](headroom.md), placing the read window and bounding changes in later flashes |
 | `python3 tests/receiver.py --joint` | [Stream acquisition, visibility and byte decisions](joint.md) on two circuits and nearby thresholds |
 | `python3 tests/peers.py --joint` | [Desktop receiver in the original exchanges](joint.md#through-the-game-and-through-the-compiled-loop), including unlike Sticks |

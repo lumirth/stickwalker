@@ -1,10 +1,10 @@
 # What makes a good Stickwalker receiver?
 
-**I'd build around one pull, repeated short exposures and a receiver
-that can say how it knows a flash would have been visible.** Keep the
-electrical timing adjustable. Preserve the individual readings until
-we know what their relationships buy us. The hard part is earning the
-right to treat a quiet interval as a blank bit.
+**I'd spend complexity on calibration and keep the repeating measurement
+simple.** My first choice is a single pull with one carefully timed
+read, repeated fast enough to see several parts of the same flash.
+I'd happily use a more elaborate sequence of pulls to choose it. The
+hard part is earning the right to treat a quiet interval as a blank bit.
 
 This is our current engineering judgment. Change the recommendation
 here when the evidence changes. Keep calculations with the experiments.
@@ -23,9 +23,11 @@ constant, align every pad write to the same bus phase, and slide the
 reads without moving those writes. Spend spare cycles on a repeatable
 reset even if we have to vary cadence. [Variable recharge](placement.md)
 can produce a convincing background measurement in total darkness.
-The 87-cycle reset is a useful test setting. I'd shorten it if the
-extra opportunities to see a split outweigh the effect of charge
-left from the previous gate.
+I now favor trying a shorter reset. In the [charge calculation](edges.md#how-long-does-charge-persist)
+several short resets erase almost all memory of the previous flash.
+The extra looks within a bit were valuable in the [edge comparison](edges.md#let-the-inference-choose-the-measurement).
+Charge left by the previous *gate* still matters, particularly when
+starting or changing cadence.
 
 **Ask the node where the boundary is.** Use [two quiet transitions](headroom.md)
 before discovery. Keep some room above the quiet count so the Stick
@@ -34,22 +36,29 @@ a setting, I'd [probe on either side of the old boundary](placement.md#ask-a-sec
 An unchanged operating count can hide lost sensitivity. A changed
 boundary calls for another look. It doesn't say the link has failed.
 
-**Value evidence per flash.** I'd keep short exposures for reading
-bits and consider a longer one for finding a peer in the dark.
-[More detected activity](placement.md#more-light-per-reading-can-cost-evidence)
-bought no more complete bursts in the compiled dark comparison.
-If a different reader can use those extra single hits to establish
-visibility, I'd reconsider. Without a steady reference leave the
-electrical margin unknown.
+**Use extra switches during calibration.** In darkness I'd
+deliberately [pull down, up, then down again](edges.md#another-question-in-the-dark).
+It lets the Stick distinguish thresholds that all ordinary quiet
+probes lump together. That's worth extra switching during setup.
+I want evidence that the information transfers to a simple receive
+setting before committing to this. No quiet probe can measure how
+much light the peer will deliver.
 
-**Keep magnitude even if timing supplies the bits.** [The first
-affected reading](joint.md#how-much-decoding-does-that-leave) dates a
-flash remarkably well. Depth and spacing tell us how much change a
-quiet decision could survive. My preferred division of labor is simple
-slot extraction with a separate check of the evidence that made it
-valid. A bounded implementation earns each simplification by agreeing
-with the desktop search on the same observations at the same deadline,
-including where it should withhold a byte.
+**Value evidence per flash.** Two successive hits can leave zero room
+for variation. [Three can buy a full cadence](edges.md#does-a-flash-fit-in-the-gap)
+of combined edge movement. Even single hits can sometimes settle a
+particular blank. Most of that advantage disappears once an earlier
+invisible start is possible. I'd aim for three hits on the weaker
+flashes we care about. A bright start alone can [hide a wrong byte](edges.md#two-messages-with-identical-evidence).
+
+**Spend reads where they change the answer.** [The first affected
+reading](joint.md#how-much-decoding-does-that-leave) dates a flash
+remarkably well. A fast series of binary readings also gives us two
+edges. I'd still keep depth in the desktop comparison and during
+calibration. I'd pay for it in the receive loop if it helped establish
+how far later flashes could fade or caught hidden changes in quiet
+level. A bounded implementation should agree with desktop inference
+given the same evidence and deadline, including refusals.
 
 **Spend effort on disturbances the receiver cannot see.** An observed
 delay can become a gap. A late pull with an unchanged timestamp can
@@ -63,7 +72,7 @@ Its pessimism says little about how often a physical error occurs.
 
 | Approach | Current judgment | Evidence that would move it up |
 | --- | --- | --- |
-| [Two pulls or feedback chosen from possible bytes](interrogation.md) | Fascinating sensitivity gains. Extra switches add opportunities for unknown timing and injected charge. | A larger usable margin after varying the timing of each action, or a way to observe their relative timing cheaply. |
+| [Two pulls or feedback chosen from possible bytes](interrogation.md) | A split pull rescues some weak signals and costs decisions elsewhere. Extra switches expose us to timing changes and injected charge. | A larger usable margin after varying the timing of each action, or a way to observe their relative timing cheaply. |
 | [Self-timed reset](oscillator.md) | Preserves evidence across saturation. The remaining phase change can be smaller than the uncertainty in the loop. | A phase measurement that survives plausible changes in propagation and service time. |
 | [A clock that repeats at selected bit phases](phase.md#the-attraction-of-625-cycles) | Useful when we know the relative clock closely. Exact coincidences are fragile. | The receiver can establish the required clock bound before it needs the answer. |
 | [Direct voltage or threshold timestamps](g5.md#other-ways-to-observe-g5) | Attractive if they remove software timing dependence. Acquisition load and lost pulse order matter. | A realizable schedule preserving distinctions the GPIO loop loses, including under board activity. |

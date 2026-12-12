@@ -10,7 +10,7 @@ Our job is to discover how to give them the capabilities of the original
 infrared hardware. Preserve the game's behavior wherever possible and
 explain each adaptation the port needs.
 
-**[Step 6](#6-discover-the-receiver) is exploring electrical margin.**
+**[Step 6](#6-discover-the-receiver) is exploring how to choose a measurement on each Stick.**
 Selecting Connect currently returns the player to the home screen.
 Release builds stay blocked through qualification.
 
@@ -69,17 +69,16 @@ engineering judgment and what would change it. The [experiment
 index](infrared/README.md) links the evidence and reproduction commands.
 
 The [desktop reader](infrared/joint.md) uses repeated flashes to
-interpret quiet readings. A single pull and 201 cycles between releases
-are a useful starting point. [Moving the read window](infrared/headroom.md)
-using two quiet transitions recovers weak bursts on nearby simulated
-units. Depth and spacing can put a conditional bound on how much a
-later flash may vary. In darkness even the entire quiet response can
-leave two units indistinguishable.
+interpret quiet readings. The [compiled loop](infrared/placement.md)
+can [place the read window](infrared/headroom.md) using two quiet
+transitions. Hold recharge duration fixed during this search.
 
-The [compiled loop](infrared/placement.md) can place those boundaries
-with finite recharge. Keep drive time fixed during the search. Give
-the quiet crossing room to move on restart. In darkness longer exposures
-can show activity without yielding more complete bursts.
+[Timing both edges](infrared/edges.md) favors a faster measurement
+with fewer reads per release. Even three hits can give a wrong byte
+if a later pulse is too weak to register. In darkness a brief weak
+pull-up between pull-downs distinguishes units that look identical
+under the ordinary probe. Can the Stick use that information to
+choose a simple receive setting with room for both quiet and light?
 
 Keep electrical reserve separate from evidence about the sender. No
 experimental decoder is ready for a real save.

@@ -15,6 +15,9 @@ typedef struct {
 typedef int QuietCount(void *context, int read, int pull);
 Exposure place_reads(QuietCount *count, void *context, int reserve_divisor);
 
+// Reserve room before the final pull for an earlier electrical action.
+Exposure place_after(QuietCount *count, void *context, int reserve_divisor, int lead);
+
 // Extra float time to the transition at each of the nine high reads.
 // Entry d refers to the first low read of a flash of depth d. Zero
 // means unbracketed. The last high is at extra, the first low at extra+3.

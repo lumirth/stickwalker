@@ -8,6 +8,9 @@ from tempfile import TemporaryDirectory
 
 parser = argparse.ArgumentParser(description=__doc__)
 mode = parser.add_mutually_exclusive_group()
+mode.add_argument(
+    "--edges", action="store_true", help="compare pulse edges, framing and dark calibration"
+)
 mode.add_argument("--headroom", action="store_true", help="probe electrical margin and visibility")
 mode.add_argument("--joint", action="store_true", help="combine measurement and stream inference")
 mode.add_argument("--cadence", action="store_true", help="compare gate timing and phase inference")
@@ -45,6 +48,8 @@ with TemporaryDirectory(prefix="stick-receiver-") as tmp:
             "infrared/phase.c",
             "infrared/joint.c",
             "infrared/headroom.c",
+            "infrared/edges.c",
+            "tests/receiver/edges.c",
             "tests/receiver/headroom.c",
             "tests/receiver/cadence.c",
             "tests/receiver/joint.c",

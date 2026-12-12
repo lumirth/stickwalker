@@ -9,8 +9,8 @@
 // within the 11-bit span of a compiled quiet probe.
 enum { EARLIEST = 92, NORMAL = 149, LATEST = 323, LIMIT = 1997, STEP = 3 };
 
-static int uncensored(QuietCount *count, void *ctx, int read) {
-    int lo = 7, hi = read - 28;
+static int uncensored(QuietCount *count, void *ctx, int read, int lead) {
+    int lo = 7, hi = read - lead;
     while (lo < hi) {
         int mid = (lo + hi) / 2;
         if (count(ctx, read, mid) == 10)
@@ -38,14 +38,19 @@ static int bracket(QuietCount *count, void *ctx, int read, int pull, int level) 
 }
 
 Exposure place_reads(QuietCount *count, void *ctx, int divisor) {
-    assert(divisor >= 0);
+    return place_after(count, ctx, divisor, 28);
+}
+
+Exposure place_after(QuietCount *count, void *ctx, int divisor, int lead) {
+    assert(divisor >= 0 && lead >= 28 && lead <= EARLIEST - 7);
+    int first = EARLIEST;
     // Look for two successive transitions. If the first leaves too
     // little room for the reserve, try one cycle less under pull.
     if (divisor) {
-        int first = EARLIEST;
-        while (first < NORMAL && count(ctx, first, first - 28) == 10)
+        // Keep the same maximum trial pull when reserving an early action.
+        while (first - lead < NORMAL - 28 && count(ctx, first, first - lead) == 10)
             first += STEP;
-        int pull = uncensored(count, ctx, first);
+        int pull = uncensored(count, ctx, first, lead);
         for (int i = 0; i < 2 && pull >= 7; i++, pull--) {
             int a = bracket(count, ctx, first, pull, 9);
             int b = bracket(count, ctx, first, pull, 8);
@@ -61,8 +66,9 @@ Exposure place_reads(QuietCount *count, void *ctx, int divisor) {
                 return (Exposure){read < NORMAL ? 201 : read + 52, read, pull, first + a - read};
         }
     }
-    int pull = uncensored(count, ctx, NORMAL);
-    return pull ? (Exposure){201, NORMAL, pull, 0} : (Exposure){0};
+    int read = first > NORMAL ? first : NORMAL;
+    int pull = uncensored(count, ctx, read, lead);
+    return pull ? (Exposure){read + 52, read, pull, 0} : (Exposure){0};
 }
 
 Boundaries probe_boundaries(QuietCount *count, void *ctx, Exposure s) {

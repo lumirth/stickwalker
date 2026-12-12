@@ -375,6 +375,10 @@ static void recharge(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--edges")) {
+        edge_trials(true);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--headroom")) {
         electrical_margin(true);
         return 0;
@@ -424,5 +428,6 @@ int main(int argc, char **argv) {
         cadences();
         joint_trials();
         electrical_margin(false);
+        edge_trials(false);
     }
 }

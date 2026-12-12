@@ -50,3 +50,4 @@ void feedback(bool plan);
 void oscillator(void);
 void joint_trials(void);
 void electrical_margin(bool expanded);
+void edge_trials(bool expanded);
