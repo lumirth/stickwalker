@@ -34,6 +34,7 @@ Scope *instrument(Scene s, double rate, double gain, double start) {
     p->board.diode.sensitivity *= gain / .055;
     reset_search(p);
     listen_begin(&p->rx, s.period, s.contrast, s.motion);
+    p->rx.valley = s.valley;
     return p;
 }
 void sending(Scope *p, Emitter tx, double start, const uint8_t *wire, unsigned n) {

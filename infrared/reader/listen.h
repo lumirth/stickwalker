@@ -25,7 +25,7 @@ typedef struct {
     unsigned uncertain, unresolved;
     unsigned accepted, triple, independent, faint, flashes;
     int start, last, due, frame, used, processed;
-    bool blocked, broken;
+    bool blocked, broken, valley;
     Mark pulse[184 * 9];
     int sealed;
     unsigned char bytes[184];

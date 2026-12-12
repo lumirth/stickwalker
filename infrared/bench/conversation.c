@@ -142,6 +142,17 @@ void conversations(bool nonlinear) {
         paired("recenter deep", false, hot, sun);
         sun.scene[0].contrast = 2;
         paired("recenter shallow", false, hot, sun);
+        Comparison dip = sun;
+        dip.scene[0].valley = true;
+        paired("valley varying", false, hot, dip);
+        dip.scene[0].ripple = 0;
+        assert(paired("valley steady", false, hot, dip) &&
+               "Check quiet ordering over a full bright trade");
+        dip = shift;
+        dip.scene[0].valley = true;
+        assert(paired("valley alternating", false, dim, dip) &&
+               "Compare like phases when the threshold alternates");
+
         sun.scene[0].binary = 4;
         paired("recenter fourth", false, hot, sun);
 
@@ -189,6 +200,7 @@ void conversations(bool nonlinear) {
     bool adjusted = paired("changed", false, facing, c);
     c.scene[0].adapt = false;
     bool fixed = paired("fixed", false, facing, c);
+    assert(adjusted && !fixed && "Recheck quiet placement after the background changes during TX");
 }
 
 // Solve for the product of axial intensity and peer spectral gain.

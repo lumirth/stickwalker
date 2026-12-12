@@ -205,7 +205,10 @@ int listen_count(Listener *r, int highs) {
     if (r->used && !r->due && now - r->start > 10 * 2121 + g + r->motion) {
         finish(r, true);
     }
-    if (left > 0 && highs > 0 && mid < 9 && depth >= r->threshold) {
+    // A monotone quiet count can never fall below both neighbors.
+    bool hit = r->valley ? mid < left && mid < highs
+                         : left > 0 && highs > 0 && mid < 9 && depth >= r->threshold;
+    if (hit) {
         if (r->used && now - r->last == g) {
             Mark *p = r->pulse + r->used - 1;
             p->last = now;

@@ -3,7 +3,7 @@
 
 // Each endpoint is an exact ratio of elapsed cycles to elapsed slots.
 // A hull has at most 19 vertices for 184 characters. One temporary
-// entry for the incoming point. See conversation.md.
+// entry for the incoming point. See inference.md.
 typedef struct {
     int ticks, slots;
 } Ratio;

@@ -27,7 +27,7 @@ LX7 = ("compiled", "assembly", "placement", "ambient", "turn")
 CHECK = ("optics", "sampling", "peers")
 
 
-def native(tree):
+def native(tree, options):
     """Only the original foreground needs the verified pw tree and host ABI."""
     sys.path.insert(0, str(ROOT / "pokewalker"))
     import port
@@ -42,8 +42,7 @@ def native(tree):
         )
     )
     port.prepare(tree, files)
-    return [
-        "-fpack-struct=2",
+    flags = [
         "-fno-strict-aliasing",
         "-fwrapv",
         "-Wno-pointer-to-int-cast",
@@ -51,21 +50,42 @@ def native(tree):
         "-Wno-unknown-pragmas",
         "-ffunction-sections",
         "-fdata-sections",
-        "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections",
-        "-Ipokewalker/include",
-        "-Ipokewalker/port/include",
+        "-I",
+        ROOT / "pokewalker/include",
+        "-I",
+        ROOT / "pokewalker/port/include",
         "-I",
         tree / "include",
-        "-Ipokewalker/port",
+        "-I",
+        ROOT / "pokewalker/port",
         "-I",
         tree,
-        "pokewalker/port/drivers/pw_eeprom_m95512_io.c",
+    ]
+    sources = [
+        ROOT / "pokewalker/port/drivers/pw_eeprom_m95512_io.c",
         tree / "src/globals.c",
         tree / "src/application/pw_friend.c",
         tree / "src/application/pw_diary.c",
         tree / "src/support/lib_common.c",
         tree / "src/support/lib_clear.c",
     ]
+    # Only game translation units use the H8 layout. In particular, passing
+    # a double array from a packed host struct violates its alignment.
+    subprocess.run(
+        [
+            os.environ.get("CC", "cc"),
+            "-std=c11",
+            *options,
+            *flags,
+            "-fpack-struct=2",
+            "-c",
+            *sources,
+        ],
+        cwd=tree,
+        check=True,
+    )
+    link = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
+    return [*flags, link, *(tree / f.with_suffix(".o").name for f in sources)]
 
 
 def compile_lab(tree, suite, sanitize):
@@ -77,7 +97,7 @@ def compile_lab(tree, suite, sanitize):
     )
     groups = ["physics", "peers"]
     if suite == "peers":
-        flags.extend(native(tree))
+        flags.extend(native(tree, flags))
         groups += ["bench", "reader", "instrument"]
     else:
         flags += ["-Wall", "-Wextra", "-Werror", "-Wpedantic"]

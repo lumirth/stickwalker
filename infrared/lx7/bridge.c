@@ -29,11 +29,7 @@ Fixture *g5_new(double supply, double pf, double leakage_na, double pull, double
     f->b.background = background - leakage_na / 1000;
     f->b.pull_kohm = pull / 1000;
     f->b.threshold = falling * supply;
-    f->b.physics = (Physics){.step = .001,
-                             .figure5 = true,
-                             .hysteresis = (rising - falling) * supply,
-                             .forward = true,
-                             .extra_forward_pf = 40};
+    f->b.physics.hysteresis = (rising - falling) * supply;
     Emitter tx = koi6002ae.tx;
     switch (scene) {
     case 0:

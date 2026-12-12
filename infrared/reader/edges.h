@@ -13,7 +13,7 @@ typedef struct {
 
 // A common interval of offsets must register. Each side can extend
 // by the given number of CPU ticks. All hits lie within +/-600 ticks
-// of a slot reference. See edges.md for the observation requirements.
+// of a slot reference. See alternatives.md for the observation requirements.
 typedef struct {
     int left, right;
 } EdgeMotion;

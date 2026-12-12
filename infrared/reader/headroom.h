@@ -35,5 +35,5 @@ Visibility visibility(const int8_t *code, int count, int quiet, int cadence);
 
 // Sufficient retained fraction of the photocurrent for a one-count
 // response at the same offset. One means no certified fade allowance.
-// Assumes the passive pull model in headroom.md. RC lower bound in ticks.
+// Assumes the passive pull model in inference.md. RC lower bound in ticks.
 double retention(Exposure s, Boundaries b, int depth, double minimum_rc);

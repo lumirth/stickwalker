@@ -161,6 +161,12 @@ pub(super) fn contrast(before: u32, center: u32, after: u32) -> bool {
     before > 0 && after > 0 && center < 10 && before + after >= 2 * center + 3
 }
 
+// A monotone quiet word cannot dip below both its neighbors. Light
+// reducing either neighbor only makes this test more conservative.
+fn valley(before: u32, center: u32, after: u32) -> bool {
+    center < before.min(after)
+}
+
 #[derive(Default, Debug)]
 struct Score {
     flashes: usize,
@@ -171,7 +177,7 @@ struct Score {
 
 // The observer can replay identical electrical actions with the sender
 // removed. Neither that control nor the wire feeds the detector.
-fn evaluate(unit: Unit, p: Profile, power: f64) -> [Score; 3] {
+fn evaluate(unit: Unit, p: Profile, power: f64) -> [Score; 4] {
     let wire: [u8; COUNT] = std::array::from_fn(|i| (i * 97) as u8);
     let p = Profile {
         duration_us: (START + BYTE * COUNT as f64 + 25.).ceil() as u64,
@@ -184,16 +190,17 @@ fn evaluate(unit: Unit, p: Profile, power: f64) -> [Score; 3] {
     let quiet = capture(unit, p, &log, &[], 5., START, 1.);
     assert!(data.windows(2).all(|w| w[1].start - w[0].start == period));
     assert_eq!(data.len(), quiet.len());
-    let mut scores: [Score; 3] = Default::default();
+    let mut scores: [Score; 4] = Default::default();
     let mut both = 0;
     let mut range = (f64::INFINITY, f64::NEG_INFINITY);
-    let mut hits = [[false; COUNT * 10]; 3];
+    let mut hits = [[false; COUNT * 10]; 4];
     for i in 3 + H..data.len() - H {
         let mid = data[i].code;
         let detected = [
             mid < 5,
             mid < 4,
             contrast(data[i - H].code, mid, data[i + H].code),
+            valley(data[i - H].code, mid, data[i + H].code),
         ];
         let t = (release + i as u64 * period as u64) as f64 - START * 240.;
         let slot = (t * 3. / 6250.).round() as isize;
@@ -264,7 +271,12 @@ fn compare(name: &str, unit: Unit, p: Profile, power: f64) -> Score {
             .each_ref()
             .map(|x| (x.seen, x.stray, x.changed_neighbors))
     );
-    let [_, _, local] = scores;
+    let [_, _, local, dip] = scores;
+    assert_eq!(
+        (dip.stray, dip.changed_neighbors),
+        (0, 0),
+        "Check monotone background and quiet spacing against the no-sender control"
+    );
     local
 }
 
@@ -325,8 +337,14 @@ fn interference(unit: Unit, p: Profile) {
                 "Separate common movement from a single changed reading"
             ),
             "step" => assert!(
-                stamps && n > 0,
-                "Recheck abrupt illumination as a competing explanation"
+                stamps
+                    && c[3].code > c.last().unwrap().code
+                    && (H + 3..c.len() - H).all(|i| !valley(
+                        c[i - H].code,
+                        c[i].code,
+                        c[i + H].code
+                    )),
+                "A monotone change alone must not create a valley"
             ),
             _ => assert!(!stamps, "Charge the new I/O price to the guest clock"),
         }
@@ -339,8 +357,15 @@ fn interference(unit: Unit, p: Profile) {
 }
 
 pub(super) fn run(base: Profile) {
+    for (name, drive) in [("G5 code 0", 0.), ("4 kOhm history control", 250.)] {
+        println!("{name}");
+        compare_drive(Profile { drive, ..base });
+    }
+}
+
+fn compare_drive(base: Profile) {
     println!(
-        "Scores for <5, <4, local are (flashes seen, stray gates, flags with affected reference)"
+        "Scores for <5, <4, curvature, valley are (flashes seen, stray gates, flags with affected reference)"
     );
     let b = Unit {
         pad_pf: 4.,
@@ -370,7 +395,6 @@ pub(super) fn run(base: Profile) {
             io: 9,
             delay: 0,
             duration_us: 15,
-            drive: 250.,
             stride: G,
             background: bg,
             scene,
@@ -461,7 +485,7 @@ pub(super) fn run(base: Profile) {
         if label == "B" && bg == 45. {
             assert_eq!(
                 (weak.stray, weak.seen, weak.changed_neighbors),
-                (0, weak.flashes, 0),
+                (0, if p.drive > 0. { weak.flashes } else { 80 }, 0),
                 "Check whether the measured change in crossing still fits the read span"
             );
         }
@@ -483,6 +507,20 @@ mod tests {
         c[7].start = H as u32 * G;
         c[7].bits = 0b1111111111;
         assert_eq!(pair(&c), 10);
+    }
+
+    #[test]
+    fn monotone_quiet_counts_cannot_simulate_a_valley() {
+        assert!(valley(5, 4, 5));
+        for a in 0..=10 {
+            for b in 0..=10 {
+                for c in 0..=10 {
+                    if a <= b && b <= c || a >= b && b >= c {
+                        assert!(!valley(a, b, c));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

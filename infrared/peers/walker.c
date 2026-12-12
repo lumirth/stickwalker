@@ -39,7 +39,10 @@ static void finish_transmit(void) {
     // The optical scheduler drains the separate UART at this time.
 }
 
+#pragma pack(push, 2)
 #include "src/support/ir.c"
+#pragma pack(pop)
+_Static_assert(_Alignof(IrcHeader) <= 2, "Use the walker ABI for the in-place IR packet");
 
 void pw_host_fault(const char *message) {
     fprintf(stderr, "%s\n", message);

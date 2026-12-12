@@ -172,7 +172,7 @@ static Estimate explain(const Gate *g, unsigned n, double min_span) {
     // back to the previous contact. Shortening the right edge until the
     // last required hit (or min_span) can only remove constraints on
     // empty slots. Thus every possible byte string survives at a contact.
-    // See receiver.md for the assumptions behind this reduction.
+    // See alternatives.md for the assumptions behind this reduction.
     double lower = g[CALIBRATION - 1].release;
     for (unsigned i = CALIBRATION; i < n; i++) {
         if (g[i].missing)

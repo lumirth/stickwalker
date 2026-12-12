@@ -1,6 +1,8 @@
 #pragma once
+#pragma pack(push, 2)
 #include "project.h"
 #include "support/ir.h"
+#pragma pack(pop)
 #include <stdbool.h>
 
 // The simulation grid represents both a whole SCI3 bit and a watch
