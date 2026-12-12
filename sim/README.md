@@ -67,6 +67,10 @@ It needs neither the ROM nor the game. See [what the readouts mean](../infrared/
 cargo run --release --locked --manifest-path sim/Cargo.toml --features g5 --example g5
 ```
 
+Append `-- --placement` to run the [compiled quiet calibration
+study](../infrared/placement.md) separately. It expands the short
+controls with threshold, recharge, background and dark exposure sweeps.
+
 ## Working on esp32sim
 
 [Cargo.toml](Cargo.toml) pins all direct emulator dependencies to one

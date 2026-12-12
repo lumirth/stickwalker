@@ -5,6 +5,9 @@
 // read - pull, enable the pull and take ten consecutive reads at read.
 typedef struct {
     int cadence, read, pull;
+    // Last high minus selected read, at fixed pull. Zero for a
+    // fallback or no reserve. Only a float margin if reset is fixed.
+    int reserve;
 } Exposure;
 
 // Supply the initial high count on a quiet node. The search cannot see

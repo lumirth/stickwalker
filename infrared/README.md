@@ -20,6 +20,7 @@ Run the experiments offline from the repository root.
 | `python3 tests/receiver.py --map` | [Split pulse counts](discovery.md) versus phase, irradiance and unit, as CSV |
 | `python3 tests/peers.py --substitute` | [G5 substitutions](standard.md#substituting-the-stick) against the original pairs |
 | [Standalone K150 sampler](../sim/README.md#standalone-g5-experiment) | [What the LX7 stores](g5.md) when G5 drives, floats and pulls down through a pulse |
+| [Standalone sampler](../sim/README.md#standalone-g5-experiment) with `-- --placement` | [Quiet calibration on the compiled loop](placement.md), including finite recharge, restart phase and background drift |
 
 See [what the peer models support](peers.md) before interpreting an
 exchange. Here we ask what reaches the Stick in one direction and how

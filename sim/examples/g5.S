@@ -3,10 +3,13 @@
 // a4 = input, a5 = input with WPD. Output matrix set by fixture.
 // No scheduling from the signal. Either raw words or exact G5 bits.
 .text
-// Same-sized images for every available delay. Move NOPs across the pull write.
-// The fixture loads exactly one image into IRAM for an entire run.
-.set delay, 0
-.rept slots+1
+// Emit one loop per cadence. The header identifies the movable NOP
+// block, the pull instruction pair, and the end of the loop body.
+// The host redistributes the NOPs. The assembled jump never moves.
+.set space, slots
+.rept variants
+    .long 6f-0f, 2f-0f, 3f-0f, 4f-0f, 7f-0f, 5f-0f
+0:
     s32i a4, a3, 0
     s32i a0, a2, 0x08
     s32i a0, a2, 0x24
@@ -35,6 +38,7 @@
     .rept early-10
     nop.n
     .endr
+7:
     s32i a4, a3, 0
     memw
     .endif
@@ -63,14 +67,14 @@
     s32i a13, a1, 0
     s32i a14, a1, 4
     .endif
-    .rept slots-delay
+2:
+    .rept space
     nop.n
     .endr
+3:
     s32i a5, a3, 0
     memw
-    .rept delay
-    nop.n
-    .endr
+4:
     .irp reg,6,7,8,9,10,11,12,13,14,15
     .if dedicated
     ee.get_gpio_in a\reg
@@ -78,6 +82,7 @@
     l32i a\reg, a2, 0x3c
     .endif
     .endr
+7:
     s32i a4, a3, 0
     s32i a0, a2, 0x24
     memw
@@ -105,6 +110,8 @@
     nop.n
     .endr
     .endif
+5:
     j 1b
-    .set delay, delay+1
+6:
+    .set space, space+3
 .endr

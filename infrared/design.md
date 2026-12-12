@@ -18,21 +18,29 @@ buy room for both quiet and light. Compare that room across nearby
 units, then ask how much of it the Stick could establish on its own.
 An observer that knows the voltages can pick settings the Stick cannot.
 
-**Use the node to calibrate itself.** Prefer [moving the read window
-relative to a measured transition](headroom.md) over aiming for a
-particular quiet count. A steady background can supply the reference.
-In very low light I'd try a longer exposure before adding another
-electrical action. With no reference, report that the margin is unknown.
-Do the expensive probing before discovery. Reuse the settings across
-a turn only while observed quiet and timing still support them.
+**Change one electrical quantity at a time.** I'd hold recharge time
+constant, align every pad write to the same bus phase, and slide the
+reads without moving those writes. Spend spare cycles on a repeatable
+reset even if we have to vary cadence. [Variable recharge](placement.md)
+can produce a convincing background measurement in total darkness.
+The 87-cycle reset is a useful test setting. I'd shorten it if the
+extra opportunities to see a split outweigh the effect of charge
+left from the previous gate.
 
-**Prefer repeatable measurements.** At 240 MHz, 201 cycles is a good
-first experiment. It visits a single bus phase under uniform execution
-and often catches one flash more than once. Keep the pull and read
-times independently movable. A longer cadence can increase the dose
-per reading while reducing the opportunities to learn from a split.
-I'd choose using both effects, including what happens on the first
-character when we have learned nothing about the sender.
+**Ask the node where the boundary is.** Use [two quiet transitions](headroom.md)
+before discovery. Keep some room above the quiet count so the Stick
+can see the crossing move on restart. When deciding whether to reuse
+a setting, I'd [probe on either side of the old boundary](placement.md#ask-a-second-question-before-reusing-a-setting).
+An unchanged operating count can hide lost sensitivity. A changed
+boundary calls for another look. It doesn't say the link has failed.
+
+**Value evidence per flash.** I'd keep short exposures for reading
+bits and consider a longer one for finding a peer in the dark.
+[More detected activity](placement.md#more-light-per-reading-can-cost-evidence)
+bought no more complete bursts in the compiled dark comparison.
+If a different reader can use those extra single hits to establish
+visibility, I'd reconsider. Without a steady reference leave the
+electrical margin unknown.
 
 **Keep magnitude even if timing supplies the bits.** [The first
 affected reading](joint.md#how-much-decoding-does-that-leave) dates a

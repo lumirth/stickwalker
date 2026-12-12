@@ -14,9 +14,9 @@ fn main() {
     let object = out.join("g5.o");
     let mut programs = String::from("&[\n");
     let raw = [0, 600, 625, 624, 375, 250, 249, 200].map(|n| (n, 0, 0));
-    for (cadence, packed, early) in
-        raw.into_iter()
-            .chain([(201, 1, 0), (600, 1, 0), (600, 1, 27), (600, 0, 27)])
+    for (cadence, packed, early) in raw
+        .into_iter()
+        .chain([(180, 1, 0), (600, 1, 27), (600, 0, 27)])
     {
         let name = format!("programs-{cadence}-{packed}-{early}.bin");
         let compact = packed != 0;
@@ -24,7 +24,13 @@ fn main() {
         let padding = (cadence - 132).max(0);
         // Let the assembler spend any remaining float slots on delay.
         let slots = 63 + padding - 18 * packed - if early > 0 { 12 + early } else { 0 };
-        let count = slots + 1;
+        // All regular packed cadences share an APB phase. Allow longer
+        // exposures for quiet calibration within the 11-bit span field.
+        let variants = if compact && early == 0 {
+            1 + (2112 - cadence) / 3
+        } else {
+            1
+        };
         let assembled = Command::new(tools.join("xtensa-esp32s3-elf-as"))
             .args([
                 "--no-transform",
@@ -36,6 +42,8 @@ fn main() {
                 &format!("early={early}"),
                 "--defsym",
                 &format!("slots={slots}"),
+                "--defsym",
+                &format!("variants={variants}"),
                 "-o",
             ])
             .arg(&object)
@@ -50,11 +58,23 @@ fn main() {
             .status()
             .unwrap();
         assert!(binary.success());
-        writeln!(
-            programs,
-            r#"(({cadence},{compact},{early}), {count}, include_bytes!("{name}")),"#
-        )
-        .unwrap();
+        let bytes = fs::read(out.join(&name)).unwrap();
+        let mut offset = 0;
+        for i in 0..variants {
+            let [size, pad, pull, reads, off, jump] = std::array::from_fn(|j| {
+                let start = offset + 4 * j;
+                u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap()) as usize
+            });
+            let stride = cadence + 3 * i;
+            assert_eq!(pull - pad, 2 * (slots + 3 * i) as usize);
+            offset += 24;
+            writeln!(
+                programs,
+                r#"Image {{ key: ({stride},{compact},{early}), blob: include_bytes!("{name}"), offset: {offset}, size: {size}, pad: {pad}, pull: {pull}, reads: {reads}, off: {off}, jump: {jump} }},"#
+            ).unwrap();
+            offset += size;
+        }
+        assert_eq!(offset, bytes.len());
     }
     programs.push(']');
     fs::write(out.join("programs.rs"), programs).unwrap();
@@ -73,6 +93,7 @@ fn main() {
             "../infrared/stream.c",
             "../infrared/phase.c",
             "../infrared/joint.c",
+            "../infrared/headroom.c",
             "../tests/receiver/reference.c",
             "../tests/receiver/world.c",
             "examples/g5.c",

@@ -76,16 +76,19 @@ units. Depth and spacing can put a conditional bound on how much a
 later flash may vary. In darkness even the entire quiet response can
 leave two units indistinguishable.
 
-Find out whether [compiled G5 acquisition](infrared/g5.md#keeping-the-bits)
-can place those boundaries with finite recharge and realistic bus phase
-changes. Can it recognize when the background no longer supplies a useful
-reference? Compare a longer exposure in low background. Preserve the
-distinction between electrical margin and what the Stick can establish
-from its readings. No experimental decoder is ready for a real save.
+The [compiled loop](infrared/placement.md) can place those boundaries
+with finite recharge. Keep drive time fixed during the search. Give
+the quiet crossing room to move on restart. In darkness longer exposures
+can show activity without yielding more complete bursts.
+
+Keep electrical reserve separate from evidence about the sender. No
+experimental decoder is ready for a real save.
 
 ## 7. Engineer the port
 
-Start with a bounded acquisition experiment on G5. Preserve crossing
+Start with a bounded acquisition experiment on G5. Can the Stick
+recognize a usable quiet interval, check its old boundary and start
+receiving without assuming a clean prelude? Preserve crossing
 counts, local timing and explicit gaps. Establish what a producer and
 consumer can sustain through interrupts and competing bus traffic. Keep
 the sampler replaceable. Check how soon the first usable observation

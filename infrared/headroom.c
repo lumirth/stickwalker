@@ -5,7 +5,9 @@
 
 // Same delay budget as the compact LX7 schedule. Allow a shorter
 // measurement at fixed cadence by spending the surplus on recharge.
-enum { EARLIEST = 92, NORMAL = 149, LATEST = 323, LIMIT = 2048, STEP = 3 };
+// Reserve 44 cycles of timestamp overhead and six for aligned writes
+// within the 11-bit span of a compiled quiet probe.
+enum { EARLIEST = 92, NORMAL = 149, LATEST = 323, LIMIT = 1997, STEP = 3 };
 
 static int uncensored(QuietCount *count, void *ctx, int read) {
     int lo = 7, hi = read - 28;
@@ -56,11 +58,11 @@ Exposure place_reads(QuietCount *count, void *ctx, int divisor) {
             if (read > LATEST)
                 read = LATEST;
             if (count(ctx, read, pull) == 9)
-                return (Exposure){read < NORMAL ? 201 : read + 52, read, pull};
+                return (Exposure){read < NORMAL ? 201 : read + 52, read, pull, first + a - read};
         }
     }
     int pull = uncensored(count, ctx, NORMAL);
-    return pull ? (Exposure){201, NORMAL, pull} : (Exposure){0};
+    return pull ? (Exposure){201, NORMAL, pull, 0} : (Exposure){0};
 }
 
 Boundaries probe_boundaries(QuietCount *count, void *ctx, Exposure s) {

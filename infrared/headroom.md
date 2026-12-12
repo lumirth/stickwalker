@@ -34,11 +34,12 @@ Start the search at R = 92, increasing it if the pull needs more
 room. Use the shortest P giving nine highs there. If the reserve
 doesn't fit, try one tick less pull. Cap R at 323 and check the
 result. Set cadence G to max(201, R+52), allowing more recharge when
-R moves earlier. Without two transitions by R = 2048, fall back to
+R moves earlier. Without two transitions by R = 1,997, fall back to
 R = 149, G = 201 and the ordinary quiet count search. Report no
 setting if even that fails. The waveforms use the [packed loop's
-timing budget](g5.md#keeping-the-bits). These moves still need compiled
-verification, including how pull onset lands relative to the reads.
+timing budget](g5.md#keeping-the-bits). The [compiled experiment](placement.md)
+reserves six more cycles to align the writes and tests how the result
+changes when the node starts below the rail.
 
 At power 9 on B with 0.3 µA steady discharge, test 1,024 phases per
 setting. Every row has nine quiet highs and G = 201.
@@ -106,7 +107,7 @@ At power 9 change the steady background after tuning. Require the same
 quiet count at both extremes and visibility at all 32 phases at the
 dimmer background. Placement keeps 33/33 at ±10% and 17/33 at ±20%.
 The fixed window keeps 25/33 and 21/33. Counting one quiet trial at
-R+52 cycles per query gives 61–137 µs for placement alone. Allow more
+R+52 cycles per query gives 58–131 µs for placement alone. Allow more
 for software, repeats and background estimation. Don't put this search
 between transmission and a reply.
 

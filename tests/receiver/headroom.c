@@ -113,6 +113,8 @@ static void nearby(void) {
         for (int mode = 0; mode <= 1; mode++) {
             Exposure s = place_reads(quiet, &d, 6 * mode);
             Boundaries b = probe_boundaries(quiet, &d, s);
+            assert(s.reserve == (mode ? b.extra[1] : 0) &&
+                   "Report only reserve measured by the search at its final pull");
             Margin m = measure(d, s, koi6002ae.tx, 9, 1024);
             printf("B +%d mV G=%d read=%d pull=%d quiet=9 edges=%d/%d margin %.3f %.3f %.3f mV "
                    "misses=%d splits=%d\n",
@@ -265,7 +267,7 @@ static void dark_twins(void) {
     Boundaries bounds = probe_boundaries(quiet, &a, s);
     assert(!bounds.extra[1] && retention(s, bounds, 2, 60) == 1 &&
            "Without a float reference leave the charge margin unknown");
-    Exposure longer = {240, 188, s.pull};
+    Exposure longer = {240, 188, s.pull, 0};
     for (int i = 0; i <= 1; i++) {
         Device d = i ? b : a;
         Margin m = measure(d, s, koi6002ae.tx, 4.5, 256);

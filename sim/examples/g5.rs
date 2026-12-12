@@ -15,8 +15,39 @@ const PC: u32 = 0x40380000;
 const MUX: u32 = 0x60009018;
 const INPUT: u32 = 0x1200;
 const PULL: u32 = 0x80;
-// Each image contains all delays of equal size for one assembled cadence.
-type Image = ((u32, bool, u32), usize, &'static [u8]);
+#[path = "g5/placement.rs"]
+mod placement;
+
+// These offsets come from assembler labels. Only move complete NOPs.
+// The loop entry and the backwards jump stay where the assembler put them.
+struct Image {
+    key: (u32, bool, u32),
+    blob: &'static [u8],
+    offset: usize,
+    size: usize,
+    pad: usize,
+    pull: usize,
+    reads: usize,
+    off: usize,
+    jump: usize,
+}
+impl Image {
+    fn slots(&self) -> usize {
+        (self.pull - self.pad) / 2
+    }
+    fn assemble(&self, delay: usize, tail: usize, post: usize) -> Vec<u8> {
+        // Relocate the suffix first, then move the pull across delay.
+        // The remaining prefix is all float time.
+        let moved = tail + post;
+        assert!(delay + moved <= self.slots());
+        let mut body = self.blob[self.offset..self.offset + self.size].to_vec();
+        body[self.pad..self.jump].rotate_left(2 * moved);
+        body[self.off - 2 * moved..self.jump].rotate_right(2 * post);
+        let start = self.pull - 2 * (delay + moved);
+        body[start..self.reads - 2 * moved].rotate_left(2 * delay);
+        body
+    }
+}
 const PROGRAMS: &[Image] = include!(concat!(env!("OUT_DIR"), "/programs.rs"));
 const TICKS: u64 = esp32s3::periph::CPU_HZ / 1_000_000;
 
@@ -59,6 +90,8 @@ unsafe extern "C" {
         length: u32,
         period_scale: f64,
         scene: i32,
+        background: f64,
+        drive: f64,
     ) -> *mut c_void;
     fn g5_joint(words: *const Reading, count: u32, cadence: u32, result: *mut i32);
     fn g5_stream(words: *const Reading, count: u32, result: *mut i32) -> u32;
@@ -105,13 +138,18 @@ struct Profile {
     filter: bool,
     apb: bool,
     delay: usize,
+    tail: usize,
+    post: usize,
+    launch: usize,
+    background: f64,
+    drive: f64,
     scene: i32,
 }
 impl Profile {
-    fn program(self) -> Image {
-        *PROGRAMS
+    fn program(self) -> &'static Image {
+        PROGRAMS
             .iter()
-            .find(|(key, _, _)| *key == (self.stride, self.packed, self.pre))
+            .find(|image| image.key == (self.stride, self.packed, self.pre))
             .expect("Assemble the requested cadence")
     }
     // Count the two fixed instruction sequences in g5.S.
@@ -233,13 +271,19 @@ fn observe(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
         // TRM v1.8 table 6.11-1, route G5 to PRO_ALONEGPIO_IN5.
         m.bus.write32(GPIO + 0x154 + 4 * 226, 0x85).unwrap();
     }
-    let (_, count, images) = p.program();
-    assert_eq!(images.len() % count, 0);
-    let code = images
-        .chunks_exact(images.len() / count)
-        .nth(p.delay)
-        .unwrap();
-    m.bus.load_bytes(PC, code).unwrap();
+    let code = p.program().assemble(p.delay, p.tail, p.post);
+    // Vary the starting bus phase with zero to two NOPs before
+    // the program. Take their encoding from the assembled padding.
+    assert!(p.launch <= 2);
+    if p.launch != 0 {
+        let image = p.program();
+        let n = image.offset + image.pad;
+        m.bus
+            .load_bytes(PC, &image.blob[n..n + 2 * p.launch])
+            .unwrap();
+    }
+    let entry = PC + 2 * p.launch as u32;
+    m.bus.load_bytes(entry, &code).unwrap();
     m.cores[0].pc = PC;
     let input = if p.filter { INPUT | 0x8000 } else { INPUT };
     for (i, v) in [BIT, RAM, GPIO, MUX, input, input | PULL]
@@ -295,7 +339,7 @@ fn observe(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
     Timeline::default().run_to(&mut m, end_tick(p)).unwrap();
     assert_eq!(m.bus.cycles, end_tick(p));
     assert!(
-        (PC..PC + code.len() as u32).contains(&m.cores[0].pc),
+        (entry..entry + code.len() as u32).contains(&m.cores[0].pc),
         "LX7 left probe pc={:x} cause={} status={:?}",
         m.cores[0].pc,
         m.cores[0].exccause,
@@ -401,6 +445,8 @@ fn capture(
             wire.len() as u32,
             period_scale,
             p.scene,
+            p.background,
+            p.drive,
         )
     });
     assert!(!f.0.is_null());
@@ -472,7 +518,7 @@ fn decode(p: Profile, codes: &[Reading], reserve: i32, reject_late: bool) -> i32
 // Offline calibration costs separate trials. Inspect only quiet SRAM words.
 // Keep the highest uncensored quiet count, choosing the shortest pull on ties.
 fn calibrate(unit: Unit, mut p: Profile) -> Profile {
-    let (mut lo, mut hi) = (0, p.program().1);
+    let (mut lo, mut hi) = (0, p.program().slots() + 1);
     let mut best = None;
     while lo < hi {
         p.delay = (lo + hi) / 2;
@@ -713,7 +759,11 @@ fn outcome(words: &[i32], stride: u32, truth: u32, modes: u32) -> usize {
 // Give the host a three-character window after the first character.
 // Neither the channel, the data nor the exact start is a decoder input.
 fn phase_probe(unit: Unit, base: Profile) {
-    for &((stride, packed, pre), _, _) in PROGRAMS {
+    for &Image {
+        key: (stride, packed, pre),
+        ..
+    } in PROGRAMS
+    {
         if stride == 0 || packed || pre != 0 {
             continue;
         }
@@ -1053,6 +1103,50 @@ fn residue_probe(unit: Unit, base: Profile) {
     }
 }
 
+fn joint_score(
+    codes: &[Reading],
+    cadence: u32,
+    wire: &[u8],
+    start: f64,
+    period: f64,
+) -> [usize; 4] {
+    let mut answers = vec![0; codes.len()];
+    unsafe {
+        g5_joint(
+            codes.as_ptr(),
+            codes.len() as u32,
+            cadence,
+            answers.as_mut_ptr(),
+        )
+    };
+    let mut score = [0; 4];
+    let mut previous = 0;
+    for (r, a) in codes.iter().zip(answers) {
+        if a == -1 {
+            continue;
+        }
+        let pos = (r.start as f64 / 240. - start) / (period * 1e7 / 115200.);
+        let i = pos.round() as usize;
+        let outcome = if a < 0 {
+            1
+        } else if i <= previous
+            || i > wire.len()
+            || (pos - i as f64).abs() * period * 1e7 / 115200. > 20.
+        {
+            3
+        } else {
+            previous = i;
+            if a == i32::from(wire[i - 1]) {
+                0
+            } else {
+                2
+            }
+        };
+        score[outcome] += 1;
+    }
+    score
+}
+
 fn joint_probe(unit: Unit, base: Profile) {
     let profile = Profile {
         stride: 201,
@@ -1085,40 +1179,7 @@ fn joint_probe(unit: Unit, base: Profile) {
             116.813,
             period,
         );
-        let mut answers = vec![0; codes.len()];
-        unsafe {
-            g5_joint(
-                codes.as_ptr(),
-                codes.len() as u32,
-                p.stride,
-                answers.as_mut_ptr(),
-            )
-        };
-        let mut score = [0; 4];
-        let mut previous = 0;
-        for (r, a) in codes.iter().zip(answers) {
-            if a == -1 {
-                continue;
-            }
-            let pos = (r.start as f64 / 240. - 116.813) / (period * 1e7 / 115200.);
-            let i = pos.round() as usize;
-            let outcome = if a < 0 {
-                1
-            } else if i <= previous
-                || i > wire.len()
-                || (pos - i as f64).abs() * period * 1e7 / 115200. > 20.
-            {
-                3
-            } else {
-                previous = i;
-                if a == i32::from(wire[i - 1]) {
-                    0
-                } else {
-                    2
-                }
-            };
-            score[outcome] += 1;
-        }
+        let score = joint_score(&codes, p.stride, &wire, 116.813, period);
         assert_eq!(
             score,
             [wire.len(), 0, 0, 0],
@@ -1150,8 +1211,18 @@ fn main() {
         filter: false,
         apb: false,
         delay: 9,
+        tail: 0,
+        post: 0,
+        launch: 0,
+        background: 0.,
+        drive: 500., // 2 kΩ recharge stress
         scene: 0,
     };
+    let expanded = std::env::args().any(|s| s == "--placement");
+    placement::run(base, expanded);
+    if expanded {
+        return;
+    }
     joint_probe(unit, base);
     residue_probe(unit, base);
     storage(unit, base);

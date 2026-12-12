@@ -11,17 +11,19 @@ typedef struct {
     Board b;
     Light l;
     ReferenceNode pad;
+    double drive;
 } Fixture;
 
 Fixture *g5_new(double supply, double pf, double leakage_na, double pull, double falling,
                 double rising, double cm, double start, const uint8_t *wire, unsigned length,
-                double period_scale, int scene) {
+                double period_scale, int scene, double background, double drive) {
     Fixture *f = calloc(1, sizeof(*f));
     assert(f);
+    f->drive = drive;
     f->b = reference;
     f->b.diode.supply = supply;
     f->b.diode.fixed_pf = pf;
-    f->b.background = -leakage_na / 1000;
+    f->b.background = background - leakage_na / 1000;
     f->b.pull_kohm = pull / 1000;
     f->b.threshold = falling * supply;
     f->b.physics = (Physics){.step = .001,
@@ -40,6 +42,9 @@ Fixture *g5_new(double supply, double pf, double leakage_na, double pull, double
     case 3:
         // Hold irradiance and pulse shape fixed. Isolate two 940 nm gains.
         f->b.diode.sensitivity = scene == 2 ? .030 : .060;
+        break;
+    case 5:
+        f->b.diode.sensitivity = .045; // specimen B in tests/receiver/pad.c
         break;
     case 4:
         // Joint sensitivity point. Apply the 870 nm 5 V temperature
@@ -68,7 +73,7 @@ bool g5_step(Fixture *f, double until, bool driving, bool down) {
     Load load = {.background = f->b.background};
     if (driving) {
         load.bias = f->b.diode.supply;
-        load.conductance = 500; // 2 kΩ recharge stress
+        load.conductance = f->drive;
     } else if (down)
         load.conductance = 1000 / f->b.pull_kohm;
     evolve(&f->pad, f->b, &f->l, load, until);
