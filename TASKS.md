@@ -1,14 +1,19 @@
 # Connect
 
-Make Connect work with HeartGold and SoulSilver cartridges, original Pokéwalkers
-and other Stickwalkers. The user supplies a StickS3 and a BPV10NF between G5
-and GND. They should be able to point the two devices at each other, complete
-the exchange and walk away with the right data on both sides.
+With a StickS3 and a BPV10NF between G5 and GND, a player should be able
+to point at a HeartGold or SoulSilver cartridge, an original Pokéwalker or
+another Stickwalker and exchange data without hunting for a sweet spot
+or holding perfectly still. The player should know when the exchange is
+complete, when to try again and whether it's safe to walk away. Both
+devices must end up with the right data.
 
-Use the original software, the electrical constraints and the experience of
-using the two devices to decide what belongs here. Consult Git history for
-specific unanswered questions. There is no comparison against `main`, migration
-target for its tests or requirement to reproduce its internals.
+Judge Connect by how readily it finds each peer, how much care it takes to
+keep the link, how long the exchange takes and how it handles interruption.
+Report every incorrect acceptance even if every other exchange succeeds.
+Use the original software, component evidence and matched exchanges between
+original devices to set expectations. Consult Git history for specific open
+questions. There is no comparison against `main`, migration target for its
+tests or requirement to reproduce its internals.
 
 ## 1. Cleanup complete
 
@@ -41,7 +46,7 @@ target for its tests or requirement to reproduce its internals.
 
 [Run the nine scenarios](sim/README.md) independently with no optical setup,
 private firmware symbols or previous outputs. Keep these checks independent
-when Connect returns. Leave sampler and decoder choices open.
+of the optical link. Leave sampler and decoder choices open.
 
 ## 2.25. Source inventory complete
 
@@ -136,16 +141,22 @@ have regression tests.
 
 ### F. Establish credible execution and memory costs
 
-- [ ] Use small LX7 programs to separate instruction throughput, branches,
+- [x] Use small LX7 programs to separate instruction throughput, branches,
   exceptions, interrupt masking and entry, and memory stalls. Compare IRAM,
   flash and PSRAM. Check cache line boundaries, cold and warm paths, cache
   disable, both cores and transfers competing for the same resource.
-- [ ] Track DMA reads, writes, ownership, FIFO occupancy, overrun and IRQ
+- [x] Track DMA reads, writes, ownership, FIFO occupancy, overrun and IRQ
   visibility as transfers progress. Interrupt a transfer and change a buffer
   mid-flight. Check arbitration and clock changes under concurrent load.
-- [ ] Source parameters and bounds independently. Vary unresolved costs
+- [x] Source parameters and bounds independently. Vary unresolved costs
   and event order where they can change an observation. Keep synthetic
   stress cases separate from claims about real devices.
+
+The fork's [execution and DMA experiments](https://github.com/lumirth/esp32sim/blob/1a7efd6414ae60af06f4cd32a0933a8c209e9370/docs/s3-service.md)
+found that port contention could change a transmitted byte and event order
+could decide an overrun. The optional profile covers SPI3 and memory copies.
+It leaves exact pipeline timing and cache coherence open. Check each new
+peripheral path on its own merits.
 
 ### G. Complete the K150 interfaces and device variation
 
@@ -230,68 +241,199 @@ into Steps 3 and 4. A successful boot alone cannot establish a timing bound.
 before introducing light. A peer never gets to inspect the intended bytes
 to decide whether to accept what it received.
 
-## 4. Find out what the Stick can observe and emit
+## 4. Understand the physical channel in both directions
 
-- [ ] Trace both directions from schematics, component data, ESP32-S3
-  documentation and original software in the [source guide](SOURCES.md).
-  Separate specified limits, estimates and unknowns. Keep alternative peer
-  transceivers plausible where the part identification is uncertain.
-- [ ] Work from the shortest useful pulse and tightest turnaround. Compare
-  feasible ways to sense the diode on G5, including hardware peripherals
-  and CPU sampling. Account for pin routing, capacitance, thresholds, time
-  spent blind, clock error, contention and the cost of moving observations.
-  Derive transmit timing, beam, drive limits and recovery after our own light.
-- [ ] Build the smallest experiment that distinguishes the viable designs.
-  Show what reaches the code under weak light, strong light and changing
-  background. Identify where different input pulses become indistinguishable.
+Steps 4–7 are one investigation. A decoding ambiguity can send us back to
+the circuit. A better measurement can make a simpler decoder possible.
+Keep the questions open until we can explain the tradeoffs. The techniques
+below are candidates. Record why we pursue or set aside each promising one.
 
-**Done when** we can justify a receive and transmit design, explain which
-information it loses and show it fits the available time and memory.
+- [ ] Trace [both optical paths](docs/hardware/infrared.md) from the
+  [source guide](SOURCES.md) and Step 3 timing. Separate specifications,
+  estimates and unknowns. Keep plausible alternatives for the
+  [peer transceivers](docs/hardware/peers.md) and their buffering.
+- [ ] Model a shared scene with separate emitters, windows, receivers and
+  clocks. Vary distance, aim, motion and background. Keep unit properties
+  consistent across a run. Vary the external diode independently of the
+  board and scene. Reproduce the same scene with different endpoints.
+- [ ] Follow incident light through photocurrent and stored charge at G5.
+  Account for bias, capacitance, pulls, leakage and loading by the Stick.
+  Carry the node state across drive, release and measurement. Check charge
+  conservation in the ideal limit, then examine saturation, recovery,
+  pulses split across windows and pulses hidden during active drive.
+- [ ] Follow G46 through the switched supply, driver and emitter to the
+  peer. Bound drive, pulse timing, spectrum, beam and turnaround. Investigate
+  peer response at the Stick's wavelength and recovery from our own light.
+  Keep uncertain optical sensitivity explicit in each direction.
 
-## 5. Build one working link, then widen the evidence
+**Done when** we can follow a timed transmission to each receiving node,
+explain where two inputs could already look alike and name the assumptions
+that could change that conclusion. Keep several ways of measuring G5 open.
 
-- [ ] Start with the simplest decoder that can recover a byte from those
-  observations. Derive timing from the wire format. Sweep the start phase
-  and clock offset. Try silence, isolated pulses, uneven bit patterns and
-  adjacent bytes. Check byte values **and arrival times** against an
-  independent sender. Distinguish information lost at the pin from a
-  decision the decoder got wrong before adding complexity.
-- [ ] Carry a complete exchange through emitted pulses, the receiving
-  hardware model and production code in both directions. Give the decoder
-  only observations the Stick could obtain. Keep the sent data outside the
-  receiver for independent checking. Reject ambiguity safely and reacquire.
-- [ ] Vary distance, aim, motion and ambient light together in a shared
-  scene. Give each device its own clock, electrical characteristics and
-  optical path. Keep each unit consistent across an exchange. Try different
-  units, including unlike Sticks, and reverse roles where supported.
-- [ ] Use an aligned exchange around 5 cm as an ordinary use case. Explore
-  closer and farther, approach and wobble. Compare original pairs and Stick
-  substitutions in matched conditions. Report both succeeding, either one
-  failing and both failing. Investigate implausible original behavior before
-  using it to judge the Stick. Keep absolute protocol and save checks.
-- [ ] Add model detail only when it could change an engineering decision.
-  Vary uncertain assumptions and report when the conclusion changes.
-  Keep speculative interference experiments separate from release criteria.
-  Fresh cases probe generalization within a model. They cannot validate its
-  assumptions or establish a real-world success rate.
+## 5. Find out what we can measure
 
-**Done when** ordinary exchanges work in both directions for each peer type.
-Report completion, elapsed time, retries and incorrect accepts separately.
-For a missed exchange that works between originals, identify the first
-failing direction and whether the result depends on an uncertain assumption.
-Keep those misses visible even when the model predicts a weak signal.
+- [ ] Compare feasible ways to operate the same diode and pad. Investigate
+  charge integration, discharge timing, threshold crossings and sampled
+  voltage. Map each to possible S3 implementations using the pin survey
+  from 2.5G. Include CPU-driven sequences and peripheral combinations.
+- [ ] Describe what each observation tells us mathematically. For example,
+  what range of charge is consistent with a threshold crossing between two
+  reads? What does no crossing tell us? Account for the acquisition window,
+  timing uncertainty, quantization, clipping, rearm and lost observations.
+  Preserve the distinction between seeing darkness and being blind.
+- [ ] Track when a measurement changes the circuit, when the result becomes
+  available to code and what it costs to move and buffer it. Sweep the
+  phase of the shortest useful pulse through the entire measurement cycle.
+  Try weak and strong light, changing background and adjacent pulses.
+- [ ] Compare access to ideal incident light, the electrical trajectory and
+  each feasible observation stream on the same inputs. Use ideal values
+  only in explicitly labeled diagnostic experiments. Keep the decoder
+  interface open to different representations and sampling decisions.
 
-## 6. Restore Connect and qualify the product
+**Done when** each viable method has a concrete measurement schedule,
+a description of its uncertainty and blind intervals, and examples that
+distinguish its capabilities from the others. Carry unresolved options
+forward where the evidence cannot separate them.
 
+## 6. Discover what information is recoverable
+
+- [ ] Build a computationally unconstrained desktop decoder. Spend as much
+  computation as useful on small questions. Explore sequence estimation
+  that keeps competing explanations of clock, phase, background, strength,
+  bit values and byte alignment until later evidence distinguishes them.
+  Compare with a simple baseline on the same observations.
+- [ ] Separate computation time from available evidence. Give the desktop
+  decoder only observations available by each decision time, including
+  the last safe reply time from Step 3. Repeat with more lookahead and
+  with the whole transmission. Track how long it takes to distinguish a
+  byte, how accurately we can place it in time and when to decline a guess.
+  Check that changing the future cannot change a decision already due.
+- [ ] Search for different transmissions or plausible conditions that
+  yield indistinguishable observations through the deadline. Start with
+  the [walker's wire byte](docs/hardware/peers.md) `0x56` and an altered
+  byte `0x57`. Sweep the one differing pulse across blind intervals. Extend
+  to silence, isolated pulses, uneven bit patterns, neighboring bytes,
+  clock drift and false alignments.
+  For noisy measurements, examine overlap across repeated trials.
+- [ ] Compare decoding with and without protocol knowledge. Try unexpected
+  legal messages, near matches, truncated frames, corruption and silence
+  where a reply is expected. Measure wrong accepts separately from misses.
+  Check decoded values and arrival times against the independent sender.
+  Keep sent data, true timing and hidden scene parameters out of the receiver.
+- [ ] Challenge the decoder with plausible electrical, optical and noise
+  models that differ from the ones it assumes. Hold some alternatives
+  and fresh units aside during development. Record changes in conclusions.
+
+**Done when** we can show what is recoverable for each promising measurement
+strategy, how that changes with decision time and which ambiguities remain.
+A successful reconstruction demonstrates a possibility under the stated
+conditions. A failed search leaves the question open. A claim of impossibility
+needs an argument that covers the allowed observations and decisions.
+
+## 7. Design the measurement and decoder together
+
+- [ ] Begin with no lock on phase or clock. Compare a fixed schedule with
+  one that uses earlier observations to choose the next action. Investigate
+  synchronous charge sampling, background measurements between likely
+  pulses and scheduling recharge where it costs the least information.
+- [ ] Take an ambiguity from Step 6. Find a measurement that would separate
+  the competing explanations. Could the Stick know to take it in time?
+  Include the delay to decide, change the pad state and acquire a result.
+  Rerun the circuit for each policy because each action changes later
+  observations. Keep future evidence out of every sampling decision.
+- [ ] Exercise acquisition, tracking, loss of lock, abrupt changes in
+  strength, wrong initial hypotheses and reacquisition after transmitting.
+  Check whether following a mistaken prediction hides evidence of the error.
+  Compare with the fixed schedule under the same scenes and deadlines.
+- [ ] Revisit Steps 4–6 when a different bias, schedule or representation
+  could resolve a consequential miss. Stop refining a model when further
+  detail cannot change the choice. Keep the smallest distinguishing cases.
+
+**Done when** we can justify which receiver designs to implement on the S3
+and explain what each buys in acquisition, reliability, false accepts and
+turnaround. A fixed sampler and a small decoder can win on this evidence.
+
+## 8. Fit the design to the Stick
+
+- [ ] Derive time and memory budgets from peer deadlines, peripheral limits
+  and concurrent board work. Include the cost of deciding the next sample,
+  servicing buffers, switching to transmit and preparing the reply.
+- [ ] Simplify the promising desktop approaches. Try bounded history,
+  fewer competing interpretations, cheaper arithmetic or hardware assistance
+  where useful. Remove one source of complexity at a time and measure what
+  is lost. Keep the simplest design that preserves the needed behavior.
+- [ ] Compare the bounded algorithm with the desktop result on identical
+  observations up to the same deadline. Then run compiled code with the
+  circuit responding to its actual actions. Vary clock, interrupt, cache,
+  DMA and scheduling assumptions under realistic concurrent work.
+- [ ] Implement transmission and turnaround within the supported electrical
+  limits. Check emitted timing, the peer's observations and the first
+  usable receive window after our own transmission.
+
+Use the first divergence to choose the next experiment.
+
+| Observation | Next question |
+| --- | --- |
+| Different inputs look alike by the deadline | Could another measurement or earlier action separate them? |
+| Only later evidence resolves the ambiguity | Can we decide later, change acquisition or safely retry? |
+| Only the desktop decoder succeeds with evidence available by the deadline | Which simplification discarded useful evidence? |
+| Both succeed offline and compiled code misses | When did execution, sampling, buffering or delivery first diverge? |
+| All attempted decoders miss | What remains untested in the channel, measurements or inference? |
+
+**Done when** the compiled design meets the justified budgets and we can
+explain the remaining losses. Take a missed budget back to the relevant
+research step. Document any assumption that changes the design choice.
+
+## 9. Qualify the link against its peers
+
+- [ ] Before judging the Stick, define ordinary use for each pairing from
+  the intended player experience and the evidence for both original peers.
+  Record expected outcomes and which uncertainties could change them.
+  Keep scenes where originals succeed even if the Stick struggles.
+- [ ] Run complete exchanges through independent senders, emitted light,
+  receiving hardware and production code. Check both directions with HGSS
+  cartridges, original walkers and other Sticks. Include unlike Sticks
+  and reverse roles where supported. Check bytes, arrival and decision
+  times, replies, rejection of ambiguity and recovery.
+- [ ] Begin around 5 cm with ordinary alignment. Explore closer and farther,
+  approach, wobble, brief loss of aim and changing background. Find where
+  each direction starts to fail. Use matched original pairs and Stick
+  substitutions. Report both succeeding, either succeeding alone and both
+  failing. Investigate implausible original behavior before drawing conclusions.
+- [ ] For every miss where originals succeed, identify the first failing
+  direction and use Step 8 to investigate it. Keep weak-signal misses visible.
+  Check absolute protocol and save correctness even when originals fail.
+- [ ] Report first-attempt completion, time to acquire, total elapsed time,
+  retries, missed exchanges and incorrect accepts separately by peer and
+  condition. Separate plausible use from synthetic stress. Show which
+  findings survive alternative models. Simulation cannot establish a
+  real-world success rate.
+
+**Done when** ordinary exchanges complete in both directions for each peer
+type and we can explain the practical differences in aim, range, movement
+and waiting time across the modeled conditions. Flag unresolved gaps in
+peer behavior or model support that could change a release decision.
+
+## 10. Make Connect easy to use and safe to interrupt
+
+- [ ] Follow the player's experience from selecting Connect to resuming play.
+  Make progress, completion, cancellation and the next useful action clear.
+  Base feedback on what the device actually knows. Check what the player
+  sees when the other device is absent, moves away or stops replying.
 - [ ] Run compiled firmware through HGSS pairing, send and return, original
-  walker interaction and Stick-to-Stick interaction. Include cancellation,
-  interrupted transfers, retry, restart and resuming play. Verify identities,
-  rewards and save contents on both sides wherever observable.
-- [ ] Keep routine checks fast with focused protocol, signal and storage
-  tests. Time them. Reserve full firmware runs for interactions across
-  components and broader sweeps for consequential uncertainties. Demonstrate
-  that deliberate faults fail the relevant checks before relying on them.
+  walker interaction and Stick-to-Stick exchanges. Verify identities,
+  rewards and save contents on both sides wherever observable. Interrupt
+  around each commit, lose the final acknowledgement, retry and restart.
+  Check that a player can recover without duplicate rewards or lost progress.
+- [ ] Keep routine protocol, signal and storage checks fast. Time them.
+  Reserve expensive desktop searches for consequential ambiguities and
+  full firmware runs for interactions across components. Demonstrate that
+  deliberate faults fail the relevant checks before relying on them.
 - [ ] Publish the tested conditions, unresolved assumptions and commands.
-  Replace the temporary release block with the checks that demonstrate
-  these product behaviors. Use source analysis and simulation throughout.
-  No hardware runs, new captures or historical replay scores are required.
+  Use source analysis and simulation throughout. No hardware runs, new
+  captures or historical replay scores are required.
+
+**Done when** a player can complete ordinary exchanges, understand the
+outcome and recover safely from interruptions with each supported peer.
+Replace the temporary release block only when the link evidence and
+product checks support those claims.

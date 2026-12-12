@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep commit references in Git and describe the reason in code comments."""
+"""Check the Connect plan and keep commit references out of code comments."""
 from pathlib import Path
 import re
 import subprocess
@@ -32,10 +32,17 @@ def is_commit(word: str) -> bool:
 def problems(path: Path, rel: str) -> list[str]:
     text = path.read_text(errors="replace")
     found = []
+    if rel == "TASKS.md":
+        for match in re.finditer(r"\brestor(?:e|ing)\s+Connect\b", text, re.I):
+            line = text.count("\n", 0, match.start()) + 1
+            found.append(f"{rel}:{line}: Describe the Connect experience players should have, "
+                         "such as easy aiming or safe recovery after interruption.")
+        return found
     for line, chunk in comments(path, text):
         for m in re.finditer(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,12}\b", chunk):
             if is_commit(m[0]):
-                found.append(f"{rel}:{line}: commit {m[0]}")
+                found.append(f"{rel}:{line}: commit {m[0]}. Explain the reason in the comment "
+                             "and put commit references in Git.")
     return found
 
 
@@ -47,14 +54,11 @@ def main(argv: list[str]) -> int:
         paths = [ROOT / p for p in files.split("\0") if p and not p.startswith("pokewalker/upstream/")]
     found = []
     for path in paths:
-        if path.suffix in CODE:
+        if path.suffix in CODE or path == ROOT / "TASKS.md":
             found.extend(problems(path, str(path.relative_to(ROOT))))
     for message in found:
         print(message)
-    if found:
-        print("Explain the reason in the comment and put commit references in Git.", file=sys.stderr)
-        return 1
-    return 0
+    return int(bool(found))
 
 
 if __name__ == "__main__":
