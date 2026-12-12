@@ -71,6 +71,11 @@ Append `-- --placement` to run the [compiled quiet calibration
 study](../infrared/placement.md) separately. It expands the short
 controls with threshold, recharge, background and dark exposure sweeps.
 
+Append `-- --ambient` to study [background-driven crossings](../infrared/illumination.md).
+Compare floating G5 with a continuous or delayed pull-up. Each score
+lists distinct flashes detected, stray gates and flags with a changed
+reference, for two fixed thresholds and the local comparison.
+
 ## Working on esp32sim
 
 [Cargo.toml](Cargo.toml) pins all direct emulator dependencies to one

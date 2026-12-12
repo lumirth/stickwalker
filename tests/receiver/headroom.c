@@ -49,8 +49,10 @@ static double at_read(Device d, const Light *light, double release, double float
     Circuit c = b.diode;
     Node n = {.time = release, .charge = charge(c, 3.3)};
     advance(c, &n, light, open, onset);
-    n.charge -= d.kick * .001;
-    assert(n.charge > 0 && n.charge <= charge(c, 3.3));
+    // A long calibration probe can drain the node before the pull.
+    // Keep the same zero-volt clamp as advance() for a removing kick.
+    assert(d.kick >= 0);
+    n.charge = fmax(0, n.charge - d.kick * .001);
     advance(c, &n, light, down, end);
     return voltage(c, n);
 }
@@ -105,6 +107,28 @@ static Margin measure(Device d, Exposure s, Emitter tx, double power, int phases
         m.splits += b >= 0;
     }
     return m;
+}
+
+// At high background, a three-tick change of float can cross
+// several read boundaries. Hold the count and both brackets fixed.
+static void bright(void) {
+    Device d = specimen(1, 3, 25, false);
+    assert(quiet(&d, 1499, 7) == 0 &&
+           "Keep the node discharged when background crosses before the pull");
+    Exposure chosen = place_reads(quiet, &d, 6);
+    assert(chosen.read == 92 && chosen.pull == 23 &&
+           "Re-evaluate the bright example after changing read placement");
+    for (int i = 0; i < 4; i++) {
+        Exposure s = {201, 92 + 3 * i, 23 - i, 0};
+        Boundaries b = probe_boundaries(quiet, &d, s);
+        Margin m = measure(d, s, koi6002ae.tx, 9, 128);
+        assert(b.extra[1] == 0 && b.extra[2] == 3 &&
+               "Compare timings indistinguishable by both quiet brackets");
+        assert((i != 0 || m.misses == 128) && (i != 3 || m.splits == 128) &&
+               "Keep optical evidence independent of a successful calibration");
+        printf("B 25 uA R%d P%d quiet / first / second %.3f %.3f %.3f mV\n", s.read, s.pull,
+               m.quiet, m.first, m.second);
+    }
 }
 
 static void nearby(void) {
@@ -413,6 +437,7 @@ static void streams(void) {
 
 void electrical_margin(bool expanded) {
     streams();
+    bright();
     nearby();
     drift();
     dark_twins();

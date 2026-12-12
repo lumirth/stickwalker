@@ -1,10 +1,11 @@
 # What makes a good Stickwalker receiver?
 
 **I'd spend complexity on calibration and keep the repeating measurement
-simple.** My first choice is a single pull with one carefully timed
-read, repeated fast enough to see several parts of the same flash.
-I'd happily use a more elaborate sequence of pulls to choose it. The
-hard part is earning the right to treat a quiet interval as a blank bit.
+simple.** My first question on a new Stick would be whether G5 crosses
+on its own. If it does, start by timing that crossing. If it stays
+high, try a single pull-down and a carefully timed read, repeated fast
+enough to see several parts of a flash. I'd happily use more elaborate
+switching to choose either measurement.
 
 This is our current engineering judgment. Change the recommendation
 here when the evidence changes. Keep calculations with the experiments.
@@ -30,11 +31,24 @@ Charge left by the previous *gate* still matters, particularly when
 starting or changing cadence.
 
 **Ask the node where the boundary is.** Use [two quiet transitions](headroom.md)
-before discovery. Keep some room above the quiet count so the Stick
+when the control step resolves them. Keep some room above the quiet count so the Stick
 can see the crossing move on restart. When deciding whether to reuse
 a setting, I'd [probe on either side of the old boundary](placement.md#ask-a-second-question-before-reusing-a-setting).
 An unchanged operating count can hide lost sensitivity. A changed
 boundary calls for another look. It doesn't say the link has failed.
+
+**Keep a local quiet reference.** I'd use [readings half a bit apart](illumination.md#quiet-without-knowing-the-message)
+before trusting a fixed threshold in a bright room. The gaps help us
+separate slow drift from a pulse before decoding. I'd spend a few
+spaced reads on the crossing if that's what lets us keep the reference.
+A single bit can still win when the background holds steady. We need
+to know how long the circuit remembers light before claiming a gap.
+
+**Prefer a constant load.** In bright conditions a pull-up can slow
+the discharge. Leave it on if the crossing still fits. A timed pull-up
+rescues a region where neither steady load worked, but a single late
+write can impersonate light. I'd use it if the simpler settings really
+lose useful exchanges and the timing risk is small enough to justify it.
 
 **Use extra switches during calibration.** In darkness I'd
 deliberately [pull down, up, then down again](edges.md#another-question-in-the-dark).

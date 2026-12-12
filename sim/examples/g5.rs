@@ -15,6 +15,9 @@ const PC: u32 = 0x40380000;
 const MUX: u32 = 0x60009018;
 const INPUT: u32 = 0x1200;
 const PULL: u32 = 0x80;
+const UP: u32 = 0x100;
+#[path = "g5/ambient.rs"]
+mod ambient;
 #[path = "g5/placement.rs"]
 mod placement;
 
@@ -96,7 +99,7 @@ unsafe extern "C" {
     fn g5_joint(words: *const Reading, count: u32, cadence: u32, result: *mut i32);
     fn g5_stream(words: *const Reading, count: u32, result: *mut i32) -> u32;
     fn g5_free(f: *mut c_void);
-    fn g5_step(f: *mut c_void, until: f64, drive: bool, down: bool) -> bool;
+    fn g5_step(f: *mut c_void, until: f64, drive: bool, down: bool, up: bool, extra: f64) -> bool;
     fn g5_decode(
         mhz: u32,
         codes: *const Reading,
@@ -122,8 +125,19 @@ struct Access {
     write: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bias {
+    TimedDown,
+    Floating,
+    PullUp,
+    LateUp(usize), // enable this many CPU cycles after release
+}
+
 #[derive(Clone, Copy)]
 struct Profile {
+    bias: Bias,
+    extra_current: fn(u64) -> f64,
+    between: usize, // delay NOPs moved into each gap between dedicated reads
     duration_us: u64,
     dma: bool,
     // Target cycles at 9 cycles per MMIO. Zero selects the 80 MHz register control.
@@ -211,7 +225,11 @@ fn end_tick(p: Profile) -> u64 {
 }
 fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<Reading>) {
     let (log, records) = observe(unit, p, edges);
-    let codes = records
+    (log, falling_counts(records))
+}
+
+fn falling_counts(records: Vec<Record>) -> Vec<Reading> {
+    records
         .into_iter()
         .map(|r| {
             assert!(
@@ -230,8 +248,7 @@ fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
                 code,
             }
         })
-        .collect();
-    (log, codes)
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,7 +288,20 @@ fn observe(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
         // TRM v1.8 table 6.11-1, route G5 to PRO_ALONEGPIO_IN5.
         m.bus.write32(GPIO + 0x154 + 4 * 226, 0x85).unwrap();
     }
-    let code = p.program().assemble(p.delay, p.tail, p.post);
+    let image = p.program();
+    let mut code = image.assemble(p.delay, p.tail, p.post);
+    if p.between > 0 {
+        // Each EE.GET_GPIO_IN occupies three bytes. Move complete two-byte
+        // NOPs from just before the reads. The last read stays put.
+        assert!(p.packed && p.delay >= 9 * p.between);
+        assert_eq!(image.off - image.reads, 30);
+        let mut first = image.reads - 2 * (p.tail + p.post);
+        for reads in (1..10).rev() {
+            let bytes = 2 * p.between;
+            code[first - bytes..first + 3 * reads].rotate_left(bytes);
+            first -= bytes;
+        }
+    }
     // Vary the starting bus phase with zero to two NOPs before
     // the program. Take their encoding from the assembled padding.
     assert!(p.launch <= 2);
@@ -286,10 +316,14 @@ fn observe(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
     m.bus.load_bytes(entry, &code).unwrap();
     m.cores[0].pc = PC;
     let input = if p.filter { INPUT | 0x8000 } else { INPUT };
-    for (i, v) in [BIT, RAM, GPIO, MUX, input, input | PULL]
-        .into_iter()
-        .enumerate()
-    {
+    // Keep the instruction and bus costs identical for all bias choices.
+    let (off, on) = match p.bias {
+        Bias::TimedDown => (input, input | PULL),
+        Bias::Floating => (input, input),
+        Bias::PullUp => (input | UP, input | UP),
+        Bias::LateUp(_) => (input, input | UP),
+    };
+    for (i, v) in [BIT, RAM, GPIO, MUX, off, on].into_iter().enumerate() {
         m.cores[0].set_ar(i as u8, v);
     }
     if p.packed {
@@ -431,6 +465,18 @@ fn capture(
     start: f64,
     period_scale: f64,
 ) -> Vec<Reading> {
+    falling_counts(replay(unit, p, log, wire, cm, start, period_scale))
+}
+
+fn replay(
+    unit: Unit,
+    p: Profile,
+    log: &[Access],
+    wire: &[u8],
+    cm: f64,
+    start: f64,
+    period_scale: f64,
+) -> Vec<Record> {
     let f = Circuit(unsafe {
         g5_new(
             f64::from(unit.l2_mv) / 1000.,
@@ -451,13 +497,22 @@ fn capture(
     });
     assert!(!f.0.is_null());
     let mut high = false;
-    let (mut drive, mut down, mut out) = (false, false, false);
+    let (mut drive, mut down, mut up, mut out) = (false, false, false, false);
     let mut edges = vec![];
     let mut at = 0;
-    let mut advance = |end: u64, drive, down| {
+    let mut advance = |end: u64, drive, down, up| {
         while at < end {
             at += 1;
-            let next = unsafe { g5_step(f.0, at as f64 / TICKS as f64, drive, down) };
+            let next = unsafe {
+                g5_step(
+                    f.0,
+                    at as f64 / TICKS as f64,
+                    drive,
+                    down,
+                    up,
+                    (p.extra_current)(at),
+                )
+            };
             if next != high {
                 edges.push((at, next));
                 high = next;
@@ -473,18 +528,23 @@ fn capture(
         if p.apb {
             change = change.next_multiple_of(3);
         }
-        if a.address == MUX && a.write.is_some_and(|v| v & PULL != 0) {
+        if a.address == MUX
+            && a.write.is_some_and(|v| {
+                v & PULL != 0 || (matches!(p.bias, Bias::LateUp(_)) && v & UP != 0)
+            })
+        {
             change += (p.slip)(gate);
             if gate == 19 {
                 change -= p.early_ticks;
             }
             gate += 1;
         }
-        advance(change, drive, down);
+        advance(change, drive, down, up);
         match (a.address, a.write) {
             (MUX, Some(v)) => {
-                assert_eq!(v & !(PULL | 0x8000), INPUT, "Require digital G5 input");
+                assert_eq!(v & !(PULL | UP | 0x8000), INPUT, "Require digital G5 input");
                 down = v & PULL != 0;
+                up = v & UP != 0;
             }
             (addr, Some(BIT)) if addr == GPIO + 8 => out = true,
             (addr, Some(BIT)) if addr == GPIO + 0x24 => drive = true,
@@ -494,8 +554,8 @@ fn capture(
         }
         assert!(!drive || (out && !down));
     }
-    advance(end_tick(p), drive, down);
-    let (actual, codes) = execute(unit, p, &edges);
+    advance(end_tick(p), drive, down, up);
+    let (actual, codes) = observe(unit, p, &edges);
     assert!(
         actual == log,
         "Signal-dependent timing needs live circuit feedback"
@@ -1199,6 +1259,9 @@ fn main() {
         ..unit
     };
     let base = Profile {
+        bias: Bias::TimedDown,
+        extra_current: |_| 0.,
+        between: 0,
         duration_us: 212,
         dma: false,
         stride: 0,
@@ -1218,6 +1281,10 @@ fn main() {
         drive: 500., // 2 kΩ recharge stress
         scene: 0,
     };
+    if std::env::args().any(|s| s == "--ambient") {
+        ambient::run(base);
+        return;
+    }
     let expanded = std::env::args().any(|s| s == "--placement");
     placement::run(base, expanded);
     if expanded {

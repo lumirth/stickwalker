@@ -1,10 +1,29 @@
 # From light to a reply
 
 Start with [what we favor in a receiver and why](design.md).
-Run the experiments offline from the repository root.
+
+## How to reason about a receiver
+
+1. [What can the original pair do?](standard.md) Compare both directions
+   of an exchange. [Where the light comes from](illumination.md) explains
+   why two seemingly similar rooms can call for different measurements.
+2. [What does the node store?](#what-the-node-stores) Follow charge through
+   a reset, then ask [which differences reach software](g5.md).
+3. [Where should the threshold fall?](headroom.md) Distinguish physical
+   margin from what [the Stick can establish](placement.md) by changing
+   one electrical action at a time.
+4. [When does silence mean a blank bit?](phase.md) Use [quiet gaps](illumination.md#quiet-without-knowing-the-message)
+   to infer the baseline and [both edges](edges.md) to bound visibility.
+   Ask which [competing messages](joint.md) still explain the readings.
+
+## Reproduce the evidence
+
+Run from the repository root. Only the spectrum calculation below
+needs the [source cache](../SOURCES.md).
 
 | Command | What it tests |
 | --- | --- |
+| `python3 tools/ambient.py` | [Spectrum, direction, background and crossing time](illumination.md) from the source curves |
 | `python3 tests/optics.py` | [Light, RXD and serial behavior](../tests/optics/receiver.c) and [the diode circuit](../tests/optics/circuit.c), without any game code or packed game layouts |
 | `python3 tests/peers.py` | [Timed peers](../docs/protocol.md) at the byte interface and [independent endpoints](../tests/peers/physical.c) communicating through light |
 | `python3 tests/peers.py --standard > /tmp/peers.csv` | [Original pair comparisons](standard.md) including operating margins, recovery and retry behavior |
@@ -21,6 +40,7 @@ Run the experiments offline from the repository root.
 | `python3 tests/receiver.py --map` | [Split pulse counts](discovery.md) versus phase, irradiance and unit, as CSV |
 | `python3 tests/peers.py --substitute` | [G5 substitutions](standard.md#substituting-the-stick) against the original pairs |
 | [Standalone K150 sampler](../sim/README.md#standalone-g5-experiment) | [What the LX7 stores](g5.md) when G5 drives, floats and pulls down through a pulse |
+| [Standalone sampler](../sim/README.md#standalone-g5-experiment) with `-- --ambient` | [Quiet references during traffic and natural discharge](illumination.md) |
 | [Standalone sampler](../sim/README.md#standalone-g5-experiment) with `-- --placement` | [Quiet calibration on the compiled loop](placement.md), including finite recharge, restart phase and background drift |
 
 See [what the peer models support](peers.md) before interpreting an

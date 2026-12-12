@@ -1,6 +1,6 @@
 // Standalone IRAM sampler. ESP-IDF v5.5.1 S3 gpio_reg.h and io_mux_reg.h.
 // a0 = GPIO5 mask, a1 = destination SRAM, a2 = GPIO base, a3 = IO_MUX_GPIO5,
-// a4 = input, a5 = input with WPD. Output matrix set by fixture.
+// a4 and a5 select the two input bias settings. Output matrix set by fixture.
 // No scheduling from the signal. Either raw words or exact G5 bits.
 .text
 // Emit one loop per cadence. The header identifies the movable NOP

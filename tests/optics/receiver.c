@@ -215,6 +215,17 @@ static void ambient(void) {
     assert(dense(8.1, harder, 490, 50).count == 24);
     assert(!dense(1, easier, 490, 50).front.edges);
     assert(dense(5, easier, 490, 50).front.edges > dense(5, harder, 490, 50).front.edges);
+    // Same change as the G5 ramp at 0.045 µA per µW/cm². No peer.
+    // The filtered peer hypothesis can itself mistake a step for a start.
+    Detector filtered = {4.5, 2, true};
+    double duration = 160e6 / nominal.baud;
+    for (int abrupt = 0; abrupt <= 1; abrupt++) {
+        Light l = {0};
+        illuminate(&l, (Span){0, duration, abrupt ? 9 : 0, 9});
+        Observation r = observe(&l, filtered, nominal, 0, 490, 20);
+        assert(r.count == (unsigned)abrupt && (!abrupt || r.wire[0] == 0xff) &&
+               "Compare the same change in illumination at two rates before assuming DC rejection");
+    }
     // At-port square wave. Its orientation and amplitude after window
     // loss are independent of the overhead stimulus in IrPHY A.1.
     for (int khz = 20; khz <= 200; khz += 20) {

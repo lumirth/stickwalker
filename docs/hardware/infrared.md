@@ -111,6 +111,8 @@ spectrum, direction, window and response of the device being studied.
 Two sources of equal visible brightness can put different currents through
 the diode. A claim about indoor lighting needs evidence for its infrared
 content. Visible flicker alone gives no modulation amplitude at G5.
+See the [spectral and angular calculation](../../infrared/illumination.md#what-does-the-diode-face)
+for two spectra at equal illuminance and the effect of a facing shadow.
 
 [IrPHY v1.4](../../SOURCES.md#interfaces) Appendix A.1, p. 28, defines
 separate interference conditions. A.1 is normative for that standard

@@ -38,6 +38,15 @@ conclusion, report both outcomes and the assumption that separates them.
   [IR928-6C/F1 rev 4][optics/ir928-6c-f1.pdf]. The suffix matters for the
   optical ratings.
 
+## Illumination
+
+- [ASTM G173-03 spectra][optics/astm-g173.csv] via pvlib 0.13.1.
+  Use the direct normal column. See the [reference conditions](https://www.nlr.gov/grid/solar-resource/spectra-am1.5).
+- CIE 2019, [spectral luminous efficiency for photopic vision][optics/photopic.csv],
+  [DOI 10.25039/CIE.DS.dktna2s3](https://doi.org/10.25039/CIE.DS.dktna2s3).
+  [Illuminant A](https://www.cie.co.at/publications/colorimetry-part-2-cie-standard-illuminants-0)
+  motivates the 2,856 K thermal comparison.
+
 ## Processor and tools
 
 - Espressif [PICO-1 v1.2][esp32s3/pico.pdf] for the installed package,
@@ -146,6 +155,8 @@ out of this collection.
 [esp32s3/s3.pdf]: https://www.espressif.com/sites/default/files/documentation/esp32-s3_datasheet_en.pdf
 [esp32s3/trm.pdf]: https://www.espressif.com/sites/default/files/documentation/esp32-s3_technical_reference_manual_en.pdf
 [esp32s3/xtensa.pdf]: https://github.com/espressif/xtensa-isa-doc/releases/download/latest/Xtensa.pdf
+[optics/astm-g173.csv]: https://raw.githubusercontent.com/pvlib/pvlib-python/v0.13.1/pvlib/data/ASTMG173.csv
+[optics/photopic.csv]: https://files.cie.co.at/Publications-datasets/CIE_sle_photopic.csv
 [optics/bpv10nf.pdf]: https://www.vishay.com/docs/81503/bpv10nf.pdf
 [optics/ir928-6c-f1.pdf]: https://www.endrich.com/Datenbl%C3%A4tter/Sensoren/IR928-6C_F1%286-1%29.pdf
 [peers/auk-6002al.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-UD4/DSAUD0078862.pdf

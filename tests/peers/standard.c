@@ -356,6 +356,15 @@ static void study(bool ds, bool report, Comparison *c) {
         t.width_limit = limit;
         run(true, "pulse", ds, t);
     }
+    // Same settled port background as the G5 passive discharge study.
+    // Give both original peers the same incident pulse peak.
+    for (int cm = 10; cm <= 20; cm += 10) {
+        t = facing;
+        t.cm = cm;
+        t.dc = 490;
+        t.filtered = true;
+        run(true, "steady", ds, t);
+    }
     // Hold the optical signal fixed near the filtered decision boundary.
     // Static changes of threshold bound a sensitivity experiment, not a
     // stochastic simulation of background noise.

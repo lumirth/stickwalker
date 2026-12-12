@@ -69,13 +69,18 @@ void g5_free(Fixture *f) {
     free(f);
 }
 
-bool g5_step(Fixture *f, double until, bool driving, bool down) {
-    Load load = {.background = f->b.background};
+bool g5_step(Fixture *f, double until, bool driving, bool down, bool up, double extra) {
+    assert(!(down && up));
+    Load load = {.background = f->b.background + extra};
     if (driving) {
         load.bias = f->b.diode.supply;
         load.conductance = f->drive;
     } else if (down)
         load.conductance = 1000 / f->b.pull_kohm;
+    if (up) {
+        load.bias = f->b.diode.supply;
+        load.conductance += 1000. / 45; // independent of pull-down, including during drive
+    }
     evolve(&f->pad, f->b, &f->l, load, until);
     return f->pad.high;
 }

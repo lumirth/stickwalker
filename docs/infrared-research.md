@@ -20,6 +20,7 @@ work out which conclusions hold across them and which depend on a choice.
 | Which transceiver receives it? | [Package geometry and wiring](hardware/peers.md#what-is-u5) | Several parts fit. Keep the walker and cartridge choices independent. |
 | Which receiver conclusions survive changes of model? | [Independent optical and serial tests](../infrared/peers.md) | An input specification can constrain several responses with very different behavior in between. |
 | How much of a pulse can G5 measure? | [Differential timing and competing byte sequences](../infrared/receiver.md) | A stable difference between two crossing times can still leave a GPIO read dangerously close to the dark crossing. |
+| What if quiet light discharges G5? | [Spectrum, electrical slope and quiet references](../infrared/illumination.md) | A quiet measurement can track the room while the sender is active. |
 | How much light does G5 need? | [Diode and pad specifications](hardware/infrared.md#peer-to-stick) | A current at a specified bias and wavelength cannot by itself predict a GPIO transition. |
 | What can firmware observe? | [S3 timing experiments](hardware/esp32s3.md#which-events-can-firmware-see) | An edge, a peripheral event and a result available to code can occur at different times. |
 | Did both sides succeed? | [Timed exchanges and saved records](protocol.md#two-walkers) | A valid checksum, a local completion and matching durable outcomes are separate claims. |

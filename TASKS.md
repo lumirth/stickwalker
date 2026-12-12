@@ -80,6 +80,13 @@ pull-up between pull-downs distinguishes units that look identical
 under the ordinary probe. Can the Stick use that information to
 choose a simple receive setting with room for both quiet and light?
 
+[Background can drive the measurement](infrared/illumination.md).
+A pair of readings roughly half a bit apart can recover quiet during
+traffic if electrical memory is short enough. Can we establish that
+interval after our own transmission, and tell when a simpler constant
+load gives enough margin? Compare changes that share a cause across
+readings with the same disturbance confined to one action.
+
 Keep electrical reserve separate from evidence about the sender. No
 experimental decoder is ready for a real save.
 

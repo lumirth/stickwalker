@@ -1,4 +1,4 @@
-"""Read Vishay 81503 rev 2.3 figure 5 from the pinned PDF with Poppler."""
+"""Read Vishay 81503 rev 2.3 figures 5–7 from the pinned PDF with Poppler."""
 
 import re
 import subprocess
@@ -7,13 +7,12 @@ from itertools import pairwise
 from pathlib import Path
 
 
-def curve():
+def trace(origin_x, origin_y):
     pdf = Path(__file__).resolve().parents[1] / ".sources/optics/bpv10nf.pdf"
     svg = subprocess.check_output(
         ["pdftocairo", "-f", "3", "-l", "3", "-svg", pdf, "-"]
     )
-    # Plot bounds in PDF points from the major grid. The C-V trace is a
-    # single cubic path. Use its centerline, ignoring stroke width.
+    # Select a cubic path by its transform. Follow the stroke centerline.
     paths = []
     for element in ET.fromstring(svg).iter():
         d = element.get("d", "").split()
@@ -23,8 +22,8 @@ def curve():
         numbers = list(map(float, re.findall(r"-?[0-9.]+", transform)))
         if (
             len(numbers) == 6
-            and abs(numbers[4] - 98.287) < 0.1
-            and abs(numbers[5] - 548.87) < 0.1
+            and abs(numbers[4] - origin_x) < 0.1
+            and abs(numbers[5] - origin_y) < 0.1
         ):
             paths.append((numbers, d))
     if len(paths) != 1:
@@ -33,7 +32,6 @@ def curve():
         )
     (sx, xy, yx, sy, x0, y0), d = paths[0]
     assert (sx, xy, yx, sy) == (1, 0, 0, -1)
-    points = [(0.0, 11.0)]  # Zero-bias typical from the table, off the log axis.
     p = list(map(float, d[1:3]))
     for i in range(3, len(d), 7):
         assert d[i] == "C"
@@ -43,10 +41,17 @@ def curve():
             t = j / 256
             w = [(1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t**3]
             x, y = (sum(a * b for a, b in zip(w, v[k::2])) for k in range(2))
-            bias = 10 ** ((x0 + x - 98.332) / 49.202 - 1)
-            pf = 12 * (664.144 - y0 + y) / 133.32
-            assert bias > points[-1][0]
-            points.append((bias, pf))
+            yield x0 + x, y0 - y
+    yield x0 + p[0], y0 - p[1]
+
+
+def curve():
+    points = [(0.0, 11.0)]  # Zero-bias typical from the table, off the log axis.
+    for x, y in trace(98.287, 548.87):
+        bias = 10 ** ((x - 98.332) / 49.202 - 1)
+        pf = 12 * (664.144 - y) / 133.32
+        assert bias > points[-1][0]
+        points.append((bias, pf))
     return points
 
 

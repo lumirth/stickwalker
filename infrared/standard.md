@@ -136,6 +136,9 @@ The A(E) has a separate LED supply. Neither its actual drive nor its
 voltage under load follows from the older circuit or an ADC warning.
 
 **Background.** A settled 490 µW/cm² cancels in the filter by construction.
+Both pairs finish at 5, 10 and 20 cm under this hypothesis (CSV
+`steady`). This is a useful [comparison for G5](illumination.md).
+A sudden increase can still produce a false start in the filter.
 At 25 cm a fixed upward threshold shift of three [example RMS noise levels](peers.md#how-does-background-light-enter)
 from 4.50 to 4.685 µW/cm² breaks both exchanges. At 24 cm both still
 finish. This tests sensitivity to a perturbation. Actual noise, saturation,
