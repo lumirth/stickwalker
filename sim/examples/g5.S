@@ -3,10 +3,10 @@
 // a4 = input, a5 = input with WPD. Output matrix set by fixture.
 // No scheduling from the signal. Either raw words or exact G5 bits.
 .text
-// Same-sized images for delay=0..63. Move NOPs across the pull write.
+// Same-sized images for every available delay. Move NOPs across the pull write.
 // The fixture loads exactly one image into IRAM for an entire run.
 .set delay, 0
-.rept 64
+.rept slots+1
     s32i a4, a3, 0
     s32i a0, a2, 0x08
     s32i a0, a2, 0x24
@@ -26,7 +26,6 @@
     memw
     // Under the nine-cycle MMIO scenario the dedicated loop costs
     // 132 cycles plus padding. Vary only the floating interval.
-    .set spare, 63-delay+padding
     .if early
     // First discharge begins 12 cycles after release at IO=9.
     nop.n
@@ -38,7 +37,6 @@
     .endr
     s32i a4, a3, 0
     memw
-    .set spare, spare-12-early
     .endif
     .if packed
     // Finish the previous record while the current gate floats.
@@ -64,9 +62,8 @@
     // pipeline fill. The simulator initializes scratch and a15 to zero.
     s32i a13, a1, 0
     s32i a14, a1, 4
-    .set spare, spare-18
     .endif
-    .rept spare
+    .rept slots-delay
     nop.n
     .endr
     s32i a5, a3, 0

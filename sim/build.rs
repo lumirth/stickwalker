@@ -14,14 +14,17 @@ fn main() {
     let object = out.join("g5.o");
     let mut programs = String::from("&[\n");
     let raw = [0, 600, 625, 624, 375, 250, 249, 200].map(|n| (n, 0, 0));
-    for (cadence, packed, early) in raw
-        .into_iter()
-        .chain([(600, 1, 0), (600, 1, 27), (600, 0, 27)])
+    for (cadence, packed, early) in
+        raw.into_iter()
+            .chain([(201, 1, 0), (600, 1, 0), (600, 1, 27), (600, 0, 27)])
     {
         let name = format!("programs-{cadence}-{packed}-{early}.bin");
         let compact = packed != 0;
         let dedicated = i32::from(cadence != 0);
         let padding = (cadence - 132).max(0);
+        // Let the assembler spend any remaining float slots on delay.
+        let slots = 63 + padding - 18 * packed - if early > 0 { 12 + early } else { 0 };
+        let count = slots + 1;
         let assembled = Command::new(tools.join("xtensa-esp32s3-elf-as"))
             .args([
                 "--no-transform",
@@ -32,7 +35,7 @@ fn main() {
                 "--defsym",
                 &format!("early={early}"),
                 "--defsym",
-                &format!("padding={padding}"),
+                &format!("slots={slots}"),
                 "-o",
             ])
             .arg(&object)
@@ -49,7 +52,7 @@ fn main() {
         assert!(binary.success());
         writeln!(
             programs,
-            r#"(({cadence},{compact},{early}), include_bytes!("{name}")),"#
+            r#"(({cadence},{compact},{early}), {count}, include_bytes!("{name}")),"#
         )
         .unwrap();
     }
@@ -69,6 +72,7 @@ fn main() {
             "../infrared/receive.c",
             "../infrared/stream.c",
             "../infrared/phase.c",
+            "../infrared/joint.c",
             "../tests/receiver/reference.c",
             "../tests/receiver/world.c",
             "examples/g5.c",

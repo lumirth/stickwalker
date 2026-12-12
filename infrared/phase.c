@@ -5,21 +5,14 @@
 // No assumed transfer curve. For each depth of drop below quiet, a flash
 // has a single (possibly empty) interval in which it reaches that depth.
 // A response can be arbitrary inside these nested intervals.
-enum {
-    MAX_SAMPLES = 384,
-    LEVELS = 10,
-    HALF_SUPPORT = 600,
-    MAX_MODES = 3,
-    MAX_PPM = 18000,
-    PERIOD_DEN = 480,
-    MIN_PERIOD_NUM = 1000000 - MAX_PPM
-};
+enum { MAX_SAMPLES = 384, LEVELS = 10, HALF_SUPPORT = PHASE_SUPPORT / 2, MAX_MODES = 3 };
 typedef struct {
     int sample, depth, slot;
 } Hit;
 typedef struct {
     int cadence, modes;
     int slots, n, hits;
+    bool visible;
     int ceiling[MAX_SAMPLES];
     Hit hit[MAX_SAMPLES];
     Possibilities out;
@@ -100,7 +93,7 @@ static void project(Search *s, Period p) {
             return;
         if (k % 10) {
             uint32_t mask = 1u << (k / 10 * 8 + k % 10 - 1);
-            if (possible)
+            if (possible && (required || !s->visible))
                 flash |= mask;
             if (!required)
                 blank |= mask;
@@ -163,12 +156,16 @@ static void place(Search *s, int i, Period low, Period high) {
     }
 }
 
-Possibilities phase_read(const int *code, unsigned n, unsigned cadence, unsigned frames,
-                         unsigned error, unsigned period_ppm, unsigned modes) {
+static Possibilities solve(const int *code, unsigned n, unsigned cadence, unsigned frames,
+                           unsigned error, unsigned period_ppm, unsigned modes, int baseline,
+                           bool visible) {
     assert(modes >= 1 && modes <= MAX_MODES && n <= MAX_SAMPLES && frames >= 1 && frames <= 3 &&
-           cadence > 0 && cadence <= 1000 && error <= 10 && period_ppm <= MAX_PPM);
-    Search s = {
-        .modes = (int)modes, .slots = (int)frames * 10, .cadence = (int)cadence, .n = (int)n};
+           cadence > 0 && cadence <= 1000 && error <= 10 && period_ppm <= PHASE_PPM);
+    Search s = {.visible = visible,
+                .modes = (int)modes,
+                .slots = (int)frames * 10,
+                .cadence = (int)cadence,
+                .n = (int)n};
     // The lowest permissible quiet code suffices. Any solution with a
     // higher baseline can be capped here, preserving the interval property.
     int peak[MAX_MODES] = {0};
@@ -182,7 +179,9 @@ Possibilities phase_read(const int *code, unsigned n, unsigned cadence, unsigned
             s.ceiling[i] = LEVELS;
             continue;
         }
-        int quiet = peak[i % s.modes];
+        int quiet = baseline ? baseline : peak[i % s.modes];
+        if (code[i] > quiet + (int)error)
+            return (Possibilities){0};
         s.ceiling[i] = quiet - code[i] + (int)error;
         int depth = quiet - code[i] - (int)error;
         if (depth > 0)
@@ -190,8 +189,19 @@ Possibilities phase_read(const int *code, unsigned n, unsigned cadence, unsigned
     }
     // 240 MHz / 115200 = 1,000,000 / 480.
     int e = (int)period_ppm;
-    place(&s, 0, (Period){1000000 - e, PERIOD_DEN}, (Period){1000000 + e, PERIOD_DEN});
+    place(&s, 0, (Period){1000000 - e, PHASE_DEN}, (Period){1000000 + e, PHASE_DEN});
     return s.out;
+}
+
+Possibilities phase_read(const int *code, unsigned n, unsigned cadence, unsigned frames,
+                         unsigned error, unsigned period_ppm, unsigned modes) {
+    return solve(code, n, cadence, frames, error, period_ppm, modes, 0, false);
+}
+
+Possibilities phase_frame(const int *code, unsigned n, unsigned cadence, int quiet, unsigned error,
+                          bool visible) {
+    assert(quiet > 0 && quiet < 10);
+    return solve(code, n, cadence, 1, error, PHASE_PPM, 1, quiet, visible);
 }
 
 // At -1.8% the minimum flash spacing is 12275/6 cycles.
@@ -200,9 +210,9 @@ Possibilities phase_read(const int *code, unsigned n, unsigned cadence, unsigned
 unsigned quiet_span(unsigned cadence, unsigned modes) {
     assert(cadence > 0 && cadence <= 1000 && modes >= 1 && modes <= MAX_MODES);
     unsigned dt = cadence * modes, width = 2 * HALF_SUPPORT;
-    if (PERIOD_DEN * (dt + width) < MIN_PERIOD_NUM)
+    if (PHASE_DEN * (dt + width) < PHASE_MIN)
         return modes * (2 + width / dt);
-    if (dt > width && PERIOD_DEN * dt < MIN_PERIOD_NUM)
-        return modes * (2 + PERIOD_DEN * width / (MIN_PERIOD_NUM - PERIOD_DEN * dt));
+    if (dt > width && PHASE_DEN * dt < PHASE_MIN)
+        return modes * (2 + PHASE_DEN * width / (PHASE_MIN - PHASE_DEN * dt));
     return 0;
 }

@@ -375,12 +375,17 @@ static void recharge(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--joint")) {
+        joint_trials();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--map")) {
         explore(true);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--cadence")) {
         cadences();
+        joint_trials();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--shape")) {
@@ -413,5 +418,6 @@ int main(int argc, char **argv) {
         feedback(false);
         oscillator();
         cadences();
+        joint_trials();
     }
 }

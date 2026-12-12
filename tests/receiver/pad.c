@@ -36,11 +36,19 @@ void prepare_pad(InstrumentPad *p, double rate, double gain, double start) {
     p->cached = -1;
 }
 
-void prepare_specimen(InstrumentPad *p, int unit) {
-    prepare_pad(p, 1, .055, 0);
+void use_joint(InstrumentPad *p, unsigned stride) {
+    assert(!p->gates && stride >= 180 && stride <= 600);
+    p->stride = stride;
+    p->tune_count = quiet_span(stride, 1);
+    assert(p->tune_count);
+    p->next = p->release + stride / (240 * p->rate);
+}
+
+void load_specimen(InstrumentPad *p, int unit) {
+    assert(!p->gates);
     if (unit) {
         p->circuit.fixed_pf = 4;
-        p->circuit.sensitivity = .045;
+        p->circuit.sensitivity *= .045 / .055;
         p->pull.conductance = 1000. / 37;
         p->pull.background = .3;
         p->full = charge(p->circuit, 3.3);
@@ -48,21 +56,28 @@ void prepare_specimen(InstrumentPad *p, int unit) {
     }
 }
 
-// Calibration is part of reception. Use only observed groups. Four
-// consecutive gates span more than one bit, so even a stream of zero
-// bytes supplies an unaffected gate under the short-pulse model.
+void prepare_specimen(InstrumentPad *p, int unit) {
+    prepare_pad(p, 1, .055, 0);
+    load_specimen(p, unit);
+}
+
+// Calibration is part of reception. Use only observed groups. Use the quiet run bound
+// for the selected cadence, including when a stream is already present.
 static void calibrate(InstrumentPad *p, int code) {
     if (code > p->peak)
         p->peak = code;
-    if (++p->trials < 4)
+    if (++p->trials < (p->stride ? p->tune_count : 4))
         return;
-    if (p->peak == 10 && p->first + 10 <= 70)
+    // The compact loop spends 18 slots packing its previous record.
+    // The earlier instrument had a separate 63-slot delay bank.
+    unsigned limit = p->stride ? p->stride - 80 : 70;
+    if (p->peak == 10 && p->first + 10 <= limit)
         p->first += 10;
     else if (p->peak < 9 && p->first >= 7u + 9 - p->peak)
         p->first -= 9 - p->peak;
     else if (p->peak >= 3 && p->peak < 10)
         p->reader.quiet = p->peak;
-    else if (p->peak == 10 && p->first < 70)
+    else if (p->peak == 10 && p->first < limit)
         p->first++;
     p->cached = -1;
     p->trials = p->peak = 0;
@@ -72,12 +87,16 @@ static void calibrate(InstrumentPad *p, int code) {
 // local transmission is unavailable, even if its end would be visible.
 int sample_pad(InstrumentPad *p, Span input, bool muted) {
     assert(input.end <= p->next);
+    unsigned stride = p->stride ? p->stride : 600;
     if (muted) {
+        p->turn = true;
+        if (p->joint.cadence)
+            joint_mute(&p->joint);
         p->reader.active = false;
         p->reader.used = 0;
         p->incident.count = 0;
         p->release = input.end;
-        p->next = p->release + 2.5 / p->rate;
+        p->next = p->release + stride / (240 * p->rate);
         return G5_LISTEN;
     }
     if (input.from || input.to)
@@ -88,24 +107,45 @@ int sample_pad(InstrumentPad *p, Span input, bool muted) {
     // the circuit result only, never substitute the estimated background.
     int code;
     if (p->incident.count)
-        code = pad_code(p, &p->incident, 548);
+        code = pad_code(p, &p->incident, stride - 52);
     else {
         if (p->cached < 0 || p->cached_background != p->pull.background) {
-            p->cached = pad_code(p, &p->incident, 548);
+            p->cached = pad_code(p, &p->incident, stride - 52);
             p->cached_background = p->pull.background;
         }
         code = p->cached;
     }
     p->gates++;
     p->incident.count = 0;
-    double center = p->release * p->rate + 1.15;
+    double center = p->release * p->rate + (stride - 48) / 480.;
     p->release = p->next;
-    p->next += 2.5 / p->rate;
+    p->next += stride / (240 * p->rate);
     if (!p->reader.quiet) {
         if (!p->missed)
             calibrate(p, code);
         return G5_LISTEN;
     }
     p->last = (Sample){center, code, p->missed};
+    if (p->stride) {
+        if (!p->joint.cadence) {
+            joint_begin(&p->joint, p->stride, p->reader.quiet, p->error);
+            // The first local transmission may precede calibration.
+            // As on later turns, assume listening begins before the reply.
+            if (p->turn)
+                joint_mute(&p->joint);
+        }
+        return joint_observe(&p->joint, p->last);
+    }
     return observe(&p->reader, p->last);
+}
+
+int read_gate(InstrumentPad *p, Ray *r, bool muted) {
+    double now = p->release, end = p->next;
+    int got;
+    do {
+        double until = fmin(end, boundary(r, now));
+        got = sample_pad(p, incident(r, &(Ray){0}, now, until), muted);
+        now = until;
+    } while (now < end);
+    return got;
 }

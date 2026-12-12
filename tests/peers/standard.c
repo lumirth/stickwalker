@@ -92,6 +92,8 @@ static void check_status(const Cartridge *c) {
 }
 
 typedef struct {
+    unsigned stride, unsupported, inconsistent, borrowed, loaded;
+    double boost;
     unsigned mask; // bit 0 left, bit 1 right
     double response, service;
     unsigned n, passed, wrong, phantom, rejected, received, retries;
@@ -130,13 +132,16 @@ static Result trial(bool report, const char *name, bool ds, Trial t, Comparison 
                 t.throughput * lobe(tx, stick ? 10 : 15) * lobe(rx, target ? 20 : 15);
             if (stick) {
                 assert(e->walker);
-                e->part.tx.intensity = 2.1;
+                e->part.tx.intensity = 2.1 * (side && compare->boost ? compare->boost : 1);
                 e->part.tx.width = 3e6 / (16 * e->part.tx.baud);
                 if (!target)
                     e->path.transmission *= compare->response;
                 e->pad = calloc(1, sizeof(*e->pad));
                 assert(e->pad);
                 prepare_pad(e->pad, e->clock.baud / 115200., target ? .060 : .055, e->start);
+                load_specimen(e->pad, compare->loaded & (1u << side));
+                if (compare->stride)
+                    use_joint(e->pad, compare->stride);
                 e->pad->service = compare->service;
             }
         }
@@ -188,7 +193,10 @@ static Result trial(bool report, const char *name, bool ds, Trial t, Comparison 
             compare->wrong += e->wrong;
             compare->phantom += e->phantom;
             compare->received += e->decoded;
-            compare->rejected += e->pad->reader.rejected;
+            compare->rejected += e->pad->reader.rejected + e->pad->joint.rejected;
+            compare->unsupported += e->pad->joint.unsupported;
+            compare->inconsistent += e->pad->joint.inconsistent;
+            compare->borrowed += e->pad->joint.borrowed;
             free(e->pad);
         }
     }
@@ -209,6 +217,9 @@ static Result ordinary(bool ds, bool report, Trial t, Comparison *c) {
            "Check both original outcomes and first-attempt timing before changing the standard");
     if (c) {
         Result v = trial(false, "substitute", ds, t, c);
+        if (c->stride && !c->n)
+            assert(v.complete && !v.retries &&
+                   "Preserve a local turn through calibration and check first-reply timing");
         c->n++;
         c->passed += v.complete && !v.retries;
         c->retries += v.retries;
@@ -392,28 +403,53 @@ void standard(bool expanded) {
     study(true, expanded, NULL);
 }
 
-void substitute(void) {
-    for (unsigned mask = 1; mask <= 4; mask++) {
-        Comparison c = {.mask = mask == 4 ? 1 : mask, .response = 1, .service = 10};
+void substitute(unsigned stride) {
+    for (unsigned row = 1; row <= (stride ? 6u : 4u); row++) {
+        unsigned mask = row > 4 ? 3 : row;
+        Comparison c = {.loaded = row > 4 ? row - 4 : 0,
+                        .stride = stride,
+                        .mask = mask == 4 ? 1 : mask,
+                        .response = 1,
+                        .service = 10};
         study(mask == 4, false, &c);
         printf("%s mask %u: %u/%u first try, %u retries, %u G5 bytes, %u wrong, %u phantom, %u "
                "refusals, max delay %.2f us\n",
                mask == 4 ? "HGSS" : "trade", c.mask, c.passed, c.n, c.retries, c.received, c.wrong,
                c.phantom, c.rejected, c.max_delta);
+        if (stride) {
+            printf("  %u cycles, B mask %u, %u without coverage, %u inconsistent, %u carried\n",
+                   stride, c.loaded, c.unsupported, c.inconsistent, c.borrowed);
+            assert(!c.wrong && !c.phantom &&
+                   "Examine every delivered byte before counting completions");
+        }
         fflush(stdout);
         assert(c.received &&
                "Confirm the substituted endpoint received data before comparing outcomes");
     }
+    if (stride) {
+        Trial t = facing;
+        t.throughput = .25;
+        t.yaw = 15;
+        for (unsigned mask = 2; mask <= 3; mask++)
+            for (int f = 1; f <= 3; f++) {
+                Comparison c = {
+                    .stride = stride, .mask = mask, .response = 1, .service = 10, .boost = f};
+                Result r = trial(false, "direction", false, t, &c);
+                printf("yaw mask %u right light x%d: complete %u retries %u decisions %u wrong %u "
+                       "phantom %u refused %u\n",
+                       mask, f, r.complete, r.retries, c.received, c.wrong, c.phantom, c.rejected);
+            }
+    }
     for (unsigned i = 0; i < 4; i++) {
         const double us[] = {0, 10, 40, 80};
-        Comparison c = {.mask = 1, .response = 1, .service = us[i]};
+        Comparison c = {.stride = stride, .mask = 1, .response = 1, .service = us[i]};
         Result a = trial(false, "service", false, facing, &c);
         Result b = trial(false, "service", true, facing, &c);
         printf("delivery %.0f us: trade %d HGSS %d, %u wrong %u phantom\n", us[i], a.complete,
                b.complete, c.wrong, c.phantom);
     }
     for (int ds = 0; ds < 2; ds++) {
-        Comparison c = {.mask = 1, .response = .1, .service = 10};
+        Comparison c = {.stride = stride, .mask = 1, .response = .1, .service = 10};
         Result a = trial(false, "spectral", ds, facing, &c);
         printf("10%% return response: %s completion %d\n", ds ? "HGSS" : "trade", a.complete);
     }

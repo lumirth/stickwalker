@@ -7,18 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static int read_gate(InstrumentPad *p, Ray *ray) {
-    double now = p->release;
-    for (;;) {
-        double end = fmin(p->next, boundary(ray, now));
-        bool last = end == p->next;
-        int byte = sample_pad(p, incident(ray, &(Ray){0}, now, end), false);
-        if (last)
-            return byte;
-        now = end;
-    }
-}
-
 static void settle(InstrumentPad *p, int unit, bool busy) {
     prepare_specimen(p, unit);
     Light l = {0};
@@ -26,7 +14,7 @@ static void settle(InstrumentPad *p, int unit, bool busy) {
         transmit(&l, (Path){5, 1}, koi6002ae.tx, 0, (uint8_t[3]){0}, 3);
     Ray r = {&l, 0};
     while (!p->reader.quiet && p->gates < 100)
-        read_gate(p, &r);
+        read_gate(p, &r, false);
     assert(p->reader.quiet && "Check whether the observed crossing fits the pull range");
 }
 
@@ -42,9 +30,9 @@ static Pair split(InstrumentPad *p, double power, double offset) {
                          {t + .05, t + 1.675, power, power},
                          {t + 1.675, t + 1.775, power, 0}}};
     Ray ray = {&l, 0};
-    read_gate(p, &ray);
+    read_gate(p, &ray, false);
     int a = p->reader.quiet - p->last.code;
-    read_gate(p, &ray);
+    read_gate(p, &ray, false);
     return (Pair){a, p->reader.quiet - p->last.code};
 }
 
@@ -147,7 +135,7 @@ static void prefix(double power, double delay) {
     unsigned n = 0;
     for (int i = 1; i <= 4; i++) {
         while (p.next <= start + i * 1e7 / tx.baud) {
-            read_gate(&p, &r);
+            read_gate(&p, &r, false);
             assert(n < 160);
             x[n++] = p.last;
         }
@@ -219,7 +207,7 @@ static void beats(int unit, double period, double power, bool walk, bool sparse)
            unit, period, power, walk ? "walk" : "fixed");
     while (p.next < t.end) {
         unsigned prior = p.reader.starts;
-        int decoded = read_gate(&p, &ray);
+        int decoded = read_gate(&p, &ray, false);
         if (p.reader.starts != prior)
             countdown = 3;
         for (unsigned i = 1; i < 6; i++)
@@ -274,7 +262,7 @@ static void erasure(void) {
     int first = G5_LISTEN;
     while (p.next <= t.end) {
         p.missed = fabs(p.release + 1.15 - (start + .8625 + 5e6 / 115200)) < 3;
-        int got = read_gate(&p, &r);
+        int got = read_gate(&p, &r, false);
         if (first == G5_LISTEN)
             first = got;
         assert(n < 80);
@@ -302,7 +290,7 @@ static void dim(double power) {
     Ray r = {&l, 0};
     unsigned right = 0, wrong = 0, phantom = 0;
     while (p.next < t.end + 100) {
-        int got = read_gate(&p, &r);
+        int got = read_gate(&p, &r, false);
         if (got < 0)
             continue;
         double pos = (p.release - start) * 115200 / 1e7;

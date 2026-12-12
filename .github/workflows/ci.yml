@@ -60,6 +60,7 @@ jobs:
         run: |
           python3 tests/peers.py
           python3 tests/peers.py --substitute
+          python3 tests/peers.py --joint
       - name: Check receiver ambiguity and independent diode calculations
         if: runner.os == 'Linux'
         run: python3 tests/receiver.py --sweep

@@ -48,3 +48,4 @@ void cadences(void);
 void shaping(void);
 void feedback(bool plan);
 void oscillator(void);
+void joint_trials(void);

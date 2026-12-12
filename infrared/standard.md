@@ -143,6 +143,10 @@ gain control and performance under sunlight remain unresolved.
 
 ## Substituting the Stick
 
+The [desktop receiver comparison](joint.md#through-the-game-and-through-the-compiled-loop)
+uses the same placements and service allowance as the online reader below.
+It also varies which Stick has the larger diode load.
+
 Run `python3 tests/peers.py --substitute`. The [experiment](../tests/peers/standard.c)
 retains the native walker task, moves the selected endpoints to the
 [online G5 experiment](discovery.md) and recomputes both paths. It grants

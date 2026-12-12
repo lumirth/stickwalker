@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 parser = argparse.ArgumentParser(description=__doc__)
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--standard', action='store_true', help='emit the expanded original-pair trials as CSV')
+mode.add_argument('--joint', action='store_true', help='compare desktop receivers in the original exchanges')
 mode.add_argument('--substitute', action='store_true', help='run G5 substitutions on the ordinary peer grid')
 args = parser.parse_args()
 
@@ -34,11 +35,11 @@ with TemporaryDirectory(prefix='stick-peers-') as tmp:
         '-Ipokewalker/port/include', '-I', tree / 'include', '-Ipokewalker/port', '-I', tree,
         '-Iinfrared', 'infrared/light.c', 'infrared/node.c', 'tests/peers/physical.c',
         'infrared/peer.c', 'infrared/serial.c', 'infrared/stream.c', 'tests/receiver/pad.c',
-        'tests/peers/world.c', 'tests/peers/standard.c',
+        'infrared/phase.c', 'infrared/joint.c', 'tests/peers/world.c', 'tests/peers/standard.c',
         'tests/peers/walker.c', 'tests/peers/hgss.c', 'tests/peers/exchange.c',
         'pokewalker/port/drivers/pw_eeprom_m95512_io.c', 'pokewalker/port/eeprom.c',
         tree / 'src/globals.c', tree / 'src/application/pw_friend.c',
         tree / 'src/application/pw_diary.c', tree / 'src/support/lib_common.c',
         tree / 'src/support/lib_clear.c', '-lm', '-o', binary], cwd=root, check=True)
-    flags = ["--standard"] if args.standard else ["--substitute"] if args.substitute else []
+    flags = [f"--{key}" for key, enabled in vars(args).items() if enabled]
     subprocess.run([binary, *flags], cwd=tree, check=True)

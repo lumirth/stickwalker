@@ -10,7 +10,7 @@ Our job is to discover how to give them the capabilities of the original
 infrared hardware. Preserve the game's behavior wherever possible and
 explain each adaptation the port needs.
 
-**We’re exploring [Step 6](#6-discover-the-receiver).** Selecting Connect
+**[Step 6](#6-discover-the-receiver) has a candidate for bounded acquisition.** Selecting Connect
 currently returns the player to the home screen. Release builds stay blocked
 through qualification.
 
@@ -101,20 +101,29 @@ in the timing of later cycles. Even a group of all-low reads can help
 establish a phase change. Look for ways to retain that information
 without relying on a particular GPIO propagation delay.
 
-The [online reader](infrared/stream.c) is a counterexample to choosing
-a decoder by completed exchanges. It permits most [ordinary substitutions](infrared/standard.md#substituting-the-stick)
-and accepts wrong bytes when a pulse can disappear. Keep the [desktop
-inference](infrared/envelope.c) available to compare explanations at
-each deadline. No experimental decoder is ready to deliver data to a real save.
+The [online reader](infrared/stream.c) completes most [ordinary
+substitutions](infrared/standard.md#substituting-the-stick) and accepts
+wrong bytes when a pulse can disappear. The [desktop reader](infrared/joint.md)
+uses the same flash in adjacent readings to establish when quiet means
+blank. On intact records a simple timing rule extracts the same accepted
+bytes. Keep magnitudes to challenge the underlying assumptions.
+
+Take the single pull at 201 cycles forward as a working point. The
+desktop reader works across the tested exchanges except for an outgoing
+light limit. Nearby thresholds can still make a flash invisible after
+calibration. Missing the start during local transmission can make a data
+pulse indistinguishable from a start. No experimental decoder is ready
+to deliver data to a real save.
 
 ## 7. Engineer the port
 
-Start with a bounded acquisition experiment on G5. Preserve the full
-crossing counts, local timing and explicit gaps. Establish what a
-producer and consumer can sustain through interrupts and competing bus
-traffic. Keep the sampler replaceable. An interesting question is whether
-the repeated starts can teach us which flashes the current schedule
-could miss, including when a response looks plausible.
+Start with a bounded acquisition experiment on G5. Preserve crossing
+counts, local timing and explicit gaps. Establish what a producer and
+consumer can sustain through interrupts and competing bus traffic. Keep
+the sampler replaceable. Check how soon the first usable observation
+arrives after transmission and whether calibration leaves enough margin
+between adjacent read times across different units. Revisit the electrical
+schedule if the observed records cannot support the desktop decisions.
 
 Run the original communication task on the Stick where practical. Work
 out [where the H8 and Stick differ](docs/architecture.md#connect-during-development).

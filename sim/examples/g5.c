@@ -1,3 +1,4 @@
+#include "joint.h"
 // The external circuit owns voltage. The board supplies its own specimen's
 // loading and limits once. No passive Pad::segment on this connection.
 #include "peer.h"
@@ -124,4 +125,24 @@ unsigned g5_stream(const Reading *words, unsigned count, int *result) {
     if (rx.active)
         result[n++] = REFUSE;
     return n;
+}
+
+// One decision per observation, including silence. Give the desktop
+// reader the issued schedule and only what the IRAM loop stored.
+void g5_joint(const Reading *words, unsigned count, unsigned cadence, int *result) {
+    unsigned n = quiet_span(cadence, 1);
+    assert(n && count > n);
+    int quiet = 0;
+    for (unsigned i = 0; i < n; i++) {
+        result[i] = G5_LISTEN;
+        if ((int)words[i].code > quiet)
+            quiet = words[i].code;
+    }
+    Joint r;
+    joint_begin(&r, cadence, quiet, 0);
+    for (unsigned i = n; i < count; i++) {
+        Reading w = words[i];
+        result[i] = joint_observe(&r, (Sample){w.start / 240., (int)w.code,
+                                               w.end - w.start != words[0].end - words[0].start});
+    }
 }
