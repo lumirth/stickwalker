@@ -2,20 +2,21 @@
 #include <assert.h>
 #include <math.h>
 
-// 600 cycles. Move the pull write relative to the first dedicated read
+// Move the pull write relative to the first dedicated read
 // while preserving the remaining instruction budget. Assume complete recharge
 // before the next release. The compiled probe tests finite drive.
-static int group(InstrumentPad *p, unsigned first, bool light) {
+int pad_code(InstrumentPad *p, const Light *light, unsigned read) {
+    assert(read >= p->first && "Allow time to start the pull before the first read");
     Circuit c = p->circuit;
     Node n = {.time = p->release, .charge = p->full};
     double hz = 240 * p->rate;
-    double onset = p->release + (548 - first) / hz;
-    advance(c, &n, &p->incident, (Load){.background = p->pull.background}, onset);
-    p->clipped += light && n.clipped;
+    double onset = p->release + (read - p->first) / hz;
+    advance(c, &n, light, (Load){.background = p->pull.background}, onset);
+    p->clipped += light->count && n.clipped;
     if (n.charge <= p->threshold)
         return 0;
     for (unsigned k = 0; k < 10; k++) {
-        advance(c, &n, &p->incident, p->pull, p->release + (548 + k) / hz);
+        advance(c, &n, light, p->pull, p->release + (read + k) / hz);
         if (n.charge <= p->threshold)
             return k;
     }
@@ -33,6 +34,18 @@ void prepare_pad(InstrumentPad *p, double rate, double gain, double start) {
     p->reader.cadence = 2.5;
     p->first = 7;
     p->cached = -1;
+}
+
+void prepare_specimen(InstrumentPad *p, int unit) {
+    prepare_pad(p, 1, .055, 0);
+    if (unit) {
+        p->circuit.fixed_pf = 4;
+        p->circuit.sensitivity = .045;
+        p->pull.conductance = 1000. / 37;
+        p->pull.background = .3;
+        p->full = charge(p->circuit, 3.3);
+        p->threshold = charge(p->circuit, 1.4);
+    }
 }
 
 // Calibration is part of reception. Use only observed groups. Four
@@ -75,10 +88,10 @@ int sample_pad(InstrumentPad *p, Span input, bool muted) {
     // the circuit result only, never substitute the estimated background.
     int code;
     if (p->incident.count)
-        code = group(p, p->first, true);
+        code = pad_code(p, &p->incident, 548);
     else {
         if (p->cached < 0 || p->cached_background != p->pull.background) {
-            p->cached = group(p, p->first, false);
+            p->cached = pad_code(p, &p->incident, 548);
             p->cached_background = p->pull.background;
         }
         code = p->cached;

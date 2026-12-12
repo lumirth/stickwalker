@@ -10,7 +10,7 @@ Our job is to discover how to give them the capabilities of the original
 infrared hardware. Preserve the game's behavior wherever possible and
 explain each adaptation the port needs.
 
-**Next is a [Step 7](#7-engineer-the-port) prototype.** Selecting Connect
+**We’re exploring [Step 6](#6-discover-the-receiver).** Selecting Connect
 currently returns the player to the home screen. Release builds stay blocked
 through qualification.
 
@@ -78,11 +78,17 @@ can erase pulse order before quantization. A rising-edge timer has
 a different dependence on light and clock alignment. Keep exploring
 other measurements when they offer information this one loses.
 
+A [single divided flash](infrared/phase.md) can establish visibility
+across arrival phases when equal exposures repeat. Exact start phases
+alone are fragile. Explore what the quiet readings, split flashes and
+local clock reveal together while a peer is already transmitting. Keep
+exposure duration independent of the interval between releases.
+
 The [online reader](infrared/stream.c) is a counterexample to choosing
 a decoder by completed exchanges. It permits most [ordinary substitutions](infrared/standard.md#substituting-the-stick)
 and accepts wrong bytes when a pulse can disappear. Keep the [desktop
 inference](infrared/envelope.c) available to compare explanations at
-each deadline. Neither decoder is ready to deliver data to a real save.
+each deadline. No experimental decoder is ready to deliver data to a real save.
 
 ## 7. Engineer the port
 

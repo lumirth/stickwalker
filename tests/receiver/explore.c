@@ -19,20 +19,8 @@ static int read_gate(InstrumentPad *p, Ray *ray) {
     }
 }
 
-static void setup(InstrumentPad *p, int unit) {
-    prepare_pad(p, 1, .055, 0);
-    if (unit) {
-        p->circuit.fixed_pf = 4;
-        p->circuit.sensitivity = .045;
-        p->pull.conductance = 1000. / 37;
-        p->pull.background = .3;
-        p->full = charge(p->circuit, 3.3);
-        p->threshold = charge(p->circuit, 1.4);
-    }
-}
-
 static void settle(InstrumentPad *p, int unit, bool busy) {
-    setup(p, unit);
+    prepare_specimen(p, unit);
     Light l = {0};
     if (busy)
         transmit(&l, (Path){5, 1}, koi6002ae.tx, 0, (uint8_t[3]){0}, 3);

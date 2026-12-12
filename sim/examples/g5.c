@@ -13,7 +13,8 @@ typedef struct {
 } Fixture;
 
 Fixture *g5_new(double supply, double pf, double leakage_na, double pull, double falling,
-                double rising, double cm, double start, int byte, int scene) {
+                double rising, double cm, double start, const uint8_t *wire, unsigned length,
+                double period_scale, int scene) {
     Fixture *f = calloc(1, sizeof(*f));
     assert(f);
     f->b = reference;
@@ -52,15 +53,9 @@ Fixture *g5_new(double supply, double pf, double leakage_na, double pull, double
     default:
         assert(false);
     }
-    if (byte >= 256) {
-        uint8_t data[136];
-        for (unsigned i = 0; i < sizeof(data); i++)
-            data[i] = i < 128 ? (i + 128 * (byte - 256)) * 37 : (i & 1 ? 0xff : 0);
-        transmit(&f->l, (Path){cm, 1}, tx, start, data, sizeof(data));
-    } else if (byte >= 0) {
-        uint8_t data = byte;
-        transmit(&f->l, (Path){cm, 1}, tx, start, &data, 1);
-    }
+    tx.baud /= period_scale;
+    if (length)
+        transmit(&f->l, (Path){cm, 1}, tx, start, wire, length);
     return f;
 }
 

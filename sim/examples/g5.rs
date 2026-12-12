@@ -15,8 +15,8 @@ const PC: u32 = 0x40380000;
 const MUX: u32 = 0x60009018;
 const INPUT: u32 = 0x1200;
 const PULL: u32 = 0x80;
-const PROGRAMS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/programs-0.bin"));
-const FAST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/programs-1.bin"));
+// Each image contains 64 delays of equal size for one assembled cadence.
+const PROGRAMS: &[(u32, &[u8])] = include!(concat!(env!("OUT_DIR"), "/programs.rs"));
 const TICKS: u64 = esp32s3::periph::CPU_HZ / 1_000_000;
 
 #[repr(C)]
@@ -27,7 +27,22 @@ struct Reading {
     code: u32,
 }
 
+#[repr(C)]
+struct Possibilities {
+    flash: u32,
+    blank: u32,
+    feasible: bool,
+}
+
 unsafe extern "C" {
+    fn phase_read(
+        code: *const i32,
+        n: u32,
+        cadence: u32,
+        frames: u32,
+        error: u32,
+        period_ppm: u32,
+    ) -> Possibilities;
     fn g5_new(
         supply: f64,
         pf: f64,
@@ -37,7 +52,9 @@ unsafe extern "C" {
         rise: f64,
         cm: f64,
         start: f64,
-        byte: i32,
+        wire: *const u8,
+        length: u32,
+        period_scale: f64,
         scene: i32,
     ) -> *mut c_void;
     fn g5_stream(words: *const Reading, count: u32, result: *mut i32) -> u32;
@@ -70,28 +87,30 @@ struct Access {
 
 #[derive(Clone, Copy)]
 struct Profile {
-    long: bool,
+    duration_us: u64,
     dma: bool,
-    dedicated: bool,
+    // Target cycles at 9 cycles per MMIO. Zero selects the 80 MHz register control.
+    stride: u32,
     early_ticks: u64,
     io: u32,
     stall_gate: Option<usize>,
     filter: bool,
+    apb: bool,
     delay: usize,
     scene: i32,
 }
 impl Profile {
     // Count the two fixed instruction sequences in g5.S.
     fn mhz(self) -> u32 {
-        if self.dedicated {
+        if self.stride != 0 {
             240
         } else {
             80
         }
     }
     fn period(self) -> f64 {
-        if self.dedicated {
-            f64::from(564 + 4 * self.io) / 240.
+        if self.stride != 0 {
+            f64::from(self.stride - 36 + 4 * self.io) / 240.
         } else {
             f64::from(86 + 14 * self.io) / 80.
         }
@@ -131,11 +150,7 @@ impl CostModel for Price {
     }
 }
 fn end_tick(p: Profile) -> u64 {
-    if p.long {
-        11960 * TICKS
-    } else {
-        212 * TICKS
-    }
+    p.duration_us * TICKS
 }
 fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<Reading>) {
     let (mut m, _board) = k150::machine_with_unit(Default::default(), unit).unwrap();
@@ -155,7 +170,7 @@ fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
         .unwrap();
     }
     m.bus
-        .write32(0x600c0010, if p.dedicated { 6 } else { 4 })
+        .write32(0x600c0010, if p.stride != 0 { 6 } else { 4 })
         .unwrap();
     m.bus.write32(0x600c0060, 1 << 10).unwrap();
     m.bus.write32(GPIO + 0x568, 0x500).unwrap();
@@ -163,13 +178,16 @@ fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
         m.bus.periph.frequencies(),
         (u64::from(p.mhz()) * 1_000_000, 80_000_000)
     );
-    let code: &[u8] = if p.dedicated {
+    if p.stride != 0 {
         // TRM v1.8 table 6.11-1, route G5 to PRO_ALONEGPIO_IN5.
         m.bus.write32(GPIO + 0x154 + 4 * 226, 0x85).unwrap();
-        &FAST.as_chunks::<{ FAST.len() / 64 }>().0[p.delay]
-    } else {
-        &PROGRAMS.as_chunks::<{ PROGRAMS.len() / 64 }>().0[p.delay]
-    };
+    }
+    let (_, images) = PROGRAMS
+        .iter()
+        .find(|(stride, _)| *stride == p.stride)
+        .expect("Assemble the requested cadence");
+    assert_eq!(images.len() % 64, 0);
+    let code = images.chunks_exact(images.len() / 64).nth(p.delay).unwrap();
     m.bus.load_bytes(PC, code).unwrap();
     m.cores[0].pc = PC;
     let input = if p.filter { INPUT | 0x8000 } else { INPUT };
@@ -229,7 +247,13 @@ fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
     );
     let n = (m.cores[0].get_ar(1) - RAM) / 48;
     assert!(
-        n >= 4 && (n + 1) * 48 <= if p.long { 256 * 1024 } else { 8192 },
+        n >= 4
+            && (n + 1) * 48
+                <= match p.duration_us {
+                    212 => 8192,
+                    11960 => 256 * 1024,
+                    _ => 32 * 1024,
+                },
         "Allow an unfinished group in the capture buffer"
     );
     let codes = (0..n)
@@ -270,7 +294,7 @@ fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
     let log = events.take();
     // A host stop can land mid-gate. SRAM publication uses a1.
     let reads = log.iter().filter(|e| e.write.is_none()).count();
-    if p.dedicated {
+    if p.stride != 0 {
         assert_eq!(reads, 0);
     } else {
         assert!(reads >= n as usize * 10);
@@ -278,7 +302,15 @@ fn execute(unit: Unit, p: Profile, edges: &[(u64, bool)]) -> (Vec<Access>, Vec<R
     (log, codes)
 }
 
-fn run(unit: Unit, p: Profile, log: &[Access], byte: i32, cm: f64, start: f64) -> Vec<Reading> {
+fn capture(
+    unit: Unit,
+    p: Profile,
+    log: &[Access],
+    wire: &[u8],
+    cm: f64,
+    start: f64,
+    period_scale: f64,
+) -> Vec<Reading> {
     let f = Circuit(unsafe {
         g5_new(
             f64::from(unit.l2_mv) / 1000.,
@@ -289,7 +321,9 @@ fn run(unit: Unit, p: Profile, log: &[Access], byte: i32, cm: f64, start: f64) -
             unit.rising,
             cm,
             start,
-            byte,
+            wire.as_ptr(),
+            wire.len() as u32,
+            period_scale,
             p.scene,
         )
     });
@@ -312,6 +346,11 @@ fn run(unit: Unit, p: Profile, log: &[Access], byte: i32, cm: f64, start: f64) -
     for a in log {
         // One 80 MHz cycle from issue to the assumed pad change.
         let mut change = a.tick + 3;
+        // Alternate hypothesis: pad actions wait for the next APB edge.
+        // Keep issue, instruction prices, and CCOUNT identical.
+        if p.apb {
+            change = change.next_multiple_of(3);
+        }
         if a.address == MUX && a.write.is_some_and(|v| v & PULL != 0) {
             if gate == 19 {
                 change -= p.early_ticks;
@@ -361,7 +400,7 @@ fn calibrate(unit: Unit, mut p: Profile) -> Profile {
     while lo < hi {
         p.delay = (lo + hi) / 2;
         let (log, _) = execute(unit, p, &[]);
-        let quiet = run(unit, p, &log, -1, 10., 0.);
+        let quiet = capture(unit, p, &log, &[], 10., 0., 1.);
         let dark = quiet[0].code;
         assert!(quiet[..4].iter().all(|v| v.code == dark));
         if dark == 10 {
@@ -388,7 +427,7 @@ fn distance(a: &[Reading], b: &[Reading]) -> u32 {
 fn compare(name: &str, unit: Unit, p: Profile, cm: f64) {
     let (log, zeros) = execute(unit, p, &[]);
     assert!(zeros.iter().all(|v| v.code == 0));
-    let quiet = run(unit, p, &log, -1, cm, 16.);
+    let quiet = capture(unit, p, &log, &[], cm, 16., 1.);
     let silence = decode(p, &quiet, 0, false);
     let guarded = decode(p, &quiet, 0, true);
     if p.early_ticks == 0 {
@@ -416,7 +455,7 @@ fn compare(name: &str, unit: Unit, p: Profile, cm: f64) {
         let start = 16. + p.period() * j as f64 / 16.;
         for (i, set) in alternatives.iter_mut().enumerate() {
             let byte = 0x56 + i as i32;
-            let codes = run(unit, p, &log, byte, cm, start);
+            let codes = capture(unit, p, &log, &[byte as u8], cm, start, 1.);
             for (row, (reserve, drop_late)) in
                 score
                     .iter_mut()
@@ -430,7 +469,7 @@ fn compare(name: &str, unit: Unit, p: Profile, cm: f64) {
                     _ => 3,
                 }] += 1;
             }
-            if p.dedicated {
+            if p.stride != 0 {
                 let decoded = stream_bytes(&codes);
                 let got = match decoded.as_slice() {
                     [x] => *x,
@@ -450,7 +489,7 @@ fn compare(name: &str, unit: Unit, p: Profile, cm: f64) {
     }
     // A pair is robust to independent ±1 code errors exactly when one
     // coordinate differs by at least three. The rival phase is unknown.
-    if p.dedicated {
+    if p.stride != 0 {
         println!("{name} streaming [ok, unresolved, wrong] {stream:?}");
     }
     let mut gaps = [0; 11];
@@ -479,13 +518,13 @@ fn compare(name: &str, unit: Unit, p: Profile, cm: f64) {
             "An electrical shift must stay invisible to CCOUNT"
         );
     }
-    if !p.dedicated && p.io == 3 {
+    if p.stride == 0 && p.io == 3 {
         assert!(
             gaps[0] > 0 && score[0][0] < 32,
             "Check the raw SRAM alias at coarse I/O timing"
         );
     }
-    if !p.dedicated && p.scene == 4 {
+    if p.stride == 0 && p.scene == 4 {
         if p.delay == 9 {
             assert!(
                 gaps[0] == 16 && score[0][2] == 32,
@@ -519,11 +558,12 @@ fn stream_bytes(words: &[Reading]) -> Vec<i32> {
 }
 
 fn alphabet(unit: Unit, p: Profile) {
-    let p = Profile { long: true, ..p };
+    let p = Profile {
+        duration_us: 11960,
+        ..p
+    };
     let (log, _) = execute(unit, p, &[]);
     for (block, cm) in [(0, 2.5), (1, 2.5), (0, 10.), (1, 10.)] {
-        let codes = run(unit, p, &log, 256 + block, cm, 16.313);
-        let got = stream_bytes(&codes);
         let expected: Vec<_> = (0..136)
             .map(|i| {
                 if i < 128 {
@@ -535,6 +575,9 @@ fn alphabet(unit: Unit, p: Profile) {
                 }
             })
             .collect();
+        let wire: Vec<u8> = expected.iter().map(|&v| v as u8).collect();
+        let codes = capture(unit, p, &log, &wire, cm, 16.313, 1.);
+        let got = stream_bytes(&codes);
         let refusals = got.iter().filter(|&&v| v < 0).count();
         println!(
             "alphabet block {block}, {cm} cm: {} records, {} decisions, {refusals} refusals, exact {}",
@@ -549,6 +592,105 @@ fn alphabet(unit: Unit, p: Profile) {
         assert!(codes.windows(2).all(|w| w[1].start - w[0].start == 600));
     }
 }
+
+// Maximum observed code per CCOUNT residue estimates the unlit
+// crossing. Clip every group to the usable depth of the shallowest one.
+fn relative(samples: &[Reading]) -> Vec<i32> {
+    let mut quiet = [0; 3];
+    for w in samples {
+        let i = (w.start % 3) as usize;
+        quiet[i] = quiet[i].max(w.code);
+    }
+    let depth = samples
+        .iter()
+        .map(|w| quiet[(w.start % 3) as usize])
+        .min()
+        .unwrap();
+    samples
+        .iter()
+        .map(|w| depth.saturating_sub(quiet[(w.start % 3) as usize] - w.code) as i32)
+        .collect()
+}
+
+fn outcome(words: &[i32], stride: u32, truth: u32) -> usize {
+    let v = unsafe { phase_read(words.as_ptr(), words.len() as u32, stride, 3, 0, 18_000) };
+    if !v.feasible {
+        2
+    } else if (truth & !v.blank) != 0 || (!truth & !v.flash & 0xffffff) != 0 {
+        3
+    } else {
+        usize::from(v.flash & v.blank != 0)
+    }
+}
+
+// Give the host a three-character window after the first character.
+// Neither the channel, the data nor the exact start is a decoder input.
+fn phase_probe(unit: Unit, base: Profile) {
+    for &(stride, _) in PROGRAMS {
+        if stride == 0 {
+            continue;
+        }
+        for apb in [false, true] {
+            // Leave two additional reads for the possible APB wait.
+            let p = Profile {
+                stride,
+                io: 9,
+                duration_us: 360,
+                delay: 38,
+                apb,
+                ..base
+            };
+            let (log, _) = execute(unit, p, &[]);
+            let dark = capture(unit, p, &log, &[], 5., 0., 1.);
+            let dark = &dark[10..];
+            let pattern: Vec<_> = dark[..3].iter().map(|w| w.code).collect();
+            assert!(
+                dark.iter()
+                    .enumerate()
+                    .all(|(i, w)| w.code == pattern[i % 3]),
+                "Check the reset transient and bus clock before pooling exposures"
+            );
+            assert!(
+                relative(dark).windows(2).all(|w| w[0] == w[1]),
+                "Equalize quiet per clock phase before interpreting drops as flashes"
+            );
+            if !apb || stride % 3 == 0 {
+                assert!(
+                    pattern.iter().all(|&x| x == pattern[0]),
+                    "Fixed pad timing should give one quiet code"
+                );
+            }
+            let mut direct = [0; 4];
+            let mut corrected = [0; 4];
+            for power in [4.5, 9., 18., 144.] {
+                for scale in [1., 0.9913, 1.0087] {
+                    let data = [0u8, 0x91, 0xf7, 0x4a];
+                    let raw = capture(unit, p, &log, &data, (3600f64 / power).sqrt(), 2.11, scale);
+                    assert!(
+                        raw.windows(2).all(|w| w[1].start - w[0].start == stride
+                            && w[0].end - w[0].start == w[1].end - w[1].start),
+                        "Use a regular published window for the phase experiment"
+                    );
+                    let start = raw.partition_point(|v| v.start < 83 * 240);
+                    let samples = &raw[start..start + 62500usize.div_ceil(stride as usize)];
+                    let truth = u32::from_le_bytes([data[1], data[2], data[3], 0]);
+                    let words: Vec<_> = samples.iter().map(|v| v.code as i32).collect();
+                    direct[outcome(&words, stride, truth)] += 1;
+                    let normalized = relative(samples);
+                    if stride % 3 == 0 {
+                        assert_eq!(
+                            words, normalized,
+                            "A single bus phase must leave counts unchanged"
+                        );
+                    }
+                    corrected[outcome(&normalized, stride, truth)] += 1;
+                }
+            }
+            println!("phase {stride} APB={apb} dark {pattern:?} [unique, ambiguous, no fit, excluded truth] {direct:?} normalized {corrected:?}");
+        }
+    }
+}
+
 fn main() {
     let unit = Unit::default();
     let loaded = Unit {
@@ -559,19 +701,21 @@ fn main() {
         ..unit
     };
     let base = Profile {
-        long: false,
+        duration_us: 212,
         dma: false,
-        dedicated: false,
+        stride: 0,
         early_ticks: 0,
         io: 1,
         stall_gate: None,
         filter: false,
+        apb: false,
         delay: 9,
         scene: 0,
     };
+    phase_probe(unit, base);
     let concurrent = Profile {
         dma: true,
-        dedicated: true,
+        stride: 600,
         io: 9,
         delay: 36,
         ..base
@@ -637,7 +781,7 @@ fn main() {
         let fast = calibrate(
             unit,
             Profile {
-                dedicated: true,
+                stride: 600,
                 io,
                 ..base
             },

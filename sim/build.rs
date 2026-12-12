@@ -3,7 +3,7 @@ fn main() {}
 
 #[cfg(feature = "g5")]
 fn main() {
-    use std::{env, path::PathBuf, process::Command};
+    use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
     println!("cargo:rerun-if-env-changed=IDF_TOOLS_PATH");
     println!("cargo:rerun-if-changed=examples/g5.S");
     let root = env::var_os("IDF_TOOLS_PATH")
@@ -12,12 +12,17 @@ fn main() {
     let tools = root.join("tools/xtensa-esp-elf/esp-14.2.0_20241119/xtensa-esp-elf/bin");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let object = out.join("g5.o");
-    for dedicated in 0..=1 {
+    let mut programs = String::from("&[\n");
+    for cadence in [0, 600, 625, 624, 375, 250, 249, 200] {
+        let dedicated = i32::from(cadence != 0);
+        let padding = (cadence - 132).max(0);
         let assembled = Command::new(tools.join("xtensa-esp32s3-elf-as"))
             .args([
                 "--no-transform",
                 "--defsym",
                 &format!("dedicated={dedicated}"),
+                "--defsym",
+                &format!("padding={padding}"),
                 "-o",
             ])
             .arg(&object)
@@ -28,11 +33,18 @@ fn main() {
         let binary = Command::new(tools.join("xtensa-esp32s3-elf-objcopy"))
             .args(["-O", "binary", "-j", ".text"])
             .arg(&object)
-            .arg(out.join(format!("programs-{dedicated}.bin")))
+            .arg(out.join(format!("programs-{cadence}.bin")))
             .status()
             .unwrap();
         assert!(binary.success());
+        writeln!(
+            programs,
+            r#"({cadence}, include_bytes!("programs-{cadence}.bin")),"#
+        )
+        .unwrap();
     }
+    programs.push(']');
+    fs::write(out.join("programs.rs"), programs).unwrap();
     for path in ["../infrared", "../tests/receiver", "examples/g5.c"] {
         println!("cargo:rerun-if-changed={path}");
     }
@@ -46,6 +58,7 @@ fn main() {
             "../infrared/peer.c",
             "../infrared/receive.c",
             "../infrared/stream.c",
+            "../infrared/phase.c",
             "../tests/receiver/reference.c",
             "../tests/receiver/world.c",
             "examples/g5.c",

@@ -44,3 +44,4 @@ void verify_physics(void);
 void margins(void);
 void explore(bool csv);
 void equality(void);
+void cadences(void);

@@ -19,7 +19,9 @@
     s32i a15, a1, 40
     s32i a0, a2, 0x28
     memw
-    .rept 63-delay+468*dedicated
+    // Under the nine-cycle MMIO scenario the dedicated loop costs
+    // 132 cycles plus padding. Vary only the floating interval.
+    .rept 63-delay+padding
     nop.n
     .endr
     s32i a5, a3, 0

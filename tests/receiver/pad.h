@@ -18,4 +18,6 @@ typedef struct {
     unsigned clipped, gates;
 } InstrumentPad;
 void prepare_pad(InstrumentPad *p, double rate, double gain, double start);
+void prepare_specimen(InstrumentPad *p, int unit);
 int sample_pad(InstrumentPad *p, Span input, bool muted);
+int pad_code(InstrumentPad *p, const Light *light, unsigned read);
