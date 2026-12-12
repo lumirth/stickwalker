@@ -1,0 +1,101 @@
+// The external circuit owns voltage. The board supplies its own specimen's
+// loading and limits once. No passive Pad::segment on this connection.
+#include "peer.h"
+#include "world.h"
+#include <assert.h>
+#include <stdlib.h>
+
+typedef struct {
+    Board b;
+    Light l;
+    ReferenceNode pad;
+} Fixture;
+
+Fixture *g5_new(double supply, double pf, double leakage_na, double pull, double falling,
+                double rising, double cm, double start, int byte, int scene) {
+    Fixture *f = calloc(1, sizeof(*f));
+    assert(f);
+    f->b = reference;
+    f->b.diode.supply = supply;
+    f->b.diode.fixed_pf = pf;
+    f->b.background = -leakage_na / 1000;
+    f->b.pull_kohm = pull / 1000;
+    f->b.threshold = falling * supply;
+    f->b.physics = (Physics){.step = .001,
+                             .figure5 = true,
+                             .hysteresis = (rising - falling) * supply,
+                             .forward = true,
+                             .extra_forward_pf = 40};
+    Emitter tx = koi6002ae.tx;
+    switch (scene) {
+    case 0:
+        break;
+    case 1:
+        tx = koi6713bt.tx;
+        break;
+    case 2:
+    case 3:
+        // Hold irradiance and pulse shape fixed. Isolate two 940 nm gains.
+        f->b.diode.sensitivity = scene == 2 ? .030 : .060;
+        break;
+    case 4:
+        // Joint sensitivity point. Apply the 870 nm 5 V temperature
+        // coefficient to the bias proxy. Borrow dark current at 20 V.
+        f->b.diode.fixed_pf += 3;
+        f->b.background += .3 + .005;
+        f->b.physics.nonlinear_pull = true;
+        f->b.physics.tail_us = .035;
+        f->b.physics.bias_gain = true;
+        f->b.physics.gain_scale = 1 - .001 * (45 - 25);
+        break;
+    default:
+        assert(false);
+    }
+    if (byte >= 0) {
+        uint8_t data = byte;
+        transmit(&f->l, (Path){cm, 1}, tx, start, &data, 1);
+    }
+    return f;
+}
+
+void g5_free(Fixture *f) {
+    free(f);
+}
+
+bool g5_step(Fixture *f, double until, bool driving, bool down) {
+    Load load = {.background = f->b.background};
+    if (driving) {
+        load.bias = f->b.diode.supply;
+        load.conductance = 500; // 2 kΩ recharge stress
+    } else if (down)
+        load.conductance = 1000 / f->b.pull_kohm;
+    evolve(&f->pad, f->b, &f->l, load, until);
+    return f->pad.high;
+}
+
+// Timestamps are CPU cycles recorded by the guest. The fixed offsets
+// from the first timestamp to release and from the second to publication
+// are immaterial for this completed batch at a common deadline.
+typedef struct {
+    uint32_t start, end, code;
+} Reading;
+int g5_decode(const Reading *words, unsigned count, int reserve, bool reject_late) {
+    Gate g[256];
+    assert(count >= CALIBRATION && count <= 256);
+    uint32_t span = words[0].end - words[0].start;
+    for (unsigned i = 0; i < count; i++) {
+        Reading w = words[i];
+        int code = w.code;
+        if (i >= CALIBRATION && code >= (int)words[0].code - reserve)
+            code = words[0].code;
+        g[i] = (Gate){w.start / 80., w.end / 80., code, reject_late && w.end - w.start != span};
+    }
+    Estimate e = infer(g, count, g[count - 1].ready, .25, STATIONARY);
+    if (!e.calibrated)
+        return -3;
+    if (!e.activity)
+        return -2;
+    if (!resolved(&e))
+        return -1;
+    return e.min_bytes == 1 ? e.wire[0] : 256;
+}

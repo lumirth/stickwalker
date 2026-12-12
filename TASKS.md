@@ -68,20 +68,26 @@ The [first desktop experiments](infrared/receiver.md) found a useful
 difference in discharge times and a case where one early pull makes
 two wire bytes indistinguishable. No measurement design has been chosen.
 
-**Next, establish which differences survive the diode and pad together.**
+The [standalone K150 sampler](infrared/g5.md) obtains repeated GPIO
+reads and cycle counts through compiled LX7 instructions. Quiet calibration
+recovers one combination of diode and pad changes. Three-cycle register
+access still loses information. CPU timestamps expose a stall while the
+same electrical shift can pass unnoticed. Long voltage measurements
+retain distinctions lost by a binary decision.
 
-1. Bound how far we can move a read from the dark crossing while retaining
-   weak pulses. Compare differential timing, repeated measurements and
-   their cost in lost exposure. Use the actual edge and voltage codes.
-   Vary pulse overlap, pad switching and trip levels together with diode
-   response, spectrum, temperature, leakage, noise and overload recovery.
-   Identify the smallest disturbance that changes a decision wherever
-   component data leave its likelihood open.
-2. Exercise the candidate operations with independent K150 programs before
-   selecting a design. Have esp32sim expose timed drive, output enable,
-   mux, pull and sampling changes. Give the connected G5 circuit one owner
-   of voltage and charge, count pad capacitance once and return crossings
-   to the input path. Check missed events, buffering and contention.
+**Next, find a way to preserve that information during sustained traffic.**
+
+1. Test whether a timer or a sampled voltage can retain the differences
+   lost to coarse CPU reads. Derive conversion, loading, clock, routing
+   and buffer constraints for G5 first. Check each operation independently
+   on K150. Keep one circuit in charge of the node, including pad and
+   sampler load. Verify service during DMA, interrupts and other activity.
+2. Use the magnitude of the measurement in desktop inference. Challenge
+   clock and phase estimates, overload recovery, changes in background,
+   spectrum, temperature, leakage and switching noise together. Separate
+   observable delays from changes that leave no timestamp evidence.
+   Check calibration with traffic already present. Establish limits on
+   each disturbance wherever component data leave its likelihood open.
 3. Compare surviving schedules on the [original pair cases](infrared/standard.md)
    with online acquisition, drift, gaps, competing light and real reply
    deadlines. Include Stick light. Report wrong bytes and false starts

@@ -37,6 +37,8 @@ static double slope(Board b, Load load, double v, double flux) {
     if (b.physics.forward && v < 0)
         current += 50 / expm1(.410 / .0514) * expm1(-v / .0514);
     double gain = b.physics.bias_gain ? .050 + .001 * fmax(0, v) : b.diode.sensitivity;
+    if (b.physics.gain_scale)
+        gain *= b.physics.gain_scale;
     return (current - load.background - flux * gain) / capacitance(b, v);
 }
 

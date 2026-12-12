@@ -7,6 +7,7 @@ typedef enum { LEVEL, EDGE, SWEEP, VOLTAGE, BALANCED } Instrument;
 // All options are conditional experiments, never passed to the decoder.
 typedef struct {
     double step, tail_us, extra_forward_pf, hysteresis;
+    double gain_scale; // zero selects the reference temperature
     bool figure5, smooth_cap, bias_gain, nonlinear_pull, forward;
 } Physics;
 typedef struct {
@@ -40,3 +41,4 @@ typedef struct {
 } ReferenceNode;
 void evolve(ReferenceNode *s, Board b, const Light *l, Load load, double end);
 void verify_physics(void);
+void margins(void);

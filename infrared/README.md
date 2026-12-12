@@ -8,7 +8,8 @@ Run the experiments offline from the repository root.
 | `python3 tests/peers.py` | [Timed peers](../docs/protocol.md) at the byte interface and [independent endpoints](../tests/peers/physical.c) communicating through light |
 | `python3 tests/peers.py --standard > /tmp/peers.csv` | [Original pair comparisons](standard.md) including operating margins, recovery and retry behavior |
 | `python3 tests/receiver.py` | [G5 measurements and desktop decoding](receiver.md), including a timing error that makes two bytes indistinguishable |
-| `python3 tests/receiver.py --sweep` | Every byte at 16 phases and the effects of alternative diode and pad models |
+| `python3 tests/receiver.py --sweep` | Every byte at 16 phases, [full codes versus binary decisions](g5.md#how-much-does-one-bit-throw-away) and alternative diode and pad models |
+| [Standalone K150 sampler](../sim/README.md#standalone-g5-experiment) | [What the LX7 stores](g5.md) when G5 drives, floats and pulls down through a pulse |
 
 See [what the peer models support](peers.md) before interpreting an
 exchange. Here we ask what reaches the Stick in one direction and how

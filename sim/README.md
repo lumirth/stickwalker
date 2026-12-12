@@ -56,9 +56,20 @@ every 10 simulated ms. EEPROM comparisons validate both mirrors and their
 checksums. The calendar may advance. The sleep case also requires the
 original game’s minute counter to tick once.
 
+## Standalone G5 experiment
+
+With the [firmware SDK](../docs/building.md#firmware) installed, run
+the [independent sampler](examples/g5.S) with a simulated photodiode.
+The optional feature uses the Xtensa assembler and a native C compiler.
+It needs neither the ROM nor the game. See [what the readouts mean](../infrared/g5.md).
+
+```sh
+cargo run --release --locked --manifest-path sim/Cargo.toml --features g5 --example g5
+```
+
 ## Working on esp32sim
 
-[Cargo.toml](Cargo.toml) pins both direct emulator dependencies to one
+[Cargo.toml](Cargo.toml) pins all direct emulator dependencies to one
 commit of [the fork](https://github.com/lumirth/esp32sim). The normal run
 uses [Cargo.lock](Cargo.lock) with `--locked`. See the [emulator license](ESP32SIM-LICENSE) and the
 [Bosch image license](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/src/board/k150/BOSCH-LICENSE). No emulator checkout is required.
@@ -78,7 +89,7 @@ sim/run --esp32sim ../esp32sim sleep journal power-cut
 
 The option applies Cargo path patches for this invocation, including uncommitted
 edits. Cargo keeps the development lockfile under `build/sim/local/`. Omit the
-option to return to the pin. To adopt an evaluated revision, update both
+option to return to the pin. To adopt an evaluated revision, update all
 `rev` values together and run `cargo check --manifest-path sim/Cargo.toml`.
 Review the lockfile and record the application results separately from
 the fork's evidence.

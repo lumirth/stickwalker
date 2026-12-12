@@ -387,5 +387,6 @@ int main(int argc, char **argv) {
     if (sweep) {
         recharge();
         physics();
+        margins();
     }
 }

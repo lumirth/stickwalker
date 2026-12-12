@@ -10,3 +10,14 @@ publish = false
 esp32s3 = { git = "https://github.com/lumirth/esp32sim.git", rev = "e7dad98be13aad8c53db1b19e9c1c317e45575c5" }
 esp-soc = { git = "https://github.com/lumirth/esp32sim.git", rev = "e7dad98be13aad8c53db1b19e9c1c317e45575c5" }
 crc32fast = "1"
+emu-core = { git = "https://github.com/lumirth/esp32sim.git", rev = "e7dad98be13aad8c53db1b19e9c1c317e45575c5", optional = true }
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+
+[features]
+g5 = ["dep:cc", "dep:emu-core"]
+
+[[example]]
+name = "g5"
+required-features = ["g5"]

@@ -5,7 +5,8 @@ The [world](../tests/receiver/world.c) turns light into readings. The
 [receiver](receive.c) sees release times, delivery times, integer codes
 and missing samples. The [observer](../tests/receiver/main.c) knows what
 was sent. These are desktop experiments. No firmware schedule has been
-shown to produce these readings.
+shown to produce these exact schedules. The [standalone K150 sampler](g5.md)
+tests what a separate instruction-driven schedule actually delivers.
 
 ## A difference that survives a change of diode model
 

@@ -38,6 +38,7 @@ with TemporaryDirectory(prefix="stick-receiver-") as tmp:
             "tests/receiver/main.c",
             "tests/receiver/world.c",
             "tests/receiver/reference.c",
+            "tests/receiver/margin.c",
             "-lm",
             "-o",
             binary,
