@@ -47,3 +47,4 @@ void equality(void);
 void cadences(void);
 void shaping(void);
 void feedback(bool plan);
+void oscillator(void);

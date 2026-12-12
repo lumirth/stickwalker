@@ -387,6 +387,10 @@ int main(int argc, char **argv) {
         shaping();
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "--oscillator")) {
+        oscillator();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--feedback")) {
         feedback(true);
         return 0;
@@ -407,6 +411,7 @@ int main(int argc, char **argv) {
         explore(false);
         shaping();
         feedback(false);
+        oscillator();
         cadences();
     }
 }

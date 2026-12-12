@@ -258,10 +258,18 @@ IO_MUX_GPIO5_REG. If the charged pad produces a rising input edge,
 MCPWM capture could date it while dedicated reads locate the fall.
 See ESP32-S3 [TRM v1.8](../SOURCES.md) §§6.4.3–4 and 36.3.4.
 [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32s3/api-reference/peripherals/gpio.html)
-specifies zero for `gpio_get_level` with input disabled. That leaves open the edge at the capture
-channel, its skew relative to pull current or the effect of enabling
+specifies zero for `gpio_get_level` with input disabled. That leaves open
+the edge at the capture channel, its skew relative to pull current
+and the effect of enabling
 the input on stored charge. An already-low pad may produce no edge.
 The experiment grants the timestamp. It doesn't emulate that route.
+
+The [Xtensa MEMW instruction](https://www.cadence.com/content/dam/cadence-www/global/en_US/documents/tools/silicon-solutions/compute-ip/isa-summary.pdf#page=490)
+orders memory operations. TRM §16.4.3 also uses it to clear the write
+buffer. Neither gives a delay from that instruction to current at G5.
+The [compiled probe](g5.md) charges time for each store and models
+pad action separately. Retiring a barrier in that model cannot
+establish their relationship on silicon.
 
 Keep the full readings. A differing remainder can be useful evidence,
 but matching quiet cannot certify a blank. Before spending another

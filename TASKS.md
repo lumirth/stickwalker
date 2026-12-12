@@ -96,6 +96,11 @@ tick](infrared/interrogation.md#can-a-reading-date-its-own-pull) can
 hide a data flash even in the full record. Find out which changes in
 pull timing the CPU can observe before adding a second timer.
 
+A [self-timed reset](infrared/oscillator.md) can carry a flash forward
+in the timing of later cycles. Even a group of all-low reads can help
+establish a phase change. Look for ways to retain that information
+without relying on a particular GPIO propagation delay.
+
 The [online reader](infrared/stream.c) is a counterexample to choosing
 a decoder by completed exchanges. It permits most [ordinary substitutions](infrared/standard.md#substituting-the-stick)
 and accepts wrong bytes when a pulse can disappear. Keep the [desktop
