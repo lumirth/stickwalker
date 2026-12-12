@@ -78,11 +78,21 @@ conclusion, report both outcomes and the assumption that separates them.
   ([one face][peers/ifixit.jpg], [reverse][peers/ifixit-back.jpg]) and
   [Kako's comparison](http://www.kako.com/neta/2011-011/2011-011.html)
   ([SoulSilver board][peers/soulsilver.jpg], photo 10).
-- Candidate transceivers include [HSDL-3208][peers/hsdl-3208.pdf],
-  [HSDL-3209][peers/hsdl-3209.pdf], [Kodenshi KOI-6002A][peers/koi-6002a.pdf],
-  the [Kodenshi catalog][peers/kodenshi.pdf]
-  (PDF p. 35) and [TFBS4650 rev 2.7][peers/tfbs4650.pdf]. No vendor
-  identification is settled. See also [community research and credits](docs/references.md).
+- [Asia Economy, 5 November 2009](https://www.asiae.co.kr/article/2009110515320698020)
+  reports Korea Kodenshi supplying Nintendo DS infrared communication
+  components from Q3 2009. Compare the [Japanese HGSS release](https://www.pokemon.co.jp/game/ds/hgss/),
+  [Kodenshi group announcement](https://www.kodenshi.co.jp/top/2010/07/post-2456/)
+  and [NewsPim, 28 July 2010](https://www.newspim.com/news/view/20100728000427).
+- Kodenshi [KOI-6002A, 2008 archive][peers/koi-6002a.pdf],
+  [KOI-6002A, 2011 archive][peers/koi-6002a-2011.pdf],
+  [KOI-6002A(E)][peers/koi-6002ae.pdf], [KOI-6002AL][peers/koi-6002al.pdf],
+  [KOI-6713B][peers/koi-6713b.pdf], [KOI-6713BT][peers/koi-6713bt.pdf]
+  and [catalog][peers/kodenshi.pdf] (PDF p. 35).
+  [Compare pinouts and timing](docs/hardware/peers.md#what-is-u5) before
+  transferring any specification between sheets.
+- Other candidates and comparisons include [HSDL-3208][peers/hsdl-3208.pdf],
+  [HSDL-3209][peers/hsdl-3209.pdf] and [TFBS4650 rev 2.7][peers/tfbs4650.pdf].
+  See also [community research and credits](docs/references.md).
 
 ## Interfaces
 
@@ -137,6 +147,11 @@ out of this collection.
 [peers/ifixit.jpg]: https://guide-images.cdn.ifixit.com/igi/Zf6WG52wPMYOwJSC.huge
 [peers/kodenshi.pdf]: https://koreashop24.com/media/wp/2021/05/3.Catalog-ENGOPTO-Sensor_compressed.pdf
 [peers/koi-6002a.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheet-021/DSA00361527.pdf
+[peers/koi-6002a-2011.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-SW12/DSASW00221007.pdf
+[peers/koi-6002ae.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-SW12/DSASW00221006.pdf
+[peers/koi-6002al.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-SW12/DSASW00221008.pdf
+[peers/koi-6713b.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-SW12/DSASW00221017.pdf
+[peers/koi-6713bt.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-UD4/DSAUD0078869.pdf
 [peers/nintendo.pdf]: https://www.nintendo.com/eu/media/downloads/migration_1/BROCHURE_POK_GOLD_SILVER_EN.pdf
 [peers/pokewalker.pdf]: https://csassets.nintendo.com/noaext/image/private/t_KA_PDF/Pokewalker_Tri?_a=DATC1RAAZAA0
 [peers/soulsilver.jpg]: http://www.kako.com/neta/2011-011/photo10.jpg

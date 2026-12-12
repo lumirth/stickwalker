@@ -77,6 +77,21 @@ two cartridge writes changes the result the walker sees.
 
 ## What is U5?
 
+**Kodenshi is the leading supplier hypothesis.** On 5 November 2009,
+[Asia Economy](https://www.asiae.co.kr/article/2009110515320698020)
+reported that Korea Kodenshi began supplying Nintendo DS infrared data
+communication components in Q3 2009. [HGSS launched in Japan](https://www.pokemon.co.jp/game/ds/hgss/)
+on 12 September with the Pokéwalker bundled. [Kodenshi's July 2010 notice](https://www.kodenshi.co.jp/top/2010/07/post-2456/)
+connects Korea Kodenshi to the merged AUK group. Later that month
+[NewsPim](https://www.newspim.com/news/view/20100728000427) reported that
+the company attributed part of its growth to Nintendo DS infrared sales.
+
+That dates a supplier relationship to the right platform and quarter.
+The reports leave open which game, whether the group supplied whole
+modules, and which endpoint used them. For walker U5 start with the
+KOI-6002A family. Keep HSDL-3208 as a comparison and evaluate the
+cartridge separately.
+
 The walker and cartridge photographs each show a miniature seven-lead
 two-lens part. Compare lens center spacing with the span between the first
 and last lead centers. This cancels uniform scaling. The estimates below
@@ -98,37 +113,54 @@ pin 2 is left open, whereas 3209 pin 2 is RXD. The two iFixit views can
 help trace vias near R11. A hidden route is possible. Neither continuity
 nor a resistor value follows from a photograph.
 
-The archived **KOI-6002A** drawing has the same apparent wiring and
-lens spacing as HSDL-3208. The PDF metadata dates the archive copy to
-June 2008. Distinguish this part from KOI-6002AL and KOI-6713BT, which
-also have the LEDA, NC, TXD, RXD, SD, VCC, GND sequence in Kodenshi's
-catalog. No readable marking establishes which Nintendo bought.
+### Which Kodenshi sheet applies?
 
-### What the two leading walker candidates change
+The [archived sheets](../../SOURCES.md#original-equipment-and-software)
+give the following values at 3.3 V and 25 °C for electro-optical tests.
+Times are in µs. Pairs give typical / maximum. Dates refer to PDF archive
+metadata. Only the earlier A copy predates launch in this collection.
+A later archive date cannot establish when a part first shipped.
 
-| Datasheet quantity | HSDL-3208 pp. 4–5 | KOI-6002A pp. 1–2 |
-| --- | --- | --- |
-| Operating supply | 2.4–3.6 V | 2.7–5.5 V |
-| Typical emission peak | 875 nm | 875 nm |
-| RXD pulse width | 1–4 µs | 1–4 µs |
-| Receiver latency | 70 µs typical | 100 µs maximum |
-| Receiver wake | 90 µs typical | 150 µs typical |
+| Sheet | Operating V | Thickness | TX wake | RX wake | RX latency after TX | Optical width, typical |
+| --- | --- | --- | --- | --- | --- | --- |
+| KOI-6002A (2008) | 2.7–5.5 | 1.6 mm | 30 / 200 | 150 / — | — / 100 | 1.7 |
+| KOI-6002A (2011) | 2.7–5.5 | 1.6 mm | 30 / 200 | 150 / 200 | 100 / 150 | 1.7 |
+| KOI-6002AL | 2.4–5.5 | 1.6 mm | 30 / 200 | 150 / 200 | 100 / 150 | 1.7 |
+| KOI-6002A(E) | 2.4–3.6 | 1.6 mm | 15 / 20 | 50 / 100 | 60 / 200 | 1.7 |
+| KOI-6713B | 2.4–3.6 | 1.3 mm | 15 / 20 | 50 / 100 | 60 / 200 | 1.9 |
+| KOI-6713BT | 2.4–3.6 | 1.2 mm | 15 / 20 | 50 / 100 | 60 / 200 | 1.9 |
 
-Kodenshi gives electro-optical values at 3.3 V and 25 °C. HSDL typicals
-use 3.0 V and 25 °C. Keep the published conditions and distinguish wake
-from latency after transmitting. A design that requires a reply after
-exactly 70 µs has no guarantee from either sheet. The KOI sheet also
-gives **transmitter** wake as 30 µs typical and 200 µs maximum. None of
-these values establishes the time from game command to first emitted bit.
+The 6002 drawings and 6713BT show LEDA, NC, TXD, RXD, SD, VCC, GND.
+The 6713B uses pin 2 for a remote-control input. The BT outline is
+interesting for the thin cartridge, but its page 3 ordering table names
+KOI-6702ATS. Treat the outline and timing as a possible design until
+the discrepancy is resolved. No board photo gives a reliable supply
+voltage at U5 or unambiguous ordering code.
 
-`IrInitPins` and `IrHardwareStart` are consistent with HSDL-3208 high
-power if TXD stays low across SD falling (p. 3). Ordinary startup can do
-this too. Both pairs of [LowClockDelay](../../pokewalker/upstream/src/support/lib_common.c)
-calls straddling shutdown release only run their delay loops when
-`lowPowerClock` is set. Check that flag and H8 instruction timing before
-crediting any settling interval.
+All six sheets give a typical 875 nm emission peak. Page 2 lists 20 cm
+minimum communication distance for the 6002 sheets and 30 cm for the
+6713 sheets. The 2011 A and AL give 100 cm typical, A(E) and the 6713
+sheets give 60 cm typical. The other endpoint, drive and optical path
+are insufficiently specified to turn these into Nintendo range targets
+or infer absolute sensitivity. The [optical experiments](../../infrared/peers.md)
+vary timing independently of the assumed link budget.
 
-Keep both candidates available for comparison. The cartridge can use a
-different part and wiring. Avoid transferring a teardown of the Activity
-Meter to HGSS. Production variation, supply at U5, drive network, window
-transmission and 940 nm response on each peer remain unresolved.
+### Does startup distinguish the parts?
+
+On the ordinary interactive path, [MainTick](../../pokewalker/upstream/src/application/pw_main.c#L558-L580)
+selects normal sleep, then [CaptureSample](../../pokewalker/upstream/src/application/pw_main.c#L501-L525)
+sets `lowPowerClock` before view dispatch. [TryBeginIr](../../pokewalker/upstream/src/application/pw_home.c#L37-L63)
+requires MainTick. After lowering PDR3, [IrHardwareStart](../../pokewalker/upstream/src/support/ir.c#L160-L180)
+calls [LowClockDelay](../../pokewalker/upstream/src/support/lib_common.c#L684-L699)
+twice. With the flag set, that gives 2 × 37 × 5 NOPs. At two states
+per NOP (H8 manual p. 456) and the assumed 3.6864 MHz, the NOPs alone
+take about 201 µs. Loop control adds time. Both 20 and 200 µs transmitter
+wake limits fit this calculation. The 2.4 V HSDL-3208 alternative also
+fits the apparent wiring and has 70 µs typical receiver latency at 3.0 V
+and 25 °C. Startup does little to distinguish these candidates.
+
+**Recovery after a send is a separate question.** The 2011 A and the
+2008 A disagree about the maximum even under the same part name.
+Check which [turnaround results](../../infrared/peers.md#which-side-acts-next)
+change with that choice. In-band behavior alone leaves the response
+to the Stick's 940 nm emitter open.

@@ -7,7 +7,7 @@ typedef struct {
     Emitter tx;
     double low, high, recovery;
 } Part;
-extern const Part hsdl, koi;
+extern const Part koi6002a, koi6002ae, koi6713bt, hsdl;
 
 typedef struct {
     double decision, rxd_width;

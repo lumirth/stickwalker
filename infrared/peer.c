@@ -2,10 +2,13 @@
 #include <assert.h>
 #include <math.h>
 
-// HSDL-3208 high power. KOI-6002A uses conditional IrPHY LP levels.
-// NAN indicates no independent low-input specification in the KOI sheet.
+// Use the earlier KOI-6002A maximum latency and the A(E) and BT typicals.
+// Hold IrPHY low-power reference levels fixed across the timing comparison.
+// NAN indicates no independent low-input specification in these sheets.
+const Part koi6002a = {{115200, 1.7, .4, 3.6}, NAN, 9, 100};
+const Part koi6002ae = {{115200, 1.7, .1, 3.6}, NAN, 9, 60};
+const Part koi6713bt = {{115200, 1.9, .1, 3.6}, NAN, 9, 60};
 const Part hsdl = {{115200, 1.6, .4, 8}, 1, 8.1, 70};
-const Part koi = {{115200, 1.7, .4, 3.6}, NAN, 9, 100};
 
 // IrPHY v1.4 Appendix B, table 8. Input-referred RMS in µW/cm².
 // Keep the operating point separate from the decision threshold.

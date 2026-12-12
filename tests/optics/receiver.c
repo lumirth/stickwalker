@@ -116,11 +116,11 @@ static void serial(void) {
     light.count = 0;
     transmit(&light, facing, hsdl.tx, 80, &probe, 1);
     assert(observe(&light, d, nominal, hsdl.recovery, 0, 50).wire[0] == probe);
-    assert(observe(&light, d, nominal, koi.recovery, 0, 50).front.edges == 3 &&
+    assert(observe(&light, d, nominal, koi6002a.recovery, 0, 50).front.edges == 3 &&
            "Suppress RXD crossings during the configured recovery interval");
     uint8_t all[128];
     for (int sign = -1; sign <= 1; sign += 2) {
-        tx = koi.tx;
+        tx = koi6002a.tx;
         tx.baud *= 1 + sign * .0087;
         tx.width = sign > 0 ? 1.5 : 1.9;
         Clock rx = {115200 * (1 - sign * .0087), .21, true};
@@ -270,7 +270,7 @@ static void spectrum(void) {
         printf("F1 through %u nm: %.1f%% of plotted area, conditional thresholds %.2f / %.2f mW/sr "
                "at 5 cm.\n",
                cutoff, 100 * response, required_intensity(facing, hsdl.high, response),
-               required_intensity(facing, koi.high, response));
+               required_intensity(facing, koi6002a.high, response));
     }
 }
 
@@ -318,14 +318,14 @@ int main(void) {
     serial();
     geometry();
     ambient();
-    assert(hsdl.low == 1 && hsdl.high == 8.1 && isnan(koi.low) && koi.high == 9);
+    assert(hsdl.low == 1 && hsdl.high == 8.1 && isnan(koi6002a.low) && koi6002a.high == 9);
     sensitivity(hsdl, (Detector){1.1, 1, false});
     sensitivity(hsdl, (Detector){4.05, 2, true});
     sensitivity(hsdl, (Detector){8.1, 4, false});
-    sensitivity(koi, (Detector){4.5, 2, true});
-    sensitivity(koi, (Detector){9, 4, false});
+    sensitivity(koi6002a, (Detector){4.5, 2, true});
+    sensitivity(koi6002a, (Detector){9, 4, false});
     spectrum();
     outbound(hsdl);
-    outbound(koi);
+    outbound(koi6002a);
     puts("Optical limits, RXD, serial errors, overlapping light and ambient response passed.");
 }

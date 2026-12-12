@@ -134,7 +134,7 @@ static void interference(void) {
     assert(discovery(0, hsdl, 0, NULL, 800000));
     // Only change recovery time. Then move the pulse within its slot.
     Part longer = hsdl;
-    longer.recovery = koi.recovery;
+    longer.recovery = koi6002a.recovery;
     assert(discovery(160, hsdl, 0, NULL, 1500));
     assert(!discovery(160, longer, 0, NULL, 1500));
     assert(!discovery(155, hsdl, 0, NULL, 1500));
@@ -221,9 +221,59 @@ static void spacing(void) {
            max / 7.3728);
 }
 
+// The probing walker needs to hear the first pulse of the other unit's
+// FA. Vary its recovery while keeping both clocks and the light fixed.
+static bool turnaround(Part part, double recovery, double start, double placement) {
+    Walker a, b;
+    provision(&a, 1);
+    provision(&b, 2);
+    Endpoint *left = station(koi6002a, 0), *right = station(part, start);
+    left->walker = &a;
+    right->walker = &b;
+    left->pulse_delay = placement;
+    right->part.recovery = recovery;
+    right->detector.rxd_width = 2.2;
+    simulate(left, right, 2250);
+    assert(left->last_command == 0xfa);
+    double gap = left->tx_start + placement - start - 1e7 / part.tx.baud;
+    if (start == 1000)
+        assert(fabs(gap - 133.898) < .001);
+    bool ack = right->last_command == 0xf8;
+    if (ack)
+        assert(!right->front.blanked && right->received == 8);
+    else
+        assert(right->front.blanked && right->received < 8);
+    free(left);
+    free(right);
+    return ack;
+}
+
+static void kodenshi(void) {
+    // A archived in 2008, then the maximum in the 2011 A and AL sheets.
+    assert(turnaround(koi6002a, koi6002a.recovery, 1000, 0));
+    assert(!turnaround(koi6002a, 150, 1000, 0));
+    // Move the first reply pulse across the 150 µs boundary.
+    assert(!turnaround(koi6002a, 150, 986, 0));
+    assert(turnaround(koi6002a, 150, 986, 3.5));
+    // If recovery starts at LED extinction, credit the dark tail of
+    // this probe only. Wire 0x56 ends in a zero MSB then a stop bit.
+    Emitter tx = koi6002a.tx;
+    double dark = 2e6 / tx.baud - tx.width - tx.edge;
+    assert(!turnaround(koi6002a, 150 - dark, 1000, 0));
+    assert(turnaround(koi6002a, 150 - dark, 986, 0));
+    // A(E) typical and maximum. Keep wake time separate from latency.
+    assert(turnaround(koi6002ae, koi6002ae.recovery, 1000, 0));
+    assert(!turnaround(koi6002ae, 200, 1000, 0));
+    buffering(koi6002a, koi6713bt);
+    buffering(koi6002ae, koi6713bt);
+    walkers(koi6002a, koi6002ae, 1000, false, 0);
+    walkers(koi6002ae, koi6002a, 1000, false, 0);
+}
+
 void check_physical(void) {
+    kodenshi();
     interference();
-    Part parts[] = {hsdl, koi};
+    Part parts[] = {koi6002a, hsdl};
     for (unsigned i = 0; i < 2; i++)
         for (unsigned j = 0; j < 2; j++) {
             substitution(parts[i], j != 0);

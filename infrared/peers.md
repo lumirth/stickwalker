@@ -3,8 +3,9 @@
 [Experiments and commands](README.md) · [Candidate parts](../docs/hardware/peers.md#what-is-u5) ·
 [Game behavior](../docs/protocol.md) · [Sources](../SOURCES.md#original-equipment-and-software)
 
-At 5 cm, facing each other with unit transmission, the two simulated
-walkers complete a trade for every pairing of the two candidate parts.
+Start with the [Kodenshi family](../docs/hardware/peers.md#what-is-u5).
+At 5 cm, facing each other with unit transmission, the simulated walkers
+complete a trade for all four pairings of KOI-6002A and HSDL-3208.
 The tests check session tokens, both stored records and both gifts.
 They exercise ideal background rejection and a filtered receiver,
 including opposing ±0.87% serial clock offsets in the filtered case.
@@ -15,8 +16,8 @@ disagree about weaker signals and fast replies.
 
 | Independent choice at each end | Intensity | Optical width | Low input | High input | Recovery |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| HSDL-3208 scenario | 8 mW/sr | 1.6 µs | ≤1 µW/cm² | ≥8.1 µW/cm² | 70 µs typical |
-| KOI-6002A scenario | 3.6 mW/sr | 1.7 µs | Unknown | ≥9 µW/cm² assumed | 100 µs maximum |
+| KOI-6002A (2008 sheet) | 3.6 mW/sr | 1.7 µs | Unknown | ≥9 µW/cm² assumed | 100 µs maximum |
+| HSDL-3208 comparison | 8 mW/sr | 1.6 µs | ≤1 µW/cm² | ≥8.1 µW/cm² | 70 µs typical |
 
 HSDL-3208 pp. 4–5 give high-power intensity at 50 mA and 25 °C and
 width at 1.6 µs TXD. Its input limits apply to qualifying in-band
@@ -92,7 +93,7 @@ schedules a reply. The original task can block during backoff or a send
 while its serial register continues to receive.
 
 - Serialize masked bytes in 8N1 with pulses for zeros. Use trapezoids
-  with 0.4 µs ramps and width at half height. H8 figure 14.16 draws
+  with 0.4 µs ramps by default and width at half height. H8 figure 14.16 draws
   pulses within slots. Test both immediate onset and a 3.5 µs shift.
   A receiver crossing starts an active-low 1–4 µs RXD pulse. Suppress
   retriggering during that interval.
@@ -108,7 +109,29 @@ while its serial register continues to receive.
   character end and two watch edges, then drains pending data. Execution
   and EEPROM costs, startup, self-echo and precise TEND timing remain open.
 
-**Three changes reverse an outcome in these experiments.**
+**Which Kodenshi timing matters?** The [turnaround test](../tests/peers/physical.c)
+starts the second walker 1 ms later. The first reply starts 133.898 µs
+after the probe character ends. Under hard blanking, 60 or 100 µs
+recovery allows F8. At 150 or 200 µs the receiver misses the start.
+At a 986 µs stagger a 3.5 µs shift of the reply pulses changes the
+150 µs outcome.
+
+**When does recovery begin?** The scheduler counts from the end of
+the stop bit. For the 0x56 probe, the last optical pulse ends 15.26 µs
+earlier with the A settings. Counting 150 µs from that pulse instead
+allows the acknowledgement at a 986 µs stagger even without shifting
+the reply. At 1 ms it still misses. [IrPHY table 4 and accompanying
+text](../SOURCES.md#interfaces) concern recovery of specified sensitivity.
+A strong signal may be detectable earlier. Neither timing convention
+establishes when these modules actually suppress RXD.
+
+The timing comparisons use 0.1 µs ramps for A(E) and BT, 1.7 and 1.9 µs
+widths respectively, and 60 µs typical recovery. Holding the same
+conditional low-power levels fixed isolates timing. A and A(E) complete
+trades in both orders. Both also exercise the cartridge with BT timing.
+These settings do not reproduce the vendor distance tests.
+
+**Three other changes reverse an outcome in these experiments.**
 
 1. With probes staggered by 160 µs, changing recovery from 70 to 100 µs
    suppresses the answer. At 155 µs with 70 µs recovery, moving pulses

@@ -123,9 +123,10 @@ cm, use the far-field approximation $E=1000 I T/d^2$. For a receiver
 with effective response $g$ to the F1 spectrum relative to an in-band
 reference, the intensity needed to reach decision level $H$ in darkness
 is $H d^2/(1000 T g)$. Zero response or transmission prevents detection.
-At 5 cm and unit transmission the [two high-input scenarios](peers.md) require **0.2025/g** and
-**0.225/g mW/sr**. At 2.1 mW/sr and 10% response one receives the probe
-and the other misses. Those inputs deliberately straddle the decision.
+At 5 cm and unit transmission the [high-input scenarios](peers.md) require
+**0.2025/g mW/sr** for HSDL and **0.225/g mW/sr** for Kodenshi.
+At 2.1 mW/sr and 10% response one receives the probe and the other
+misses. Those inputs deliberately straddle the decision.
 
 How much could the short-wavelength tail matter? Integrate the plotted
 F1 spectrum (Everlight rev 4 figure 2, 20 mA, 25 °C) by trapezoids at
