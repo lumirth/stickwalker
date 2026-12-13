@@ -84,6 +84,10 @@ static void consider(Search *s, Exposure e, Reading r)
     // A controlled final slope and expensive reads can spend most of a
     // short flash on a single count. Integrate for more of the pulse.
     int cost = distance(TARGET - r.mean) * 4 + (r.high - r.low) * 5;
+    // On a free discharge, the background alone sets the final
+    // current. A count of quiet variation within tracking range
+    // is cheap compared with giving up that gain for a steeper pull.
+    if (e.finish == OPEN && r.low >= 4 && r.high <= 6) cost /= 3;
     int target = coarse(s) && e.start == DOWN ? LONG_BANK : 312;
     cost += distance(r.period - target) / 30;
     if (ir_direction(e) < 0) {
@@ -219,6 +223,49 @@ static void rising(Search *s)
     center(s, e, ask(s, e));
 }
 
+// On the two-cycle schedule a bus clock lasts one and a half
+// reads. Move one delay step from OPEN to DOWN. When that costs
+// two highs instead of one, the earlier setting offers a sensitive
+// landing. Recenter it in whole reads, keeping the original cadence
+// as close as possible. See infrared/design.md.
+static void trim(Search *s)
+{
+    Exposure e = s->best.gate;
+    if (!coarse(s) || e.start != DOWN || e.middle != OPEN || e.finish == OPEN) return;
+    Reading current = {0};
+    int nearest = 4;
+    for (int d = -3; d <= 3; ++d) {
+        Exposure next = e;
+        next.before += d;
+        next.during -= d;
+        if (next.before < 1 || next.during < 1) continue;
+        Reading previous = current;
+        current = ask(s, next);
+        if (previous.low != previous.high || previous.mean > 7 || current.mean < 1 ||
+            previous.mean - current.mean < 2 || distance(d - 1) >= nearest) continue;
+
+        --next.before;
+        ++next.during;
+        next.after += (previous.mean - TARGET) * ir_direction(next);
+        if (next.after < (next.finish == UP ? 5 : 2)) continue;
+        Reading check = ask(s, next);
+        if (check.low != TARGET || check.high != TARGET ||
+            check.period < IR_PERIOD_MIN || check.period > IR_PERIOD_MAX) continue;
+
+        // A crossing too close to the boundary can alternate between
+        // counts even when every paired maximum agrees. Confirm with
+        // eight fresh individual readings before moving the boundary.
+        uint16_t w[IR_CAL];
+        s->probe(s->ctx, next, w);
+        int i = 2;
+        while (i < IR_CAL && (w[i] >> 12) == TARGET) ++i;
+        if (i == IR_CAL) {
+            s->best = (Receiver){next, check.period, TARGET, 0};
+            nearest = distance(d - 1);
+        }
+    }
+}
+
 bool ir_aim(Receiver *rx, Probe probe, void *context)
 {
     Search s = {.probe = probe, .ctx = context, .cost = NO_SOLUTION};
@@ -294,6 +341,7 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
             center(&s, late, ask(&s, late));
         }
     }
+    trim(&s);
     *rx = s.best;
     return s.cost < NO_SOLUTION;
 }

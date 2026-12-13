@@ -100,6 +100,21 @@ static void depth(void) {
     put(173, rx.period, 4);
     assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xff &&
            "Use the depth relative to the shoulders to exclude a late one-count wobble");
+    // A two-plus-three split allows one step of quiet drift.
+    // A two-count drop in the next slot still carries a data bit.
+    for (unsigned i = 0; i < 184; ++i)
+        put(i, rx.period, 6);
+    put(81, rx.period, 4);
+    put(82, rx.period, 3);
+    put(89, rx.period, 4);
+    put(108, rx.period, 5);
+    assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xfe &&
+           "Allow one count of drift after a two-plus-three split while keeping two-count data");
+    for (unsigned i = 110; i < 184; ++i)
+        put(i, rx.period, 5);
+    put(165, rx.period, 4);
+    assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xfe &&
+           "Allow quiet to cross the tracking range without inventing a final FF");
     for (unsigned i = 0; i < 184; ++i)
         put(i, rx.period, 4);
     put(81, rx.period, 0);
@@ -281,6 +296,21 @@ static void split_flash(void) {
     put(m + 18, 297, 3); // between bit times
     assert(ir_decode(&rx, words, m - 4, m + 140, wire) == 1 && wire[0] == 0xfd &&
            "A dip in a required quiet interval defeats a flat background estimate");
+
+    // The centers are 11.5, then 12.5 banks apart. Both gaps fit
+    // two slots at the fast end of the clock range. The shorter
+    // falls just outside a one-percent allowance.
+    rx.period = 339;
+    for (unsigned i = m - IR_HEAD - 18; i < m + 140; ++i)
+        put(i, 339, 4);
+    put(m + 90, 339, 3);
+    put(m + 93, 339, 3);
+    put(m - 11, 339, 2);
+    put(m, 339, 3);
+    put(m + 1, 339, 3);
+    put(m + 13, 339, 2);
+    assert(ir_decode(&rx, words, m - 8, m + 140, wire) == 1 && wire[0] == 0xf5 &&
+           "Allow the same two percent clock range for split flashes and whole characters");
 }
 
 // At 297 cycles per bank seven banks are within five cycles of a

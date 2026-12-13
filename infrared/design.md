@@ -107,6 +107,46 @@ up the same charge. There we favor a short final pull and spend more of
 the pulse integrating. [Change the lamp](qualify/sensitivity.c) across
 a simulated transmission, then repeat at each bus phase.
 
+### Choose which five
+
+Two Sticks can both report five quiet highs and have quite different
+gain. To see why, count from zero and put the falling crossing at 4.1
+or 4.9 spacings. In either case reads 0 through 4 see high. Advance
+the crossing by a quarter of a spacing with light. The first Stick
+now sees four highs. The second still sees five.
+
+We can move that boundary even when the last delay has only whole
+steps. Consider darkness with a pull-down at both ends of the bank.
+Between pulls the charge hardly changes. To first order the voltage
+depends only on the **sum of the two pull durations**, even with
+voltage-dependent capacitance and a curved pull characteristic.
+
+On the slower instruction schedule the delay unit is two cycles,
+the bus clock three. Move one delay from the open interval to the
+first pull. The release can stay on the same bus edge or slide by
+three cycles, worth *one and a half* reads. Try the two examples.
+
+| Original crossing | Highs | After a bus clock of extra pull | Highs |
+| ---: | ---: | ---: | ---: |
+| 4.1 | 5 | 2.6 | 3 |
+| 4.9 | 5 | 3.4 | 4 |
+
+A loss of two identifies the sensitive half. Move the final read
+time in whole steps to center that setting on five. Prefer the
+closest such change and insist on eight fresh, identical quiet counts
+before switching. A landing right on the boundary can let ordinary
+jitter look like light. [Try the dark assembly](qualify/sensitivity.c)
+at 22 µW/cm² with twelve launch times across three clock rates.
+All twelve trains arrive intact there. With the same starts at
+20 µW/cm² we get ten. This is a useful place to watch the transition
+from sufficient margin to phase-dependent reception.
+
+On the rising return we use the same measured preference for a large
+change. The two slopes then involve different pulls, so the half-read
+calculation belongs specifically to the falling case. In daylight
+the open slope itself gives us gain. Quiet moving between four and six
+is often worth accepting to keep that slope.
+
 ## Hold the bus phase still
 
 With a 240 MHz CPU and an 80 MHz peripheral bus there are three
@@ -188,7 +228,10 @@ throughout. A drop of five counts is strong evidence. So is a split
 across adjacent banks with depths of at least three and four. On a
 repeatable crossing the latter gives over five steps of total motion
 after allowing one step of quantization on each side. It also samples
-both sides of a recharge. A single drop of four gives less information.
+both sides of a recharge. With a two-plus-three split, allow a quiet level anywhere in the
+tracking band and one count below these shoulders. We can still
+use timing to distinguish a pair of shallow counts from drift.
+A single drop of four gives less information.
 In [the counterexample](../tests/receive.c) the next data bit depends on
 one count. These are engineering choices about repeatability. The
 [visibility calculation](inference.md) explains what can actually
@@ -213,7 +256,7 @@ both the readings **and their timestamps**.
   **light cannot belong**. Do they all stay above three? The
   [reader](../main/infrared/read.c) looks up to five slots in each
   direction on the same delay. Every low must fall within two
-  thirds of a bank plus 1% of its separation from the pair, measured
+  thirds of a bank plus 2% of its separation from the pair, measured
   against the closest slot. Insist on at least two other slots with
   dips two counts deep or two banks wide. An unexplained dip halfway
   between slots defeats this interpretation.

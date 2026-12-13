@@ -65,14 +65,22 @@ static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end, 
         // least five steps of total displacement before drift, even
         // after subtracting a rounding step on each side. In that
         // regime require a local contrast of two for every mark.
-        if (q <= 3 && j + LAG < end) {
+        if (q <= 4 && j + LAG < end) {
             unsigned p = highs(ring, j - 1);
             unsigned l = highs(ring, j - LAG), r = highs(ring, j + LAG);
             unsigned h = l < r ? l : r;
             if (h > 6) h = 6;
-            if (q + 3 <= h && p + 3 <= h && q + p + 7 <= 2 * h) {
+            unsigned sum = p + q;
+            if (q + 3 <= h && p + 3 <= h && sum + 7 <= 2 * h) {
                 *broad = true;
                 return 0;
+            }
+            // A two-plus-three split still buys room to treat the
+            // tracking band (4..6) and one step below the shoulders
+            // as possible quiet. Keep the timing test for shallow pairs.
+            if (q + 2 <= h && p + 2 <= h && sum + 5 <= 2 * h) {
+                unsigned level = h > 4 ? 4 : h - 1;
+                if (level < floor) floor = level;
             }
         }
         // An isolated deep mark settles the floor question. Keep
@@ -158,10 +166,11 @@ static bool split_flash(const uint16_t *ring, unsigned start, unsigned i, unsign
             // flash. Count independent slots with a dip at least
             // two deep or two wide. Include the half bank between
             // the candidate's center and its edge.
-            int offset = 3 * (dt + period / 2);
-            int slot = (offset + 3125) / 6250;
-            int margin = slot * 63; // 1% within this local comparison
-            if (!slot || abs(offset - slot * 6250) > 2 * period + margin) {
+            // Scale by six to keep the half bank exact. Allow two
+            // thirds of a bank plus the same 2% as the byte clock.
+            int offset = 6 * dt + 3 * period;
+            int slot = (offset + 6250) / 12500;
+            if (!slot || abs(offset - slot * 12500) > 4 * period + slot * 250) {
                 flat = false;
                 continue;
             }
