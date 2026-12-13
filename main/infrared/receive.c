@@ -1,5 +1,7 @@
 #include "receive.h"
-#include "radio.h"
+#include "report.h"
+#include "esp_timer.h"
+#include <string.h>
 
 #include "driver/dedic_gpio.h"
 #include "driver/gpio.h"
@@ -69,12 +71,12 @@ static Gates instructions(Exposure e)
 
 static void probe(void *ctx, Exposure e, uint16_t words[IR_CAL])
 {
-    (void)ctx;
     Gates g = instructions(e);
     unsigned level = portSET_INTERRUPT_MASK_FROM_ISR();
     measure(&g, e);
     portCLEAR_INTERRUPT_MASK_FROM_ISR(level);
-    for (int i = 0; i < IR_CAL; ++i) words[i] = records[i];
+    memcpy(words, records, IR_CAL * sizeof(*words));
+    if (ctx) ir_report_probe(e, words);
 }
 
 bool receiver_open(void)
@@ -84,13 +86,29 @@ bool receiver_open(void)
     uint32_t mask;
     if (gpio_reset_pin(pin) != ESP_OK || gpio_set_direction(pin, GPIO_MODE_INPUT) != ESP_OK ||
         dedic_gpio_new_bundle(&cfg, &input) != ESP_OK ||
-        dedic_gpio_get_in_mask(input, &mask) != ESP_OK || mask != 1)
+        dedic_gpio_get_in_mask(input, &mask) != ESP_OK || mask != 1) {
+        ir_report_fault(IR_INPUT);
         return false;
+    }
     REG_WRITE(GPIO_PIN5_REG, 0); // bypass both synchronizers, push-pull on drive
-    return ir_aim(&radio, probe, NULL);
+    if (!ir_aim(&radio, probe, &radio)) {
+        ir_report_fault(IR_AIM);
+        return false;
+    }
+    ir_report_aim(&radio);
+    return true;
 }
 
-void receiver_prepare(void) { ir_refresh(&radio, probe, NULL); }
+void receiver_prepare(void)
+{
+    // A final receipt can follow the last listen. Its calibration uses
+    // slots 0..9 and the dummy predecessor. Keep that decision replayable.
+    uint16_t first[IR_CAL], predecessor = records[IR_RING - 1];
+    memcpy(first, records, sizeof(first));
+    ir_refresh(&radio, probe, NULL);
+    memcpy(records, first, sizeof(first));
+    records[IR_RING - 1] = predecessor;
+}
 
 void receiver_close(void)
 {
@@ -110,8 +128,12 @@ int receiver_read(uint8_t *wire, unsigned timeout_us)
     g.spread = IR_TRIGGER - 1;
     g.min_after = g.after > IR_ADVANCE ? g.after - IR_ADVANCE : 1;
     g.max_after = g.after + IR_RETARD;
+    int64_t start = esp_timer_get_time();
     unsigned level = portSET_INTERRUPT_MASK_FROM_ISR();
     unsigned end = measure(&g, radio.gate);
     portCLEAR_INTERRUPT_MASK_FROM_ISR(level);
-    return ir_decode(&radio, records, g.first, end, wire);
+    int64_t stop = esp_timer_get_time();
+    int n = ir_decode(&radio, records, g.first, end, wire);
+    ir_report_listen(start, stop, wire, n, &radio, g.after, g.first, end, records);
+    return n;
 }

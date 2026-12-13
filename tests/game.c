@@ -115,7 +115,10 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count) {
 int pw_host_ir_receive(uint8_t *wire, uint32_t timeout) {
     return host->receive(host->context, wire, timeout);
 }
-void pw_host_ir_stop(void) {
+void pw_host_ir_stop(uint8_t result, bool committed, bool save_error) {
+    (void)result;
+    (void)committed;
+    (void)save_error;
     host->stops++;
     host->stop(host->context);
 }

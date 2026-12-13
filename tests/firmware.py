@@ -60,6 +60,7 @@ with TemporaryDirectory(prefix='stick-firmware-') as temporary:
     idf(headers)
     binary = headers / 'storage'
     subprocess.run([*compiler, 'tests/storage.c', 'tests/usb.c', 'main/usb/commands.c',
+                    'main/infrared/report.c',
                     '-lz', '-o', str(binary)],
                    cwd=root, check=True)
     subprocess.run([binary], cwd=headers, check=True, timeout=120)

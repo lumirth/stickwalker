@@ -5,7 +5,8 @@
 typedef enum {
     ACTIVITY_BOOT = 1,
     ACTIVITY_GAME,
-    ACTIVITY_SAVE = 4, // Preserve the activity codes in saved reset records.
+    ACTIVITY_IR,
+    ACTIVITY_SAVE,
     ACTIVITY_USB,
     ACTIVITY_SLEEP,
 } Activity;

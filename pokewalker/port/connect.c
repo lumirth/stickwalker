@@ -26,6 +26,7 @@ typedef struct {
   u8 result;
   u8 receipt;
   bool finishing;
+  bool saveFailed;
   uint64_t start;
 } Link;
 
@@ -68,7 +69,11 @@ static bool transmit(Link *l, u8 cmd, u8 arg, const void *data, unsigned n)
 static bool send(Link *l, u8 cmd, u8 arg, const void *data, unsigned n)
 {
   DisplaySelectBank(((pw_host_now_us() - l->start) / 500000) & 1);
-  return pw_host_exchange_step() && transmit(l, cmd, arg, data, n);
+  if (!pw_host_exchange_step()) {
+    l->saveFailed = true;
+    return false;
+  }
+  return transmit(l, cmd, arg, data, n);
 }
 
 static bool reply(Link *l, u8 cmd)
@@ -491,7 +496,10 @@ void IrProtocolTick(void)
   l.start = pw_host_now_us();
   bool complete = opened && discover(&l);
   bool durable = editing && pw_host_exchange_end(complete);
-  if (complete && durable) {
+  bool committed = complete && durable;
+  u8 result = committed ? IR_RESULT_NONE
+      : complete || (editing && !durable) ? IR_RESULT_CONNECTION_ERROR : l.result;
+  if (committed) {
     pw_eeprom_mark_clean();
     if (l.receipt) transmit(&l, l.receipt, IR_WALKER_PARAMETER, NULL, 0);
   } else {
@@ -503,9 +511,9 @@ void IrProtocolTick(void)
       pw_eeprom_mark_clean();
     }
     g_state.randomState = random;
-    g_state.irResult = complete || (editing && !durable) ? IR_RESULT_CONNECTION_ERROR : l.result;
+    g_state.irResult = result;
     g_work.irc.work.completionAction = IR_ACTION_NONE;
     IrComplete();
   }
-  if (opened) pw_host_ir_stop();
+  if (editing) pw_host_ir_stop(result, committed, !durable || l.saveFailed);
 }

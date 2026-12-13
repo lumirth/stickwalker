@@ -10,7 +10,7 @@ enum {
     MANAGE_WRITE,
     MANAGE_PREPARE,
     MANAGE_IDENTIFY,
-    // Opcode 7 is retired.
+    MANAGE_REPORT = 8, // Opcode 7 is retired.
 };
 enum { MANAGE_OK, MANAGE_BUSY, MANAGE_INVALID, MANAGE_FAILED };
 enum { MANAGE_PAYLOAD = 4096, MANAGE_PALETTE_ONLY = 0x80 };

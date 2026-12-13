@@ -1,6 +1,7 @@
 #include "management.h"
 #include "audio.h"
 #include "diagnostics.h"
+#include "infrared/report.h"
 #include "esp_app_desc.h"
 #include "esp_mac.h"
 #include "pokewalker_host.h"
@@ -86,10 +87,19 @@ unsigned management_request(unsigned op, const uint8_t *in, size_t count,
         ui_read_settings(&status.settings);
         memcpy(out, &status, sizeof(status));
         *length = sizeof(status) + diagnostics_status(out + sizeof(status));
+        *length += ir_report_status(out + *length);
         return MANAGE_OK;
     }
     if (management_busy() && op != transfer.op) {
         return MANAGE_BUSY;
+    }
+    if (op == MANAGE_REPORT && count == sizeof(uint64_t) + sizeof(uint32_t)) {
+        uint64_t start;
+        uint32_t offset;
+        memcpy(&start, in, sizeof(start));
+        memcpy(&offset, in + sizeof(start), sizeof(offset));
+        *length = ir_report_read(start, offset, out, MANAGE_PAYLOAD - 1);
+        return *length ? MANAGE_OK : MANAGE_INVALID;
     }
     if (op == MANAGE_IDENTIFY && !count) {
         ui_identify();

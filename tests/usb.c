@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "audio.h"
 #include "diagnostics.h"
+#include "infrared/report.h"
 #include "esp_app_desc.h"
 #include "esp_mac.h"
 #include "pokewalker_host.h"
@@ -47,8 +48,61 @@ static unsigned upload(const uint8_t *image, uint32_t at)
     return management_request(MANAGE_WRITE, request, sizeof(request), reply, &length);
 }
 
+static void check_report(void)
+{
+    uint64_t start = 0x200001234ull;
+    uint8_t page[12] = {0};
+    memcpy(page, &start, sizeof(start));
+    assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID);
+    ir_report_begin(start, 3900, true);
+    assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID);
+    static uint16_t ring[IR_RING];
+    for (unsigned i = 0; i < IR_RING; i++) ring[i] = (5 << 12) | ((i * 309) & IR_STAMP);
+    Receiver aim = {{OPEN, OPEN, OPEN, 1, 1, 107, 1}, 309, 5, 0};
+    ir_report_probe(aim.gate, ring);
+    ir_report_aim(&aim);
+    uint8_t wire[136] = {0x56};
+    for (unsigned i = 0; i < 368; i++) {
+        uint64_t at = start + 100 + 16000 * i;
+        ir_report_listen(at, at + 14000, wire, 136, &aim, 112, i * IR_RING + 1,
+                         i * IR_RING + 12201, ring);
+        ir_report_send(at + 15000, at + 15800, wire, 8, 35, IR_READY);
+    }
+    ir_report_end(start + 6000000, 0, true, 60000, 12000);
+    assert(management_request(MANAGE_STATUS, NULL, 0, reply, &length) == MANAGE_OK);
+    assert(length == sizeof(ManagementStatus) + 32); // no reset history in this fixture
+    uint8_t summary[32];
+    memcpy(summary, reply + sizeof(ManagementStatus), sizeof(summary));
+    assert(!memcmp(summary, "SWIR\1\3\0\0", 8));
+    static uint8_t bytes[88 + 30 + 368 * 168 + sizeof(ring)];
+    uint32_t size;
+    memcpy(&size, summary + 16, 4);
+    assert(size == sizeof(bytes));
+    for (uint32_t at = 0; at < size; at += length) {
+        memcpy(page + 8, &at, sizeof(at));
+        assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_OK);
+        assert(length && length < MANAGE_PAYLOAD && at + length <= size && !management_busy());
+        memcpy(bytes + at, reply, length);
+    }
+    assert(!memcmp(summary, bytes, sizeof(summary)));
+    assert(!memcmp(bytes + size - sizeof(ring), ring, sizeof(ring)));
+    memcpy(page + 8, &size, sizeof(size));
+    assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID);
+    memset(page + 8, 0, sizeof(size));
+    ir_report_begin(start + 8000000, 3900, false);
+    ir_report_fault(IR_CLOCK);
+    ir_report_end(start + 8000100, 2, false, 0, 0);
+    assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID &&
+           "Open Diagnostics again after another exchange replaces the selected report");
+    assert(management_request(MANAGE_REPORT, page, 8, reply, &length) == MANAGE_INVALID);
+    assert(ir_report_read(start + 8000000, 0, reply, sizeof(reply)) == 88);
+    assert(reply[7] == IR_CLOCK);
+    puts("USB report spans page boundaries, retains the final ring and rejects stale reads");
+}
+
 void check_usb(const uint8_t *previous, const uint8_t *updated)
 {
+    check_report();
     static uint8_t actual[EEPROM_SIZE];
     assert(upload(updated, 0) == MANAGE_OK && management_busy());
     assert(management_request(MANAGE_STATUS, NULL, 0, reply, &length) == MANAGE_OK);

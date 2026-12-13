@@ -265,6 +265,39 @@ impl Device {
             self.machine.bus.periph.usb.int_ena
         )
     }
+    // Read in arbitrary USB pages from the foreground firmware. Keep
+    // the synthetic record for the same replay path as Desktop uses.
+    fn report(&mut self, name: &str, result: u8, saved: bool) {
+        let status = self.status(0);
+        let summary = &status[267..299];
+        assert_eq!(&summary[..5], b"SWIR\x01");
+        assert_eq!(
+            summary[5] & 14,
+            u8::from(saved) << 1,
+            "Save status or a truncated report"
+        );
+        assert_eq!(summary[6], result, "{name} local result");
+        assert_eq!(summary[7], 0, "{name} radio fault");
+        let size = u32::from_le_bytes(summary[16..20].try_into().unwrap()) as usize;
+        assert!((88..=104152).contains(&size));
+        let mut all = Vec::new();
+        while all.len() < size {
+            let mut p = summary[8..16].to_vec();
+            p.extend((all.len() as u32).to_le_bytes());
+            let page = self.request(wire::REPORT, &p);
+            assert!(!page.is_empty() && all.len() + page.len() <= size);
+            all.extend(page);
+        }
+        assert_eq!(&all[..32], summary);
+        let heap = u32::from_le_bytes(all[36..40].try_into().unwrap());
+        let stack = u32::from_le_bytes(all[40..44].try_into().unwrap());
+        eprintln!("{name} report {size} bytes, {heap} free heap and {stack} stack at low water");
+        assert!(
+            heap > 8192 && stack > 1024,
+            "Leave space for runtime variation in Connect"
+        );
+        fs::write(format!("../build/sim/{name}.swir"), all).unwrap();
+    }
     fn import(&mut self, image: &[u8]) {
         save::verify(image);
         for (i, page) in image.chunks(wire::CHUNK).enumerate() {

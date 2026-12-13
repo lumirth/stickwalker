@@ -25,6 +25,7 @@ fn blank() {
     let before = stick.export();
     assert!(!save::registered(&before));
     stick.infrared(0x32, 0);
+    stick.report("cancelled", 0, false);
     save::same_game(&before, &stick.export());
     stick.status(0);
     let mut reboot = Device::boot(&stick.machine.bus.flash, true);
@@ -62,6 +63,7 @@ fn connect() {
     connect_label(&stick, "connect", home);
     stick.infrared(0x32, 4);
     let frame = stick.screen("refused");
+    stick.report("refused", 3, false);
     // Two-line refusal frame. A timeout would draw the upper rule at y=48.
     assert_eq!(frame[67 * 240 + 24], home[0]);
     stick.press(FRONT);
@@ -86,6 +88,7 @@ fn finish(stick: &mut Device, mode: u32, screen: &str, scene: optical::Scene) ->
     }
     let outcome = stick.exchange_light(mode, 15, scene);
     stick.screen(screen);
+    stick.report(screen, 0, true);
     let after = stick.export();
     outcome.verify(&before, &after);
     *stick = stick.cold_start();

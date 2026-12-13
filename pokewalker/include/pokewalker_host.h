@@ -58,7 +58,7 @@ bool pw_host_ir_start(void);
 bool pw_host_ir_cancel(void);
 bool pw_host_ir_send(const uint8_t *wire, unsigned count);
 int pw_host_ir_receive(uint8_t wire[PW_IR_CAPACITY], uint32_t timeout_us);
-void pw_host_ir_stop(void);
+void pw_host_ir_stop(uint8_t result, bool committed, bool save_error);
 
 /* The applied calendar timestamp is the last whole second reflected in state. */
 bool pw_host_runtime_load(PwRuntimeState *state);

@@ -1,4 +1,7 @@
 #include "receive.h"
+#include "report.h"
+#include "diagnostics.h"
+#include "esp_heap_caps.h"
 #include "transmit.h"
 #include "audio.h"
 #include "board.h"
@@ -20,7 +23,7 @@ static uint32_t symbols[IR_TX_PULSES];
 static int64_t earliest;
 static bool enabled, released;
 
-void pw_host_ir_stop(void)
+void pw_host_ir_stop(uint8_t result, bool committed, bool save_error)
 {
     if (enabled) {
         rmt_disable(transmitter);
@@ -39,12 +42,19 @@ void pw_host_ir_stop(void)
     receiver_close();
     board_link_clock(false);
     controls_wait_release();
+    if (save_error) ir_report_fault(IR_STORAGE);
+    ir_report_end(esp_timer_get_time(), result, committed,
+                  heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT), uxTaskGetStackHighWaterMark(NULL));
 }
 
 bool pw_host_ir_start(void)
 {
     // The port suspends movement and USB management for this foreground.
     // Stop audio DMA. Complete any display traffic before a train.
+    uint64_t now = esp_timer_get_time();
+    diagnostics_mark(ACTIVITY_IR, now);
+    Battery battery = board_battery();
+    ir_report_begin(now, battery.millivolts, battery.external);
     board_motion(MOTION_OFF);
     audio_off();
     board_park(1ULL << TX_PIN);
@@ -58,18 +68,24 @@ bool pw_host_ir_start(void)
     };
     _Static_assert(IR_TX_PULSES + 1 <= 1280, "Hold a whole packet, including the end symbol");
     const rmt_copy_encoder_config_t encoder = {};
-    if (!board_link_clock(true) || !board_ir_power(true) ||
-        rmt_new_tx_channel(&config, &transmitter) != ESP_OK ||
-        rmt_new_copy_encoder(&encoder, &copy) != ESP_OK || rmt_enable(transmitter) != ESP_OK)
-        goto fail;
+    if (!board_link_clock(true)) {
+        ir_report_fault(IR_CLOCK);
+        return false;
+    }
+    if (!board_ir_power(true)) {
+        ir_report_fault(IR_SUPPLY);
+        return false;
+    }
+    if (rmt_new_tx_channel(&config, &transmitter) != ESP_OK ||
+        rmt_new_copy_encoder(&encoder, &copy) != ESP_OK || rmt_enable(transmitter) != ESP_OK) {
+        ir_report_fault(IR_TRANSMITTER);
+        return false;
+    }
     enabled = true;
-    if (!receiver_open()) goto fail;
+    if (!receiver_open()) return false;
     earliest = esp_timer_get_time() + 5000;
     released = false;
     return true;
-fail:
-    pw_host_ir_stop();
-    return false;
 }
 
 bool pw_host_ir_cancel(void)
@@ -97,9 +113,16 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count)
     wait = earliest - esp_timer_get_time();
     if (wait > 0) esp_rom_delay_us(wait);
     rmt_transmit_config_t tx = {0};
-    if (rmt_transmit(transmitter, copy, symbols, n * sizeof(*symbols), &tx) != ESP_OK) return false;
-    earliest = esp_timer_get_time() + ir_spacing_us(n);
-    return rmt_tx_wait_all_done(transmitter, 25) == ESP_OK;
+    int64_t start = esp_timer_get_time();
+    IrFault fault = IR_READY;
+    if (rmt_transmit(transmitter, copy, symbols, n * sizeof(*symbols), &tx) != ESP_OK) {
+        fault = IR_QUEUE;
+    } else {
+        earliest = esp_timer_get_time() + ir_spacing_us(n);
+        if (rmt_tx_wait_all_done(transmitter, 25) != ESP_OK) fault = IR_WAIT;
+    }
+    ir_report_send(start, esp_timer_get_time(), wire, count, n, fault);
+    return fault == IR_READY;
 }
 
 int pw_host_ir_receive(uint8_t wire[PW_IR_CAPACITY], uint32_t timeout_us)
