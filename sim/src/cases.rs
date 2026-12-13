@@ -2,6 +2,8 @@ use super::*;
 pub const ALL: &[(&str, fn())] = &[
     ("blank", blank),
     ("connect", connect),
+    ("cancel", cancel),
+    ("silent", silent),
     ("wiring", wiring),
     ("pair", pair),
     ("reset", reset),
@@ -129,6 +131,56 @@ fn wiring() {
     stick.report("retry", 3, false);
 }
 
+fn cancel() {
+    let mut stick = Device::paired();
+    let home = course(&stick, "cancel-home");
+    let before = stick.export();
+    // Cancel with Side even while still holding Front. Then
+    // release and re-press the very button that opened Connect.
+    for (n, button, name) in [(1, SIDE, "tap-side"), (4, FRONT, "tap-front")] {
+        stick.press(FRONT);
+        stick.discover_alone(Some((n, button)));
+        stick.report(name, 0, false).verify_silence(n);
+        save::same_game(&before, &stick.retained());
+        assert_eq!(course(&stick, name), home);
+    }
+    stick.press(FRONT);
+    connect_label(&stick, "again", home);
+    let outcome = stick.infrared(SEND, 4);
+    outcome.verify_traffic(&before, stick.report("after-tap", 3, false));
+    save::same_game(&before, &stick.export());
+}
+
+// Rows 32 and 48 in RenderIrResult become 67 and 99 on the panel.
+// Check both the position of the rule and how many lines it encloses.
+fn message_box(frame: &[u16], [ink, paper]: [u16; 2], lines: usize) {
+    let first_row = 3 + 2 * (64 - lines * 16);
+    // The blinking prompt replaces the bottom-right eight game pixels.
+    for x in 24..200 {
+        assert_eq!(
+            frame[first_row * 240 + x],
+            ink,
+            "Draw the {lines}-line message"
+        );
+        assert_eq!(frame[129 * 240 + x], ink, "Close the message box");
+    }
+    assert_eq!(frame[(first_row - 1) * 240 + 24], paper);
+}
+
+fn silent() {
+    let mut stick = Device::paired();
+    let home = course(&stick, "silent-home");
+    let before = stick.export();
+    stick.press(FRONT);
+    stick.discover_alone(None);
+    stick.report("silent", 1, false).verify_silence(20);
+    save::same_game(&before, &stick.retained());
+    let frame = stick.screen("silent");
+    message_box(&frame, home, 1);
+    stick.press(FRONT);
+    assert_eq!(course(&stick, "after-silence"), home);
+}
+
 fn connect() {
     let mut stick = Device::paired();
     let home = course(&stick, "home");
@@ -139,8 +191,7 @@ fn connect() {
     let outcome = stick.infrared(0x32, 4);
     let frame = stick.screen("refused");
     outcome.verify_traffic(&before, stick.report("refused", 3, false));
-    // Two-line refusal frame. A timeout would draw the upper rule at y=48.
-    assert_eq!(frame[67 * 240 + 24], home[0]);
+    message_box(&frame, home, 2);
     stick.press(FRONT);
     assert_eq!(course(&stick, "resumed"), home);
     stick.press(FRONT);

@@ -22,7 +22,7 @@ static rmt_channel_handle_t transmitter;
 static rmt_encoder_handle_t copy;
 static uint32_t symbols[IR_TX_PULSES];
 static int64_t earliest;
-static bool enabled, released;
+static bool enabled;
 
 void pw_host_ir_stop(uint8_t result, PwIrOutcome outcome, bool save_error)
 {
@@ -95,17 +95,16 @@ bool pw_host_ir_start(bool storage_ready)
         return false;
     }
     earliest = esp_timer_get_time() + 5000;
-    released = false;
+    // Consume the gesture that opened Connect. Each held switch stays
+    // down until its own debounced release. The other can cancel at once.
+    board_switches(false);
     return true;
 }
 
 bool pw_host_ir_cancel(void)
 {
     Switches s = board_switches(false);
-    unsigned buttons = FRONT | SIDE;
-    bool cancel = released && (s.pressed & buttons);
-    if (!(s.held & buttons)) released = true;
-    return cancel;
+    return (s.pressed | s.returned) & (FRONT | SIDE);
 }
 
 bool pw_host_ir_send(const uint8_t *wire, unsigned count)

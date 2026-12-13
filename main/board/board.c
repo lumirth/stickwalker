@@ -268,6 +268,7 @@ Switches board_switches(bool screen_asleep)
     uint64_t now = now_us();
     uint8_t previous = held;
     uint8_t brief = 0;
+    uint8_t returned = 0;
     static bool discard_sleep_click;
     static uint8_t pending_press;
     if (screen_asleep) {
@@ -302,6 +303,10 @@ Switches board_switches(bool screen_asleep)
         uint8_t mask = 1u << i;
         bool down = !gpio_get_level(pins[i]);
         bool was_down = raw_switches & mask;
+        // ANYEDGE can coalesce both edges of a tap. The ISR then sees
+        // only the final level. Keep that evidence for long masked reads.
+        if (!was_down && !down && !(previous & mask) && (captured_up & mask))
+            returned |= mask;
         if (down != was_down) {
             raw_switches ^= mask;
             switch_changed[i] = now;
@@ -321,6 +326,7 @@ Switches board_switches(bool screen_asleep)
         .held = held,
         .pressed = (held & ~previous) | brief,
         .released = (previous & ~held) | brief,
+        .returned = returned,
     };
 }
 

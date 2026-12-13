@@ -156,6 +156,11 @@ impl Traffic {
         bytes
     }
 
+    pub fn verify_silence(&self, probes: u32) {
+        assert_eq!(self.tx, vec![0x56; probes as usize]);
+        assert!(self.rx.is_empty() && self.invalid == 0);
+    }
+
     pub fn verify_peer(&self, peer: &Self, lost: bool, probes: usize) {
         assert_eq!(self.probes, probes);
         assert_eq!(self.invalid, 0);
@@ -794,6 +799,45 @@ impl Device {
             previous: 0,
         }));
         score
+    }
+
+    // Leave the visitor outside discovery. For cancellation, fit
+    // the entire tap inside a masked listen of at least 97 ms.
+    pub fn discover_alone(&mut self, tap: Option<(u32, u8)>) {
+        let before = self.open_radio();
+        let scene = Scene {
+            stagger: 5_000_000.,
+            ..Default::default()
+        };
+        let input = scene.setup(self.board.borrow().unit());
+        let world = Rc::new(World(unsafe { port_k150(&input, 0) }));
+        let score = self.attach(world, None, 0);
+        let m = &mut self.machine;
+        let prev = std::mem::replace(&mut m.max_cycles, before + 4000 * MS);
+        if let Some((attempt, button)) = tap {
+            m.run_until(u64::MAX, |b| {
+                !connected(b) || score.borrow().packets == attempt
+            });
+            assert_eq!(score.borrow().packets, attempt, "Ignore the opening press");
+            let probe = m.bus.cycles;
+            m.bus
+                .schedule_gpio(probe + 22 * MS, button, Some(false))
+                .unwrap();
+            m.bus.schedule_gpio(probe + 62 * MS, button, None).unwrap();
+            m.max_cycles = probe + 160 * MS;
+        }
+        let expected = tap.map_or(20, |(n, _)| n);
+        let stop = m.run_until(u64::MAX, |b| {
+            !connected(b) || score.borrow().packets > expected
+        });
+        m.remove_observer("photodiode");
+        m.max_cycles = prev;
+        assert!(
+            !connected(&m.bus),
+            "End discovery after {expected} probes: {stop:?}"
+        );
+        assert_eq!(score.borrow().packets, expected);
+        self.run(330);
     }
 
     pub fn infrared(&mut self, mode: u32, result: u32) -> Outcome {

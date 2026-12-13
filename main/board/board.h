@@ -10,6 +10,7 @@ typedef struct {
     uint8_t held;
     uint8_t pressed;
     uint8_t released;
+    uint8_t returned; // an edge between two up samples, e.g. while interrupts were masked
 } Switches;
 
 typedef struct {
