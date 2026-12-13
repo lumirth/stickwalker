@@ -25,6 +25,7 @@ static Sampler setup(Source *source, Timing cost) {
 typedef struct {
     int bytes;
     bool complete, correct;
+    unsigned lost, extra;
 } Result;
 
 static Result send_train(Sampler *s, const Receiver *rx, Emitter tx, unsigned delay,
@@ -35,7 +36,14 @@ static Result send_train(Sampler *s, const Receiver *rx, Emitter tx, unsigned de
     uint8_t wire[PW_IR_CAPACITY];
     int n = rx->period ? listen_radio(s, rx, 38000, wire) : 0;
     bool correct = n == (int)size && !memcmp(input, wire, size);
-    Result result = {n, d->pad.state.time >= t.end, correct};
+    Result result = {.bytes = n, .complete = d->pad.state.time >= t.end, .correct = correct};
+    if (n == (int)size)
+        for (unsigned i = 0; i < size; ++i) {
+            // Zero is light on this wire. Count isolated losses separately
+            // from insertions when the full set of starts survived.
+            result.lost += __builtin_popcount(wire[i] & ~input[i]);
+            result.extra += __builtin_popcount(input[i] & ~wire[i]);
+        }
     // Even a failed trial leaves a real source and an electrical history.
     if (!result.complete) {
         s->tick = (uint64_t)((t.end + 400) * 240);
@@ -115,8 +123,8 @@ static void check_headroom(void) {
         d.pad.board.diode.sensitivity = .035;
         d.pad.board.physics.hysteresis = 0;
         d.pad.board.background = 3.675;
-        d.pad.environment = (Disturbance){.ripple_ua = .4, .hz = 120, .phase = i * .785398,
-                                          .trip_mv = 1., .seed = 0x172135 + i};
+        d.pad.environment = (Disturbance){
+            .ripple_ua = .4, .hz = 120, .phase = i * .785398, .trip_mv = 1., .seed = 0x172135 + i};
         Sampler s = setup(&d, APB);
         Receiver rx;
         assert(ir_aim(&rx, ask, &s));
@@ -126,7 +134,59 @@ static void check_headroom(void) {
     }
 }
 
+// At this supply, 55 kΩ sources ~26 µA at the falling threshold.
+// A 28 µA background nearly cancels it. The last part of discharge
+// with the pull disconnected is more than ten times as steep.
+static void check_balance(void) {
+    for (unsigned i = 0; i < 2; i++) {
+        Source d = {.pad.board = specimen(0)};
+        Board *b = &d.pad.board;
+        b->diode.fixed_pf = 2.5;
+        b->diode.sensitivity = .057;
+        b->threshold = 1.88;
+        b->physics.hysteresis = .2;
+        b->pull_up_kohm = 55;
+        b->background = 28;
+        d.pad.environment = (Disturbance){.trip_mv = 2., .seed = 0x780e5519};
+        Sampler s = setup(&d, i ? BUSY : APB);
+        Receiver rx;
+        assert(ir_aim(&rx, ask, &s) && "Place a read even when illumination drives the crossing");
+        for (int k = 0; k < 4; ++k) {
+            Result v = send_train(&s, &rx, walker(36), 240000 + k * 70, examples, sizeof(examples));
+            assert(v.correct &&
+                   "Keep the slope or read spacing large enough to reject quiet motion");
+        }
+    }
+}
+
+static void check_marks(void) {
+    // Build words directly at 300 cycles per gate. Two one-count dips
+    // can represent a single split flash. A lone dip is possible too.
+    // The previous and following starts both reach depth two.
+    uint16_t ring[IR_RING];
+    for (unsigned i = 0; i < IR_RING; ++i)
+        ring[i] = (5 << 12) | ((300 * i) & IR_STAMP);
+    Receiver r = {.period = 300};
+    uint8_t out[PW_IR_CAPACITY];
+    ring[18] -= 2 << 12;
+    ring[25] -= 1 << 12;
+    ring[26] -= 1 << 12;
+    ring[46] -= 1 << 12;
+    ring[87] -= 2 << 12;
+    assert(ir_decode(&r, ring, 21, 140, out) == 2 && out[0] == 0xf6 && out[1] == 0xff &&
+           "Use quiet intervals across the burst to recognize shallow flashes");
+    // The last possible data flash and the new start must still
+    // leave room for the entire dark stop slot.
+    ring[87] += 2 << 12;
+    ring[75] -= 2 << 12;
+    ring[85] -= 2 << 12;
+    assert(ir_decode(&r, ring, 21, 140, out) == PW_IR_INVALID &&
+           "Reject a start that would cut into the preceding stop");
+}
+
 void check_radio(void) {
+    check_marks();
+    check_balance();
     check_turn();
     check_tracking();
     check_headroom();
@@ -238,7 +298,7 @@ void diversity(unsigned first, unsigned count, const char *cost, double noise_mv
     // given sensitivity. Coordinates probe the set, without population weights.
     Timing c = schedule_for(cost);
     puts("trial,base,peak,pf,pull,up,trip,gain,price,calls,period,early,middle,late,stride,before,"
-         "during,after,q,spread,trigger,words,out,correct");
+         "during,after,q,spread,trigger,words,out,correct,lost,extra");
     for (unsigned i = first; i < first + count; ++i) {
         Source d = {.pad = {.board = specimen(0), .model = lumped ? LUMPED : JUNCTION}};
         Board *b = &d.pad.board;
@@ -256,17 +316,25 @@ void diversity(unsigned first, unsigned count, const char *cost, double noise_mv
         Receiver r = {0};
         ir_aim(&r, ask, &s);
         Exposure e = r.gate;
-        for (int power = 0; power < 3; power++) {
-            double peak = (double[]){144, 36, 18}[power];
+        // Hold calibration, electrical memory, launch phase and ambient
+        // waveform fixed as the peer's radiant intensity changes. In
+        // particular a missed trigger mustn't move the next light source.
+        const double levels[] = {144, 36, 18, 12, 9, 6, 4.5};
+        Pad start = d.pad;
+        Sampler ready = s;
+        for (unsigned power = 0; power < sizeof(levels) / sizeof(*levels); power++) {
+            d.pad = start;
+            s = ready;
+            double peak = levels[power];
             Emitter tx = walker(peak);
             tx.baud *= 1 + (radical(i, 17) - .5) * .0174;
             Result v = send_train(&s, &r, tx, 24000 + (101 * i) % 310, bytes, sizeof(bytes));
             printf("%u,%g,%g,%.3f,%.3f,%.3f,%.5f,%.4f,%s,%u,%u,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%d,"
-                   "%d\n",
+                   "%d,%u,%u\n",
                    i, base, peak, b->diode.fixed_pf, b->pull_kohm, b->pull_up_kohm, b->threshold,
                    b->diode.sensitivity, cost, s.calls, r.period, e.start, e.middle, e.finish,
                    e.stride, e.before, e.during, e.after, r.quiet, r.spread, s.trigger, s.words,
-                   v.bytes, v.correct);
+                   v.bytes, v.correct, v.lost, v.extra);
         }
     }
 }

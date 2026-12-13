@@ -341,9 +341,9 @@ void envelope(void);
 void standard(bool expanded);
 
 int main(int argc, char **argv) {
-    if (argc == 7 && (!strcmp(argv[1], "--field") || !strcmp(argv[1], "--fringe"))) {
+    if (argc == 7 && (!strcmp(argv[1], "--field") || !strcmp(argv[1], "--fringe") || !strcmp(argv[1], "--weak"))) {
         field(atoi(argv[2]), atoi(argv[3]), argv[4], atof(argv[5]), atoi(argv[6]),
-              !strcmp(argv[1], "--fringe"));
+              !strcmp(argv[1], "--fringe") ? FRINGE : !strcmp(argv[1], "--weak") ? WEAK : FIELD);
         return 0;
     }
     if (argc == 7 && !strcmp(argv[1], "--trips")) {

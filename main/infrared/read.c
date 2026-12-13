@@ -4,18 +4,23 @@
 // character, whether this is the first byte or number 136.
 typedef struct {
     uint8_t *wire;
-    int start, tolerance;
+    int start, last, tolerance;
     unsigned n, slot;
 } Train;
 
 static bool mark(Train *train, int when)
 {
     int dt = when - train->start;
-    if (!train->n || dt >= 19600) {
+    // The next start must leave time for a stop bit after the last zero.
+    // The peer can pause between characters, so there is no upper bound.
+    if (!train->n || 3 * (dt + train->tolerance) >= 10 * (6250 - 125)) {
+        int gap = when - train->last;
+        if (train->n && 3 * (gap + train->tolerance) < (10 - (int)train->slot) * (6250 - 125))
+            return false;
         if (train->n == PW_IR_CAPACITY) return false;
         train->wire[train->n++] = 0xff;
         train->slot = 0;
-        train->start = when;
+        train->start = train->last = when;
         return true;
     }
     int slot = (3 * dt + 3125) / 6250;
@@ -28,6 +33,7 @@ static bool mark(Train *train, int when)
     if (error > allowance || error < -allowance) return false;
     train->wire[train->n - 1] &= ~(1 << (slot - 1));
     train->slot = slot;
+    train->last = when;
     return true;
 }
 
@@ -39,21 +45,26 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     if (first >= end) return 0;
     if (end - first >= IR_RING - IR_HEAD) return PW_IR_INVALID;
     unsigned i = first > IR_HEAD ? first - IR_HEAD : 0;
-    // A flash split across two gates can leave a one-count pair.
-    // Require two equal lows bounded by higher neighbors. An isolated
-    // wobble to that level, or strong contrast elsewhere in this train,
-    // disqualifies this explanation.
-    // Reach across a split flash even when tracking has just moved
-    // the quiet count by one. Six banks are about one bit time.
     const unsigned offset = 6;
     if (end - i <= 2 * offset) return PW_IR_INVALID;
-    unsigned singles = 0;
-    for (unsigned j = i + 1; j + 1 < end; ++j) {
+    // A flash fits in fewer than four banks at the intended cadence.
+    // Where quiet repeats, even a one-count dip can therefore be light.
+    // The weakest four-bank maximum is the most conservative common
+    // reference. Deep excursions justify using just the local flanks.
+    unsigned floor = IR_READS;
+    for (unsigned j = i + 4; j + 1 < end; ++j) {
         unsigned q = highs(ring, j);
-        if (highs(ring, j - 1) == q + 1 && highs(ring, j + 1) == q + 1) singles |= 1u << q;
+        if (q < floor && highs(ring, j - 1) < floor &&
+            highs(ring, j - 2) < floor && highs(ring, j - 3) < floor) {
+            floor = q;
+            for (unsigned k = 1; k <= 3; k++) {
+                unsigned v = highs(ring, j - k);
+                if (v > floor) floor = v;
+            }
+        }
         if (j >= i + offset && j + offset < end && highs(ring, j - offset) >= q + 4 &&
             highs(ring, j + offset) >= q + 4) {
-            singles = ~0u;
+            floor = 0;
             break;
         }
     }
@@ -79,13 +90,9 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
         bool fall = (left + bias) & (ones << 4);
         bool rise = (right + bias) & (ones << 4);
         left = (left << 5) | q;
-        // A ramp alone cannot mark a pulse. The shallower split
-        // explanation requires both flanks to be higher as well.
-        if (!fall || !rise) {
-            if ((singles & (1u << q)) || highs(ring, i - 1) <= q || highs(ring, i + 1) != q ||
-                highs(ring, i + 2) <= q)
-                continue;
-        }
+        // In a train with drift, measure depth from both sides. A
+        // change in one direction alone supplies no local contrast.
+        if (q >= floor && (!fall || !rise)) continue;
         if (begin >= 0 && t - last > 960) {
             if (!mark(&train, (begin + last) / 2)) return PW_IR_INVALID;
             begin = -1;

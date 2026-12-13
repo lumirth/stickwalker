@@ -65,7 +65,7 @@ static int finish_time(const Search *s)
 
 static void consider(Search *s, Exposure e, Reading r)
 {
-    if (r.low < 3 || r.high > 7 || r.period < 240 || r.period > 420) return;
+    if (r.low < 3 || r.high > 7 || r.period < 225 || r.period > 420) return;
     // Prefer quiet counts that repeat, then a bank near the middle
     // of the optical pulse. A falling pull trades contrast for stability.
     int cost = distance(TARGET - r.mean) * 4 + (r.high - r.low) * 5;
@@ -226,14 +226,28 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
         // near the point where even steady pull-up can no longer keep up.
         balance(&s, (Exposure){UP, UP, OPEN, 1, 1, n - 2, 1});
         if (s.cost > 4) balance(&s, (Exposure){UP, OPEN, OPEN, 1, 1, n - 2, 1});
-        if (s.cost >= 10) balance(&s, (Exposure){UP, UP, OPEN, 1, 1, loops(&s, 253) - 2, 1});
+        if (s.cost >= 10) {
+            // Leave the assist before it can nearly balance the diode.
+            // At 225 cycles even 144 characters + 400 us fit after the trigger.
+            int short_bank = loops(&s, 233);
+            balance(&s, (Exposure){UP, UP, OPEN, 1, 1, short_bank - 2, 1});
+            if (s.cost >= 10) {
+                Exposure edge = {UP, UP, OPEN, 1, short_bank - 10, 9, 1};
+                center(&s, edge, ask(&s, edge));
+            }
+        }
         if (s.cost >= 10) {
             Exposure quick = {UP, UP, OPEN, 1, 1, 1, 1};
             center(&s, quick, ask(&s, quick));
         }
         if (s.cost == NO_SOLUTION) {
-            Exposure held = {UP, UP, UP, 1, 1, n - 2, 1};
+            // Near balance, buy voltage per count by spreading the reads.
+            Exposure held = {UP, UP, UP, 1, 1, n - 2, 3};
             center(&s, held, ask(&s, held));
+            if (s.cost == NO_SOLUTION) {
+                held.stride = 1;
+                center(&s, held, ask(&s, held));
+            }
         }
     } else if (s.cost > 2 && r.mean == IR_READS) {
         // In low light, take charge off early to preserve the whole

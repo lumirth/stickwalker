@@ -96,40 +96,59 @@ void trips(unsigned first, unsigned count, const char *cost, double noise_mv, bo
 static void heading(void) {
     puts("trial,mode,side,price,cm,x,y,yaw,window,dc,drift,version,width,filtered,original_rx,"
          "original_tx,g5,partner,original,original_extra,accepted,probes,role,invalid,wrong,tx,"
-         "bytes,local,remote,original_ms,ms,link_ms,turn_us");
+         "bytes,local,remote,original_ms,ms,link_ms,turn_us,source_mw_sr");
+}
+
+static bool missed(unsigned i, const char *cost, Fixture f, unsigned mode) {
+    Service s = prices(schedule_for(cost));
+    unsigned side = f.right, peer = side ^ 1;
+    uint8_t before[65536], after[65536];
+    new_walk(before, f.seed);
+    bool refusal = mode != 0;
+    Result a = originals(&f, mode, refusal, before, NULL);
+    Score o = play(&f, s, mode, refusal, before, after);
+    Trial t = f.path;
+    double rx = 3.6 * t.drive[peer], tx = 3.6 * t.drive[side];
+    double x = irradiance(optical_path(t, peer, 0), rx);
+    double y = irradiance(optical_path(t, side, 0), tx);
+    double g5 = irradiance(optical_path(t, peer, 1u << side), rx);
+    double partner = irradiance(optical_path(t, side, 1u << side), f.intensity * f.response);
+    printf("%u,%02x,%u,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%g,%.5f,%s,%d,%d,%.2f,%.2f,%.2f,%.2f,"
+           "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%.2f,%.2f,%u,%g\n",
+           i, mode, side, cost, t.cm, t.lateral, t.height, t.yaw, t.mount.window, t.dc, t.drift,
+           f.older ? "A" : "AE", t.width_limit, t.filtered, x, y, g5, partner, a.complete,
+           a.retries, o.accepted, o.probes, o.role, o.invalid, o.wrong, o.tx, o.bytes, o.local,
+           o.remote, a.elapsed / 1e3, o.elapsed_us / 1e3, o.request_us / 1e3, o.response_us, rx);
+    fflush(stdout);
+    return a.complete && !a.retries &&
+           (!o.accepted || o.probes != (mode ? 1u : 2u) || o.invalid || o.wrong);
 }
 
 void field(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped,
-           bool fringe) {
+           Study study) {
     heading();
-    Service s = prices(schedule_for(cost));
-    unsigned missed = 0;
+    unsigned losses = 0, trials = 0;
     for (unsigned i = first; i < first + count; ++i) {
-        unsigned job = (unsigned)(draw_unit(i, 173) * 3);
-        Fixture f = draw(i, job == 1, fringe, lumped, noise_mv);
-        unsigned mode = job == 2 ? DS_SEND : 0;
-        unsigned side = f.right, peer = side ^ 1;
-        uint8_t before[65536], after[65536];
-        new_walk(before, f.seed);
-        bool refusal = mode != 0;
-        Result a = originals(&f, mode, refusal, before, NULL);
-        Score o = play(&f, s, mode, refusal, before, after);
-        Trial t = f.path;
-        double rx = 3.6 * t.drive[peer], tx = 3.6 * t.drive[side];
-        double x = irradiance(optical_path(t, peer, 0), rx);
-        double y = irradiance(optical_path(t, side, 0), tx);
-        double g5 = irradiance(optical_path(t, peer, 1u << side), rx);
-        double partner = irradiance(optical_path(t, side, 1u << side), f.intensity * f.response);
-        printf("%u,%02x,%u,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%g,%.5f,%s,%d,%d,%.2f,%.2f,%.2f,%.2f,"
-               "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%.2f,%.2f,%u\n",
-               i, mode, side, cost, t.cm, t.lateral, t.height, t.yaw, t.mount.window, t.dc, t.drift,
-               f.older ? "A" : "AE", t.width_limit, t.filtered, x, y, g5, partner, a.complete,
-               a.retries, o.accepted, o.probes, o.role, o.invalid, o.wrong, o.tx, o.bytes, o.local,
-               o.remote, a.elapsed / 1e3, o.elapsed_us / 1e3, o.request_us / 1e3, o.response_us);
-        fflush(stdout);
-        if (a.complete && !a.retries &&
-            (!o.accepted || o.probes != (mode ? 1u : 2u) || o.invalid || o.wrong))
-            missed++;
+        if (study == WEAK) {
+            // Dim only the other walker's emitter. Keep even the orientation,
+            // grip, start order and electrical perturbations for each comparison.
+            Fixture f = draw(i, draw_unit(i, 173) < .5, false, lumped, noise_mv);
+            f.path.cm = 5;
+            f.path.drive[f.right] = 1.;
+            f.intensity = fixture().intensity;
+            f.response = fixture().response;
+            for (unsigned j = 1; j <= 4; j++) {
+                f.path.drive[!f.right] = 1. / (1u << j);
+                losses += missed(i, cost, f, 0);
+                trials++;
+            }
+        } else {
+            unsigned job = (unsigned)(draw_unit(i, 173) * 3);
+            Fixture f = draw(i, job == 1, study == FRINGE, lumped, noise_mv);
+            losses += missed(i, cost, f, job == 2 ? DS_SEND : 0);
+            trials++;
+        }
     }
-    fprintf(stderr, "%u losses against first-attempt originals in %u placements.\n", missed, count);
+    fprintf(stderr, "%u losses against first-attempt originals in %u placements.\n", losses,
+            trials);
 }
