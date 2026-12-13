@@ -86,16 +86,19 @@ static bool reply(Link *l, u8 cmd)
 static bool closed_together(const Link *l, unsigned n)
 {
   const u8 *b = l->frame;
-  if (n != 16 && n != 120) return false;
+  if (n < 16 || b[n - 8] != CLOSE || b[n - 7] != IR_CONSOLE_PARAMETER ||
+      !intact(b + n - 8, 8) || memcmp(b + n - 4, &l->token, 4)) return false;
   switch (b[0]) {
+  case IR_CMD_RESET_ALL:
+    return n == 16 + DEVICE_ID_BYTES;
+  case IR_CMD_GIFT_REJECTED:
+    return n == 16 + sizeof(DeviceStatus);
   case IR_CMD_WALK_START_REJECTED:
   case IR_CMD_WALK_END_REJECTED:
   case IR_CMD_WALK_UPDATE_REJECTED:
   case IR_CMD_WALK_END_COMMIT:
   case IR_CMD_GIFT_COLLECTION_COMMIT:
-  case IR_CMD_GIFT_REJECTED:
-    return b[n - 8] == CLOSE && intact(b + n - 8, 8) &&
-        !memcmp(b + n - 4, &l->token, 4);
+    return n == 16;
   default:
     return false;
   }
@@ -466,8 +469,16 @@ static bool discover(Link *l)
       if (!reply(l, ACK)) return false;
       l->token ^= theirs;
       if (!receive(l)) return false;
-      if (kind == IR_CONSOLE_PARAMETER && packet(l, IR_CMD_STATUS_REQUEST, kind, 0))
-        return console(l);
+      if (kind == IR_CONSOLE_PARAMETER) {
+        if (packet(l, IR_CMD_STATUS_REQUEST, kind, 0)) return console(l);
+        // HGSS's confirmed reset is a distinct first command. It carries
+        // the console's entropy and closes without waiting for our ID.
+        if (packet(l, IR_CMD_RESET_ALL, kind, DEVICE_ID_BYTES)) {
+          prepare(IR_CMD_RESET_ALL);
+          l->receipt = IR_CMD_RESET_ALL;
+          return true;
+        }
+      }
       if (kind == IR_WALKER_PARAMETER &&
           packet(l, IR_CMD_PEER_STATUS_REQUEST, kind, sizeof(DeviceStatus)))
         return meet(l, false);
@@ -506,7 +517,13 @@ void IrProtocolTick(void)
       : complete || (editing && !durable) ? IR_RESULT_CONNECTION_ERROR : l.result;
   if (committed) {
     pw_eeprom_mark_clean();
-    if (l.receipt) transmit(&l, l.receipt, IR_WALKER_PARAMETER, NULL, 0);
+    if (l.receipt == IR_CMD_RESET_ALL) {
+      u8 id[DEVICE_ID_BYTES];
+      EepromMirrorRead(EEPROM_ID_PRIMARY, EEPROM_ID_BACKUP, id, sizeof(id));
+      transmit(&l, l.receipt, IR_WALKER_PARAMETER, id, sizeof(id));
+    } else if (l.receipt) {
+      transmit(&l, l.receipt, IR_WALKER_PARAMETER, NULL, 0);
+    }
   } else {
     u32 random = g_state.randomState;
     g_state = before;

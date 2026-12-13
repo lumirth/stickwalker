@@ -267,6 +267,9 @@ static void dispatch(Hgss *ds, unsigned command, const uint8_t *data) {
         break;
     case 0x26:
         switch (j->mode) {
+        case DS_RESET:
+            assert(0 && "Reset closes directly after the handshake");
+            break;
         case DS_SEND:
             request(ds, 0x38, 0x38);
             break;
@@ -325,7 +328,14 @@ void read_range(Hgss *ds, uint64_t tick, unsigned count, const uint8_t *wire) {
     if (b[0] == 0xf8 && ds->state == PENDING && (b[1] == 1 || b[1] == 2)) {
         ds->token ^= token;
         ds->state = LINKED;
-        request(ds, 0x20, 0x22);
+        if (ds->job && ds->job->mode == DS_RESET) {
+            // 7484(1), 6B88. Supply the owner's RTC offset and 32 bytes of
+            // OS entropy. No status read, and no wait for the walker's ID.
+            send(ds, DS_RESET, 1, ds->job->trainer + 16, 40);
+            finish(ds, 15);
+        } else {
+            request(ds, 0x20, 0x22);
+        }
     } else if (ds->state == LINKED && token == ds->token && !ds->errors) {
         unsigned n = b[0] == 0x22 ? 104 : b[0] == 0x0e ? ds->chunk : 0;
         if (b[0] == ds->expected && count == 8 + n)

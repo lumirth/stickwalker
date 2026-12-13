@@ -73,6 +73,7 @@ class Worker:
         self.reads = 0
         self.seconds = int.from_bytes(bytes(job.trainer)[96:100], "big")
         self.mode = job.mode
+        self.owner = bytes(job.trainer)[16:56]
         for addr, value in [
             (TR, job.trainer),
             (ASSETS, job.resources),
@@ -109,6 +110,10 @@ class Worker:
         out = 0
         if name == "MI_CpuCopy8":
             m.mem_write(b, bytes(m.mem_read(a, c)))
+        elif name == "OS_GetOwnerRtcOffset":
+            out = int.from_bytes(self.owner[:8], "little")
+        elif name == "OS_GetLowEntropyData":
+            m.mem_write(a, self.owner[8:])
         elif name == "OS_GetTick":
             out = self.now
         elif name == "RTC_ConvertDateTimeToSecond":

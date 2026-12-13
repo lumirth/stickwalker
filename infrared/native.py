@@ -49,6 +49,7 @@ def native(tree, options):
         tree / "src/startup/h8_resetprg.c",
         tree / "src/globals.c",
         tree / "src/application/pw_friend.c",
+        tree / "src/application/pw_storage.c",
         tree / "src/application/pw_diary.c",
         tree / "src/support/lib_common.c",
         tree / "src/support/lib_clear.c",

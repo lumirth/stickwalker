@@ -23,6 +23,12 @@ typedef enum {
     OTHER_RECORD,
     NO_COMMIT,
     CANCEL_PREPARED,
+    RESET_SHORT,
+    RESET_FOREIGN,
+    RESET_BROKEN,
+    RESET_CLOSE,
+    RESET_KIND,
+    RESET_LATE,
 } Fault;
 typedef struct {
     Host host;
@@ -83,7 +89,13 @@ static bool send(void *arg, const uint8_t *b, unsigned count) {
         return true;
     }
     if (ds->state > LINKED) {
-        assert(count == 8 && ((b[0] ^ 0xaa) == 0x68 || (b[0] ^ 0xaa) == 0x50));
+        if (ds->job->mode == DS_RESET) {
+            assert(count == 48 && (b[0] ^ 0xaa) == 0x2a && (b[1] ^ 0xaa) == 2);
+            for (unsigned k = 8; k < count; ++k)
+                assert((b[k] ^ 0xaa) == t->host.id);
+        } else {
+            assert(count == 8 && ((b[0] ^ 0xaa) == 0x68 || (b[0] ^ 0xaa) == 0x50));
+        }
         return true;
     }
     if (delay > 90000)
@@ -113,6 +125,31 @@ static int inject(TrialGame *t, uint8_t *out, unsigned n) {
     switch (t->fault) {
     case CLEAN:
         return n;
+    case RESET_LATE:
+        if (cmd != 0x32)
+            return n;
+        out[0] = DS_RESET ^ 0xaa;
+        n = 48;
+        break;
+    case RESET_SHORT:
+    case RESET_FOREIGN:
+    case RESET_BROKEN:
+    case RESET_CLOSE:
+    case RESET_KIND:
+        if (cmd != DS_RESET)
+            return n;
+        t->injected = true;
+        assert(n == 56);
+        if (t->fault == RESET_BROKEN || t->fault == RESET_CLOSE) {
+            out[t->fault == RESET_BROKEN ? 3 : 50] ^= 1;
+            return n;
+        }
+        if (t->fault == RESET_FOREIGN)
+            out[4] ^= 1;
+        if (t->fault == RESET_KIND)
+            out[1] = 2 ^ 0xaa;
+        n = t->fault == RESET_SHORT ? 47 : 48;
+        break;
     case NO_COMMIT:
     case CANCEL_PREPARED:
         if (cmd != 0x38)
@@ -336,6 +373,34 @@ static void check_console(bool packed, unsigned program_us) {
     assert(state(&t)->flags.bits.hasPokemon);
     t.game->copy(image);
     assert(!memcmp(image + 0x8f00, j.course, sizeof(j.course)));
+
+    // The DS already closed. A damaged reset can leave it reporting
+    // success with our local walk safely intact.
+    t.joined = true;
+    for (Fault f = RESET_SHORT; f <= RESET_KIND; ++f) {
+        t.fault = f;
+        t.injected = false;
+        j.mode = DS_RESET;
+        t.ds = (Hgss){.job = &j, .token = 0x81274893};
+        enter(&t);
+        assert(t.injected && t.ds.result == 15 && state(&t)->view == VIEW_IR_RESULT);
+        t.game->boot();
+        t.game->copy(before);
+        assert(!memcmp(image, before, sizeof(image)) && "Accept only an intact console reset");
+    }
+    t.joined = packed;
+    t.fault = CLEAN;
+    operate(&t, &j, DS_RESET, 15, VIEW_HOME);
+    assert(t.sent == 1 + 8 + 48 && "Return the factory ID on reset");
+    t.game->boot();
+    assert(!state(&t)->flags.bits.registered && !state(&t)->flags.bits.hasPokemon);
+    t.injected = false;
+    t.fault = RESET_LATE;
+    operate(&t, &j, DS_SEND, 0, VIEW_IR_RESULT);
+    assert(t.injected && "Only accept a reset instead of the status request");
+    t.game->boot();
+    t.fault = CLEAN;
+    operate(&t, &j, DS_SEND, 15, VIEW_WALK_START);
 }
 
 static void play_until_home(TrialGame *t) {

@@ -506,7 +506,10 @@ impl Device {
         let score = self.attach(world.clone(), None, 0);
         let m = &mut self.machine;
         let prev = m.max_cycles;
-        m.max_cycles = before + 16_000 * MS;
+        // Host guard for the whole scene. A first send has 374 pages,
+        // each with its own on-air deadline and potentially several
+        // flash programs. Allow 100 ms per turn plus discovery and exit.
+        m.max_cycles = before + 45_000 * MS;
         let stop = m.run_until(u64::MAX, |b| !connected(b));
         m.remove_observer("photodiode");
         m.max_cycles = prev;

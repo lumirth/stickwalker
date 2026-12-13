@@ -28,6 +28,12 @@ static void exchange(Walker *w, HgssJob *job, DsMode mode, unsigned expect) {
                 mode, ds->result, ds->state, w->state.irResult, left->last_command,
                 right->last_command, ds->pages, ds->reads);
     assert(w->done && ds->result == expect && !ds->errors && left->probes == 1);
+    if (mode == DS_RESET) {
+        assert(!ds->steps && w->action == IR_CMD_RESET_ALL && !ds->reads && !ds->pages);
+        free(left);
+        free(right);
+        return;
+    }
     assert(ds->steps == 0x12345 && "Receive lifetime steps in H8 order");
     if (expect == 15) {
         if (mode == DS_COLLECT) {
@@ -104,5 +110,11 @@ void check_strolls(void) {
         j.trainer[8] ^= 2;
         exchange(&w, &j, DS_UPDATE, 15);
         check_course(&w, &j);
+        w.image[0xb800 + 82] = 0x92;
+        w.image[0xde24 + 57] = 0xad;
+        exchange(&w, &j, DS_RESET, 15);
+        assert(w.image[0xb800 + 82] == 0x92 && !w.image[0xde24 + 57]);
+        assert(!w.state.save.totalSteps && !w.state.flags.bits.registered);
+        assert(w.image[0xed + 16] == 13 && !w.image[0xed + 91]);
     }
 }

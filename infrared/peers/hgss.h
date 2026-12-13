@@ -4,7 +4,13 @@
 
 // Overlay 112 buffers. Each multi-byte field retains the order on the wire.
 // The game supplies a job, the link worker fills the returned fields.
-typedef enum { DS_SEND = 0x32, DS_RETURN = 0x40, DS_UPDATE = 0x52, DS_COLLECT = 0x60 } DsMode;
+typedef enum {
+    DS_RESET = 0x2a,
+    DS_SEND = 0x32,
+    DS_RETURN = 0x40,
+    DS_UPDATE = 0x52,
+    DS_COLLECT = 0x60
+} DsMode;
 
 typedef struct {
     DsMode mode;

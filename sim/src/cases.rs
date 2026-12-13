@@ -4,6 +4,7 @@ pub const ALL: &[(&str, fn())] = &[
     ("connect", connect),
     ("wiring", wiring),
     ("pair", pair),
+    ("reset", reset),
     ("journey", journey),
     ("lead", lead),
     ("twins", twins),
@@ -161,6 +162,15 @@ fn finish(stick: &mut Device, mode: u32, screen: &str, scene: optical::Scene) ->
     *stick = stick.cold_start();
     save::same_game(&after, &stick.export());
     after
+}
+
+fn reset() {
+    let mut image = empty_flash();
+    image[WALKER..WALKER + wire::SAVE_SIZE].copy_from_slice(&save::with_progress());
+    let mut stick = Device::boot(&image, true);
+    let after = finish(&mut stick, 0x2a, "reset", Default::default());
+    assert!(!save::registered(&after));
+    assert_eq!(save::steps(&after), 0);
 }
 
 fn pair() {

@@ -331,6 +331,7 @@ Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *i
     // IrComplete dispatches a queued action before consulting irResult.
     // In particular 68 can mask F4. The collection still runs on expiry.
     uint8_t expected = !mode               ? IR_CMD_PEER_START
+                       : mode == DS_RESET  ? IR_CMD_RESET_ALL
                        : mode == DS_SEND   ? IR_CMD_WALK_START_COMMIT
                        : mode == DS_UPDATE ? IR_CMD_WALK_UPDATE_COMMIT
                        : mode == DS_RETURN ? IR_CMD_WALK_END_COMMIT

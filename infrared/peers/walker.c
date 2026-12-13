@@ -1,6 +1,7 @@
 // Host boundary for the pinned Walker foreground task. A call owns the pw
 // globals until it yields. Nothing in a walker refers to the other endpoint.
 #include "walker.h"
+#include "application/pw_storage.h"
 #include "pokewalker_host.h"
 #include "support/scratch.h"
 #include <assert.h>
@@ -72,6 +73,9 @@ void finish_walker(void) {
     active->done = true;
     active->action = g_work.irc.work.completionAction;
     switch (active->action) {
+    case IR_CMD_RESET_ALL:
+        PersistentReset(RESET_KEEP_EVENTS, RESET_CLEAR_LIFETIME);
+        break;
     case IR_CMD_WALK_START_COMMIT:
         g_state.save.elapsedHours = 0;
         WalkStartCommit();
@@ -110,6 +114,8 @@ void provision(Walker *w, u8 id, StorageMode mode) {
     w->state.save.watts = 0x123;
     DeviceStatus status = {.registered = 1, .hasPokemon = 1};
     memset(status.deviceId, id, sizeof(status.deviceId));
+    EepromMirrorWrite(EEPROM_ID_PRIMARY, EEPROM_ID_BACKUP, status.deviceId,
+                      sizeof(status.deviceId));
     EepromMirrorWrite(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)&status, sizeof(status));
     PeerRecords record = {0};
     memcpy(record.deviceId, status.deviceId, sizeof(status.deviceId));

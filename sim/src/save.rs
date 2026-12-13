@@ -17,7 +17,7 @@ fn mirror(e: &mut [u8], offset: usize, len: usize) {
 pub fn verify(e: &[u8]) {
     assert_eq!(e.len(), SAVE_SIZE);
     assert_eq!(&e[..8], b"nintendo");
-    for (at, len) in [(STATUS, 104), (PROGRESS, 24), (0x16f, 1)] {
+    for (at, len) in [(0x83, 40), (STATUS, 104), (PROGRESS, 24), (0x16f, 1)] {
         // BootRestore preserves an unwritten pending-walk slot as two
         // erased bytes in both mirrors (EepromMirrorRead, MIRROR_NONE_VALID).
         if at == 0x16f && e[at..=at + 1] == [255, 255] {
@@ -40,6 +40,9 @@ pub fn paired(id: u32) -> Vec<u8> {
     let mut e = vec![0; SAVE_SIZE];
     e[..8].copy_from_slice(b"nintendo");
     e[STATUS + 12..STATUS + 16].copy_from_slice(&id.to_le_bytes());
+    e[0x83..0x83 + 40].fill(0x8a);
+    mirror(&mut e, 0x83, 40);
+    e.copy_within(0x83..0x83 + 40, STATUS + 16);
     e[STATUS + 91] = 1;
     e[PROGRESS + 23] = 4 << 3;
     mirror(&mut e, STATUS, 104);
@@ -63,6 +66,8 @@ pub fn paired(id: u32) -> Vec<u8> {
 }
 pub fn walking(id: u8) -> Vec<u8> {
     let mut e = paired(12345);
+    e[0x83..0x83 + 40].fill(id);
+    mirror(&mut e, 0x83, 40);
     e[STATUS + 16..STATUS + 56].fill(id);
     e[STATUS + 91] = 3;
     mirror(&mut e, STATUS, 104);
@@ -75,6 +80,19 @@ pub fn walking(id: u8) -> Vec<u8> {
     e[0xcc08..0xcc30].fill(id);
     e
 }
+pub fn with_progress() -> Vec<u8> {
+    let mut e = walking(17);
+    e[STATUS + 56] = 0x52;
+    mirror(&mut e, STATUS, 104);
+    e[PROGRESS..PROGRESS + 4].copy_from_slice(&123456u32.to_be_bytes());
+    e[PROGRESS + 15] = 27;
+    mirror(&mut e, PROGRESS, 24);
+    e[0xb800 + 82] = 0x91;
+    e[0xce80 + 96] = 21;
+    e[0xde24 + 57] = 0x92;
+    e
+}
+
 // pw_rtc.c increments pokemonMinutes even when the Pokémon slot is empty.
 // These trials start at midnight and finish before the first hour.
 pub fn after_minute(id: u32) -> Vec<u8> {

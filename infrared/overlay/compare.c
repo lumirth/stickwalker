@@ -107,5 +107,9 @@ bool compare(const Game *g, Verify callback, unsigned seed, bool compressed) {
         return false;
     job.trainer[12] ^= 1;
     job.course[0] = 133;
-    return run(g, DS_RETURN, 15) && run(g, DS_RETURN, 6) && run(g, DS_UPDATE, 15);
+    if (!run(g, DS_RETURN, 15) || !run(g, DS_RETURN, 6) || !run(g, DS_UPDATE, 15))
+        return false;
+    for (unsigned k = 0; k < 40; ++k)
+        job.trainer[16 + k] = seed + k;
+    return run(g, DS_RESET, 15) && run(g, DS_SEND, 15);
 }

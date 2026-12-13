@@ -33,6 +33,17 @@ static bool clear(const uint8_t *p, size_t n) {
 
 const char *console_outcome(const HgssJob *j, const uint8_t *before, const uint8_t *after) {
     const uint8_t *s = after + AT_STATUS;
+    if (j->mode == DS_RESET) {
+        MATCH(clear(s, 16) && clear(s + 72, 20) && clear(s + 96, 8), "release registration");
+        SAME(s + 16, before + 0x83, 40, "retain factory identity");
+        SAME(s + 56, before + AT_STATUS + 56, 16, "retain event receipts");
+        SAME(after + AT_EVENTS, before + AT_EVENTS, sizeof(j->events), "retain event data");
+        MATCH(clear(after + AT_SAVE, 8) && clear(after + AT_SAVE + 12, 8), "reset progress");
+        MATCH((after[AT_SAVE + 23] & 0x7f) == 0x24, "default contrast and volume");
+        MATCH(clear(after + AT_WALK, sizeof(j->walk)), "reset walk");
+        MATCH(clear(after + AT_FRIENDS, sizeof(j->friends)), "reset friends");
+        return NULL;
+    }
     SAME(j->device, before + AT_STATUS, 100, "status or identity delivered to the cartridge");
     SAME(j->device + 100, before + AT_SAVE, 4, "lifetime steps on console");
     SAME(s + 16, before + AT_STATUS + 16, 40, "walker identity");

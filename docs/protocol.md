@@ -203,6 +203,22 @@ branches use `24/26` as a ping before the final command.
 | Update | `52 / 54` | DS sends `5A`, waits for its echo. Walker finishes immediately and applies staged data. |
 | Collect | `60 / 62` | DS sends `66` and closes. Walker replies `68`, queues watts and inventory clearing until finish. |
 
+### Resetting a walker
+
+Choosing [reset in the game][reset-ui] calls [7484 with argument 1][reset-mode].
+The worker follows `F8` with [`2A` and `F4`][reset-action]. Its 40 data bytes
+are the [console's RTC offset and entropy][owner]. The cartridge declares
+success as it closes. A walker answers with its own 40-byte device ID.
+
+Stickwalker accepts that command in place of the first status request,
+after a console handshake. It checks the parameter, length, session token
+and checksum. A joined close must also be intact. [PersistentReset](../pokewalker/upstream/src/application/pw_storage.c#L60-L117)
+keeps the factory ID, event receipts and event resources. It clears
+registration, the active walk, visitor history and lifetime progress,
+and restores the original contrast and volume. It leaves the inactive
+course bytes in storage. A subsequent pairing replaces them. Check that
+registration actually cleared on the walker before pairing it again.
+
 ### Where the bytes go
 
 The first send writes **46,898 logical bytes**. The [page builder][writes]
@@ -254,8 +270,7 @@ priority even if the later finish comes from inactivity. Start and update
 set a mirrored marker, copy 82 resource and five trainer pages, then clear
 the marker **before** the diary, history, registration and inventory work.
 Boot can repeat the marked copy. It cannot infer what the DS saved.
-Event checks and receipt bits, reset and factory commands have their own
-paths outside these four operations.
+Event delivery and factory modes have their own paths.
 
 On the DS, [reporting start success][result] increments an in-memory
 counter. [Save block helpers][save] copy or clear a boxed Pokémon.
@@ -321,6 +336,10 @@ partial reads, write gaps, clock phase, collisions and retries independently.
 The DS worker translates the ordinary link operations to C. Its returned
 buffers and result are the observable console outcome at the link boundary.
 
+[reset-ui]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L12617-L12646
+[reset-mode]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L3612-L3632
+[reset-action]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L2481-L2495
+[owner]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L758-L770
 [clock]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L2503-L2536
 [prepare]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L14954-L14993
 [install]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L4598-L4658
