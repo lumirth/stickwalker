@@ -212,7 +212,9 @@ fn parse<'a>(data: &'a [u8], firmware: &'a str, build: &'a str) -> Result<Report
         .collect();
     let mut turns = Vec::new();
     let mut counts = [0u16; 4];
-    let mut listen = 0;
+    let listen = u16le(&h[76..]);
+    let mut last_listen = 0;
+    let mut last_activity = 0;
     while !events.is_empty() {
         let (e, rest) = events.split_first_chunk::<12>().context(SHORT)?;
         let (wire, rest) = rest.split_at_checked(e[9].into()).context(SHORT)?;
@@ -230,7 +232,10 @@ fn parse<'a>(data: &'a [u8], firmware: &'a str, build: &'a str) -> Result<Report
         );
         counts[bucket] += 1;
         if bucket != 0 {
-            listen = turns.len() as u16 + 1;
+            last_listen = turns.len() as u16 + 1;
+            if bucket != 2 {
+                last_activity = last_listen;
+            }
         }
         turns.push(Turn {
             at_us: u32le(e),
@@ -250,7 +255,7 @@ fn parse<'a>(data: &'a [u8], firmware: &'a str, build: &'a str) -> Result<Report
                     summary.idle,
                     summary.invalid
                 ]
-                && listen == u16le(&h[76..]),
+                && (listen == last_listen || (listen > 0 && listen == last_activity)),
             "{SHORT}"
         );
     }
@@ -267,7 +272,7 @@ fn parse<'a>(data: &'a [u8], firmware: &'a str, build: &'a str) -> Result<Report
         initial: setting(&h[48..]),
         turns,
         last: setting(&h[62..]),
-        listen: u16le(&h[76..]),
+        listen,
         after: u16le(&h[78..]),
         first: u32le(&h[80..]),
         end,

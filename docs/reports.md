@@ -1,15 +1,15 @@
 # Reading a Connect report
 
 A report answers three different questions. How far did the game get?
-What bytes did the Stick send and hear? What made the reader decide
-that the last reply contained those bytes?
+What bytes did the Stick send and hear? Which observations led the reader to its
+decision?
 
 [Export the attempt from Desktop](../crates/sw-desktop/README.md#diagnostics)
 and open the HTML file. Everything it uses travels in that file.
 
 ## Follow the turns
 
-Start at the last line of **Conversation**. Each row describes one
+**Conversation** opens on a retained issue or the final turn. Each row describes one
 transmission or one listen. Times are in milliseconds since the Stick
 started the link. Select a row to see the duration, work between turns,
 checksum and session token. Use the arrow keys to walk back through a
@@ -45,7 +45,12 @@ the Stick stops driving and shows the wiring guide. An empty socket
 can still charge. Use **Stick Settings → Diode guide** to check the
 [orientation](hardware/infrared.md#aim-the-optics).
 
-The plot shows the last listen, numbered to match the conversation.
+The plot identifies the exact turn you can replay. Usually that’s
+the final listen. If a failed reply sends the Stick back into discovery
+and all it hears after that is silence, it keeps the failed reply. The
+Stick copies that window into unused space at the end of the turn log
+before sending another probe. The next burst takes its place and frees
+the space for the transfer.
 Each step counts how many of eight reads returned high. Under light the
 count falls on either slope. The orange line marks when the trigger
 fired, three samples after the dip that satisfied it. The reader can
@@ -54,7 +59,7 @@ retained window, then zoom and pan. In a long quiet listen this is the
 last 16,384 samples.
 
 Expand **Calibration** to see every question from the opening search.
-Compare the first setting with the last listen. For example, a transition
+Compare the first setting with the retained listen. For example, a transition
 from open → open → down to down → open → up means the Stick changed
 from reading a falling voltage to reading its return. The battery reading
 comes from the start of the attempt. Minimum free memory describes the
@@ -89,7 +94,7 @@ python3 tools/replay.py build/sim/refused.html
 
 [The recorder](../main/infrared/report.c) owns 64 KiB for turns and
 192 calibration queries. It borrows the sampler's existing 32 KiB ring
-after the last listen. A subsequent check before transmission preserves
+after a listen. A subsequent check before transmission preserves
 the ten overwritten words and the loop's dummy predecessor. Logging
 occurs outside the sampling loop. The recorder does no flash writes.
 If either log fills, its prefix stays intact and the viewer flags the

@@ -119,7 +119,37 @@ static void check_report(void)
     ir_report_end(start + 9100000, 2, PW_IR_CHECK_PARTNER, 0, 0);
     ir_report_status(reply);
     assert(reply[5] == 16 && "Distinguish partner uncertainty from local publication");
-    puts("USB report spans page boundaries, retains the final ring and rejects stale reads");
+    // A bad reply restarts discovery. The sampler reuses the entire
+    // ring before a later timeout. Keep the bad reply replayable anyway.
+    for (int recovers = 0; recovers <= 1; ++recovers) {
+        uint64_t when = start + 9500000;
+        ir_report_begin(when, 3890, false);
+        ir_report_aim(&aim);
+        ir_report_send(when, when + 100, wire, 1, 5, IR_READY);
+        ring[2501] = ring[2500]; // repeated timestamp makes this burst invalid
+        ir_report_listen(when + 110, when + 14500, NULL, PW_IR_INVALID, &aim, 112,
+                         2503, IR_RING, ring);
+        ir_report_resume_discovery();
+        ir_report_send(when + 16000, when + 16100, wire, 1, 5, IR_READY);
+        memset(ring, 0, sizeof(ring));
+        ir_report_listen(when + 16110, when + 116110, NULL, 0, &aim, 105, INT32_MAX, 76000, ring);
+        ir_report_resume_discovery();
+        ir_report_send(when + 117000, when + 117100, wire, 1, 5, IR_READY);
+        ir_report_listen(when + 117110, when + 118000, wire, recovers, &aim, 106,
+                         recovers ? 42 : INT32_MAX, 800, ring);
+        ir_report_end(when + 120000, 2, PW_IR_UNCHANGED, 52000, 12000);
+        size = ir_report_read(when, 0, bytes, sizeof(bytes));
+        assert(bytes[76] == (recovers ? 6 : 2) && bytes[78] == (recovers ? 106 : 112) &&
+               "Keep activity over silence and release its storage on the next burst");
+        if (recovers) {
+            assert(size == 88 + 6 * 12 + 4 + 1600);
+        } else {
+            assert(size == 88 + 6 * 12 + 3 + sizeof(ring));
+            out = fopen("backoff.swir", "wb");
+            assert(out && fwrite(bytes, 1, size, out) == size && !fclose(out));
+        }
+    }
+    puts("USB report spans page boundaries, retains failed discovery and rejects stale reads");
 }
 
 void check_usb(const uint8_t *previous, const uint8_t *updated)

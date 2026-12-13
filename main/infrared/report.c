@@ -2,8 +2,8 @@
 #include <string.h>
 
 // Little-endian SWIR v1. The first 32 bytes appear in STATUS. The export
-// concatenates the header, calibration, length-prefixed turns and the last
-// live ring in physical order. USB pages can start inside any of the four.
+// concatenates the header, calibration, length-prefixed turns and one
+// receive window in physical order. USB pages can start inside any of the four.
 enum {
     EXTERNAL = 1,
     SAVED = 2,
@@ -61,7 +61,25 @@ static Query calibration[192];
 // 368 full page turns with headings take 61,824 bytes. The rest holds
 // discovery, status, ping and confirmation even for an uncompressed stroll.
 static uint8_t turns[65536];
-static const uint16_t *samples;
+// While still in discovery, turn records occupy only a few hundred
+// bytes. Lend the far end to a failed reply until something new arrives.
+enum { RESERVE = sizeof(turns) - IR_RING * sizeof(uint16_t) };
+static const uint8_t *samples;
+
+static unsigned ring_bytes(void) {
+    return sizeof(uint16_t) * (h.end < IR_RING ? h.end : IR_RING);
+}
+
+static bool parked(void) {
+    return samples == turns + RESERVE;
+}
+
+void ir_report_resume_discovery(void) {
+    if (h.first >= h.end || parked() || h.bytes > RESERVE)
+        return;
+    memcpy(turns + RESERVE, samples, ring_bytes());
+    samples = turns + RESERVE;
+}
 
 void ir_report_begin(uint64_t now, unsigned mv, bool external) {
     h = (Header){
@@ -100,7 +118,8 @@ static void append(uint64_t start, uint64_t stop, const uint8_t *wire, unsigned 
                    unsigned detail) {
     if (h.flags & TURN_LIMIT)
         return;
-    if (n > PW_IR_CAPACITY || h.bytes + sizeof(Turn) + n > sizeof(turns)) {
+    unsigned limit = parked() ? RESERVE : sizeof(turns);
+    if (n > PW_IR_CAPACITY || h.bytes + sizeof(Turn) + n > limit) {
         h.flags |= TURN_LIMIT;
         return;
     }
@@ -126,17 +145,17 @@ void ir_report_listen(uint64_t start, uint64_t stop, const uint8_t *wire, int co
     h.rx += kind == RX;
     h.idle += kind == IDLE;
     h.invalid += kind == INVALID;
+    if (kind != IDLE)
+        samples = NULL;
     append(start, stop, wire, count > 0 ? count : 0, kind, rx->period);
+    if (parked())
+        return;
     h.listen = h.tx + h.rx + h.idle + h.invalid;
     h.last = setting(rx);
     h.after = after;
     h.first = first;
     h.end = end;
-    samples = ring;
-}
-
-static unsigned ring_bytes(void) {
-    return sizeof(*samples) * (h.end < IR_RING ? h.end : IR_RING);
+    samples = (const uint8_t *)ring;
 }
 
 void ir_report_end(uint64_t now, uint8_t result, PwIrOutcome outcome, unsigned heap, unsigned stack) {

@@ -20,6 +20,7 @@ void ir_report_begin(uint64_t now, unsigned mv, bool external);
 void ir_report_fault(IrFault fault);
 void ir_report_probe(Exposure gate, const uint16_t words[IR_CAL]);
 void ir_report_aim(const Receiver *rx);
+void ir_report_resume_discovery(void);
 void ir_report_send(uint64_t start, uint64_t stop, const uint8_t *wire, unsigned count,
                     unsigned pulses, IrFault fault);
 void ir_report_listen(uint64_t start, uint64_t stop, const uint8_t *wire, int count,

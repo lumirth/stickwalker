@@ -112,6 +112,9 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count)
 {
     unsigned n = ir_pulses(symbols, wire, count);
     if (!n) return false;
+    // Keep the reason we're back in discovery. Do this while we own
+    // the turn, before dispatching the next one-byte probe.
+    if (count == 1) ir_report_resume_discovery();
     // Only this side has the turn. Render all dirty strips now, then give
     // the other tasks a tick while any optical duty allowance replenishes.
     for (unsigned i = 0; i < SCREEN_H && display_tick() <= (uint64_t)esp_timer_get_time(); ++i) {

@@ -78,7 +78,7 @@ footer div{min-width:0}
 </section>
 <section id="plot" hidden>
 <div class="line">
-<h2 id="last">Last listen</h2>
+<h2 id="last">G5 samples</h2>
 <nav aria-label="Change the G5 time scale">
 <button id="all">Fit</button><button id="hit">Trigger</button>
 <button id="minus" aria-label="Zoom out">−</button><button id="plus" aria-label="Zoom in">+</button>
@@ -161,7 +161,7 @@ text("totals",s.sent+" sends · "+s.received+" bursts read · "+s.idle+" quiet �
 $("limited").hidden=!(s.flags&12);
 text("build","Firmware "+data.firmware+" · "+data.build);
 text("resources", (s.flags&1?"USB":"Battery")+" · "+data.millivolts+" mV · Minimum free "+fmt(data.heap_free)+" B heap, "+fmt(data.stack_free)+" B stack");
-let selected=rows.length-1, showWire=false, list=rows;
+let selected=rows[data.listen-1]?.issue ? data.listen-1 : rows.length-1, showWire=false, list=rows;
 function select(i,focus=false) {
   selected=i;
   const r=rows[i], pos=list.indexOf(r);

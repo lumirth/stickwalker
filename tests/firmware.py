@@ -68,7 +68,11 @@ with TemporaryDirectory(prefix='stick-firmware-') as temporary:
     report = headers / 'report.html'
     subprocess.run([reader(), 'report', headers / 'report.swir', report], check=True)
     replay = [sys.executable, root / 'tools/replay.py', report]
-    subprocess.run(replay, check=True)
+    backoff = headers / 'backoff.html'
+    subprocess.run([reader(), 'report', headers / 'backoff.swir', backoff], check=True)
+    replayed = subprocess.run([*replay, backoff], text=True, capture_output=True, check=True)
+    print(replayed.stdout, end='')
+    assert 'Turn 2 reproduced from 16384 samples. Reader returned invalid.' in replayed.stdout
     html = report.read_text()
     data = html.split('<script type="application/json" id="swir">')[1].split('</script>')[0]
     for change, reason in [('gate', 'Calibration diverged'), ('wire', 'Reader disagrees')]:
