@@ -23,6 +23,7 @@ Vishay 81503 rev 2.3 pp. 1–3 gives the following inputs.
 | 1 mW/cm², 870 nm, short circuit | 50 µA typical |
 | 1 mW/cm², 870 nm, 5 V reverse bias | 55 µA typical reverse light current |
 | 1 mW/cm², 940 nm, 5 V reverse bias | 30 µA minimum, 60 µA typical |
+| Dark, 20 V reverse bias | 0.1 nA typical, 5 nA maximum |
 | Dark, 0 V, 1 MHz | 11 pF typical junction capacitance |
 | 830 nm, 10 V, 50 Ω | 80 ns typical rise and 60 ns typical fall |
 | Angular response | Half sensitivity at ±20° |
@@ -33,6 +34,27 @@ logic levels below 0.25 VDD and above 0.75 VDD. At 3.3 V that leaves
 0.825–2.475 V for the transition. [Integrate charge](../../infrared/node.md)
 to relate trip point to crossing time. The [compiled experiment](../../infrared/g5.md)
 uses the digital input and controls the pulls and output enable separately.
+
+### Between flashes
+
+Compare the two clocks set by the same capacitance. A 10 pF node on
+a 45 kΩ pull has a 450 ns time constant. On release in darkness,
+the [PICO-1 input current limit](https://documentation.espressif.com/esp32-s3-pico-1_datasheet_en.pdf#page=18)
+of 50 nA at 3.3 V corresponds to a 66 MΩ shunt and **660 µs**.
+Model that leakage to either rail. The [floating-pin check](../../infrared/checks/circuit.c)
+starts at the opposite rail and recovers $1 - e^{-1}$ of the span
+in one time constant. At the 50 nA limit, a microsecond on a floating
+10 pF node can shift its voltage about 5 mV. The [diode's dark
+current](https://www.vishay.com/docs/81503/bpv10nf.pdf#page=2)
+contributes at most another 0.5 mV on the same scale using the 20 V
+rating. Calibration sees both together.
+
+The [assembly comparison](../../infrared/qualify/field.c) also varies
+the output driver's strength from half to 1.5 times the 5 mA estimate.
+For the diode, compare instantaneous photocurrent with a first-order
+response taking 60–100 ns from 10% to 90%. Divide by $\ln 9$ to get
+the time constant. Light that ends during recharge can still contribute
+charge to the next reading.
 
 ## Stick to peer
 

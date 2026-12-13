@@ -208,8 +208,13 @@ static void recovery(void) {
 // a fixed 20 ps midpoint solution. Light ramps cross electrical actions.
 static void whole_session_solver(void) {
     double worst = 0;
-    for (unsigned k = 0; k < 4; k++) {
-        Board b = specimen(k);
+    for (unsigned k = 0; k < 8; k++) {
+        Board b = specimen(k % 4);
+        if (k >= 4) {
+            b.diode.supply = k < 6 ? 3.1 : 3.5;
+            pad_leakage(&b, k % 2 ? .05 : -.05);
+            b.strength = k % 2 ? .5 : 1.5;
+        }
         b.physics.step = .00002;
         ReferenceNode slow = {0}, fast = {0};
         static const unsigned pins[] = {5, 1, 0, 1, 1, 1, 1, 4, 0, 0, 2, 3, 0, 0};
@@ -238,6 +243,31 @@ static void whole_session_solver(void) {
     }
     printf("maximum difference at pad boundaries %.3f mV\n", 1000 * worst);
     assert(worst < .00025 && "Reduce the voltage or RC step in propagate()");
+}
+
+// A 50 nA leak across 3.3 V is a 66 MΩ shunt. From the opposite
+// rail it moves a 10 pF node by 1 - exp(-1) of the span in 660 µs.
+static void floating_pin(void) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+        Board b = specimen(0);
+        b.diode.fixed_pf = 10;
+        b.diode.junction_scale = 0;
+        pad_leakage(&b, sign * .05);
+        ReferenceNode s = {.volts = sign > 0 ? 0 : 3.3}, foil = s;
+        Light dark = {0};
+        propagate(&s, b, &dark, pad_load(b, 0), 660);
+        b.diode.fixed_pf = 5; // plus the constant 5 pF junction
+        linear(&foil, b, &dark, pad_load(b, 0), 660);
+        double exact = 3.3 * (sign > 0 ? 1 - exp(-1) : exp(-1));
+        assert(fabs(s.volts - exact) < 1e-6 && fabs(foil.volts - exact) < 1e-12 &&
+               "Use the physical pad leakage on a floating G5, in both polarities");
+        b.drive_conductance = INFINITY;
+        Load rail = pad_load(b, 5);
+        propagate(&s, b, &dark, rail, 661);
+        linear(&foil, b, &dark, rail, 661);
+        assert(s.volts == b.diode.supply && foil.volts == b.diode.supply &&
+               "An ideal recharge dominates every finite pull");
+    }
 }
 
 // At the same steady current, release-to-trip time divided by time
@@ -271,6 +301,7 @@ static void free_discharge(void) {
 
 void check_circuit(void) {
     free_discharge();
+    floating_pin();
     whole_session_solver();
     recovery();
     sensitivity();

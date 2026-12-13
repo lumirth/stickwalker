@@ -12,6 +12,10 @@ typedef struct {
     Circuit diode;
     Physics physics;
     double threshold, background, pull_kohm, pull_up_kohm;
+    struct {
+        double ua, us; // pad leakage into the node is ua - us * V
+    } leakage;
+    double strength; // code-zero current and conductance scale, zero selects nominal
     double drive_conductance; // µS override for comparison with a linear reset
 } Board;
 
@@ -30,4 +34,5 @@ Board specimen(int unit);
 
 // G5 stimulus. Bits 0 and 1 select FUN_PD and FUN_PU, bit 2 enables
 // a high push-pull output. Pulls remain connected through recharge.
+void pad_leakage(Board *board, double ua);
 Load pad_load(Board b, unsigned pin);

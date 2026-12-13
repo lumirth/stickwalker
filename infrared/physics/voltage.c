@@ -46,6 +46,7 @@ static double slope(Board b, Load load, double v, double flux) {
         current = load.limit_ua;
     if (b.physics.nonlinear_pull && load.bias == 0)
         current *= (1 + 1.65 / 3.3) / (1 + fmax(0, v) / 3.3);
+    current += b.leakage.ua - v * b.leakage.us;
     if (b.physics.forward && v < 0)
         current += 50 / expm1(.410 / .0514) * expm1(-v / .0514);
     double gain = b.physics.bias_gain ? .050 + .001 * fmax(0, v) : b.diode.sensitivity;
@@ -94,7 +95,7 @@ void evolve(ReferenceNode *s, Board b, const Light *l, Load load, double end) {
             if (!p.forward)
                 s->volts = 0;
         }
-        assert(isfinite(s->volts) && s->volts > -.6 && s->volts <= 3.300001);
+        assert(isfinite(s->volts) && s->volts > -.6 && s->volts <= b.diode.supply + .01);
         if (s->volts <= b.threshold)
             s->high = false;
         else if (s->volts > b.threshold + p.hysteresis)
@@ -115,6 +116,8 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
     const double tau = b.physics.tail_us;
     double transient = tau ? s->flux - x + rate * tau : 0;
     double baseline = x - rate * tau;
+    if (fabs(transient) < 1e-12)
+        transient = 0;
     double zero = b.diode.fixed_pf + 11 * b.diode.junction_scale;
     double scale = 1 + b.physics.extra_forward_pf / zero;
     double u = s->volts < 0 ? s->volts * scale : s->volts;
@@ -130,18 +133,27 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
     if (l.conductance > 500 && !rate && !transient && !b.physics.bias_gain) {
         double light = l.background + b.diode.sensitivity * baseline *
                                           (b.physics.gain_scale ? b.physics.gain_scale : 1);
-        double equilibrium = l.bias - light / l.conductance;
-        double available = l.limit_ua ? fmin(l.limit_ua - light, l.conductance * equilibrium)
-                                      : l.conductance * equilibrium;
+        double g = l.conductance + b.leakage.us;
+        double equilibrium = (l.bias * l.conductance + b.leakage.ua - light) / g;
+        double available = g * equilibrium;
+        if (l.limit_ua)
+            available = fmin(available, l.limit_ua - light - b.leakage.us * b.diode.supply);
         double charge = zero * (fmax(0, -u) + l.bias);
-        if (available > 0 && left > charge / available + 24 * zero / l.conductance) {
+        // A switch between two pull settings often occurs on the rail.
+        // If the entire trajectory stays beyond the current-limit knee,
+        // it contracts at least as fast as a linear RC at its lowest bias.
+        double low = fmin(s->volts, equilibrium);
+        bool linear = low >= 0 && (!l.limit_ua || l.conductance * (l.bias - low) <= l.limit_ua);
+        if (available > 0 && left > (linear ? 24 * capacitance(b, low) / g
+                                            : charge / available + 24 * zero / g)) {
             s->volts = equilibrium;
             if (tau)
                 s->flux = baseline;
             return;
         }
     }
-    double rc = l.conductance ? capacitance(b, b.diode.supply) / l.conductance : INFINITY;
+    double g = l.conductance + b.leakage.us;
+    double rc = g ? capacitance(b, b.diode.supply) / g : INFINITY;
     while (left > 0) {
         double k1 = gradient(b, l, u, scale, baseline + transient);
         if (fabs(k1) < 1e-10 && !rate && fabs(transient) < 1e-10)

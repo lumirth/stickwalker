@@ -61,7 +61,8 @@ static Fixture mounted(const Setup *in) {
     b->pull_kohm = b->pull_up_kohm = in->pull;
     b->threshold = in->supply * in->falling;
     b->physics.hysteresis = (in->rising - in->falling) * in->supply;
-    b->background = -in->leakage;
+    b->background = .0001; // BPV10NF typical dark current, µA
+    pad_leakage(b, in->leakage);
     x.light.trip_mv = in->scene.noise;
     x.path.lamp.peak = in->scene.ripple / b->diode.sensitivity;
     x.path.lamp.hz = in->scene.hz;

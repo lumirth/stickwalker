@@ -6,6 +6,11 @@
 // Extend the near-rail slope through the entire reset in this foil.
 void linear(ReferenceNode *v, Board b, const Light *input, Load load, double end) {
     double cap = b.diode.fixed_pf + 5;
+    if (b.leakage.us && isfinite(load.conductance)) {
+        double source = load.bias * load.conductance + b.leakage.ua;
+        load.conductance += b.leakage.us;
+        load.bias = source / load.conductance;
+    }
     while (v->time < end) {
         while (v->span < input->count && input->spans[v->span].end <= v->time)
             v->span++;
