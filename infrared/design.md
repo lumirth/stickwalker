@@ -121,10 +121,12 @@ a simulated transmission, then repeat at each bus phase.
 The rising edge also offers an escape when the weakest downward
 pulse we can issue has already taken the count below four. Fall
 through the lower trip, coast with both pulls off and read the return
-under the pull-up. Give the slower schedule 59 more cycles of coasting.
-A dim source gets another 246 ns to affect the measurement and we
-still fit about five banks per bit. This helped two low-light cases
-where a strong pull-down and two cycles per read had hidden the probe.
+under the pull-up. On the slower schedule aim for 384 cycles
+including about 100 ns for the return. The extra integration helps
+a dim source and we usually get some phase diversity. At exactly
+five banks per bit (416⅔ cycles) the recharge catches the same
+part of every flash. At 384 cycles successive flashes land about
+0.43 of a bank apart in phase.
 
 ### Choose which five
 

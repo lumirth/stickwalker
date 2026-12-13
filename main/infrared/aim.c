@@ -232,9 +232,10 @@ static void balance(Search *s, Exposure base)
 // clearance, then center the reads on the return under a pull-up.
 static void rising(Search *s)
 {
-    // The final upward pull adds time beyond n. On a two-cycle
-    // schedule allow another 59 cycles of integration on OPEN.
-    int n = loops(s, coarse(s) ? LONG_BANK : 325);
+    // The upward pull adds time beyond n. Budget 100 ns for it on
+    // the slower schedule. A bank near 417 cycles would meet the
+    // same part of every bit, even when the flashes split poorly.
+    int n = loops(s, coarse(s) ? LONG_BANK - 24 : 325);
     Exposure e = {DOWN, OPEN, UP, 1, n, 1, 1};
     int lo = 1, hi = n;
     while (lo < hi) {
@@ -294,7 +295,10 @@ static void trim(Search *s)
         --next.before;
         ++next.during;
         next.after += (previous.mean - TARGET) * ir_direction(next);
-        if (next.after < (next.finish == UP ? 5 : 2)) continue;
+        // Keep a step of advance if we have it. At the minimum
+        // delay, preserve access to both halves of the bus clock.
+        int minimum = next.finish == UP ? 5 : (e.after > 1 ? 2 : 1);
+        if (next.after < minimum) continue;
         Reading check = ask(s, next);
         if (check.low != TARGET || check.high != TARGET ||
             check.period < IR_PERIOD_MIN || check.period > IR_PERIOD_MAX) continue;
