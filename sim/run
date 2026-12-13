@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Boot the current development firmware on esp32sim and run selected scenarios."""
+"""Run StickS3 scenarios on one build or a validated firmware package."""
+
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+import shutil
 import subprocess
 import sys
+import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build/sim"
@@ -52,70 +57,204 @@ def measure(firmware, functions):
     return ",".join(f"{name}={symbols[name]}" for name in functions)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=BUILD, metavar="DIR",
-                        help="keep this run’s firmware, screens and reports together (default build/sim)")
-    parser.add_argument("--esp32sim", type=Path, metavar="DIR", help="use a local esp32sim checkout")
-    parser.add_argument("--fine", action="store_true", help="one instruction and one sleeping RTC tick at a time")
-    parser.add_argument("--double-cost", action="store_true", help="charge two cycles per instruction")
-    parser.add_argument("--service", action="store_true", help="price branches, cache misses, MMIO and DMA service")
-    parser.add_argument("--mmio", type=int, default=9, metavar="TICKS",
-                        help="register service in 240 MHz ticks with --service (default 9)")
-    parser.add_argument("--apb-phase", type=int, choices=range(3),
-                        help="place G5 writes on the last APB edge at this phase with --service")
-    parser.add_argument("--slow-flash", action="store_true", help="use the K150 slow flash profile")
-    parser.add_argument("--time", action="append", default=[], metavar="FUNCTION",
-                        help="count calls and inclusive time of an LX7 windowed function during IR")
-    parser.add_argument("cases", nargs="*")
-    args = parser.parse_args()
-    if not args.service and (args.mmio != 9 or args.apb_phase is not None):
-        parser.error("Use --service with --mmio and --apb-phase")
-    if args.mmio < 3:
-        parser.error("Allow at least one 80 MHz bus period (3 ticks) per register access")
-    options = cargo_options(args.esp32sim)
-    output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    rom = Path(os.getenv("IDF_TOOLS_PATH", ROOT / ".deps/idf-tools")).resolve() / (
-        "tools/esp-rom-elfs/20241011/esp32s3_rev0_rom.elf")
-    if not rom.is_file() or hashlib.sha256(rom.read_bytes()).hexdigest() != ROM_SHA256:
-        sys.exit(f"Expected the ESP-IDF 20241011 S3 ROM at {rom}. See docs/building.md.")
+def build_runner(options):
+    # Ask Cargo for the executable so target-dir overrides also work here.
+    build = subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--release",
+            *options,
+            "--bin",
+            "stick-sim",
+            "--message-format=json-render-diagnostics",
+        ],
+        cwd=ROOT / "sim",
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+    )
+    for line in build.stdout.splitlines():
+        event = json.loads(line)
+        if event.get("executable") and event["target"]["name"] == "stick-sim":
+            return Path(event["executable"])
+    sys.exit("Cargo did not build the stick-sim executable")
+
+
+def segments(output, bundle):
+    if bundle:
+        sys.path.insert(0, str(ROOT / "tools"))
+        from package import firmware_bundle
+
+        manifest, files = firmware_bundle(bundle)
+        print(f"Booting {bundle} ({manifest['version']})", flush=True)
+        for item in manifest["images"]:
+            yield item["offset"], files[item["file"]]
+        return
     print("Building Stickwalker…", flush=True)
     # Let IDF track firmware inputs, including local edits. Never flash or package.
     with (output / "firmware.log").open("w") as log:
-        result = subprocess.run(["tools/build.sh", "--no-package", "build"], cwd=ROOT,
-                                stdout=log, stderr=subprocess.STDOUT)
+        result = subprocess.run(
+            ["tools/build.sh", "--no-package", "build"],
+            cwd=ROOT,
+            stdout=log,
+            check=False,
+            stderr=subprocess.STDOUT,
+        )
     if result.returncode:
         print((output / "firmware.log").read_text()[-4000:], file=sys.stderr)
         sys.exit(f"Firmware build failed. See {output / 'firmware.log'}.")
     firmware = ROOT / "build/firmware"
     manifest = json.loads((firmware / "flasher_args.json").read_bytes())
-    image = bytearray(b"\xff" * (8 << 20))
     for address, name in manifest["flash_files"].items():
-        start = int(address, 0)
-        data = (firmware / name).read_bytes()
-        memoryview(image)[start:start + len(data)] = data
-    (output / "firmware.bin").write_bytes(image)
-    os.environ["STICK_SIM_OUT"] = str(output)
-    print(f"Flash SHA-256 {hashlib.sha256(image).hexdigest()} · {output}", flush=True)
-    os.environ["STICK_SIM_TIME"] = measure(firmware, args.time) if args.time else ""
-    os.environ["STICK_SIM_ROM"] = str(rom)
-    os.environ["STICK_SIM_CAP"] = "1" if args.fine else "64"
-    os.environ["STICK_SIM_CPI"] = "2" if args.double_cost else "1"
-    os.environ["STICK_SIM_FLASH"] = "slow" if args.slow_flash else "typical"
-    if args.apb_phase is None:
-        os.environ.pop("STICK_SIM_APB_PHASE", None)
-    else:
-        os.environ["STICK_SIM_APB_PHASE"] = str(args.apb_phase)
+        yield int(address, 0), (firmware / name).read_bytes()
+
+
+def scenarios(executable, output, selected, jobs, env, summary):
+    def run(name):
+        # A pair and a full journey can both produce a 'paired' screen.
+        # Give each case its own files and its own native peer state.
+        folder = output / name if len(selected) > 1 else output
+        folder.mkdir(parents=True, exist_ok=True)
+        log = folder / "run.log"
+        start = time.monotonic()
+        print(f"Running {name} · {log}", flush=True)
+        with log.open("wb") as stream:
+            result = subprocess.run(
+                [executable, name],
+                cwd=ROOT / "sim",
+                env=env | {"STICK_SIM_OUT": str(folder)},
+                stdout=stream,
+                check=False,
+                stderr=subprocess.STDOUT,
+            )
+        elapsed = time.monotonic() - start
+        if result.returncode or len(selected) == 1:
+            print(log.read_text(errors="replace"), end="", flush=True)
+        line = f"{'Failed' if result.returncode else 'Passed'} {name} ({elapsed:.2f}s)"
+        print(line, flush=True)
+        return name, result.returncode, line
+
+    failed = []
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for name, code, line in pool.map(run, selected):
+            print(line, file=summary, flush=True)
+            if code:
+                failed.append(name)
+    if failed:
+        sys.exit("Failed scenarios: " + ", ".join(failed))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=BUILD,
+        metavar="DIR",
+        help="keep this run’s firmware, screens and reports together (default build/sim)",
+    )
+    parser.add_argument(
+        "--esp32sim", type=Path, metavar="DIR", help="use a local esp32sim checkout"
+    )
+    parser.add_argument(
+        "--fine", action="store_true", help="one instruction and one sleeping RTC tick at a time"
+    )
+    parser.add_argument(
+        "--double-cost", action="store_true", help="charge two cycles per instruction"
+    )
+    parser.add_argument(
+        "--service", action="store_true", help="price branches, cache misses, MMIO and DMA service"
+    )
+    parser.add_argument(
+        "--mmio",
+        type=int,
+        default=9,
+        metavar="TICKS",
+        help="register service in 240 MHz ticks with --service (default 9)",
+    )
+    parser.add_argument(
+        "--apb-phase",
+        type=int,
+        choices=range(3),
+        help="place G5 writes on the last APB edge at this phase with --service",
+    )
+    parser.add_argument("--slow-flash", action="store_true", help="use the K150 slow flash profile")
+    parser.add_argument(
+        "--time",
+        action="append",
+        default=[],
+        metavar="FUNCTION",
+        help="count calls and inclusive time of an LX7 windowed function during IR",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=min(4, os.cpu_count() or 1),
+        help="independent K150 processes (default up to four)",
+    )
+    parser.add_argument(
+        "--firmware",
+        type=Path,
+        metavar="FILE.swfw",
+        help="boot an existing package instead of rebuilding",
+    )
+    parser.add_argument("--list", action="store_true", help="list the compiled scenarios")
+    parser.add_argument("cases", nargs="*")
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("Choose at least one simulation job")
+    if args.firmware and args.time:
+        parser.error("Use --time on a local build so the ELF matches the simulated app")
+    if not args.service and (args.mmio != 9 or args.apb_phase is not None):
+        parser.error("Use --service with --mmio and --apb-phase")
+    if args.mmio < 3:
+        parser.error("Allow at least one 80 MHz bus period (3 ticks) per register access")
+    executable = build_runner(cargo_options(args.esp32sim))
+    choices = subprocess.check_output([executable, "--list"], text=True).splitlines()
+    if args.list:
+        print("\n".join(choices))
+        return
+    selected = args.cases or choices
+    if not selected or len(set(selected)) != len(selected) or set(selected) - set(choices):
+        parser.error("Choose distinct scenarios from " + ", ".join(choices))
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    rom = Path(os.getenv("IDF_TOOLS_PATH", ROOT / ".deps/idf-tools")).resolve() / (
+        "tools/esp-rom-elfs/20241011/esp32s3_rev0_rom.elf"
+    )
+    if not rom.is_file() or hashlib.sha256(rom.read_bytes()).hexdigest() != ROM_SHA256:
+        sys.exit(f"Expected the ESP-IDF 20241011 S3 ROM at {rom}. See docs/building.md.")
+    image = bytearray(b"\xff" * (8 << 20))
+    for offset, data in segments(output, args.firmware):
+        memoryview(image)[offset : offset + len(data)] = data
+    digest = hashlib.sha256(image).hexdigest()
+    print(f"Flash SHA-256 {digest} · {output}", flush=True)
+    firmware = ROOT / "build/firmware"
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("STICK_SIM_")}
+    settings = {
+        "TIME": measure(firmware, args.time) if args.time else "",
+        "ROM": str(rom),
+        "CAP": "1" if args.fine else "64",
+        "CPI": "2" if args.double_cost else "1",
+        "FLASH": "slow" if args.slow_flash else "typical",
+    }
     if args.service:
-        os.environ["STICK_SIM_MMIO"] = str(args.mmio)
-        print(f"Service with {args.mmio} MMIO ticks, APB phase {args.apb_phase}, "
-              f"issue {os.environ['STICK_SIM_CPI']}, {os.environ['STICK_SIM_FLASH']} flash", flush=True)
-        os.environ["STICK_SIM_SERVICE"] = "1"
-    else:
-        os.environ.pop("STICK_SIM_SERVICE", None)
-    os.chdir(ROOT / "sim")
-    os.execvp("cargo", ["cargo", "run", "--release", *options, "--", *args.cases])
+        settings.update(SERVICE="1", MMIO=str(args.mmio))
+        if args.apb_phase is not None:
+            settings["APB_PHASE"] = str(args.apb_phase)
+    environment.update({f"STICK_SIM_{k}": v for k, v in settings.items()})
+    # Keep the harness and firmware constant across workers even if another
+    # experiment rebuilds while a long journey is running.
+    with TemporaryDirectory(dir=output) as tmp, (output / "summary.txt").open("w") as summary:
+        runner = Path(tmp) / executable.name
+        shutil.copy2(executable, runner)
+        flash = Path(tmp) / "firmware.bin"
+        flash.write_bytes(image)
+        shutil.copyfile(flash, output / "firmware.bin")
+        environment["STICK_SIM_IMAGE"] = str(flash)
+        print(f"Flash SHA-256 {digest}", settings, file=summary, flush=True)
+        scenarios(runner, output, selected, args.jobs, environment, summary)
 
 
 if __name__ == "__main__":

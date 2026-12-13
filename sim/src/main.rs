@@ -25,7 +25,8 @@ fn empty_flash() -> Vec<u8> {
     static FIRMWARE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     FIRMWARE
         .get_or_init(|| {
-            fs::read(output("firmware.bin")).expect("Run sim/run to prepare the ROM and firmware")
+            fs::read(env::var_os("STICK_SIM_IMAGE").expect("Run sim/run to prepare the flash"))
+                .expect("Read the firmware chosen by sim/run")
         })
         .clone()
 }
@@ -403,20 +404,16 @@ impl Device {
     }
 }
 fn main() {
-    let args = env::args().skip(1).collect::<Vec<_>>();
-    for name in &args {
-        assert!(
-            cases::ALL.iter().any(|(n, _)| n == name),
-            "unknown scenario {name}"
-        );
-    }
-    for (name, run) in cases::ALL {
-        if !args.is_empty() && !args.iter().any(|n| n == name) {
-            continue;
+    let name = env::args().nth(1).expect("Choose a scenario with sim/run");
+    if name == "--list" {
+        for (case, _) in cases::ALL {
+            println!("{case}");
         }
-        let start = std::time::Instant::now();
-        eprintln!("Running {name}");
-        run();
-        eprintln!("Passed {name} ({:.2}s)", start.elapsed().as_secs_f64());
+        return;
     }
+    let (_, run) = cases::ALL
+        .iter()
+        .find(|(case, _)| *case == name)
+        .unwrap_or_else(|| panic!("Unknown scenario {name}"));
+    run();
 }

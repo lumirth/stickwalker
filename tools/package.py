@@ -256,11 +256,17 @@ def _validate_firmware_payload(files: dict[str, bytes], release: bool = False) -
     return manifest
 
 
+def firmware_bundle(path: Path, release=False):
+    """Read the exact bootloader, table and app that passed package validation."""
+    files = _read_swfw_entries(path)
+    return _validate_firmware_payload(files, release=release), files
+
+
 def check_firmware(firmware_target=None, release=False):
     target = Path(firmware_target) if firmware_target is not None else (root / "dist/firmware")
     if target.is_file():
         if target.read_bytes()[:4] == b"PK\x03\x04":
-            return _validate_firmware_payload(_read_swfw_entries(target), release=release)
+            return firmware_bundle(target, release)[0]
         target = target.parent
     if not target.is_dir():
         raise SystemExit(f"Missing firmware package: {target}")
@@ -270,7 +276,7 @@ def check_firmware(firmware_target=None, release=False):
     if bundles:
         if len(bundles) != 1:
             raise SystemExit(f"Expected a single .swfw bundle in {target}, found {len(bundles)}.")
-        result = _validate_firmware_payload(_read_swfw_entries(bundles[0]), release=release)
+        result = firmware_bundle(bundles[0], release)[0]
     if manifest_file.is_file():
         files = {"firmware.json": manifest_file.read_bytes()}
         for name in FIRMWARE_IMAGES:
