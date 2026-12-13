@@ -324,7 +324,44 @@ static void threshold_memory(void) {
            "Remember a Schmitt crossing inside a light ramp even after the voltage turns back");
 }
 
+// Compare separate branch currents with the same pin described by
+// its equivalent bias and conductance. The weak pulls remain connected
+// while the high driver is supplying its full 5 mA.
+static void divider(void) {
+    Board b = specimen(0);
+    b.diode = (Circuit){3.3, 10, 0, .055};
+    b.pull_up_kohm = 40;
+    b.pull_kohm = 50;
+    b.physics.step = .00002;
+    Light dark = {0};
+    Load both = pad_load(b, 3);
+    near(both.conductance, 45);
+    near(both.bias, 3.3 * 25 / 45);
+    ReferenceNode slow = {.volts = 3.3}, fast = slow;
+    b.physics.nonlinear_pull = true;
+    evolve(&slow, b, &dark, both, 8);
+    propagate(&fast, b, &dark, both, 8);
+    // 25(3.3 − V) = 20 V × 4.95/(3.3 + V).
+    double balance = (sqrt(99 * 99 + 4 * 25 * 272.25) - 99) / 50;
+    assert(fabs(slow.volts - balance) < 1e-8 && fabs(fast.volts - balance) < 1e-8 &&
+           "Apply the voltage dependence to the lower branch with both pulls on");
+
+    slow = fast = (ReferenceNode){0};
+    b.physics.nonlinear_pull = false;
+    Load driven = pad_load(b, 7);
+    evolve(&slow, b, &dark, driven, .004);
+    propagate(&fast, b, &dark, driven, .004);
+    Node q = {0};
+    advance(b.diode, &q, &dark, driven, .004);
+    // The voltage stays below the 2.64 V knee for this entire step.
+    double exact = (5000 + 25 * 3.3) / 45 * -expm1(-.004 * 45 / 10);
+    assert(fabs(slow.volts - exact) < 1e-7 && fabs(fast.volts - exact) < 1e-7 &&
+           fabs(voltage(b.diode, q) - exact) < 1e-7 &&
+           "Apply the current limit to the output driver independently of the two pulls");
+}
+
 void check_circuit(void) {
+    divider();
     threshold_memory();
     free_discharge();
     floating_pin();

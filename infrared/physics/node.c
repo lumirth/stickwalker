@@ -60,9 +60,13 @@ static void store(Node *node, double q, double full) {
     node->charge = fmin(full, fmax(0, q));
 }
 
-static double supply(Load l, double v) {
-    double i = l.conductance * (l.bias - v);
-    return l.limit_ua && i > l.limit_ua ? l.limit_ua : i;
+static double supply(Circuit c, Load l, double v) {
+    double total = l.conductance * (l.bias - v);
+    if (!l.limit_ua)
+        return total;
+    // The Thevenin equivalent contains both passive and active paths.
+    double driver = (c.supply - v) * l.limit_ua / DRIVER_KNEE;
+    return total - fmax(0, driver - l.limit_ua);
 }
 
 // One linear segment of net discharge current. Split sign changes so a node
@@ -95,10 +99,10 @@ static void integrate(Circuit c, Node *node, Load load, double dt, double a, dou
         double start = a + (b - a) * i / steps;
         double mid = start + .5 * (b - a) / steps;
         double end = start + (b - a) / steps;
-        double k1 = supply(load, invert(c, q, full)) - start;
-        double k2 = supply(load, invert(c, q + .5 * h * k1, full)) - mid;
-        double k3 = supply(load, invert(c, q + .5 * h * k2, full)) - mid;
-        double k4 = supply(load, invert(c, q + h * k3, full)) - end;
+        double k1 = supply(c, load, invert(c, q, full)) - start;
+        double k2 = supply(c, load, invert(c, q + .5 * h * k1, full)) - mid;
+        double k3 = supply(c, load, invert(c, q + .5 * h * k2, full)) - mid;
+        double k4 = supply(c, load, invert(c, q + h * k3, full)) - end;
         store(node, q + h * (k1 + 2 * k2 + 2 * k3 + k4) / 6, full);
         if (a == b && node->charge == q)
             break; // Fixed point under constant illumination

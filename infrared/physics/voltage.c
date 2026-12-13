@@ -40,12 +40,20 @@ double capacitance(Board b, double v) {
     return fixed + scale * points[count - 1][1];
 }
 
+// For rail and ground conductances U and D, G = U + D and the
+// unloaded voltage is Vdd U/G. Identify the branch whose resistance
+// varies with voltage even with both pulls and the driver connected.
+static double lower_branch(Board b, Load l) {
+    return l.conductance * (1 - l.bias / b.diode.supply);
+}
+
 static double slope(Board b, Load load, double v, double flux) {
     double current = load.conductance * (load.bias - v);
-    if (load.limit_ua && current > load.limit_ua)
-        current = load.limit_ua;
-    if (b.physics.nonlinear_pull && load.bias == 0)
-        current *= (1 + 1.65 / 3.3) / (1 + fmax(0, v) / 3.3);
+    double drop = b.diode.supply - v;
+    if (load.limit_ua && drop > DRIVER_KNEE)
+        current -= load.limit_ua * (drop / DRIVER_KNEE - 1);
+    if (b.physics.nonlinear_pull && load.bias < b.diode.supply)
+        current -= lower_branch(b, load) * v * (4.95 / (3.3 + fmax(0, v)) - 1);
     current += b.leakage.ua - v * b.leakage.us;
     if (b.physics.forward && v < 0)
         current += 50 / expm1(.410 / .0514) * expm1(-v / .0514);
@@ -134,16 +142,27 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
         double light = l.background + b.diode.sensitivity * baseline *
                                           (b.physics.gain_scale ? b.physics.gain_scale : 1);
         double g = l.conductance + b.leakage.us;
-        double equilibrium = (l.bias * l.conductance + b.leakage.ua - light) / g;
+        double source = l.bias * l.conductance + b.leakage.ua - light;
+        double equilibrium = source / g;
+        double lower = lower_branch(b, l);
+        if (source > 0 && lower && b.physics.nonlinear_pull) {
+            // Solve source = g V + D × 4.95 V/(3.3 + V). Dropping the
+            // lower leg from the rate bound is conservative.
+            g -= lower;
+            double k = 3.3 * g + 4.95 * lower - source;
+            equilibrium = (6.6 * source) / (k + sqrt(k * k + 13.2 * g * source));
+        }
         double available = g * equilibrium;
-        if (l.limit_ua)
-            available = fmin(available, l.limit_ua - light - b.leakage.us * b.diode.supply);
-        double charge = zero * (fmax(0, -u) + l.bias);
+        if (l.limit_ua) {
+            double sink = (1.5 * lower + b.leakage.us) * b.diode.supply;
+            available = fmin(available, l.limit_ua - light - sink);
+        }
+        double charge = zero * (fmax(0, -u) + b.diode.supply);
         // A switch between two pull settings often occurs on the rail.
         // If the entire trajectory stays beyond the current-limit knee,
         // it contracts at least as fast as a linear RC at its lowest bias.
         double low = fmin(s->volts, equilibrium);
-        bool linear = low >= 0 && (!l.limit_ua || l.conductance * (l.bias - low) <= l.limit_ua);
+        bool linear = low >= 0 && (!l.limit_ua || b.diode.supply - low <= DRIVER_KNEE);
         if (available > 0 && left > (linear ? 24 * capacitance(b, low) / g
                                             : charge / available + 24 * zero / g)) {
             s->volts = equilibrium;
