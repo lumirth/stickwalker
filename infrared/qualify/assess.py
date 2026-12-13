@@ -3,6 +3,7 @@
 import argparse
 import csv
 import os
+import re
 import shlex
 import subprocess
 from collections import Counter, defaultdict
@@ -80,7 +81,7 @@ def studies(full):
     yield Trial("route")
     yield Trial("match")
     yield Trial("twins")
-    yield Trial("trips", 3 if full else 1, "heavy")
+    yield Trial("trips", 6 if full else 1, "heavy")
     yield Trial("distance", 12 if full else 3)
     yield Trial("bearing", 12 if full else 3)
     for name, quick, deep in [
@@ -98,7 +99,7 @@ def studies(full):
         # aiming instruction. Keep the comparison to the diode visible.
         yield Trial("dome", 192)
         yield Trial("tilt", 192)
-        yield Trial("trips", 3, "grid")
+        yield Trial("trips", 6, "grid")
         for clock, fixed in (("busy", False), ("posted", False), ("grid", True)):
             yield Trial("field", 96, clock, fixed)
             yield Trial("visits", 32, clock, fixed)
@@ -169,6 +170,13 @@ def validate(trial, first, rows):
                 raise ValueError(
                     f"Expected {field}={x}, got {v}. Restore the order and range of {trial.name}."
                 )
+
+
+def gaps(profile, values):
+    """Ranges with a working control and a Stick success on either side."""
+    for loss in re.finditer(r"(?<=[=+])-+(?=[=+])", profile):
+        a, b = loss.span()
+        yield f"{values[a]:g}" if b == a + 1 else f"{values[a]:g}…{values[b - 1]:g}"
 
 
 def assess(trial, first, rows):
@@ -243,7 +251,11 @@ def assess(trial, first, rows):
             f"  longest Stick turn {max(replies)} µs"
         )
     for key, strip in profiles.items():
+        column, values = STRIPS[name]
         summary += f"\n    {key}  {strip}"
+        holes = list(gaps(strip, values))
+        if holes:
+            summary += f"  gap at {column}={', '.join(holes)}"
     return summary, failures
 
 

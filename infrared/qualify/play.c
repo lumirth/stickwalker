@@ -255,17 +255,18 @@ static bool clean(Score o, bool ds) {
 void play_heading(void) {
     puts("case,point,mode,side,cm,x,yaw,loss,dc,drift,original,original_ms,accepted,elapsed_ms,"
          "request_ms,reply_us,probes,role,tx,bytes,invalid,wrong,remote,local,view,"
-         "original_request_ms,original_extra");
+         "original_request_ms,original_extra,ripple,hz,phase,packed,program_us,eeprom_us");
 }
 
 static void report(const char *label, unsigned index, unsigned mode, const Fixture *f, Result a,
-                   Score b) {
+                   Score b, Service s) {
     Trial t = f->path;
-    printf("%s,%u,%02x,%u,%g,%g,%g,%g,%g,%g,%d,%.3f,%d,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u\n",
+    printf("%s,%u,%02x,%u,%g,%g,%g,%g,%g,%g,%d,%.3f,%d,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u,%g,%g,%g,%u,%u,%g\n",
            label, index, mode, f->right, t.cm, t.lateral, t.yaw, t.throughput, t.dc, t.drift,
            a.complete, a.elapsed / 1e3, b.accepted, b.elapsed_us / 1e3,
            b.request_us / 1e3, b.response_us, b.probes, b.role, b.tx, b.bytes, b.invalid, b.wrong,
-           b.remote, b.local, b.view, a.linked / 1e3, a.retries);
+           b.remote, b.local, b.view, a.linked / 1e3, a.retries,
+           t.lamp.peak, t.lamp.hz, t.lamp.phase, f->compressed, s.program_us, (double)t.program_us);
     fflush(stdout);
 }
 
@@ -290,7 +291,7 @@ void matches(void) {
                     Result r = originals(&f, mode, ds, before, NULL);
                     assert(r.complete && !r.retries && "Confirm the baseline before substituting");
                     Score b = play(&f, prices(APB), mode, ds, before, after);
-                    report(mounted ? "mounted" : "ordinary", i, mode, &f, r, b);
+                    report(mounted ? "mounted" : "ordinary", i, mode, &f, r, b, prices(APB));
                     missed += !clean(b, ds) ||
                               (!ds && b.role != (side ? IR_PHASE_RESPONDER : IR_PHASE_INITIATOR));
                 }
@@ -318,7 +319,7 @@ void itinerary(const Fixture *fixture, unsigned index, Service service) {
         f.path.lamp.phase += i * 2.41;
         Result r = originals(&f, mode, false, reference, reference);
         Score o = play(&f, service, mode, false, i ? local : NULL, out);
-        report(index ? "trip" : "route", index ? index : i, mode, &f, r, o);
+        report(index ? "trip" : "route", index ? index : i, mode, &f, r, o, service);
         assert(r.complete && !r.retries && "Confirm the reference game at this placement");
         assert(clean(o, mode != 0) &&
                "Check both participants and the retained save before continuing");

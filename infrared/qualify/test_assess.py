@@ -2,7 +2,7 @@
 
 import unittest
 
-from .assess import Trial, assess, studies, verdict
+from .assess import Trial, assess, gaps, studies, verdict
 
 MEETING = {
     "trial": "601",
@@ -86,12 +86,21 @@ class Score(unittest.TestCase):
         rows[3]["original"] = "0"
         report, errors = assess(Trial("weak"), 601, rows)
         self.assertIn("==-+", report)
+        self.assertIn("gap at source_mw_sr=0.45", report)
         self.assertFalse(errors)
         rows[1]["wrong"] = "1"
         report, errors = assess(Trial("weak"), 601, rows)
         self.assertIn("=--+", report)
         self.assertIn("source_mw_sr=0.9", errors[0])
         self.assertIn("1/2 required", report)
+
+    def test_interior_gaps(self):
+        def find(profile):
+            return list(gaps(profile, range(len(profile))))
+
+        self.assertEqual(find("--==--=+-+--"), ["4…5", "8"])
+        self.assertEqual(find("++-.-==..."), [])
+        self.assertEqual(find("..=--"), [])
 
     def test_incomplete(self):
         for rows in ([], [MEETING, MEETING], [MEETING, MEETING | {"invalid": None}]):

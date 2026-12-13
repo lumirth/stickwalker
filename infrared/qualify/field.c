@@ -70,6 +70,19 @@ Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv) 
     return f;
 }
 
+static void shadow(Trial *t, unsigned i) {
+    // The 1,000 lux cones in illumination.md. Move the
+    // central shadow in and out over 0.2 to 1 s without
+    // changing aim. Use the shared radiation in µW/cm²,
+    // converting to current on each diode separately.
+    bool daylight = draw_unit(i, DRAW_BASE) < .5;
+    double open = (daylight ? 4.53 : 23.15) / .060;
+    double shaded = (daylight ? 1.95 : 9.96) / .060;
+    t->dc = (open + shaded) / 2;
+    t->lamp.peak = (open - shaded) / 2;
+    t->lamp.hz = .5 + 2 * draw_unit(i, DRAW_HZ);
+}
+
 void trips(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped) {
     play_heading();
     Service s = prices(schedule_for(cost));
@@ -77,6 +90,8 @@ void trips(unsigned first, unsigned count, const char *cost, double noise_mv, bo
         Fixture f = draw(i, draw_unit(i, DRAW_ROLE) < .5, false, lumped, noise_mv);
         // Keep one board, peer pair and console throughout the trip.
         // Poll phase, dispatch and flash service vary across pairs.
+        if (draw_unit(i, DRAW_MOTION) < .5)
+            shadow(&f.path, i);
         f.period += 1500 * draw_unit(i, DRAW_POLL);
         s.dispatch_us = 400 + 1400 * draw_unit(i, DRAW_DISPATCH);
         s.program_us = 800 + 4200 * draw_unit(i, DRAW_PROGRAM);
@@ -164,18 +179,8 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
                 f.path.mount.sight = DIODES;
             if (study == TILT)
                 tilt(&f.path, i);
-            if (study == SHADE) {
-                // The 1,000 lux cones in illumination.md. Move the
-                // central shadow in and out over 0.2 to 1 s without
-                // changing aim. Use the shared radiation in µW/cm²,
-                // converting to current on each diode separately.
-                bool daylight = draw_unit(i, DRAW_BASE) < .5;
-                double open = (daylight ? 4.53 : 23.15) / .060;
-                double shaded = (daylight ? 1.95 : 9.96) / .060;
-                f.path.dc = (open + shaded) / 2;
-                f.path.lamp.peak = (open - shaded) / 2;
-                f.path.lamp.hz = .5 + 2 * draw_unit(i, DRAW_HZ);
-            }
+            if (study == SHADE)
+                shadow(&f.path, i);
             losses += missed(i, cost, f, job == 2 ? DS_SEND : 0);
             trials++;
         }
