@@ -32,6 +32,10 @@ the firmware runs unchanged. Choose a nonrecursive, windowed function.
 Interrupts, scheduling delays and stalls count toward its time.
 Sum only disjoint calls to avoid counting callees twice.
 
+Use `--output DIR` to keep the flash image, panel images and USB reports for
+one campaign together. The default is `build/sim`. The runner prints the
+SHA-256 of the image and uses the same firmware for every boot in that run.
+
 Each case starts with a fresh 8 MiB flash image. The runner builds the current
 development firmware, places the files at the offsets in IDF's
 `flasher_args.json`, then runs the S3 mask ROM, bootloader and app. It checks

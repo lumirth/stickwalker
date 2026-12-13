@@ -214,6 +214,67 @@ static void check_staging(void) {
     printf("Connect kept saves atomic across %u power cuts, cancellation and write faults\n", total * 2);
 }
 
+// A quick retry can interrupt idle maintenance at any sector or page.
+// Start with a torn log and an occupied spare, as after a second abort.
+static void check_rotation(void) {
+    memset(flash, 0xff, sizeof(flash));
+    memset(flash, 7, EEPROM_SIZE);
+    memcpy(flash, "nintendo", 8);
+    memset(flash + BANK0 + BANK_SIZE, 0, 3 * BLOCK);
+    boot_store();
+    assert(!save_maintain() && store.generation == 1);
+    memcpy(previous, eeprom, sizeof(previous));
+    assert(pw_host_exchange_begin());
+    pw_host_eeprom_write(0xd700, (uint8_t[512]){1}, 512);
+    assert(pw_host_exchange_step() && pw_host_exchange_end(false));
+    assert(store.tail == BANK_SIZE);
+    memcpy(prepared, flash, sizeof(prepared));
+    unsigned slices = 0;
+    bool more;
+    do {
+        unsigned low = programs, commands = erase_commands;
+        more = save_maintain();
+        assert(++slices < 512 && !store.failed);
+        assert(programs - low <= 4 && erase_commands - commands <= 1 &&
+               (programs == low || erase_commands == commands) &&
+               "Yield to controls and USB after one page or one sector");
+        uint8_t cursor[sizeof(store)];
+        memcpy(cursor, &store, sizeof(cursor));
+        boot_store();
+        assert(!memcmp(previous, eeprom, sizeof(previous)) && "Keep the active bank until seal");
+        memcpy(&store, cursor, sizeof(store));
+    } while (more);
+    assert(store.generation == 2);
+    unsigned ops = reads + programs + erases;
+    assert(pw_host_exchange_begin() && ops == reads + programs + erases);
+    assert(pw_host_exchange_end(false));
+
+    // Change a page either side of the copy frontier, then publish from
+    // the new RAM image. A retry in the middle must finish the same copy.
+    for (int change = -1; change < 2; ++change) {
+        memcpy(flash, prepared, sizeof(flash));
+        boot_store();
+        while (store.copied < 4096) assert(save_maintain());
+        memcpy(expected, previous, sizeof(expected));
+        if (change < 0) {
+            unsigned old = programs;
+            assert(pw_host_exchange_begin());
+            assert(programs - old < 1000 && "Resume the checkpoint before a quick retry");
+            assert(pw_host_exchange_end(false));
+        } else {
+            size_t at = change ? 64000 : 0x156;
+            expected[at] ^= 12;
+            pw_host_eeprom_write(at, expected + at, 1);
+            unsigned old = programs;
+            assert(save_commit());
+            if (!change) assert(programs - old < 1000 && "Copy the frequent counters last");
+        }
+        boot_store();
+        assert(store.generation == 2 && !memcmp(expected, eeprom, sizeof(eeprom)));
+    }
+    printf("Rebooted at %u idle boundaries, resumed Connect and saved new progress during rotation\n", slices);
+}
+
 static void check_preparation(void) {
     // Raw migration and erasing the next occupied log block can outlast
     // discovery. Once ready, all repeated idle checks must be pure RAM.
@@ -243,6 +304,7 @@ static void check_preparation(void) {
 }
 
 int main(void) {
+    check_rotation();
     check_preparation();
     memset(flash, 0xff, sizeof(flash));
     for (unsigned i = 0; i < 65536; ++i)

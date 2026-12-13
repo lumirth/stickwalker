@@ -130,7 +130,7 @@ mod tests {
     use std::io::{self, Cursor};
 
     #[test]
-    fn budget_publication_on_the_last_upload_page() {
+    fn budget_every_command_that_can_rotate_a_flash_bank() {
         for size in [1, SAVE_SIZE % CHUNK, CHUNK] {
             let mut page = ((SAVE_SIZE - size) as u32).to_le_bytes().to_vec();
             page.resize(4 + size, 0);
@@ -146,14 +146,18 @@ mod tests {
             page.pop();
             assert_eq!(request_timeout(true, WRITE, &page), Duration::from_secs(2));
         }
-        assert_eq!(
-            request_timeout(true, WRITE, &[0; 5]),
-            Duration::from_secs(10)
-        );
-        assert_eq!(
-            request_timeout(true, READ, &[0; 6]),
-            Duration::from_secs(10)
-        );
+        for (op, payload) in [
+            (WRITE, &[0; 5][..]),
+            (READ, &[0; 6]),
+            (PREPARE, &[]),
+            (WRITE, &[]),
+        ] {
+            assert_eq!(
+                request_timeout(true, op, payload),
+                Duration::from_secs(15),
+                "Allow a complete flash bank rotation at the start of a transfer"
+            );
+        }
         assert_eq!(
             request_timeout(true, WRITE, &u32::MAX.to_le_bytes()),
             Duration::from_secs(2)

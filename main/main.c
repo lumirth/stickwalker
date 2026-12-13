@@ -115,10 +115,12 @@ void app_main(void)
         board_power_tick(ui_asleep());
         ui_input(switches, now);
         uint64_t wait = tick_game(now);
-        // Never migrate or erase while the player is waiting for a peer.
-        // The normal path is a size check without a single flash read.
-        if (!ui_recovering() && !audio_active()) save_maintain();
+        now = pw_host_now_us();
         uint64_t render = ui_render(now);
+        // Flush the panel first. Once the score is quiet, spend at most
+        // one idle slice preparing the journal before polling USB and input.
+        if (render > pw_host_now_us() && !ui_recovering() && !audio_active() &&
+            save_maintain()) continue;
         if (render < wait) wait = render;
         if (wait > now + 20000 && usb_serial_jtag_is_connected()) wait = now + 20000;
         board_wait(wait, ui_asleep() && !audio_active());

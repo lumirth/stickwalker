@@ -66,5 +66,11 @@ visible. The game reads the complete header back before acknowledging the
 transfer. Even if the driver timed out just as the length landed, that
 answer agrees with what the next boot will see.
 
-A cancelled exchange reloads the prior committed game. Neither a
-USB request nor the retained clock can publish part of the exchange.
+Cancellation reloads the prior game. Once the LCD shows the result,
+the Stick uses idle time to prepare a clean bank for the next attempt.
+Between checks for buttons and USB it writes at most one 256-byte page
+or erases one sector. The copy starts at the end of the EEPROM so the
+frequently updated step and clock records come last. An update to an
+already copied page discards the unfinished copy. A new request can
+finish an intact copy synchronously. Power loss at any point leaves the
+old bank readable.

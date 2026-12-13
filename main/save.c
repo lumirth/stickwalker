@@ -52,6 +52,7 @@ static struct {
     size_t tail;
     size_t erased;
     size_t published;
+    size_t spare, copied;
     bool dirty;
     uint32_t generation;
     PwRuntimeState runtime;
@@ -95,21 +96,28 @@ static bool read_at(size_t at, void *data, size_t length) {
     return esp_partition_read(partition, at, data, length) == ESP_OK;
 }
 
-static bool erase_blocks(size_t at, size_t length) {
-    for (size_t block = at; block < at + length; block += BLOCK) {
-        for (size_t offset = 0; offset < BLOCK; offset += SECTOR) {
-            if (!read_at(block + offset, block_check, SECTOR)) {
-                return false;
-            }
-            if (!is_erased(block_check, SECTOR)) {
-                if (esp_partition_erase_range(partition, block, BLOCK) != ESP_OK) {
-                    return false;
-                }
-                break;
-            }
+typedef enum { FAILED, MORE, READY } Progress;
+
+// A whole log block must be clean before anything can be published in
+// it. Background work yields after one sector erase. On first migration
+// or an explicit save, the driver can erase a whole block at once.
+static Progress clear_until(size_t base, size_t *at, size_t end, bool background) {
+    while (*at < end) {
+        if (!read_at(base + *at, block_check, SECTOR)) return FAILED;
+        if (!is_erased(block_check, SECTOR)) {
+            size_t n = background ? SECTOR : BLOCK;
+            // A foreground request may interrupt a partial sweep. No
+            // prefix of this block has been handed to the log yet.
+            if (!background) *at &= ~(BLOCK - 1);
+            if (esp_partition_erase_range(partition, base + *at, n) != ESP_OK)
+                return FAILED;
+            *at += n;
+            if (background) return MORE;
+        } else {
+            *at += SECTOR;
         }
     }
-    return true;
+    return READY;
 }
 
 static bool write_at(size_t at, const void *data, size_t length) {
@@ -174,27 +182,39 @@ static void remember_commit(void) {
     retained = next;
 }
 
-static bool publish_bank(size_t base) {
+// The other bank stays private until its header lands. On cancellation
+// we can rebuild it between foreground updates, even on a slow flash.
+static Progress publish_bank(size_t base, bool background) {
+    Progress p = clear_until(base, &store.spare, 2 * BLOCK, background);
+    if (p != READY) return p;
+    size_t batch = background ? 256 : SECTOR;
+    while (store.copied < EEPROM_SIZE) {
+        // The timer, steps and their mirrors live in the first sector.
+        // Copy them last so ordinary checkpoints can resume this work.
+        size_t n = batch - store.copied % batch;
+        size_t offset = EEPROM_SIZE - store.copied - n;
+        bool skip = is_erased(eeprom + offset, n);
+        if (!skip && !write_at(base + SECTOR + offset, eeprom + offset, n)) {
+            store.spare = store.copied = 0;
+            return FAILED;
+        }
+        store.copied += n;
+        if (!skip && background) return MORE;
+    }
+    store.spare = store.copied = 0;
     BankHeader header = {
         .generation = store.generation + 1, .runtime = store.runtime, .magic = BANK_MAGIC};
     header.crc = crc(crc(0, &header, offsetof(BankHeader, crc)), eeprom, EEPROM_SIZE);
-    if (!erase_blocks(base, 2 * BLOCK)) return false;
-    for (size_t offset = 0; offset < EEPROM_SIZE; offset += SECTOR) {
-        if (!is_erased(eeprom + offset, SECTOR) &&
-            !write_at(base + SECTOR + offset, eeprom + offset, SECTOR)) {
-            return false;
-        }
-    }
     if (!write_at(base, &header, offsetof(BankHeader, magic)) ||
         !write_at(base + offsetof(BankHeader, magic), &header.magic, sizeof(header.magic))) {
-        return false;
+        return FAILED;
     }
     store.base = base;
     store.generation = header.generation;
     store.tail = LOG_START;
     store.erased = 2 * BLOCK;
     remember_commit();
-    return retire_import();
+    return retire_import() ? READY : FAILED;
 }
 
 static ReadResult read_spans(size_t payload, bool apply) {
@@ -299,12 +319,9 @@ static size_t next_bank(void) {
 }
 
 // Only erase whole blocks beyond the committed tail of the current bank.
-static bool reserve_log(size_t end) {
-    if (end <= store.erased) return true;
+static Progress reserve_log(size_t end, bool background) {
     size_t limit = (end + BLOCK - 1) & ~(BLOCK - 1);
-    if (!erase_blocks(store.base + store.erased, limit - store.erased)) return false;
-    store.erased = limit;
-    return true;
+    return clear_until(store.base, &store.erased, limit, background);
 }
 
 static bool next_span(size_t *cursor, Span *span) {
@@ -344,9 +361,9 @@ static bool commit(void) {
     size_t bytes = changed_bytes();
     size_t end = store.tail + sizeof(Record) + bytes + sizeof(Record);
     if (store.failed || !store.generation || end > BANK_SIZE) {
-        return publish_bank(next_bank());
+        return publish_bank(next_bank(), false) == READY;
     }
-    if (!reserve_log(end)) return false;
+    if (reserve_log(end, false) != READY) return false;
     record = (Record){.magic = RECORD_MAGIC, .bytes = bytes, .runtime = store.runtime};
     size_t cursor = 0;
     Span span;
@@ -410,18 +427,23 @@ bool save_finish_import(void) {
 // Keep a full transaction and the two mirror pages for an ordinary
 // progress checkpoint available before discovery. Migration, rotation
 // and pre-erasing a log block can each outlast the other player's wait.
-static bool prepare_log(bool checkpoint) {
+static Progress prepare_log(bool idle) {
     size_t reserve = RECORD_BYTES + 2 * sizeof(Record);
-    if (checkpoint) reserve += sizeof(Record) + 2 * (sizeof(Span) + 128);
+    if (idle) reserve += sizeof(Record) + 2 * (sizeof(Span) + 128);
+    bool background = idle && store.generation;
     if (!store.generation || store.tail + reserve > BANK_SIZE) {
-        if (!publish_bank(next_bank())) return false;
+        Progress p = publish_bank(next_bank(), background);
+        if (p != READY) return p;
+        if (background) return MORE;
     }
-    return reserve_log(store.tail + reserve);
+    return reserve_log(store.tail + reserve, background);
 }
 
-void save_maintain(void) {
-    if (!store.mounted || store.editing || store.dirty || store.failed) return;
-    store.failed = !prepare_log(true); // Leave the current game readable. A save retries from RAM.
+bool save_maintain(void) {
+    if (!store.mounted || store.editing || store.dirty || store.failed) return false;
+    Progress p = prepare_log(true);
+    store.failed = p == FAILED; // Leave the current game readable. A save retries from RAM.
+    return p == MORE;
 }
 
 // During Connect the game borrows the working image, just as it does for
@@ -432,7 +454,7 @@ bool pw_host_exchange_begin(void) {
     if (!store.mounted || store.editing || store.dirty) return false;
     // A one-off error during background reservation must be recoverable
     // even on a pristine walker with no steps or other pending changes.
-    if ((store.failed && !save_commit()) || !prepare_log(false)) return false;
+    if ((store.failed && !save_commit()) || prepare_log(false) != READY) return false;
     memset(&pending, 0, sizeof(pending));
     store.editing = store.linking = true;
     return true;
@@ -587,6 +609,10 @@ bool pw_host_eeprom_write(uint16_t address, const void *bytes, size_t length) {
             count = length;
         }
         if (memcmp(eeprom + address, source, count)) {
+            // An update to an already copied page invalidates the
+            // unpublished checkpoint. Later pages still come from RAM.
+            if (address + count > EEPROM_SIZE - store.copied)
+                store.spare = store.copied = 0;
             if (store.linking) mark_edit(address, source, count);
             memcpy(eeprom + address, source, count);
             memset(dirty_ranges + address / 128, 1, (address + count - 1) / 128 - address / 128 + 1);

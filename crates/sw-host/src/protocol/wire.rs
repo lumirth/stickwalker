@@ -22,11 +22,11 @@ pub(crate) fn request_timeout(identified: bool, op: u8, payload: &[u8]) -> std::
         return Duration::from_millis(350);
     }
     match (op, payload) {
-        // The final page publishes the whole image before replying. Allow
-        // for two block erases and a full image of short program commands.
+        // All these commands can rotate a bank, including the checkpoint
+        // before a download. At the slow corner two block erases and
+        // 1024 programs take 11.12 seconds before driver overhead.
         (WRITE, page) if completes_image(page) => Duration::from_secs(15),
-        // Preparing, resetting, and the first EEPROM page can flush or erase flash.
-        (PREPARE, _) | (WRITE, []) | (READ | WRITE, [0, 0, 0, 0, ..]) => Duration::from_secs(10),
+        (PREPARE, _) | (WRITE, []) | (READ | WRITE, [0, 0, 0, 0, ..]) => Duration::from_secs(15),
         _ => Duration::from_secs(2),
     }
 }

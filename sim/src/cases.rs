@@ -246,9 +246,19 @@ fn interrupted() {
         },
     );
     outcome.verify_visitor(&before);
-    stick.report("interrupted", 2, false);
     let panel = stick.screen("interrupted");
-    assert_ne!(panel[0], panel[30 * 240], "Show the warning on the LCD");
+    assert_ne!(
+        panel[0],
+        panel[30 * 240],
+        "Draw the notice before rebuilding the log"
+    );
+    for y in [31, 53, 67] {
+        assert!(
+            panel[240 * y..240 * (y + 7)].contains(&panel[0]),
+            "Print the warning at {y}"
+        );
+    }
+    stick.report("interrupted", 2, false);
     assert_ne!(
         stick.status(0)[267 + 5] & 16,
         0,

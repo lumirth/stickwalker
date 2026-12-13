@@ -10,8 +10,20 @@ use esp32s3::Machine;
 use std::{env, fs};
 const MS: u64 = esp32s3::periph::CPU_HZ / 1000;
 
+fn output(name: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(env::var_os("STICK_SIM_OUT").unwrap_or_else(|| "../build/sim".into()))
+        .join(name)
+}
+
 fn empty_flash() -> Vec<u8> {
-    fs::read("../build/sim/firmware.bin").expect("Run sim/run to prepare the ROM and firmware")
+    // Every boot in a campaign uses the same program, even while a
+    // developer builds a new one for the next experiment.
+    static FIRMWARE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    FIRMWARE
+        .get_or_init(|| {
+            fs::read(output("firmware.bin")).expect("Run sim/run to prepare the ROM and firmware")
+        })
+        .clone()
 }
 
 fn paired_flash() -> Vec<u8> {
@@ -181,8 +193,8 @@ impl Device {
     fn screen(&self, name: &str) -> Vec<u16> {
         assert!(self.lit(), "{name} requires a lit display");
         let frame = self.board.borrow().frame();
-        let path = format!("../build/sim/{name}.png");
-        esp_soc::png::write_png_rgb565(&path, &frame, 240, 135, 2).unwrap();
+        let path = output(&format!("{name}.png"));
+        esp_soc::png::write_png_rgb565(path.to_str().unwrap(), &frame, 240, 135, 2).unwrap();
         frame
     }
     fn enumerate(&mut self) {
@@ -296,7 +308,7 @@ impl Device {
             heap > 8192 && stack > 1024,
             "Leave space for runtime variation in Connect"
         );
-        fs::write(format!("../build/sim/{name}.swir"), all).unwrap();
+        fs::write(output(&format!("{name}.swir")), all).unwrap();
     }
     fn import(&mut self, image: &[u8]) {
         save::verify(image);

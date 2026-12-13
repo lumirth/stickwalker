@@ -54,6 +54,8 @@ def measure(firmware, functions):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=BUILD, metavar="DIR",
+                        help="keep this run’s firmware, screens and reports together (default build/sim)")
     parser.add_argument("--esp32sim", type=Path, metavar="DIR", help="use a local esp32sim checkout")
     parser.add_argument("--fine", action="store_true", help="one instruction and one sleeping RTC tick at a time")
     parser.add_argument("--double-cost", action="store_true", help="charge two cycles per instruction")
@@ -64,19 +66,20 @@ def main():
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
     options = cargo_options(args.esp32sim)
-    BUILD.mkdir(parents=True, exist_ok=True)
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
     rom = Path(os.getenv("IDF_TOOLS_PATH", ROOT / ".deps/idf-tools")).resolve() / (
         "tools/esp-rom-elfs/20241011/esp32s3_rev0_rom.elf")
     if not rom.is_file() or hashlib.sha256(rom.read_bytes()).hexdigest() != ROM_SHA256:
         sys.exit(f"Expected the ESP-IDF 20241011 S3 ROM at {rom}. See docs/building.md.")
     print("Building Stickwalker…", flush=True)
     # Let IDF track firmware inputs, including local edits. Never flash or package.
-    with (BUILD / "firmware.log").open("w") as log:
+    with (output / "firmware.log").open("w") as log:
         result = subprocess.run(["tools/build.sh", "--no-package", "build"], cwd=ROOT,
                                 stdout=log, stderr=subprocess.STDOUT)
     if result.returncode:
-        print((BUILD / "firmware.log").read_text()[-4000:], file=sys.stderr)
-        sys.exit("Firmware build failed. See build/sim/firmware.log.")
+        print((output / "firmware.log").read_text()[-4000:], file=sys.stderr)
+        sys.exit(f"Firmware build failed. See {output / 'firmware.log'}.")
     firmware = ROOT / "build/firmware"
     manifest = json.loads((firmware / "flasher_args.json").read_bytes())
     image = bytearray(b"\xff" * (8 << 20))
@@ -84,7 +87,9 @@ def main():
         start = int(address, 0)
         data = (firmware / name).read_bytes()
         memoryview(image)[start:start + len(data)] = data
-    (BUILD / "firmware.bin").write_bytes(image)
+    (output / "firmware.bin").write_bytes(image)
+    os.environ["STICK_SIM_OUT"] = str(output)
+    print(f"Flash SHA-256 {hashlib.sha256(image).hexdigest()} · {output}", flush=True)
     os.environ["STICK_SIM_TIME"] = measure(firmware, args.time) if args.time else ""
     os.environ["STICK_SIM_ROM"] = str(rom)
     os.environ["STICK_SIM_CAP"] = "1" if args.fine else "64"
@@ -92,6 +97,8 @@ def main():
     os.environ["STICK_SIM_FLASH"] = "slow" if args.slow_flash else "typical"
     if args.service:
         os.environ["STICK_SIM_SERVICE"] = "1"
+    else:
+        os.environ.pop("STICK_SIM_SERVICE", None)
     os.chdir(ROOT / "sim")
     os.execvp("cargo", ["cargo", "run", "--release", *options, "--", *args.cases])
 
