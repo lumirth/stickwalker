@@ -21,7 +21,17 @@ double capacitance(Board b, double v) {
     };
     const double (*points)[2] = b.physics.figure5 ? digitized : visual;
     unsigned count = (b.physics.figure5 ? sizeof(digitized) : sizeof(visual)) / sizeof(*points);
-    for (unsigned i = 1; i < count; i++) {
+    // Figure 5 is uniformly spaced between 1 and 3 volts.
+    unsigned first = 1;
+    if (b.physics.figure5) {
+        if (v > 3)
+            first = 23;
+        else if (v > 1)
+            first = 13 + (unsigned)(5 * (v - 1));
+        else if (v > .3)
+            first = 6 + (unsigned)(10 * (v - .3));
+    }
+    for (unsigned i = first; i < count; i++) {
         if (v > points[i][0])
             continue;
         double f = (v - points[i - 1][0]) / (points[i][0] - points[i - 1][0]);
@@ -91,4 +101,100 @@ void evolve(ReferenceNode *s, Board b, const Light *l, Load load, double end) {
             s->high = true;
         s->time = until;
     }
+}
+
+// Across zero, extra stored charge changes dV/dt discontinuously. Integrate
+// a scaled negative voltage so a step straddling zero conserves that charge.
+static double gradient(Board b, Load l, double u, double scale, double flux) {
+    return u < 0 ? slope(b, l, u / scale, flux) * scale : slope(b, l, u, flux);
+}
+
+// For a linear light ramp the carrier response is a linear ramp plus one
+// exponential. Evaluate it exactly at the RK stages, including in the dark.
+static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, double left) {
+    const double tau = b.physics.tail_us;
+    double transient = tau ? s->flux - x + rate * tau : 0;
+    double baseline = x - rate * tau;
+    double zero = b.diode.fixed_pf + 11 * b.diode.junction_scale;
+    double scale = 1 + b.physics.extra_forward_pf / zero;
+    double u = s->volts < 0 ? s->volts * scale : s->volts;
+    if (isinf(l.conductance)) {
+        s->volts = l.bias;
+        if (tau)
+            s->flux = baseline + rate * left + transient * exp(-left / tau);
+        return;
+    }
+    // A hard pull to the rail settles much faster than a bank lasts.
+    // For constant illumination, bound the time spent current-limited,
+    // then allow 24 time constants of the largest reverse capacitance.
+    if (l.conductance > 500 && !rate && !transient && !b.physics.bias_gain) {
+        double light = l.background + b.diode.sensitivity * baseline *
+                                          (b.physics.gain_scale ? b.physics.gain_scale : 1);
+        double equilibrium = l.bias - light / l.conductance;
+        double available = l.limit_ua ? fmin(l.limit_ua - light, l.conductance * equilibrium)
+                                      : l.conductance * equilibrium;
+        double charge = zero * (fmax(0, -u) + l.bias);
+        if (available > 0 && left > charge / available + 24 * zero / l.conductance) {
+            s->volts = equilibrium;
+            if (tau)
+                s->flux = baseline;
+            return;
+        }
+    }
+    double rc = l.conductance ? capacitance(b, b.diode.supply) / l.conductance : INFINITY;
+    while (left > 0) {
+        double k1 = gradient(b, l, u, scale, baseline + transient);
+        if (fabs(k1) < 1e-10 && !rate && fabs(transient) < 1e-10)
+            break;
+        if (!b.physics.forward && u == 0 && k1 < 0 && !rate && !transient)
+            break;
+        // Limit change in volts and the fraction of the fastest electrical RC.
+        // Forward current has a 51 mV scale, so also bound that time constant.
+        double h = fmin(left, rc * .2);
+        if (fabs(k1) * h > .12)
+            h = .12 / fabs(k1);
+        if (u < 0) {
+            double source = 50 / expm1(.410 / .0514) * exp(-u / (scale * .0514));
+            h = fmin(h, .2 * .0514 * scale * zero / source);
+        }
+        if (fabs(transient) > 1e-5)
+            h = fmin(h, tau * .5);
+        if (rate)
+            h = fmin(h, .0125);
+        assert(h > 0);
+        double decay = transient ? exp(-.5 * h / tau) : 0;
+        double mid = baseline + rate * .5 * h + transient * decay;
+        baseline += rate * h;
+        transient *= decay * decay;
+        double k2 = gradient(b, l, u + .5 * h * k1, scale, mid);
+        double k3 = gradient(b, l, u + .5 * h * k2, scale, mid);
+        double k4 = gradient(b, l, u + h * k3, scale, baseline + transient);
+        u += h * (k1 + 2 * (k2 + k3) + k4) / 6;
+        if (u < 0) {
+            s->below_zero = true;
+            if (!b.physics.forward)
+                u = 0;
+        }
+        left -= h;
+    }
+    if (tau)
+        s->flux = baseline + transient;
+    s->volts = u < 0 ? u / scale : u;
+    assert(isfinite(s->volts));
+}
+
+void propagate(ReferenceNode *s, Board b, const Light *l, Load load, double end) {
+    assert(end >= s->time);
+    Ray ray = {l, s->span}, dark = {0};
+    while (s->time < end) {
+        double to = fmin(boundary(&ray, s->time), end);
+        Span a = incident(&ray, &dark, s->time, to);
+        interval(s, b, load, a.from, (a.to - a.from) / (to - s->time), to - s->time);
+        if (s->volts <= b.threshold)
+            s->high = false;
+        else if (s->volts > b.threshold + b.physics.hysteresis)
+            s->high = true;
+        s->time = to;
+    }
+    s->span = ray.next;
 }

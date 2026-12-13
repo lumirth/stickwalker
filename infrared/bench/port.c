@@ -29,10 +29,7 @@ static void illuminate_pad(void *pin, Span span) {
     p->in.count = p->node.span = 0;
     if (span.from || span.to)
         illuminate(&p->in, span);
-    if (p->board.physics.step)
-        evolve(&p->node, p->board, &p->in, p->bias, span.end);
-    else
-        linear(&p->node, p->board, &p->in, p->bias, span.end);
+    propagate(&p->node, p->board, &p->in, p->bias, span.end);
 }
 
 Port *port_new(double pf, double pull, double falling, double rising, double current, unsigned mode,
@@ -45,7 +42,6 @@ Port *port_new(double pf, double pull, double falling, double rising, double cur
     p->board.threshold = 3.3 * falling;
     p->board.physics.hysteresis = (rising - falling) * 3.3;
     p->board.background = current;
-    p->board.physics.step = 0;
     p->stick = station(koi6002ae, 0);
     p->stick->pin = p;
     p->stick->illuminate_pin = illuminate_pad;

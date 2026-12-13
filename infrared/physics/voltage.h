@@ -23,6 +23,8 @@ typedef struct {
 } ReferenceNode;
 void evolve(ReferenceNode *s, Board b, const Light *l, Load load, double end);
 double capacitance(Board b, double volts);
+// Adaptive voltage solver for whole sessions. Same circuit as evolve().
+void propagate(ReferenceNode *, Board, const Light *, Load, double end);
 void linear(ReferenceNode *, Board, const Light *, Load, double end);
 Board specimen(int unit);
 

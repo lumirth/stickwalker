@@ -1,4 +1,4 @@
-#include "node.h"
+#include "voltage.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -204,7 +204,44 @@ static void recovery(void) {
     }
 }
 
+// Compare all phases of drive, integration, crossing and clipping against
+// a fixed 20 ps midpoint solution. Light ramps cross electrical actions.
+static void whole_session_solver(void) {
+    double worst = 0;
+    for (unsigned k = 0; k < 4; k++) {
+        Board b = specimen(k);
+        b.physics.step = .00002;
+        ReferenceNode slow = {0}, fast = {0};
+        static const unsigned pins[] = {5, 1, 0, 1, 1, 1, 1, 4, 0, 0, 2, 3, 0, 0};
+        static const double dt[] = {.24, .173, .86, .05, .004, .004, .004,
+                                    .17, .2,   .2,  .95, .07,  .38,  .77};
+        for (unsigned j = 0; j < 10; ++j) {
+            Light l = {0};
+            slow.span = fast.span = 0;
+            double start = slow.time + .059 * j;
+            b.background = j * 2.95;
+            double flux = (double[]){0, 9, 18, 36, 144, 576, 1200, 1600, 220, 2000}[j];
+            illuminate(&l, (Span){start, start + .05, 0, flux});
+            illuminate(&l, (Span){start + .05, start + 1.68, flux, flux});
+            illuminate(&l, (Span){start + 1.68, start + 1.78, flux, 0});
+            for (unsigned i = 0; i < sizeof(pins) / sizeof(*pins); i++) {
+                double stop = slow.time + dt[i];
+                Load action = pad_load(b, pins[i]);
+                evolve(&slow, b, &l, action, stop);
+                propagate(&fast, b, &l, action, stop);
+                double diff = fabs(fast.volts - slow.volts);
+                if (diff > worst)
+                    worst = diff;
+                assert(fast.high == slow.high);
+            }
+        }
+    }
+    printf("maximum difference at pad boundaries %.3f mV\n", 1000 * worst);
+    assert(worst < .00025 && "Reduce the voltage or RC step in propagate()");
+}
+
 void check_circuit(void) {
+    whole_session_solver();
     recovery();
     sensitivity();
     limits();
