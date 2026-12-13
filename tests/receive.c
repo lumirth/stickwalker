@@ -61,6 +61,38 @@ static void shallow(void) {
     assert(ir_decode(&rx, words, start, start + IR_RING - IR_HEAD, wire) == PW_IR_INVALID);
 }
 
+// The rising edge of the trigger can arrive several characters into
+// a weak reply. A run of isolated starters all split between two banks
+// can be too shallow to trigger while still giving a complete byte clock.
+static void prefix(void) {
+    const unsigned start = IR_RING - 9, period = 300;
+    const unsigned deep = start + 347; // five character times
+    Receiver rx = {.period = period};
+    for (unsigned i = start - IR_HEAD; i < deep + 100; ++i)
+        put(i, period, 5);
+    for (int i = 0; i < 5; ++i) {
+        unsigned mark = start + (i * 625 + 4) / 9;
+        put(mark, period, 4);
+        put(mark + 1, period, 4);
+    }
+    put(deep, period, 3);
+    assert(ir_decode(&rx, words, deep + 3, deep + 100, wire) == 6 &&
+           "Look back far enough to recover the quiet leading characters");
+    for (int i = 0; i < 6; ++i)
+        assert(wire[i] == 0xff);
+    // A quiet count near the correction point can temporarily dip
+    // one step on either side of a split mark.
+    put(deep + 4, period, 3);
+    put(deep + 5, period, 3);
+    put(deep + 6, period, 3);
+    put(deep + 7, period, 2);
+    put(deep + 8, period, 2);
+    put(deep + 9, period, 6);
+    put(deep + 10, period, 6);
+    assert(ir_decode(&rx, words, deep + 3, deep + 100, wire) == 6 && wire[5] == 0xfe &&
+           "Recover a split mark when the tracking loop moves during a flash");
+}
+
 int main(void) {
     for (int i = 0; i < 256; ++i)
         decode(303, 115200, 12 * IR_RING - 100 + i, 1);
@@ -69,5 +101,6 @@ int main(void) {
         decode(period, 117150, 4 * IR_RING + 15, 136);
     }
     shallow();
+    prefix();
     puts("Read all bytes, drift, shallow contrasts, ring wrap and timing errors");
 }

@@ -9,14 +9,14 @@ enum {
     IR_READS = 8,
     IR_STAMP = 4095,
     IR_GAP = 400 * 240, // µs to cycles at 240 MHz
-    IR_HEAD = 24,
+    IR_HEAD = 512,      // retain weak leading characters before the first deep dip
     IR_ADVANCE = 56,
     IR_RETARD = 76,
     IR_EARLY = 0xcccc, // any of four successive counts greater than three
     IR_TRIGGER = 2,
 };
 
-typedef enum { OPEN, DOWN, UP, BOTH } Bias;
+typedef enum { OPEN, DOWN, UP } Bias;
 
 typedef struct {
     Bias start, middle, finish;
@@ -28,6 +28,13 @@ typedef struct {
     Exposure gate;
     unsigned period, quiet, spread;
 } Receiver;
+
+// More light reduces the high count on either edge. Moving a read
+// later reduces it on a falling edge, and increases it on a rising edge.
+static inline int ir_direction(Exposure gate)
+{
+    return gate.start == DOWN && gate.finish == UP ? -1 : 1;
+}
 
 // The sampler returns a count in the top four bits and the low twelve
 // bits of elapsed CCOUNT. Arm and read use the same hot loop.

@@ -77,8 +77,59 @@ static void check_turn(void) {
     }
 }
 
+// These two edges produce the same quiet count. A change in ambient
+// current requires opposite changes to the final delay. Start waiting
+// with the old calibration so this exercises tracking inside one train.
+static void check_tracking(void) {
+    Board b = specimen(0);
+    b.diode.fixed_pf = 5;
+    b.pull_kohm = 35;
+    b.pull_up_kohm = 48;
+    b.threshold = 1.47;
+    b.physics.hysteresis = .2;
+    b.diode.sensitivity = .038;
+    int edges = 0;
+    double base[] = {.77, 18};
+    for (unsigned i = 0; i < 2; ++i) {
+        Source d = {.pad = {.board = b, .model = LUMPED}};
+        d.pad.board.background = base[i];
+        Sampler s = setup(&d, APB);
+        Receiver rx;
+        assert(ir_aim(&rx, ask, &s));
+        edges |= ir_direction(rx.gate) > 0 ? 1 : 2;
+        for (int change = -1; change <= 1; ++change) {
+            d.pad.board.background = base[i] + .35 * change;
+            Result v = send_train(&s, &rx, walker(36), 800 * 240, examples, sizeof(examples));
+            assert(v.correct && "Track quiet in the correct direction before declaring a flash");
+        }
+    }
+    assert(edges == 3 && "Choose specimens that exercise both rising and falling crossings");
+}
+
+static void check_headroom(void) {
+    // Across a long send the lamp can move from trough to crest. Leave
+    // the pin alone for 5 ms and answer after a further 5 ms page write.
+    // The dry interval can consume adjustment even on a steep slope.
+    for (unsigned i = 0; i < 8; ++i) {
+        Source d = {.pad.board = specimen(0)};
+        d.pad.board.diode.sensitivity = .035;
+        d.pad.board.physics.hysteresis = 0;
+        d.pad.board.background = 3.675;
+        d.pad.environment = (Disturbance){.ripple_ua = .4, .hz = 120, .phase = i * .785398,
+                                          .trip_mv = 1., .seed = 0x172135 + i};
+        Sampler s = setup(&d, APB);
+        Receiver rx;
+        assert(ir_aim(&rx, ask, &s));
+        s.tick += 1200000;
+        Result v = send_train(&s, &rx, walker(36), 5000 * 240, examples, sizeof(examples));
+        assert(v.correct && "Keep room to advance the reads when the ambient current rises");
+    }
+}
+
 void check_radio(void) {
     check_turn();
+    check_tracking();
+    check_headroom();
     for (int unit = 0; unit < 4; ++unit) {
         Source d = {.pad.board = specimen(unit)};
         Sampler s = setup(&d, APB);

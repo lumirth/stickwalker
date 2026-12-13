@@ -41,7 +41,7 @@ static void charge_pin(Sampler *s, Exposure e, bool entry) {
 static uint16_t measure(Sampler *s, Exposure e, bool entry) {
     unsigned c = s->price.issue;
     charge_pin(s, e, entry);
-    s->tick += (51 + e.during) * c;
+    s->tick += (52 + e.during) * c;
     write_pin(s, e.finish);
     s->tick += (3 + e.after) * c + s->price.branch;
     unsigned high = 0;
@@ -69,6 +69,7 @@ int listen_radio(Sampler *s, const Receiver *r, unsigned wait_us, uint8_t wire[P
     unsigned first = INT_MAX, i = 0;
     uint64_t deadline = s->tick + 240ull * wait_us;
     Exposure gate = r->gate;
+    int direction = ir_direction(gate);
     int limit = gate.after + IR_RETARD;
     int floor = gate.after > IR_ADVANCE ? gate.after - IR_ADVANCE : 1;
     unsigned history = 0xffff;
@@ -76,10 +77,14 @@ int listen_radio(Sampler *s, const Receiver *r, unsigned wait_us, uint8_t wire[P
         unsigned word = measure(s, gate, !i);
         unsigned q = word >> 12;
         history = ((history << 4) | q) & 0xffff;
-        if (i >= 3 && !(history & IR_EARLY) && gate.after > floor)
-            gate.after--;
-        if (i >= 3 && q >= 7 && gate.after < limit)
-            gate.after++;
+        if (i >= 3 && !(history & IR_EARLY))
+            gate.after -= direction;
+        if (i >= 3 && q >= 7)
+            gate.after += direction;
+        if (gate.after > limit)
+            gate.after = limit;
+        if (gate.after < floor)
+            gate.after = floor;
         s->ring[i & (IR_RING - 1)] = word;
         unsigned valley = (s->ring[(i - 3) & (IR_RING - 1)] >> 12) + IR_TRIGGER;
         if (i >= 6 && q >= valley && (s->ring[(i - 6) & (IR_RING - 1)] >> 12) >= valley) {

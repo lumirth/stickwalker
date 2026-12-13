@@ -22,8 +22,9 @@ typedef struct {
     uint16_t *ring;
     uint32_t origin, first, post, count;
     uint32_t min_after, max_after, early_mask;
+    int32_t direction;
 } Gates;
-_Static_assert(offsetof(Gates, first) == 52 && sizeof(Gates) == 76 && IR_RING == 16384,
+_Static_assert(offsetof(Gates, first) == 52 && sizeof(Gates) == 80 && IR_RING == 16384,
                "Update measure.S alongside the gate layout");
 extern unsigned ir_measure(Gates *settings);
 extern unsigned ir_measure3(Gates *settings);
@@ -42,7 +43,7 @@ static Receiver radio;
 
 static Gates instructions(Exposure e)
 {
-    const unsigned loads[] = {0x1200, 0x1200 | FUN_PD, 0x1200 | FUN_PU, 0x1200 | FUN_PD | FUN_PU};
+    const unsigned loads[] = {0x1200, 0x1200 | FUN_PD, 0x1200 | FUN_PU};
     return (Gates){
         .gpio = DR_REG_GPIO_BASE,
         .mux = IO_MUX_GPIO5_REG,
@@ -55,6 +56,7 @@ static Gates instructions(Exposure e)
         .min_after = e.after,
         .max_after = e.after,
         .early_mask = IR_EARLY,
+        .direction = ir_direction(e),
         .ring = records,
         .first = INT32_MAX,
         .post = IR_RING - IR_HEAD,

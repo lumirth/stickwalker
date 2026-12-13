@@ -43,13 +43,15 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     // Require two equal lows bounded by higher neighbors. An isolated
     // wobble to that level, or strong contrast elsewhere in this train,
     // disqualifies this explanation.
-    const unsigned offset = 4;
+    // Reach across a split flash even when tracking has just moved
+    // the quiet count by one. Six banks are about one bit time.
+    const unsigned offset = 6;
     unsigned singles = 0;
     for (unsigned j = i + 1; j + 1 < end; ++j) {
         unsigned q = highs(ring, j);
         if (highs(ring, j - 1) == q + 1 && highs(ring, j + 1) == q + 1) singles |= 1u << q;
-        if (j >= i + 4 && j + 4 < end && highs(ring, j - 4) >= q + 4 &&
-            highs(ring, j + 4) >= q + 4) {
+        if (j >= i + offset && j + offset < end && highs(ring, j - offset) >= q + 4 &&
+            highs(ring, j + offset) >= q + 4) {
             singles = ~0u;
             break;
         }

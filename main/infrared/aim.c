@@ -29,8 +29,8 @@ static Reading ask(Search *s, Exposure gate)
     s->probe(s->ctx, gate, w);
     int sum = 0, lo = IR_READS, hi = 0;
     unsigned total = 0;
-    // Two sightings about half a bit apart. The later crossing measures
-    // quiet even if the other question caught an isolated flash.
+    // Two sightings about half a bit apart. Keep the higher count.
+    // An isolated flash can only depress one of the two readings.
     for (int i = 2; i < IR_CAL; ++i) {
         total += (w[i] - w[i - 1]) & IR_STAMP;
         if (i < 6) continue;
@@ -45,6 +45,24 @@ static Reading ask(Search *s, Exposure gate)
 
 static int distance(int d) { return d < 0 ? -d : d; }
 
+static bool coarse(const Search *s) { return s->price >= 3 * DELAY_TEST / 2; }
+
+// A long free discharge gives a useful lower bound on signal gain.
+// Spend part of that gain on spacing reads farther apart. The other
+// slopes have a controlled load and can be queried directly.
+static bool slow_fall(const Search *s, Exposure e)
+{
+    return e.start == OPEN && e.finish == OPEN && e.after > 210 && e.stride == 1 && !coarse(s);
+}
+
+// Reserve about 50 ns in which to advance a falling read. At
+// 35 µA this is 1.75 pC of adjustment, more than a 1 µA shift
+// over the full exposure. Spend the rest of the pull early.
+static int finish_time(const Search *s)
+{
+    return (12 * DELAY_TEST + s->price / 2) / s->price;
+}
+
 static void consider(Search *s, Exposure e, Reading r)
 {
     if (r.low < 3 || r.high > 7 || r.period < 240 || r.period > 420) return;
@@ -52,19 +70,36 @@ static void consider(Search *s, Exposure e, Reading r)
     // of the optical pulse. A falling pull trades contrast for stability.
     int cost = distance(TARGET - r.mean) * 4 + (r.high - r.low) * 5;
     cost += distance(r.period - 312) / 30;
-    if (e.finish == DOWN) {
-        cost += 10;
-        cost += distance(e.after - 4);
+    if (ir_direction(e) < 0) {
+        if (e.after < 5 || r.low < 4 || r.high > 6) return;
+        // Lengthen both pulls equally. If the falling pull wins, the
+        // rising crossing is shallower and gives us more contrast.
+        Exposure test = e;
+        test.before += 3;
+        test.after += 3;
+        if (s->best.gate.start == DOWN && ask(s, test).mean > r.mean) return;
+        cost += 5;
+    } else if (e.finish == DOWN) {
+        int margin = finish_time(s);
+        cost += 10 + distance(e.after - margin) / 3;
+        if (e.after < margin) cost += 2 * (margin - e.after);
+        if (e.start == OPEN) cost += 4;
     } else {
-        if (e.after < 12) cost += 16;
+        // In bright light the shadow of a hand can change the current
+        // during our own send. Keep room to read earlier as it moves away.
+        if (e.after < 16) cost += 2 * (16 - e.after);
         if (e.stride > 1) cost += 2;
+        // If a brief nudge already brings the falling edge into range,
+        // ambient supplies most of the discharge. Preserve fine spacing.
+        if (e.start == DOWN && e.before < 12 && e.stride > 1 && !coarse(s)) return;
+        if (slow_fall(s, e)) cost += 9;
         if (e.start == DOWN) {
             // How strongly does a tiny increase of the initial pull
             // advance the crossing? Reject nearly flat readings.
             Exposure test = e;
             test.before += 3;
-            int allowance = e.finish == BOTH ? 10 : 8 + 7 * e.stride;
-            if (s->price >= DELAY_TEST * 3 / 2) allowance += allowance / 2;
+            int allowance = 4 + 2 * e.stride;
+            if (coarse(s)) allowance *= 2;
             test.after -= allowance;
             if (test.after < 1 || ask(s, test).mean < 2) return;
         }
@@ -82,25 +117,27 @@ static void center(Search *s, Exposure e, Reading r)
     int lo = 1, hi = e.after + (e.start == OPEN ? 112 : 64);
     for (int i = 0; i < 9; i++) {
         consider(s, e, r);
-        int q = r.mean;
-        if (q == TARGET) break;
-        if (q > TARGET)
+        int shift = ir_direction(e) * (r.mean - TARGET);
+        if (!shift) break;
+        if (shift > 0)
             lo = e.after + 1;
         else
             hi = e.after - 1;
         if (lo > hi) break;
-        int next = e.after + (q - TARGET) * e.stride;
-        if (q == 8 || q == 0 || next < lo || next > hi) next = (lo + hi) / 2;
+        int next = e.after + shift * e.stride;
+        if (r.mean == IR_READS || !r.mean || next < lo || next > hi)
+            next = (lo + hi) / 2;
         e.after = next;
         r = ask(s, e);
     }
     // Preserve the location of the fifth read as the aperture widens.
-    if (e.start == DOWN && e.finish == OPEN && e.after >= 60 && s->cost > 2) {
+    if (e.finish == OPEN && e.after >= 24 && s->cost > 2 &&
+        (e.start == DOWN || slow_fall(s, e))) {
         e.stride = 3;
         e.after -= 10;
         r = ask(s, e);
         consider(s, e, r);
-        if (s->cost > 2 && s->price < DELAY_TEST * 3 / 2) {
+        if (s->cost > 2 && e.start == DOWN) {
             e.stride = 5;
             e.after -= 10;
             r = ask(s, e);
@@ -112,7 +149,7 @@ static void center(Search *s, Exposure e, Reading r)
 static int loops(Search *s, int cadence)
 {
     int n = (cadence * DELAY_TEST - s->base) / s->price;
-    return n < 16 ? 16 : n;
+    return n < 19 ? 19 : n;
 }
 
 // Trade time on the initial load against time on the lighter one.
@@ -144,6 +181,31 @@ static void balance(Search *s, Exposure base)
     }
 }
 
+// A strong pull-down or a long delay instruction can spend a lot of
+// charge in one read. Try the other edge of the Schmitt input.
+// Find just enough initial pull to *pass* the falling crossing, add
+// clearance, then center the reads on the return under a pull-up.
+static void rising(Search *s)
+{
+    int n = loops(s, 325);
+    Exposure e = {DOWN, OPEN, UP, 1, n, 1, 1};
+    int lo = 1, hi = n;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        e.before = mid;
+        e.during = n + 1 - mid;
+        if (ask(s, e).mean) lo = mid + 1;
+        else hi = mid;
+    }
+    // About 38 ns of further discharge. On a 35 µA pull this buys
+    // 1.3 pC, enough for a 1 µA change over a 1.2 µs integration.
+    e.before = lo + (9 * DELAY_TEST + s->price / 2) / s->price;
+    e.during = n + 1 - lo;
+    if (ask(s, e).mean > 1) return;
+    e.after = 16;
+    center(s, e, ask(s, e));
+}
+
 bool ir_aim(Receiver *rx, Probe probe, void *context)
 {
     Search s = {.probe = probe, .ctx = context, .cost = NO_SOLUTION};
@@ -151,36 +213,45 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
     // recharge, bookkeeping, branch cost and register transactions.
     int a = ask(&s, (Exposure){OPEN, OPEN, OPEN, 1, 1, 10, 1}).period;
     int b = ask(&s, (Exposure){OPEN, OPEN, OPEN, 1, 1, 10 + DELAY_TEST, 1}).period;
-    if (b <= a || b - a > 4 * DELAY_TEST) return false;
+    if (b - a < DELAY_TEST * 3 / 4 || b - a > 4 * DELAY_TEST) return false;
     s.price = b - a;
     s.base = DELAY_TEST * a - 12 * s.price;
     int n = loops(&s, NOMINAL);
     Exposure open = {OPEN, OPEN, OPEN, 1, 1, n - 2, 1};
     Reading r = ask(&s, open);
     center(&s, open, r);
-    // Let ambient discharge the node if it can. If already low, oppose
-    // the background for the first part of the exposure.
     if (s.cost > 2 && r.mean == 0) {
+        // Ambient light alone discharges the pad too soon. Oppose it,
+        // then let it finish the job. Try the shortest possible hold
+        // near the point where even steady pull-up can no longer keep up.
         balance(&s, (Exposure){UP, UP, OPEN, 1, 1, n - 2, 1});
         if (s.cost > 4) balance(&s, (Exposure){UP, OPEN, OPEN, 1, 1, n - 2, 1});
-    }
-    // In the dark, remove some charge early. BOTH is useful where the
-    // opposing pulls still discharge the node near the input threshold.
-    if (s.cost > 2 && r.mean == IR_READS) {
-        balance(&s, (Exposure){DOWN, OPEN, OPEN, 1, 1, n - 2, 1});
-        if (s.cost == NO_SOLUTION) {
-            Exposure alt = {OPEN, OPEN, DOWN, 1, n - 5, 4, 1};
-            center(&s, alt, ask(&s, alt));
+        if (s.cost >= 10) balance(&s, (Exposure){UP, UP, OPEN, 1, 1, loops(&s, 253) - 2, 1});
+        if (s.cost >= 10) {
+            Exposure quick = {UP, UP, OPEN, 1, 1, 1, 1};
+            center(&s, quick, ask(&s, quick));
         }
-        if (s.cost > 4 && n > 23) balance(&s, (Exposure){DOWN, OPEN, BOTH, 1, n - 19, 18, 1});
-        if (s.cost > 4) balance(&s, (Exposure){DOWN, OPEN, DOWN, 1, n - 5, 4, 1});
-    }
-    if (s.cost >= 10) {
-        n = loops(&s, r.mean == 0 ? 253 : 365);
-        if (r.mean == 0)
-            balance(&s, (Exposure){UP, UP, OPEN, 1, 1, n - 2, 1});
-        else
-            balance(&s, (Exposure){DOWN, OPEN, DOWN, 1, n - 5, 4, 1});
+        if (s.cost == NO_SOLUTION) {
+            Exposure held = {UP, UP, UP, 1, 1, n - 2, 1};
+            center(&s, held, ask(&s, held));
+        }
+    } else if (s.cost > 2 && r.mean == IR_READS) {
+        // In low light, take charge off early to preserve the whole
+        // signal. If the landing is too flat add a short final pull.
+        balance(&s, (Exposure){DOWN, OPEN, OPEN, 1, 1, n - 2, 1});
+        if (coarse(&s) && s.cost > 2)
+            balance(&s, (Exposure){DOWN, OPEN, OPEN, 1, 1, loops(&s, 380) - 2, 1});
+        int tail = finish_time(&s);
+        if (s.cost > 4) balance(&s, (Exposure){DOWN, OPEN, DOWN, 1, n - tail - 1, tail, 1});
+        if (s.cost >= 10) {
+            n = loops(&s, 365);
+            balance(&s, (Exposure){DOWN, OPEN, DOWN, 1, n - tail - 1, tail, 1});
+            rising(&s);
+        }
+        if (s.cost >= 14) {
+            Exposure late = {OPEN, OPEN, DOWN, 1, n - tail - 1, tail, 1};
+            center(&s, late, ask(&s, late));
+        }
     }
     *rx = s.best;
     return s.cost < NO_SOLUTION;

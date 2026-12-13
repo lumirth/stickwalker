@@ -94,15 +94,16 @@
     s32i a14, a2, 52
     sub a15, a3, a14
 
-    // A real flash is shorter than four banks. To advance the reads,
-    // require four early crossings. Light can never delay a crossing.
-    // Hold the position fixed for all calibration calls.
+    // Follow changes in the background on either slope. One flash
+    // reduces the count for fewer than four nominal banks. It can
+    // never increase it. Calibration locks both limits to the same value.
     l32i a11, a2, 72               // mask 0xcccc (four counts < 4)
-    and a11, a11, a6
+    l32i a14, a2, 76               // +1 falling, -1 rising
     l32i a12, a2, 28
-    addi.n a13, a12, -1
+    and a11, a11, a6
+    sub a13, a12, a14
     movnez a13, a12, a11
-    addi.n a14, a12, 1
+    add.n a14, a12, a14
     addi a11, a8, -7
     movgez a13, a14, a11
     addi a11, a3, -3
