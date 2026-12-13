@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
-PEERS = ("peers", "match", "route", "game", "radio", "phase", "stability", "diversity", "standard", "turns", "conversation", "envelope", "life", "frontier")
+PEERS = ("peers", "aiming", "match", "route", "game", "radio", "phase", "stability", "diversity", "standard", "turns", "conversation", "envelope", "life", "frontier")
 STUDIES = (
     "sampling",
     "sweep",

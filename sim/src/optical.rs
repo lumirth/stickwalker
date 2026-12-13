@@ -140,6 +140,7 @@ struct Score {
     packets: u32,
     first: u64,
     gates: u64,
+    next_burst: u64,
     reads: u64,
     highs: u64,
     banks: u64,
@@ -328,6 +329,27 @@ impl Link {
         if s.packets == 0 {
             s.first = self.tick;
         }
+        assert!(
+            self.tick >= s.next_burst,
+            "Budget the full preceding emitter on time"
+        );
+        let high: u64 = fifo[..n]
+            .iter()
+            .map(|&word| {
+                assert_eq!(
+                    word & 0x8000_8000,
+                    0x8000,
+                    "Emit a pulse followed by darkness"
+                );
+                assert!((128..=132).contains(&(word & 32767)));
+                u64::from(word & 32767)
+            })
+            .sum();
+        assert!(
+            high < 2_000 * 80,
+            "Limit the high time in one DMA burst to 2 ms"
+        );
+        s.next_burst = self.tick + high * 3 * 20;
         s.packets += 1;
         if s.packets <= 6 || s.packets.is_multiple_of(25) {
             eprintln!(

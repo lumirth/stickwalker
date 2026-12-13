@@ -9,6 +9,7 @@
 #include "driver/rmt_tx.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -91,6 +92,10 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count)
     int64_t wait = earliest - esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS((wait > 0 ? wait / 1000 : 0) + 1));
     receiver_prepare();
+    // A delay can start just before the tick edge. Finish any fractional
+    // tick against the same wall clock that charged the preceding train.
+    wait = earliest - esp_timer_get_time();
+    if (wait > 0) esp_rom_delay_us(wait);
     rmt_transmit_config_t tx = {0};
     if (rmt_transmit(transmitter, copy, symbols, n * sizeof(*symbols), &tx) != ESP_OK) return false;
     earliest = esp_timer_get_time() + ir_spacing_us(n);

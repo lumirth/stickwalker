@@ -43,8 +43,10 @@ challenge [board.c](../../main/board/board.c).
 - PWR_CFG (0x06) bit 3 enables boost. Its documented default 0x17
   has that bit clear. M5Stack's product guide p. 8 describes what
   `M5.begin()` enables. Stickwalker initializes PM1 directly and clears
-  boost on this branch. Before restoring TX, follow the rail through
-  the switch to the LED, including startup and recovery after sleep.
+  boost in normal use. [Connect](../../main/infrared/link.c) powers
+  the transmitter for the exchange, allowing at least 5 ms before
+  the first burst. It releases boost afterwards, retrying on a bus
+  fault. An externally supplied header keeps its own power.
   On sheet 2 U6 feeds Internal_5V from USB. D10 blocks reverse current
   from Internal_5V toward GROVE_5V. J2 pin 5 carries GROVE_5V to the
   daughterboard. Model boost or a separate external supply at that node.

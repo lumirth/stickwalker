@@ -184,9 +184,72 @@ void study(bool ds, bool report, Comparison *c) {
 // Keep the physical intensity of the fitted F1 out of this experiment.
 const double diagnostic_mw_sr = 2.1;
 
-// Check the 20 cm corner independently of Stick light. Keep both
-// endpoint angles at the limit, with the full range measured along the ray.
+static void check_mount(void) {
+    Trial t = facing;
+    t.mount = trimmed;
+    Path a = optical_path(t, 0, 0);
+    assert(a.distance == 5 && fabs(a.transmission - .81) < 1e-10 &&
+           "Two upright originals line up TX to RX with one window apiece");
+    t.mount.inverted = 1;
+    assert(fabs(optical_path(t, 0, 0).distance - hypot(5, .51)) < 1e-10 &&
+           "Rolling one original interchanges the lens positions");
+    t.mount.inverted = 0;
+    Path out = optical_path(t, 0, 1), in = optical_path(t, 1, 1);
+    assert(fabs(out.distance - hypot(6, hypot(.009, .34))) < 1e-10 &&
+           fabs(in.distance - hypot(5.44, .255)) < 1e-10 &&
+           "Use the emitter face and photodiode die in their own planes");
+    t.mount.sight = CASES;
+    Path body = optical_path(t, 0, 3);
+    assert(fabs(body.distance - hypot(6.44, hypot(1.514, .34))) < 1e-10 &&
+           "On facing Sticks with screens up the two offsets add");
+    t.mount.sight = DIODES;
+    Path tip = optical_path(t, 1, 3);
+    assert(tip.transmission > 4 * body.transmission && tip.transmission > .8 &&
+           "Recheck the benefit of lining up the diode tips");
+    t.lateral = -1.2;
+    t.height = -1.5;
+    Path shadow = optical_path(t, 0, 1);
+    t.mount.clear = true;
+    assert(shadow.transmission < optical_path(t, 0, 1).transmission * .1 &&
+           "Check the nearby barrel when aiming diagonally across G5");
+}
+
+// Evaluate each direction without a decoder or a choice of LED power.
+// Unit output columns scale linearly with the axial intensity in mW/sr.
+void aiming(void) {
+    check_mount();
+    puts("alignment,inverted,cm,offset_mm,yaw,left_uW_per_mW_sr,right_uW_per_mW_sr,"
+         "left_clear,right_clear");
+    const char *names[] = {"originals", "left", "right", "both"};
+    for (unsigned sticks = 0; sticks < 4; ++sticks)
+        for (int body = 0; body <= (sticks != 0); ++body)
+            for (unsigned rotate = 0; rotate < 2; ++rotate)
+                for (unsigned k = 0; k < 7; ++k)
+                    for (int i = -30; i <= 30; ++i) {
+                        Trial t = facing;
+                        t.mount = trimmed;
+                        t.mount.inverted = 2 * rotate;
+                        t.mount.sight = body ? CASES : DIODES;
+                        t.cm = (double[]){1, 2.5, 5, 7.5, 10, 15, 20}[k];
+                        for (unsigned j = 0; j < 2; ++j) {
+                            if (j && i == 0)
+                                continue;
+                            t.lateral = j ? 0 : i * .05;
+                            t.yaw = j ? i : 0;
+                            printf("%s%s,%u,%g,%g,%g", names[sticks], body ? "-body" : "", rotate,
+                                   t.cm, t.lateral * 10, t.yaw);
+                            for (unsigned clear = 0; clear < 2; ++clear) {
+                                t.mount.clear = clear;
+                                for (unsigned side = 0; side < 2; ++side)
+                                    printf(",%.5g", irradiance(optical_path(t, side, sticks), 1));
+                            }
+                            putchar('\n');
+                        }
+                    }
+}
+
 void check_ports(void) {
+    check_mount();
     Trial t = facing;
     t.port_floor = true;
     double a = acos(-1.) / 12;

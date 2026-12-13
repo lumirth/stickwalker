@@ -12,6 +12,7 @@ typedef struct {
     Trial path;
     double intensity; // IR928 radiant intensity, mW/sr
     double response;  // Peer response at 940 nm relative to 875 nm
+    double edge_us;   // RMT edge to full light (and back)
     double echo;      // Irradiance on this G5 per mW/sr of our own light
     double launch;    // first probe in the shared wall clock (zero for the live firmware)
     double period;    // Console poll interval in µs

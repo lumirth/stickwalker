@@ -1,7 +1,20 @@
 #pragma once
 #include "session.h"
 
+// The player places the chosen landmarks. Distance runs from the front
+// of one device to the other (including a diode dome, when fitted).
 typedef struct {
+    enum { AXES, DIODES, CASES } sight;
+    double window;     // one pass through one original shell
+    double tip[2];     // projection from the header in cm
+    unsigned inverted; // rotate either device 180° about its optical axis
+    bool clear;        // remove the shadow cast by the diode itself
+} Mount;
+extern const Mount trimmed;
+
+typedef struct {
+    Mount mount;
+    double height; // right sight above the left, cm
     double cm, lateral, yaw, throughput;
     double drive[2];       // Independent optical output factors, not battery voltages
     double sensitivity[2]; // Independent threshold factors
@@ -49,3 +62,4 @@ Result trial(bool report, const char *name, bool ds, Trial, Comparison *);
 Result run(bool report, const char *name, bool ds, Trial);
 void study(bool ds, bool report, Comparison *);
 void check_ports(void);
+void aiming(void);

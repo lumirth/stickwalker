@@ -24,6 +24,8 @@ conclusion, report both outcomes and the assumption that separates them.
 - M5Stack [StickS3 K150][sticks3/board.pdf], 2026-12-04, pp. 6–13.
   [V0.6 schematic][sticks3/schematic.pdf], 2025-11-11. Sheet 1 maps power,
   2 implements power control, 3 covers the S3 and audio, 4 the daughterboard.
+  Use [the shell drawing][sticks3/shell.stl] for the relative positions
+  of the header and emitter opening.
   Check the [live product page](https://docs.m5stack.com/en/core/StickS3) for revisions.
 - [M5PM1 manual v1.9][sticks3/pm1.pdf], register descriptions and revision
   history. Check hardware and software version before assuming a reset value.
@@ -36,7 +38,11 @@ conclusion, report both outcomes and the assumption that separates them.
   at `dc76461` and Awinic [AW8737A v1.2][sticks3/aw8737a.pdf].
 - Vishay [BPV10NF rev 2.3][optics/bpv10nf.pdf] and Everlight
   [IR928-6C/F1 rev 4][optics/ir928-6c-f1.pdf]. The suffix matters for the
-  optical ratings.
+  optical ratings. Compare the [earlier F1][optics/ir928-6c-f1-rank.pdf]
+  pulse conditions, [IR928-6C without F1][optics/ir928-6c-2003.pdf]
+  figures 5–7 and [PT928][optics/pt928.pdf] detector sensitivity to estimate
+  drive and output. Vishay, [Remote Control with IrDA Transceivers][optics/irda-remote.pdf],
+  p. 8, discusses reception in the 930–960 nm band.
 
 ## Illumination
 
@@ -160,7 +166,11 @@ out of this collection.
 [optics/astm-g173.csv]: https://raw.githubusercontent.com/pvlib/pvlib-python/v0.13.1/pvlib/data/ASTMG173.csv
 [optics/photopic.csv]: https://files.cie.co.at/Publications-datasets/CIE_sle_photopic.csv
 [optics/bpv10nf.pdf]: https://www.vishay.com/docs/81503/bpv10nf.pdf
+[optics/ir928-6c-2003.pdf]: https://www.100y.com.tw/pdf_file/23-EL-IR928-6C.pdf
+[optics/ir928-6c-f1-rank.pdf]: https://img.eecart.com/dev/file/part/spec/IR928-6C%20F1%286-1%29-Everlight.pdf
 [optics/ir928-6c-f1.pdf]: https://www.endrich.com/Datenbl%C3%A4tter/Sensoren/IR928-6C_F1%286-1%29.pdf
+[optics/irda-remote.pdf]: https://datasheet.octopart.com/TFBS4710-TT1-Vishay-datasheet-12514678.pdf
+[optics/pt928.pdf]: https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/7135/PT928-6C-F-Datasheet.pdf
 [peers/auk-6002al.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-UD4/DSAUD0078862.pdf
 [peers/auk-6702ats.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-UD4/DSAUD0078866.pdf
 [peers/auk-6713b.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-UD4/DSAUD0078867.pdf
@@ -203,4 +213,5 @@ out of this collection.
 [sticks3/esp32s3_board_data.hpp]: https://raw.githubusercontent.com/m5stack/M5GFX/504242a08f9f0518455596316cd83e92c66aeb10/src/board_detect/m5/generated/esp32s3_board_data.hpp
 [sticks3/pm1.pdf]: https://m5stack-doc.oss-cn-shenzhen.aliyuncs.com/1207/M5PM1_Datasheet_EN.pdf
 [sticks3/schematic.pdf]: https://m5stack-doc.oss-cn-shenzhen.aliyuncs.com/1207/K150_Stick_S3_PRJ_V0.6_20251111_2025_11_17_16_10_24.pdf
+[sticks3/shell.stl]: https://raw.githubusercontent.com/m5stack/M5_Hardware/master/Products/K150_StickS3/Structures/StickS3.stl
 [sticks3/st7789p3.pdf]: https://cdn.nextion.tech/wp-content/uploads/2025/12/ST7789P3_SPEC_V1.0.pdf

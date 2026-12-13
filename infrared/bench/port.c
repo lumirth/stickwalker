@@ -13,7 +13,9 @@ struct Port {
     Cartridge cartridge;
     HgssJob job;
     Walker original;
-    double now, echo, clock;
+    double now, echo, edge_us, clock;
+    Light reflected;
+    Ray local;
     Pad pad;
     Light in;
     unsigned trains;
@@ -23,7 +25,7 @@ static void illuminate_pad(void *pin, Span span) {
     Port *p = pin;
     // The same accumulated charge survives the change of speaker.
     if (p->echo) {
-        Span outbound = incident(&p->stick->signal, &(Ray){0}, span.start, span.end);
+        Span outbound = incident(&p->local, &(Ray){0}, span.start, span.end);
         span.from += p->echo * outbound.from;
         span.to += p->echo * outbound.to;
     }
@@ -38,6 +40,7 @@ Fixture fixture(void) {
                      .path = facing,
                      .intensity = 16,
                      .response = .5,
+                     .edge_us = .10,
                      .echo = 4,
                      .period = 4000,
                      .seed = 0x5317eac3,
@@ -57,6 +60,7 @@ static Fixture mounted(const Setup *in) {
     x.light.trip_mv = in->noise;
     x.light.ripple_ua = in->ripple;
     x.light.hz = in->hz;
+    x.path.mount = trimmed;
     x.path.cm = in->cm;
     x.path.yaw = in->yaw;
     x.path.throughput = in->loss;
@@ -119,11 +123,12 @@ static Port *pad_port(const Fixture *f, unsigned sticks) {
     p->stick->pin = p;
     p->stick->illuminate_pin = illuminate_pad;
     configure_endpoint(p->stick, t, side, sticks);
-    p->stick->part.tx.intensity = f->intensity * f->response * t.drive[side];
-    // Reflection is local to the emitter. The path to the other receiver
-    // can change with aim without altering the direct light on our diode.
-    double normalized = irradiance(p->stick->path, f->response);
-    p->echo = normalized ? f->echo / normalized : 0;
+    // Drive belongs to each physical emitter. A weak original on this
+    // side is replaced along with its optics when we substitute a Stick.
+    p->stick->part.tx.intensity = f->intensity * f->response;
+    p->echo = f->intensity * f->echo;
+    p->edge_us = f->edge_us;
+    p->local.light = &p->reflected;
     return p;
 }
 
@@ -184,12 +189,21 @@ bool port_step(Port *p, uint64_t ticks, unsigned pin) {
     return pad_load_at(&p->pad, pin);
 }
 
+// Drive both circuits from the same light. In particular the local
+// reflection survives a blocked or spectrally blind remote path.
+static void emit(Port *p, double peak, double start, double end, double from, double to) {
+    illuminate(&p->stick->output, (Span){start, end, from * peak, to * peak});
+    if (p->echo)
+        illuminate(&p->reflected, (Span){start, end, from, to});
+}
+
 void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count) {
     advance_to(p, ticks);
     Endpoint *s = p->stick;
     assert(p->now >= s->tx_end && count);
     s->output.count = s->signal.next = 0;
-    double t = s->tx_start = p->now;
+    p->reflected.count = p->local.next = 0;
+    double t = s->tx_start = p->now, brightness = 0;
     double peak = irradiance(s->path, s->part.tx.intensity);
     // Consume the two RMT levels and both durations. No 8N1 or baud
     // assumption on this path. The other endpoint owns its own clock.
@@ -199,10 +213,24 @@ void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count) {
         if (!duration)
             break;
         double next = t + duration / (80. * p->clock);
-        if (half & 32768)
-            illuminate(&s->output, (Span){t, next, peak, peak});
+        double target = (half & 32768) != 0;
+        double transition = p->edge_us * fabs(target - brightness);
+        if (transition) {
+            double stop = fmin(next, t + transition);
+            double last = next >= t + transition
+                              ? target
+                              : brightness + (target - brightness) * (stop - t) / transition;
+            emit(p, peak, t, stop, brightness, last);
+            t = stop;
+            brightness = last;
+        } else {
+            brightness = target;
+        }
+        if (brightness && t < next)
+            emit(p, peak, t, next, brightness, brightness);
         t = next;
     }
+    assert(!brightness && "Release the emitter before the receive turn");
     s->tx_end = t;
     p->trains++;
 }

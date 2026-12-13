@@ -4,8 +4,8 @@ enum { HIGH_TICKS = 130 }; // 1.625 µs, within 2.6 ns of 3/16 bit
 
 unsigned ir_spacing_us(unsigned pulses)
 {
-    // Allow one complete burst. Over repeated bursts budget 4% on time.
-    return (pulses * HIGH_TICKS * 25 + 79) / 80;
+    // Allow one complete burst. Over repeated bursts budget 5% on time.
+    return (pulses * HIGH_TICKS * 20 + 79) / 80;
 }
 
 unsigned ir_pulses(uint32_t symbols[IR_TX_PULSES], const uint8_t *wire, unsigned count)

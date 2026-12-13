@@ -25,7 +25,8 @@ static void verify(const uint8_t *wire, unsigned bytes) {
         active += high;
     }
     assert(pos == n);
-    assert(active * 25 <= ir_spacing_us(n) * 80 && ir_spacing_us(n) < 50000);
+    assert(active * 20 <= ir_spacing_us(n) * 80 && ir_spacing_us(n) < 40000 &&
+           "Keep sustained duty at 5% while leaving 57 ms in a partner's receive window");
 }
 
 int main(void) {

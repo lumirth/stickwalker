@@ -45,27 +45,117 @@ The [G46 monitoring experiment](../../infrared/turnaround.md#keeping-a-clock-for
 separates the digital command, light reaching our own diode and
 electrical disturbances at G5.
 
-Everlight DIR-0001718 rev 4 pp. 2–4 identifies the **F1** variant, rank
-6-1 on the schematic. At 20 mA the typical peak is 940 nm, forward drop
-1.25 V and full half-intensity angle 20° (±10°). The rank table uses
-detector current at 4 mA LED drive in a specified test fixture. Its
-650–1274 µA range is neither drive current nor radiant intensity in mW/sr.
-The sheet specifies 50 mA continuous maximum at 25 °C. It does not establish
-the permissible pulse envelope, actual switched current, absolute radiant
-intensity or optical turn-off time in this board. Do not extrapolate a
-drive recommendation from the 20 mA voltage. Resolve these limits before
-selecting a transmit policy.
+### Current and time
 
-At 50 mA, R2 drops 0.495–0.505 V. On a nominal 5 V rail the remaining
-4.5 V would have to fall across the LED, switch and supply path. A
-3/16 pulse occupies 9.375% of a 56 character and 16.875% of 00. Use
-both peak and duty when evaluating a drive policy.
+Q1 is a switch. R2, the supply and the diode determine instantaneous
+current. Solve $V_{bus} = V_F(I) + 10 I$ in volts and amperes. On the
+typical curve in Everlight DIR-0001718 rev 4 fig. 3 (100 µs pulses at
+1%), read about 1.94, 2.10 and 2.26 V at 200, 300 and 400 mA. For
+example, interpolate the last two segments with $V_F ≈ 1.62 + 1.6 I$.
+The table neglects switch and wiring losses. Extra series resistance or
+sag reduces current. M5Stack quotes 4.88 V at 0.38 A on the expansion
+supply in the K150 guide, p. 7.
 
-IrPHY specifies an 850–900 nm peak. [The candidate modules](peers.md#which-kodenshi-sheet-applies)
-give a typical 875 nm emission peak and 880 nm receiver peak. The
-[return budget](../../infrared/standard.md#spectral-leverage) weights the
-940 nm F1 spectrum separately. Inbound walker light is close to the
-BPV10NF's 870 nm test point.
+| Supply | Estimated pulse current | Mean LED input at 5% | Mean R2 loss at 5% |
+| ---: | ---: | ---: | ---: |
+| 4.50 V | 248 mA | 25 mW | 31 mW |
+| 4.88 V | 281 mA | 29 mW | 39 mW |
+| 5.00 V | 291 mA | 30 mW | 42 mW |
+| 5.50 V | 334 mA | 36 mW | 56 mW |
+
+There is a useful much stronger result. For **any** forward curve,
+the LED sees at most $I(V_{bus}-RI) ≤ V_{bus}^2/(4R)$ watts. Even
+at 5.5 V with the low 9.9 Ω resistor, 5% duty bounds its mean input
+to 38.2 mW across repeated trains. The analogous current ceiling
+is 27.8 mA. Compare 75 mW and 50 mA continuous at 25 °C (p. 2).
+
+Mean power and a single burst answer different questions. The earlier
+F1 sheet DIR-092-192 p. 3 gives a 1 A peak at 100 µs and 1%.
+For short bursts the closer comparison is [M5Stack's example for this
+board](https://docs.m5stack.com/en/arduino/m5sticks3/ir_nec). Its
+9 ms leader at 38 kHz and 33% duty uses about 2.97 ms of high time,
+8.7 µs per pulse. The densest 136-byte Stickwalker packet has 1,224
+highs of 1.625 µs each, **1.989 ms in 11.81 ms**. Even a continuous
+run of zero bytes uses about 16.85% within that burst.
+
+[Build a complete train](../../main/infrared/transmit.c) and count its
+pulses. Allow at least twenty times their total high time from start to
+start. A near-empty reply costs little, the densest packet reserves
+39.78 ms, and time spent waiting for the partner counts toward cooling.
+[The board observer](../../sim/src/optical.rs) checks actual RMT high
+levels, durations, spacing and converter power. This operating choice
+uses the short-burst example and the mean-power bound together.
+Neither Everlight revision tabulates this particular pulse train.
+
+### How much light?
+
+The F1 suffix matters. Use rev 4 pp. 2–4 for the fitted type. At
+20 mA the typical peak is 940 nm and full half-intensity angle 20°.
+Its rank 6-1 gives **650–1274 µA of detector current** at 4 mA drive
+in a 6 mm fixture. Two independent ways to put a scale on the output
+are useful here. [Component sheets](../../SOURCES.md#board)
+
+* Use the PT928 as an example detector. Its 0.53–3.41 mA at
+  0.555 mW/cm² gives 0.95–6.14 mA per mW/cm². Treat 6 mm as the
+  effective distance, divide rank current by that sensitivity and
+  multiply by 0.6². This gives 0.038–0.48 mW/sr at 4 mA, or roughly
+  **2.7–34** at 280 mA with linear scaling. At this short distance the
+  effective planes, detector area and detector type matter a great deal.
+  The fixture drawing shows two currents and gives no detector part number.
+* The related IR928-6C (CDIR-090-005) has a 6-1 rank of 650–1300 µA in
+  the same electrical test. Figures 5–7 show a much brighter possibility,
+  about 7.5 mW/sr typical at 20 mA and of order **100** at 280 mA.
+  Its package specification, current rating and angular plot differ.
+
+These calculations motivate trying both single-digit and triple-digit
+sources. The [board experiment](../../infrared/bench/port.c) uses
+16 mW/sr, 100 ns linear edges and half response at the original receiver
+as a deliberately modest working point. It prices the consequences of
+changing each separately. The [peer modules](peers.md#which-kodenshi-sheet-applies)
+peak near 880 nm. Vishay's application note p. 8 describes ordinary
+IrDA reception of 930–960 nm signals. The [return budget](../../infrared/standard.md#spectral-leverage)
+works backwards to the response needed in each geometry. At a 5 cm
+tip gap in the example below, 9 µW/cm² needs only 0.40 mW/sr
+**after** spectral weighting, or 2.5% relative response at 16 mW/sr.
+
+## Aim the optics
+
+Look straight into the connector with the screen uppermost. The column
+at the emitter end holds G5 above GND. The **flat** on the BPV10NF
+marks the cathode. Put it toward the screen (G5). The longer uncut
+lead is the anode and goes to GND. Trim the legs and seat the diode.
+See [Vishay p. 4 and the K150 shell](../../SOURCES.md#board).
+
+The shell is 24 mm wide. The 8-column header on 2.54 mm pitch puts
+the first column 8.89 mm from center. The emitter aperture runs
+from 4.07 to 7.43 mm, centered at 5.75 mm
+from the side of the case. Thus the two axes differ by about 2.64 mm
+across the header and 3.4 mm in height. Use the center of the header
+opening for the diode axis. Its tip projects about 8.6–11.9 mm from
+the socket depending on seating. The silicon lies 4.4 mm behind the tip.
+
+Hold two screens up and face their top ends toward each other. Centering
+the *cases* puts each transmitter **15.14 mm** across from the other
+receiver, because the two offsets from center add. Bringing them closer
+now turns the ray farther off-axis. Lining up the diode domes reduces the
+offset to 2.64 mm. With a cartridge or walker, aim the dome toward the
+middle of its infrared window.
+
+Run `infrared/run aiming`. Each entry below is incident µW/cm² per
+axial mW/sr from the left device, using a 10 mm tip projection, smooth
+component lobes and 90% per original shell. Apply spectral response
+separately. The [geometry](../../infrared/bench/path.c) moves both
+apertures when the right device turns. It also compares a clear path
+with the shadow of an opaque diode barrel across a 1.5 mm emitting
+pupil, using disk overlap at the barrel shoulder and flange.
+
+| Facing pair | 2.5 cm gap | 5 cm | 10 cm |
+| --- | ---: | ---: | ---: |
+| Two originals | 129.6 | 32.40 | 8.10 |
+| Original to Stick, aimed at diode | 91.96 | 29.33 | 8.18 |
+| Stick to original, aimed at window | 53.56 | 22.44 | 7.20 |
+| Sticks, diode to diode | 45.55 | 21.17 | 7.33 |
+| Sticks, cases centered | 0.95 | 4.64 | 4.49 |
 
 ## Operating conditions
 
