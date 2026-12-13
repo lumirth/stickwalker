@@ -261,6 +261,28 @@ static void drift(void) {
            "Reject a single stall even after settling at a new cadence");
 }
 
+// A shallow single needs two counts of contrast somewhere. The bus can
+// absorb a delay change while the sampler keeps the same timestamps.
+static void moving_reference(void) {
+    const unsigned m = IR_RING - 1;
+    Receiver rx = {.period = 297};
+    for (unsigned i = m - IR_HEAD - 18; i < m + 140; ++i)
+        put(i, 297, 5);
+    put(m + 90, 297, 4);
+    put(m + 93, 297, 4);
+    put(m - 7, 297, 3);
+    put(m, 297, 4);
+    assert(ir_decode(&rx, words, m - 4, m + 140, wire) == 1 && wire[0] == 0xff &&
+           "A single count of jitter on the bit clock needs independent contrast");
+    put(m + 14, 297, 6);
+    assert(ir_decode(&rx, words, m - 4, m + 140, wire) == 1 && wire[0] == 0xfe &&
+           "Look beyond the closest readings for the second count of contrast");
+    put(m + 14, 297, 5);
+    put(m - 13, 297, 7);
+    assert(ir_decode(&rx, words, m - 4, m + 140, wire) == 1 && wire[0] == 0xff &&
+           "A seven steers the following readings down even on an unchanged bus clock");
+}
+
 // A single lamp cycle can take quiet from four to three and back.
 // The missed bit in each of these characters splits evenly across the
 // recharge. Compare both sources of evidence across the ring seam.
@@ -374,6 +396,7 @@ static void following_quiet(void) {
 
 int main(void) {
     following_quiet();
+    moving_reference();
     split_flash();
     drift();
     shoulders();

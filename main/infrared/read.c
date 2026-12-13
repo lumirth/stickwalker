@@ -139,20 +139,20 @@ static unsigned interval(const uint16_t *ring, unsigned i)
     return (ring[i & (IR_RING - 1)] - ring[(i - 1) & (IR_RING - 1)]) & IR_STAMP;
 }
 
-// When light falls equally on both sides of recharge, even the bottom
-// of a two-bank dip can be only one below its immediate neighbors.
-// Only compare at the same delay. A time step smaller than a bus
-// clock reveals head motion even if the high count stays constant.
-static bool split_flash(const uint16_t *ring, unsigned start, unsigned i, unsigned end, unsigned q)
+// A shallow dip needs contrast at the same delay. A pair can
+// also borrow the bit clock from other flashes on a flat stretch.
+static bool shallow(const uint16_t *ring, unsigned start, unsigned i, unsigned end, unsigned q,
+                    bool pair)
 {
-    if (highs(ring, i - 2) <= q || highs(ring, i + 3) <= q) return false;
     int period = interval(ring, i + 1);
     if (period % 3 || period < IR_PERIOD_MIN / 2) return false;
-    bool flat = true;
+    bool flat = pair;
     unsigned matches = 0;
     for (int step = -1; step <= 1; step += 2) {
         int last = 0;
-        unsigned j = i + (step > 0);
+        unsigned j = i + (step > 0 && pair);
+        unsigned recent = 0xffff;
+        int reach = 2 * FLANK * period;
         for (int dt = period; dt <= 11 * 6250 / 6; dt += period) {
             j += step;
             if (j <= start || j >= end - 1 || interval(ring, j + (step < 0)) != (unsigned)period) {
@@ -163,8 +163,13 @@ static bool split_flash(const uint16_t *ring, unsigned start, unsigned i, unsign
             // One shoulder suffices to establish the second count of
             // contrast. Limit how much drift it could include.
             unsigned x = highs(ring, j);
-            if (x >= q + 2 && dt <= 2 * FLANK * period) return true;
-            if (!flat && dt >= 2 * FLANK * period) break;
+            // A seven before this dip or four lows after it
+            // can create the contrast by moving the reads. The
+            // bus can hide that move in the recorded intervals.
+            if (step < 0 ? x >= 7 : !(recent & IR_EARLY)) reach = 0;
+            recent = (recent << 4) | x;
+            if (dt <= reach && x >= q + 2) return true;
+            if (!flat && dt >= reach) break;
             if (x > q || !flat) continue;
 
             // Every other low on this stretch must fit a possible
@@ -251,10 +256,13 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
                 bool rebound = q < 4 && !(before & 0xccc) && (before & 0xccccc000u) &&
                                (right >> 28) >= q + 3;
                 if (!rebound) {
-                    if (broad || q > 5 || (right >> 28) != q || (before & 15) <= q ||
-                        ((right >> 24) & 15) <= q || !split_flash(ring, start, i, end, q))
+                    unsigned next = right >> 28;
+                    bool pair = next == q;
+                    if (broad || q > 5 || (before & 15) <= q || next < q ||
+                        (pair && ((right >> 24) & 15) <= q) ||
+                        !shallow(ring, start, i, end, q, pair))
                         continue;
-                    second = true;
+                    second = pair;
                 }
             }
         }

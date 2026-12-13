@@ -245,7 +245,9 @@ A drift that took several steps to leave a rail on entry also has a
 recognizable history. Begin the quiet estimate after those corrections,
 but protect a drop from four or more to two or less first. That can be
 the real start of the train even if the light changes again before the
-trigger.
+trigger. If a complete 400 µs gap separates an earlier burst from the
+first deep hit, start fresh. Carrying a framing error across the same
+gap that ends a good packet would lose the next reply.
 
 For a short flash, at least one of two samples separated by three banks
 usually represents quiet. Take the larger of each pair. The smallest
@@ -276,7 +278,7 @@ one count. These are engineering choices about repeatability. The
 [visibility calculation](inference.md) explains what can actually
 be proved from widths and depths under a specified response law.
 
-### What two shallow counts can tell us
+### Is a dip one count deep enough?
 
 Imagine reading `4 4 3 3 4 4`. A change in background elsewhere
 in the reply has already shown that three can mean quiet. Locally
@@ -284,11 +286,14 @@ we appear to be one count short of the evidence we need. Look at
 both the readings **and their timestamps**.
 
 * A five nearby, even on just one side, gives a second count of
-  contrast. Look out to sixteen banks, staying on the same delay.
-  An adjustment by the tracker can make a five from a four all
-  by itself. A one- or two-cycle step breaks the time pattern even
-  on a Stick where every release lands on the same bus phase.
-* On a flat stretch we can turn this around. Suppose a bank takes
+  contrast. This also works for a lone three. Look out to sixteen
+  banks at the same cadence. Remember which adjustments we
+  requested, too. A register write can absorb a step at the bus
+  boundary. Looking back, stop borrowing contrast at a seven or
+  eight that would drive subsequent readings down. Looking ahead,
+  stop after four lows that would drive readings up. These are
+  exactly the moves that can create the apparent contrast.
+* For a pair on a flat stretch we can turn this around. Suppose a bank takes
   297 cycles. Seven banks come to 2079 cycles, very nearly one bit.
   Other flashes a bit away on either side put the center of our
   pair right where light belongs. And we have many readings where
@@ -304,8 +309,10 @@ This lets the circuit and the transmitter qualify each other's
 evidence. A strong, broad flash switches the whole comparison off.
 Even a five can occur close to a quiet pair of threes on a moving
 background. The [same pair](../tests/receive.c) can be persuasive in
-one place and quite ordinary elsewhere. We only pay for the longer
-comparison at the bottom of a shallow, isolated two-bank dip.
+one place and quite ordinary elsewhere. Isolated one-count dips
+often occur when a quiet crossing lands close to a read. Requiring
+the second count there protects strong replies against coincidental
+alignment between a jittering boundary and the data clock.
 
 ## Spend one start bit at a time
 
