@@ -5,7 +5,6 @@
 #include "diagnostics.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_mac.h"
-#include "esp_pm.h"
 #include "esp_timer.h"
 #include "management.h"
 #include "nvs_flash.h"
@@ -82,10 +81,9 @@ static uint64_t tick_game(uint64_t now)
 
 void app_main(void)
 {
-    const esp_pm_config_t normal_clock = {.max_freq_mhz = 80, .min_freq_mhz = 10};
     board_init();
     management_init();
-    esp_pm_configure(&normal_clock);
+    board_link_clock(false);
     // A settings partition failure does not prevent playing or accessing USB.
     esp_err_t nvs_error = nvs_flash_init();
     if (nvs_error == ESP_ERR_NVS_NO_FREE_PAGES || nvs_error == ESP_ERR_NVS_NEW_VERSION_FOUND) {

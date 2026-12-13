@@ -107,6 +107,7 @@ bool pw_host_ir_start(void) {
     host->starts++;
     return host->start(host->context);
 }
+bool pw_host_ir_cancel(void) { return false; }
 bool pw_host_ir_send(const uint8_t *wire, unsigned count) {
     assert(count && count <= 136);
     return host->send(host->context, wire, count);

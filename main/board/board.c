@@ -5,6 +5,7 @@
 #include "driver/rtc_io.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_attr.h"
+#include "esp_pm.h"
 #include "esp_intr_alloc.h"
 #include "esp_rom_sys.h"
 #include "esp_sleep.h"
@@ -20,7 +21,7 @@ enum {
     PM_SOURCE = 0x04, PM_RAILS = 0x06, PM_HOLD = 0x07, PM_CUTOFF = 0x08,
     PM_SPEED = 0x09, PM_WATCHDOG = 0x0a, PM_FEED = 0x0b, PM_COMMAND = 0x0c,
     PM_DIRECTION = 0x10, PM_LATCH = 0x11, PM_DRIVE = 0x13,
-    PM_MUX = 0x16, PM_WAKE_ENABLE = 0x18, PM_BATTERY = 0x22,
+    PM_MUX = 0x16, PM_WAKE_ENABLE = 0x18, PM_BATTERY = 0x22, PM_5V_OUT = 0x26,
     PM_MASK_GPIO = 0x43, PM_MASK_SYSTEM = 0x44,
     PM_MASK_BUTTON = 0x45, PM_POWER_KEY = 0x48, PM_KEY_ACTION = 0x49,
     PM_DOUBLE_CLICK = 0x4a,
@@ -56,6 +57,7 @@ static struct {
     uint64_t next_retry;
     bool watchdog;
     bool ready;
+    bool boost_release;
 } power;
 static unsigned cutoff = 3300;
 typedef enum {
@@ -330,6 +332,7 @@ Battery board_battery(void)
 void board_power_tick(bool screen_asleep)
 {
     uint64_t now = now_us();
+    if (power.boost_release) board_ir_power(false);
     if (!power.ready && pm && now >= power.next_retry) {
         power.ready = configure_pm();
         power.next_retry = now + 1000000;
@@ -378,6 +381,34 @@ void board_power_tick(bool screen_asleep)
             power.next_watchdog = now + (screen_asleep ? 30000000 : 15000000);
         }
     }
+}
+
+bool board_link_clock(bool active)
+{
+    const esp_pm_config_t clock = {
+        .max_freq_mhz = active ? 240 : 80,
+        .min_freq_mhz = active ? 240 : 10,
+    };
+    return esp_pm_configure(&clock) == ESP_OK;
+}
+
+bool board_ir_power(bool on)
+{
+    if (!on) {
+        if (power.boost_release && update_pm(PM_RAILS, BOOST, 0)) {
+            power.boost_release = false;
+        }
+        return !power.boost_release;
+    }
+    // CN1's 5V_VBUS comes from GROVE_5V, even with USB plugged in.
+    // Leave the converter off when the header is already supplying it.
+    uint8_t sources, adc[2];
+    if (!power.ready || power.boost_release ||
+        !read_reg(pm, PM_SOURCE, &sources, 1) || !read_reg(pm, PM_5V_OUT, adc, 2)) return false;
+    unsigned mv = adc[0] | adc[1] << 8;
+    if ((sources & 2) || mv >= 4000) return mv >= 4000 && mv <= 5500;
+    power.boost_release = true;
+    return update_pm(PM_RAILS, BOOST, BOOST);
 }
 
 bool board_lcd_power(bool on)

@@ -21,6 +21,8 @@ void board_init(void);
 Switches board_switches(bool screen_asleep);
 Battery board_battery(void);
 void board_power_tick(bool screen_asleep);
+bool board_link_clock(bool active);
+bool board_ir_power(bool on);
 bool board_lcd_power(bool on);
 bool board_audio_ready(void);
 bool board_amp_power(bool on);

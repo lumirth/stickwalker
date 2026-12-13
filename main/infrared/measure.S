@@ -1,0 +1,108 @@
+// PRO_CPU, register window ABI. See struct Gates in receive.c. The pad
+// remains on one time base from the first quiet question until silence.
+// a2 settings, a3 index, a4 GPIO, a5 G5, a6 four counts, a7 deadline.
+// A record is the number of highs and 12 bits of CCOUNT (240 MHz).
+.section .iram1,"ax"
+.align 4
+.global ir_measure
+.type ir_measure,@function
+ir_measure:
+    entry a1, 32
+    movi a3, -1
+    l32i a4, a2, 0                 // GPIO
+    movi a5, 32
+    movi a6, 0
+    l32i a7, a2, 32                // time for first light
+    movi a8, 0                     // dummy predecessor in last ring slot
+    s32i a5, a4, 0x08              // drive high when enabled
+    rsr.ccount a10
+    s32i a10, a2, 48
+    mov.n a9, a10
+    s32i a5, a4, 0x24
+    j .Lcharge
+
+.align 4
+.Lread:
+    .irp reg,8,9,10,11,12,13,14,15
+    ee.get_gpio_in a\reg
+    .endr
+    s32i a5, a4, 0x24              // start recharge
+    .irp reg,8,9,10,11,12,13,14,15
+    extui a\reg, a\reg, 0, 1
+    .endr
+    add.n a8, a8, a9
+    add.n a10, a10, a11
+    add.n a12, a12, a13
+    add.n a14, a14, a15
+    add.n a8, a8, a10
+    add.n a12, a12, a14
+    add.n a8, a8, a12
+    rsr.ccount a9
+.Lcharge:
+    l32i a10, a2, 4                // IO_MUX_GPIO5
+    l32i a11, a2, 8                // initial load
+    s32i a11, a10, 0
+    memw
+    l32i a12, a2, 20
+    l32i a13, a2, 12
+    s32i a5, a4, 0x28              // release G5
+    memw
+    loop a12, 1f
+    nop.n
+1:
+    s32i a13, a10, 0               // integrate
+    memw
+
+    // Finish the preceding record while light accumulates. A fixed path
+    // even on a hit, across wrap, and in calibration. First sample at 0.
+    l32i a11, a2, 48
+    sub a9, a9, a11
+    extui a11, a9, 0, 12
+    slli a12, a8, 12
+    or a11, a11, a12
+    l32i a12, a2, 44
+    extui a13, a3, 0, 14
+    addx2 a12, a13, a12
+    s16i a11, a12, 0
+
+    // Trigger on a fall from three gates ago. Only frames the acquisition.
+    // The reader has all the counts, including the ones before the trigger.
+    extui a11, a6, 8, 4
+    slli a6, a6, 4
+    or a6, a6, a8
+    l32i a12, a2, 40               // contrast less one, 8 inhibits
+    add.n a12, a12, a8
+    sub a12, a12, a11
+    l32i a13, a2, 36               // quiet interval
+    add.n a13, a13, a9
+    movltz a7, a13, a12
+    l32i a14, a2, 52               // first hit index
+    movgez a11, a14, a12
+    movltz a11, a3, a12
+    minu a14, a14, a11
+    s32i a14, a2, 52
+    l32i a11, a2, 56               // post-trigger storage limit
+    sub a13, a3, a14
+    beq a13, a11, .Ldone
+    bgeu a9, a7, .Ldone
+    addi.n a3, a3, 1
+    l32i a11, a2, 60               // exact gate count in calibration
+    beq a3, a11, .Lexit
+    l32i a12, a2, 24
+    l32i a13, a2, 16
+    loop a12, 2f
+    nop.n
+2:
+    s32i a13, a10, 0               // final slope
+    memw
+    l32i a12, a2, 28
+    loop a12, 3f
+    nop.n
+3:
+    j .Lread
+.Ldone:
+    addi.n a3, a3, 1
+.Lexit:
+    mov.n a2, a3
+    retw.n
+.size ir_measure, .-ir_measure

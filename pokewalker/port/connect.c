@@ -25,6 +25,7 @@ typedef struct {
   u32 token;
   u8 result;
   u8 receipt;
+  bool finishing;
   uint64_t start;
 } Link;
 
@@ -98,6 +99,7 @@ static bool closed_together(const Link *l, unsigned n)
 static int read_burst(Link *l, u32 wait_us)
 {
   int n = pw_host_ir_receive(l->frame, wait_us);
+  if (!l->finishing && pw_host_ir_cancel()) n = PW_IR_CANCELLED;
   if (n == PW_IR_CANCELLED) l->result = IR_RESULT_NONE;
   if (n <= 0) return n;
   if (n > PW_IR_CAPACITY) return PW_IR_INVALID;
@@ -299,6 +301,7 @@ static bool console(Link *l)
                PEER_HISTORY_SLOTS * sizeof(PeerRecords))) return false;
   }
   if (!expect(l, IR_CMD_PING_REQUEST, IR_CONSOLE_PARAMETER, 0)) return false;
+  l->finishing = true;
   prepare(commit);
   return reply(l, IR_CMD_PING_REPLY) && expect(l, commit, IR_CONSOLE_PARAMETER, 0);
 }
@@ -411,6 +414,7 @@ static bool meet(Link *l, bool lead)
   if (lead && (!send(l, IR_CMD_PEER_INFO, IR_WALKER_PARAMETER, &info, sizeof(info)) ||
                !expect(l, IR_CMD_PEER_INFO, IR_WALKER_PARAMETER, sizeof(info)))) return false;
   pw_eeprom_write_raw(EEPROM_PEER_INFO, l->frame + 8, sizeof(info));
+  l->finishing = true;
   prepare(IR_CMD_PEER_START);
   if (lead) {
     if (!reply(l, IR_CMD_PEER_START)) return false;
@@ -433,6 +437,7 @@ static bool discover(Link *l)
   bool heard = false;
   for (unsigned attempt = 0; attempt < ATTEMPTS; ++attempt) {
     const u8 probe = PROBE ^ PW_IR_TRANSPORT_XOR;
+    DisplaySelectBank(((pw_host_now_us() - l->start) / 500000) & 1);
     if (!pw_host_ir_send(&probe, 1)) return false;
     u32 backoff = attempt + 1 < ATTEMPTS ? ((phase >> 16) & 15u) * 96u : 0;
     int n = read_burst(l, WAIT_US + (backoff * 1000000u >> 15));

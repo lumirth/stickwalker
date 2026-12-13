@@ -55,6 +55,7 @@ bool pw_host_exchange_end(bool publish);
  * waiting for the first character. Always finish a burst already underway. */
 enum { PW_IR_CANCELLED = -1, PW_IR_INVALID = -2, PW_IR_CAPACITY = 144 };
 bool pw_host_ir_start(void);
+bool pw_host_ir_cancel(void);
 bool pw_host_ir_send(const uint8_t *wire, unsigned count);
 int pw_host_ir_receive(uint8_t wire[PW_IR_CAPACITY], uint32_t timeout_us);
 void pw_host_ir_stop(void);

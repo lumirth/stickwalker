@@ -1,0 +1,32 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "pokewalker_host.h"
+
+enum {
+    IR_RING = 16384,
+    IR_CAL = 10,
+    IR_READS = 8,
+    IR_STAMP = 4095,
+    IR_GAP = 160 * 240,   // µs to cycles at 240 MHz
+    IR_HEAD = 24,
+};
+
+typedef enum { OPEN, DOWN, UP } Bias;
+
+typedef struct {
+    Bias start, middle, finish;
+    int before, during, after;
+} Exposure;
+
+typedef struct {
+    Exposure gate;
+    unsigned period, quiet, spread;
+} Receiver;
+
+// The sampler returns a count in the top four bits and the low twelve
+// bits of elapsed CCOUNT. Arm and read use the same hot loop.
+typedef void (*Probe)(void *, Exposure, uint16_t words[IR_CAL]);
+bool ir_aim(Receiver *receiver, Probe probe, void *context);
+int ir_decode(const Receiver *receiver, const uint16_t ring[IR_RING], unsigned first, unsigned end,
+              uint8_t wire[PW_IR_CAPACITY]);
