@@ -1,19 +1,7 @@
 #include "sight.h"
+#include "draw.h"
 #include <math.h>
 #include <stdio.h>
-
-// Random access to the same draw even when the run is subdivided. Mix
-// the high dimensions separately. A radical inverse with a large prime
-// can otherwise turn all the knobs together for a hundred trials.
-double draw_unit(unsigned id, unsigned column) {
-    uint32_t x = id + 0x9e3779b9u * column;
-    x ^= x >> 16;
-    x *= 0x85ebca6bu;
-    x ^= x >> 13;
-    x *= 0xc2b2ae35u;
-    x ^= x >> 16;
-    return x / 4294967296.;
-}
 
 Trial draw_position(unsigned i, bool fringe) {
     Trial t = facing;

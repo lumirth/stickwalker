@@ -15,7 +15,7 @@ STRIPS = {
     "weak": ("source_mw_sr", [1.8, 0.9, 0.45, 0.225]),
     "distance": ("cm", [2.5 + 1.25 * i for i in range(17)] + [25.0, 30.0]),
     "bearing": ("yaw", [-30 + 2.5 * i for i in range(25)]),
-    "diversity": ("peak", [144, 36, 18, 12, 9, 6, 4.5]),
+    "diversity": ("peak", [144, 36, 24, 18, 12, 9, 6, 4.5]),
 }
 
 

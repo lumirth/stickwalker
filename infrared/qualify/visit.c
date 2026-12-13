@@ -5,6 +5,7 @@
 #include "bytes.h"
 #include "outcome.h"
 #include "receiver.h"
+#include "draw.h"
 #include <assert.h>
 #include <math.h>
 #include <pthread.h>

@@ -4,6 +4,7 @@
 #include "pad.h"
 #include "peer.h"
 #include "receiver.h"
+#include "draw.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,9 +28,9 @@ typedef struct {
     int bytes;
     bool complete, correct;
     unsigned lost, extra;
-} Result;
+} TrainScore;
 
-static Result send_train(Sampler *s, const Receiver *rx, Emitter tx, unsigned delay,
+static TrainScore send_train(Sampler *s, const Receiver *rx, Emitter tx, unsigned delay,
                          const uint8_t *input, unsigned size) {
     Source *d = s->pin;
     d->light.count = d->pad.state.span = 0;
@@ -37,7 +38,7 @@ static Result send_train(Sampler *s, const Receiver *rx, Emitter tx, unsigned de
     uint8_t wire[PW_IR_CAPACITY];
     int n = rx->period ? listen_radio(s, rx, 38000, wire) : 0;
     bool correct = n == (int)size && !memcmp(input, wire, size);
-    Result result = {.bytes = n, .complete = d->pad.state.time >= t.end, .correct = correct};
+    TrainScore result = {.bytes = n, .complete = d->pad.state.time >= t.end, .correct = correct};
     if (n == (int)size)
         for (unsigned i = 0; i < size; ++i) {
             // Zero is light on this wire. Count isolated losses separately
@@ -74,7 +75,7 @@ static void check_turn(void) {
         assert(ir_aim(&r, ask, &s));
         d.pad.board.background += .1 * j;
         s.tick += 11806 * 240;
-        Result v = send_train(&s, &r, walker(36), 1250 * 240, examples, sizeof(examples));
+        TrainScore v = send_train(&s, &r, walker(36), 1250 * 240, examples, sizeof(examples));
         if (!v.correct) {
             fprintf(stderr, "turn %.3f: first=%u words=%u result=%d\n", d.pad.board.background,
                     s.trigger, s.words, v.bytes);
@@ -108,7 +109,7 @@ static void check_tracking(void) {
         edges |= ir_direction(rx.gate) > 0 ? 1 : 2;
         for (int change = -1; change <= 1; ++change) {
             d.pad.board.background = base[i] + .35 * change;
-            Result v = send_train(&s, &rx, walker(36), 800 * 240, examples, sizeof(examples));
+            TrainScore v = send_train(&s, &rx, walker(36), 800 * 240, examples, sizeof(examples));
             assert(v.correct && "Track quiet in the correct direction before declaring a flash");
         }
     }
@@ -130,7 +131,7 @@ static void check_headroom(void) {
         Receiver rx;
         assert(ir_aim(&rx, ask, &s));
         s.tick += 1200000;
-        Result v = send_train(&s, &rx, walker(36), 5000 * 240, examples, sizeof(examples));
+        TrainScore v = send_train(&s, &rx, walker(36), 5000 * 240, examples, sizeof(examples));
         assert(v.correct && "Keep room to advance the reads when the ambient current rises");
     }
 }
@@ -153,7 +154,7 @@ static void check_balance(void) {
         Receiver rx;
         assert(ir_aim(&rx, ask, &s) && "Place a read even when illumination drives the crossing");
         for (int k = 0; k < 4; ++k) {
-            Result v = send_train(&s, &rx, walker(36), 240000 + k * 70, examples, sizeof(examples));
+            TrainScore v = send_train(&s, &rx, walker(36), 240000 + k * 70, examples, sizeof(examples));
             assert(v.correct &&
                    "Keep the slope or read spacing large enough to reject quiet motion");
         }
@@ -207,6 +208,27 @@ static void check_phase(void) {
 
 static void payload(uint8_t bytes[136], unsigned seed);
 
+// In darkness the two pull intervals set the crossing. On this assembly
+// the first landing gives five quiet highs but hides some split
+// flashes. Moving the release by one bus clock buys half a read.
+static void check_dark(void) {
+    Source d = {.pad.board = assembly(84238)};
+    d.pad.board.background = .003;
+    d.pad.environment = (Disturbance){.trip_mv = 2, .seed = 0x58762381 ^ 84238};
+    Sampler s = setup(&d, HEAVY);
+    s.phase = 1;
+    Receiver rx;
+    assert(ir_aim(&rx, ask, &s));
+    uint8_t bytes[136];
+    payload(bytes, 23);
+    for (unsigned i = 0; i < 12; i++) {
+        Emitter light = walker(22);
+        light.baud *= 1 + (i % 3 - 1.) * .0087;
+        TrainScore v = send_train(&s, &rx, light, 24000 + 67 * i, bytes, sizeof(bytes));
+        assert(v.correct && "Use the bus phase to keep weak split flashes visible in darkness");
+    }
+}
+
 // A quarter-drive original at 5 cm with slow edges. About 26 µW/cm²
 // reaches the diode. A train spans more than one period of room light.
 // Change both clocks without changing the optics or moving the lamp.
@@ -239,7 +261,7 @@ static void check_short_pulses(void) {
                 Receiver rx;
                 assert(ir_aim(&rx, ask, &s));
                 s.tick += 10000 * 240;
-                Result v = send_train(&s, &rx, source.tx, 5000 * 240, bytes, sizeof(bytes));
+                TrainScore v = send_train(&s, &rx, source.tx, 5000 * 240, bytes, sizeof(bytes));
                 assert(v.correct &&
                        "Check both pull durations and the gain on a changing background");
             }
@@ -259,7 +281,7 @@ static void check_contrast(void) {
     uint8_t bytes[136];
     payload(bytes, 17);
     for (unsigned phase = 0; phase < rx.period; phase += 71) {
-        Result v = send_train(&s, &rx, walker(18), 24000 + phase, bytes, sizeof(bytes));
+        TrainScore v = send_train(&s, &rx, walker(18), 24000 + phase, bytes, sizeof(bytes));
         assert(v.correct && "Retain weak flashes by using the narrowest stable read spacing");
     }
 }
@@ -291,7 +313,7 @@ static void check_spacing(void) {
         s.phase = i % 3;
         Receiver rx;
         assert(ir_aim(&rx, ask, &s));
-        Result v = send_train(&s, &rx, source.tx, 24000 + 39 * i, bytes, sizeof(bytes));
+        TrainScore v = send_train(&s, &rx, source.tx, 24000 + 39 * i, bytes, sizeof(bytes));
         assert(v.correct && "Preserve weak flashes when spreading the reads on a free slope");
     }
 }
@@ -320,12 +342,13 @@ static void check_lamp(void) {
                 Receiver rx;
                 assert(ir_aim(&rx, ask, &s));
                 s.tick += 1000 * 240;
-                Result v = send_train(&s, &rx, walker(30), 3000 * 240, bytes, 16);
+                TrainScore v = send_train(&s, &rx, walker(30), 3000 * 240, bytes, 16);
                 assert(v.correct && "Reserve time for an earlier crossing on open slopes");
             }
 }
 
 void check_radio(void) {
+    check_dark();
     check_lamp();
     check_spacing();
     check_contrast();
@@ -346,7 +369,7 @@ void check_radio(void) {
             ir_refresh(&rx, ask, &s);
             // Delay long enough to overwrite the ring in pre-roll. Losing
             // the first index to a delay clamp would terminate before light.
-            Result v = send_train(&s, &rx, walker(36), j == 0 ? 30000 * 240u : 24000u, examples,
+            TrainScore v = send_train(&s, &rx, walker(36), j == 0 ? 30000 * 240u : 24000u, examples,
                                   sizeof(examples));
             assert(v.correct &&
                    "Preserve the trigger and all bytes across long pre-roll and lighting changes");
@@ -378,7 +401,7 @@ void sensitivity(bool deep) {
                     unsigned good = 0;
                     if (aim)
                         for (unsigned p = 0; p < phases; p++) {
-                            Result v = send_train(&s, &r, walker(powers[power]), 12000 + p,
+                            TrainScore v = send_train(&s, &r, walker(powers[power]), 12000 + p,
                                                   examples, deep ? 1 : sizeof(examples));
                             good += v.correct;
                         }
@@ -427,7 +450,7 @@ void stability(void) {
                         if (!ir_aim(&r, ask, &s))
                             continue;
                         aimed++;
-                        Result v = send_train(&s, &r, walker(peak), 600000 + (103 * j) % r.period,
+                        TrainScore v = send_train(&s, &r, walker(peak), 600000 + (103 * j) % r.period,
                                               bytes, sizeof(bytes));
                         complete += v.complete;
                         ok += v.correct;
@@ -444,18 +467,24 @@ void diversity(unsigned first, unsigned count, const char *cost, double noise_mv
     // given sensitivity. Coordinates probe the set, without population weights.
     Timing c = schedule_for(cost);
     puts("trial,base,peak,pf,pull,up,trip,gain,price,calls,period,early,middle,late,stride,before,"
-         "during,after,q,spread,trigger,words,out,correct,lost,extra");
+         "during,after,q,spread,trigger,words,out,correct,lost,extra,source,width,baud");
     for (unsigned i = first; i < first + count; ++i) {
-        Source d = {.pad = {.board = specimen(0), .model = lumped ? LUMPED : JUNCTION}};
+        Source d = {.pad = {.board = assembly(i), .model = lumped ? LUMPED : JUNCTION}};
         Board *b = &d.pad.board;
-        *b = assembly(i);
         double base = (double[]){0, 20, 60, 100, 230, 490}[(unsigned)(6 * radical(i, 13))];
         b->background = base * b->diode.sensitivity + .003;
         d.pad.environment = (Disturbance){.ripple_ua = base * b->diode.sensitivity *
                                                        (radical(i, 19) < .5 ? .05 : .0),
-                                          .hz = 120,
+                                          .phase = 6.283185307 * draw_unit(i, 163),
+                                          .hz = draw_unit(i, 167) < .5 ? 100 : 120,
                                           .trip_mv = noise_mv,
                                           .seed = 0x58762381 ^ i};
+        unsigned source = (unsigned)(3 * draw_unit(i, 47));
+        Part part = (Part[]){koi6002a, koi6002ae, koi6713bt}[source];
+        int width = (int)(3 * draw_unit(i, 103)) - 1;
+        if (width) pulse_limit(&part, width);
+        double drift = .0174 * (radical(i, 17) - .5);
+        part.tx.baud *= (1 + drift) / (1 - drift);
         uint8_t bytes[136];
         payload(bytes, i);
         Sampler s = setup(&d, c);
@@ -466,22 +495,22 @@ void diversity(unsigned first, unsigned count, const char *cost, double noise_mv
         // Hold calibration, electrical memory, launch phase and ambient
         // waveform fixed as the peer's radiant intensity changes. In
         // particular a missed trigger mustn't move the next light source.
-        const double levels[] = {144, 36, 18, 12, 9, 6, 4.5};
+        const double levels[] = {144, 36, 24, 18, 12, 9, 6, 4.5};
         Pad start = d.pad;
         Sampler ready = s;
         for (unsigned power = 0; power < sizeof(levels) / sizeof(*levels); power++) {
             d.pad = start;
             s = ready;
             double peak = levels[power];
-            Emitter tx = walker(peak);
-            tx.baud *= 1 + (radical(i, 17) - .5) * .0174;
-            Result v = send_train(&s, &r, tx, 24000 + (101 * i) % 310, bytes, sizeof(bytes));
+            part.tx.intensity = peak * .025;
+            TrainScore v = send_train(&s, &r, part.tx, 24000 + (101 * i) % 310, bytes, sizeof(bytes));
             printf("%u,%g,%g,%.3f,%.3f,%.3f,%.5f,%.4f,%s,%u,%u,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,%d,"
-                   "%d,%u,%u\n",
+                   "%d,%u,%u,%s,%d,%.2f\n",
                    i, base, peak, b->diode.fixed_pf, b->pull_kohm, b->pull_up_kohm, b->threshold,
                    b->diode.sensitivity, cost, s.calls, r.period, e.start, e.middle, e.finish,
                    e.stride, e.before, e.during, e.after, r.quiet, r.spread, s.trigger, s.words,
-                   v.bytes, v.correct, v.lost, v.extra);
+                   v.bytes, v.correct, v.lost, v.extra,
+                   (const char *[]){"A", "AE", "BT"}[source], width, part.tx.baud);
         }
     }
 }

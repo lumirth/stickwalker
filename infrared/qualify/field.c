@@ -1,6 +1,7 @@
 #include "bytes.h"
 #include "play.h"
 #include "sight.h"
+#include "draw.h"
 #include "receiver.h"
 #include <assert.h>
 #include <math.h>

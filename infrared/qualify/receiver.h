@@ -2,7 +2,6 @@
 #include "sampler.h"
 #include "voltage.h"
 
-double radical(unsigned index, unsigned prime);
 Board assembly(unsigned index);
 Timing schedule_for(const char *name);
 

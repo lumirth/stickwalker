@@ -108,10 +108,10 @@ class Score(unittest.TestCase):
                 "extra": "0",
                 "correct": "1",
             }
-            for p in (144, 36, 18, 12, 9, 6, 4.5)
+            for p in (144, 36, 24, 18, 12, 9, 6, 4.5)
         ]
         rows[1]["lost"] = "1"
-        rows[2]["correct"] = "0"
+        rows[3]["correct"] = "0"
         report, errors = assess(Trial("diversity"), 601, rows)
         self.assertIn("18=0/1", report)
         self.assertEqual(errors, ["601 at 36 µW/cm²"])
