@@ -65,7 +65,6 @@ pub fn walking(id: u8) -> Vec<u8> {
     let mut e = paired(12345);
     e[STATUS + 16..STATUS + 56].fill(id);
     e[STATUS + 91] = 3;
-    e[STATUS + 92] = 1;
     mirror(&mut e, STATUS, 104);
     e[0x8f00] = 25;
     for i in 0..10 {

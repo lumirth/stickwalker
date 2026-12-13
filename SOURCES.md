@@ -80,7 +80,10 @@ conclusion, report both outcomes and the assumption that separates them.
   [pw](https://github.com/lumirth/pw/tree/6dc7bc09950078fa3fe0dffa4dae34e9549a99da).
   [Native adaptations](pokewalker/README.md) are separate.
   [pret's HGSS reconstruction](https://github.com/pret/pokeheartgold/tree/1bb969ba758933a0bc319bbf4017ea0a2ffda588)
-  supplies the game side, especially overlay 112.
+  supplies [overlay 112][peers/overlay-112.s] and
+  [selects this SDK](https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/subprojects/NitroSDK.wrap).
+  Use its [page compressor][peers/mi-compress.c] with the overlay to
+  [check the cartridge model](infrared/overlay/check.py) on an ARM CPU.
 - Martin Korth's [GBATEK cartridge SPI notes](https://problemkaputt.de/gbatek-ds-cart-infrared-cartridge-spi-commands.htm)
   describe controller versions and packet buffering. Cross-check the
   [status command against HGSS](docs/hardware/peers.md#a-byte-we-can-follow-on-both-sides).
@@ -195,6 +198,8 @@ out of this collection.
 [peers/koi-6713b.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-SW12/DSASW00221017.pdf
 [peers/m95512.pdf]: https://www.st.com/resource/en/datasheet/m95512-w.pdf
 [peers/koi-6713bt.pdf]: https://datasheet.datasheetarchive.com/originals/library/Datasheets-UD4/DSAUD0078869.pdf
+[peers/mi-compress.c]: https://raw.githubusercontent.com/ntrtwl/NitroSDK/1302d791946b31809527a343b2c5d84f1c85111d/libraries/mi/src/mi_compress.c
+[peers/overlay-112.s]: https://raw.githubusercontent.com/pret/pokeheartgold/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s
 [peers/nintendo.pdf]: https://www.nintendo.com/eu/media/downloads/migration_1/BROCHURE_POK_GOLD_SILVER_EN.pdf
 [peers/pokewalker.pdf]: https://csassets.nintendo.com/noaext/image/private/t_KA_PDF/Pokewalker_Tri?_a=DATC1RAAZAA0
 [peers/soulsilver.jpg]: http://www.kako.com/neta/2011-011/photo10.jpg

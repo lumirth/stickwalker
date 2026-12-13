@@ -310,7 +310,15 @@ static void check_console(bool packed, unsigned program_us) {
     operate(&t, &j, DS_SEND, 4, VIEW_IR_RESULT);
     assert(state(&t)->irResult == IR_RESULT_REJECTED);
     t.game->boot();
+    uint32_t seconds = state(&t)->save.rtcSeconds;
+    uint64_t clock = t.host.now;
+    j.trainer[96] ^= 4;
     operate(&t, &j, DS_COLLECT, 15, VIEW_WALK_END);
+    uint32_t elapsed = (t.host.now - clock) / 1000000;
+    uint32_t advanced = state(&t)->save.rtcSeconds - seconds;
+    assert((advanced == elapsed || advanced == elapsed + 1) &&
+           "Gift collection advances local time without replacing it with console time");
+    j.trainer[96] ^= 4;
     assert(state(&t)->flags.bits.hasPokemon && j.walk[0x8c + 132] == 0x19);
     t.game->boot();
     j.trainer[12] ^= 8;

@@ -24,7 +24,7 @@ static bool accepted(Walker *w, Walker *other) {
 // Check every accepted payload byte against the provisioned fixture, even
 // if the walker misses the refusal. Offsets here are on the wire.
 static void check_status(const Cartridge *c) {
-    uint8_t expected[104] = {[91] = 3, [92] = 1, [101] = 1, [102] = 0x23, [103] = 0x45};
+    uint8_t expected[104] = {[91] = 3, [101] = 1, [102] = 0x23, [103] = 0x45};
     memset(expected + 16, 1, 40);
     for (size_t i = 0; i < sizeof(expected); i++)
         assert((c->fifo[8 + i] ^ 0xaa) == expected[i] &&

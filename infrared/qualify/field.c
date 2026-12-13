@@ -35,7 +35,7 @@ static Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noi
     b->physics.smooth_cap = draw_unit(i, 41) < .5;
     b->physics.nonlinear_pull = draw_unit(i, 43) < .5;
     f.older = draw_unit(i, 47) < .5;
-    f.plain = draw_unit(i, 53) < .5;
+    f.compressed = draw_unit(i, 53) < .5;
     f.lumped = lumped;
     f.launch = 24000;
     f.seed ^= i * 0x9e3779b9u;

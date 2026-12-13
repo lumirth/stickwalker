@@ -55,7 +55,8 @@ From the repository root, use Python 3, Git and a C11 compiler with
 address and undefined-behavior sanitizers. The compiled studies also
 use Cargo and the [Xtensa toolchain](../docs/building.md#firmware).
 The cached PDFs and spectra are needed only to reproduce the source
-extractions. No game ROM, save or device is needed.
+extractions. [Check the DS worker on ARM](../docs/protocol.md#checking-the-cartridge-on-arm)
+using the two pinned source files. No game ROM, save or device is needed.
 
 ```sh
 infrared/run

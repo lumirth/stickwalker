@@ -65,8 +65,16 @@ def check_file(path, url, digest, fetch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("check", "fetch"))
+    parser.add_argument("references", nargs="*", metavar="group/filename",
+                        help="limit to these entries in SOURCES.md (default: all)")
     args = parser.parse_args()
     files = inventory()
+    if args.references:
+        selected = set(args.references)
+        available = {row[0].relative_to(ARCHIVE).as_posix(): row for row in files}
+        if missing := selected - available.keys():
+            parser.error(f"Choose references listed in SOURCES.md. Unknown: {sorted(missing)}")
+        files = [available[name] for name in sorted(selected)]
     with ThreadPoolExecutor(max_workers=4) as pool:
         errors = list(filter(None, pool.map(lambda row: check_file(*row, args.action == "fetch"), files)))
     for error in errors:

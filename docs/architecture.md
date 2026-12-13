@@ -19,7 +19,7 @@ prepares two display banks and gives the foreground task to
 yields the shared workspace. [Completion](../pokewalker/upstream/src/startup/h8_resetprg.c#L64-L188)
 uses that workspace before returning it to motion.
 
-The [host experiment](protocol.md#experiment-boundaries) runs the packet
+The [host experiment](protocol.md#following-a-transfer) runs the packet
 logic with simulated byte delivery. Production also has to preserve the
 [ordering of reads, gaps and timeouts](protocol.md#walker-time). A decoder
 may learn a byte's value after the interval in which it arrived. Keep those

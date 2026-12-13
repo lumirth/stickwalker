@@ -180,10 +180,10 @@ On `20` the walker writes the mirrored save and walk watts before sending
 `22`. HGSS copies 104 status bytes and reverses the step total at offset
 `64` hex. In the tested start branch with the registration check enabled,
 bit 0 at offset `5B` causes rejection if already set. The game writes
-`36`, records result 4 and closes with another write, `F4`. Separate
-packets let the walker report rejection. Concatenating those same two
-writes in the trial gives one bad checksum and a timeout. The SPI evidence
-supports both as hypotheses about delivery. It cannot choose between them.
+`36`, records result 4 and closes with another write, `F4`. The original
+walker recognizes separate packets. With the two writes concatenated it
+gets a bad checksum and times out. Stickwalker can still report the refusal
+by verifying each packet at its command-specific boundary.
 
 [The full exchanges](../infrared/bench/stroll.c) start with the same status
 read. To take a Pokémon back, the game requires a paired walker carrying
@@ -191,7 +191,9 @@ one. It checks the trainer, Pokémon compatibility and version (ignoring
 the two low version bits), and the maximum console protocol level. The
 next walk requires an empty paired walker and uses the console fields
 instead. Gift collection checks registration and protocol level. Accepted
-requests set the rollover hour and, when supplied, the clock. All four
+requests set the rollover hour. Start, return and update supply a clock.
+[Collection][clock] writes zero in this field so local time keeps running.
+All four
 branches use `24/26` as a ping before the final command.
 
 | Operation | Request / acceptance | After the ping |
@@ -209,6 +211,11 @@ bytes of menus, sprites, text and sound. The next two blocks also serve
 subsequent sends. Write `28BE` course bytes to `D700` and 548 trainer
 bytes to `D480`, copying the walker's 40 identity bytes into the latter
 at offset 8. The three regions take **281 + 82 + 5 acknowledgements**.
+
+[Preparing a send][prepare] happens **before** [starting the worker][install].
+The first call sees a zero scratch pointer and sends plain pages. Starting
+the worker installs the pointer, so another call in the same overlay can
+pack its data. Use the longer first transfer to size a pairing test.
 
 [Page compression][lz] starts a fresh LZ10 dictionary every 128 bytes.
 A one flag copies 3–18 earlier bytes, possibly extending a repeating
@@ -232,6 +239,7 @@ meeting shifts a record into the returned history.
 | First send, packed | 368 | 0 | 5.050 s | 6.416 s |
 | Collect | 0 | 70 | 1.251 s | 1.370 s |
 | Return | 0 | 85 | 1.504 s | 2.252 s |
+| Next send, plain | 87 | 41 | 2.232 s | 3.680 s |
 | Next send, packed | 87 | 41 | 1.954 s | 3.403 s |
 
 These times follow the [synthetic payloads](../infrared/bench/console_data.c)
@@ -257,7 +265,33 @@ does not expose a durable-save acknowledgement to the walker. The tests
 make no claim about DS flash completion, power cuts or reconciliation of
 interrupted transfers.
 
-## Experiment boundaries
+## Checking the cartridge on ARM
+
+From the root, with Clang, Python, uv and a C compiler, run
+
+```sh
+python3 tools/sources.py fetch peers/overlay-112.s peers/mi-compress.c
+uv run --no-project --script infrared/overlay/check.py
+```
+
+[The assembler](../infrared/overlay/assemble.py) checks both source hashes,
+keeps the worker at its original Thumb addresses and links the selected
+SDK compressor. [A second cartridge](../infrared/overlay/check.py)
+executes those routines on an emulated ARM CPU. Give it the same game
+buffers, tick times and SPI reads as the fast C worker. Compare **every
+SPI write** in order, including a second write in a single turn. At exit,
+compare the result code, status, returning companion, walk, event and
+visitor buffers after the DS byte swaps. This catches two kinds of
+disagreement. Different LZ10 matches can reconstruct identical graphics
+while putting different light on the wire. Copying the diary to the wrong
+slot can produce identical light but change the player's history.
+
+The ARM worker runs one poll per input. The host supplies thread services,
+time and SPI, leaving the delivery and scheduling questions to the optical
+model. Both versions use [synthetic data](../infrared/bench/console_data.c)
+and the same reassembled US link code.
+
+## Following a transfer
 
 [Walker host](../infrared/peers/walker.c) · [Exact adaptations](../infrared/peers/ir.c.patch) ·
 [HGSS subset](../infrared/peers/hgss.c) · [Delivery and assertions](../infrared/bench/exchange.c)
@@ -287,6 +321,9 @@ partial reads, write gaps, clock phase, collisions and retries independently.
 The DS worker translates the ordinary link operations to C. Its returned
 buffers and result are the observable console outcome at the link boundary.
 
+[clock]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L2503-L2536
+[prepare]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L14954-L14993
+[install]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L4598-L4658
 [lz]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L665-L746
 
 [send]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L9-L163

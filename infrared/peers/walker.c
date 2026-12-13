@@ -108,7 +108,7 @@ void provision(Walker *w, u8 id, StorageMode mode) {
     w->state.randomState = 0x56789abc + id;
     w->state.save.totalSteps = 0x012345;
     w->state.save.watts = 0x123;
-    DeviceStatus status = {.registered = 1, .hasPokemon = 1, .peerProtocol = 1};
+    DeviceStatus status = {.registered = 1, .hasPokemon = 1};
     memset(status.deviceId, id, sizeof(status.deviceId));
     EepromMirrorWrite(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)&status, sizeof(status));
     PeerRecords record = {0};

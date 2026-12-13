@@ -83,11 +83,10 @@ static void setup_remote(Port *p, const Fixture *f, unsigned mode, unsigned stic
                                    : koi6002ae,
                         f->launch + ((mode || side) ? 0 : t.stagger));
     if (mode) {
-        console_data(&p->job, f->seed, !f->plain);
+        console_data(&p->job, f->seed, f->compressed);
         p->job.mode = mode;
         if (mode == DS_UPDATE) {
             p->job.course[0] = 133;
-            p->job.trainer[4] ^= 1;
         }
         p->cartridge = (Cartridge){.period = f->period,
                                    .pause = 1000,

@@ -17,7 +17,7 @@ typedef struct {
     double launch;    // first probe in the shared wall clock (zero for the live firmware)
     double period;    // Console poll interval in µs
     uint32_t seed;
-    bool plain, older, right, lumped;
+    bool compressed, older, right, lumped;
 } Fixture;
 
 Fixture fixture(void);

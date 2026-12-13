@@ -70,7 +70,8 @@ static unsigned eligibility(const HgssJob *j, const uint8_t *device) {
 }
 
 // Nitro LZ10 grammar, greedy matches within a single EEPROM page. As in
-// 5D8C, an incompressible page travels verbatim. Any valid parse suffices.
+// 5D8C, an incompressible page travels verbatim. NitroSDK's SearchLZ scans from
+// the oldest byte and keeps the first occurrence of an equal-length match.
 static unsigned pack(const uint8_t *src, uint8_t *out) {
     out[0] = 0x10;
     out[1] = 128;
@@ -81,7 +82,7 @@ static unsigned pack(const uint8_t *src, uint8_t *out) {
         out[flags] = 0;
         for (unsigned mask = 128; mask && pos < 128; mask >>= 1) {
             unsigned best = 0, back = 0;
-            for (unsigned d = 2; d <= pos; d++) {
+            for (unsigned d = pos; d >= 2; d--) {
                 unsigned k = 0;
                 while (k < 18 && pos + k < 128 && src[pos + k - d] == src[pos + k])
                     k++;
@@ -217,6 +218,16 @@ static void advance(Hgss *ds, const uint8_t *reply) {
     request(ds, 0x24, 0x26);
 }
 
+// Overlay 112, 6BBC. Collection never sets the walker's RTC. This
+// includes a rejected request, which also carries the trainer record.
+static void trainer(Hgss *ds, uint8_t command) {
+    uint8_t data[sizeof(ds->job->trainer)];
+    memcpy(data, ds->job->trainer, sizeof(data));
+    if (ds->job->mode == DS_COLLECT)
+        memset(data + 96, 0, 4);
+    send(ds, command, 1, data, sizeof(data));
+}
+
 static void dispatch(Hgss *ds, unsigned command, const uint8_t *data) {
     HgssJob *j = ds->job;
     switch (command) {
@@ -228,12 +239,12 @@ static void dispatch(Hgss *ds, unsigned command, const uint8_t *data) {
         unsigned reason = eligibility(j, data);
         if (reason) {
             if (j && j->mode == DS_COLLECT)
-                send(ds, 0x64, 1, j->trainer, sizeof(j->trainer));
+                trainer(ds, 0x64);
             else
                 request(ds, (j ? j->mode : DS_SEND) + 4, 0);
             finish(ds, reason);
         } else if (j) {
-            send(ds, j->mode, 1, j->trainer, sizeof(j->trainer));
+            trainer(ds, j->mode);
             ds->expected = j->mode + 2;
         }
         break;
