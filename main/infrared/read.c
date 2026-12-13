@@ -67,6 +67,22 @@ static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end)
     return floor;
 }
 
+// A change in background during our own send can leave the first
+// few readings pinned at zero. Recover the sampler's last correction
+// before the trigger. Only use the subsequent level to interpret
+// shallow flashes. Retain both flanks of the trigger itself.
+static unsigned settled_start(const uint16_t *ring, unsigned first)
+{
+    unsigned start = first > IR_HEAD ? first - IR_HEAD : 0;
+    unsigned recent = 0xffff;
+    for (unsigned j = start; j + FLANK + 2 * LAG < first; ++j) {
+        unsigned q = highs(ring, j);
+        recent = (recent << 4) | q;
+        if (q >= 7 || !(recent & IR_EARLY)) start = j + 1;
+    }
+    return start;
+}
+
 // Before the first trigger we can also recognize a level punctuated
 // exclusively by split flashes. A later change of background would
 // otherwise erase entire leading characters. Stop before the trigger's
@@ -90,7 +106,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
 {
     if (first >= end) return 0;
     if (end - first >= IR_RING - IR_HEAD) return PW_IR_INVALID;
-    unsigned i = first > IR_HEAD ? first - IR_HEAD : 0;
+    unsigned i = settled_start(ring, first);
     const unsigned period = rx->period;
     if (period < IR_PERIOD_MIN || period > IR_PERIOD_MAX || end - i <= 2 * FLANK)
         return PW_IR_INVALID;

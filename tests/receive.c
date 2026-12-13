@@ -40,7 +40,7 @@ static void decode(unsigned period, double baud, unsigned start, unsigned count)
            "Reject a discontinuous clock in the read window");
 }
 
-// One train starts with four low readings while tracking settles.
+// In one train, tracking adjusts after four low readings in a row.
 // The other has unusually high shoulders on its start. On both,
 // the second data bit is represented by a dip of just one count.
 static void settled(void) {
@@ -49,8 +49,10 @@ static void settled(void) {
         for (unsigned i = 0; i < 120; ++i)
             put(i, rx.period, q);
         if (q == 4) {
-            for (unsigned i = 1; i <= 4; ++i)
+            for (unsigned i = 1; i <= 4; ++i) {
                 put(i, rx.period, 3);
+                put(i + 8, rx.period, 3);
+            }
         } else {
             put(57, rx.period, 6);
             put(73, rx.period, 6);
@@ -60,6 +62,18 @@ static void settled(void) {
         assert(ir_decode(&rx, words, 68, 120, wire) == 1 && wire[0] == 0xfd &&
                "Estimate quiet after settling and keep one-count data beside a deeper start");
     }
+}
+
+// The light can move during our transmission. A read head centered
+// on five can come back to an entirely clipped pin. A flash has
+// a falling edge before the rise. Here we see only a rise.
+static void arrival(void) {
+    Receiver rx = {.period = 300};
+    for (unsigned i = 0; i < 184; ++i)
+        put(i, rx.period, i < 11 ? 0 : i < 23 ? 1 + (i - 11) / 3 : 4);
+    put(81, rx.period, 0);
+    assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xff &&
+           "Require a falling edge so a return from the rail cannot create an FF byte");
 }
 
 // Two bright flashes, nine banks apart. A high of seven shifts the
@@ -184,6 +198,7 @@ int main(void) {
         decode(period, 113250, 2 * IR_RING - 4, 136);
         decode(period, 117150, 4 * IR_RING + 15, 136);
     }
+    arrival();
     settled();
     adjacent();
     shallow();
