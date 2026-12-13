@@ -19,10 +19,17 @@ struct Port {
     Pad pad;
     Light in;
     unsigned trains;
+    uint8_t cover;
 };
+
+void port_cover_reply(Port *port, uint8_t command) {
+    port->cover = command;
+}
 
 static void illuminate_pad(void *pin, Span span) {
     Port *p = pin;
+    if (p->cover && p->remote->last_command == p->cover)
+        span.from = span.to = 0;
     // The same accumulated charge survives the change of speaker.
     if (p->echo) {
         Span outbound = incident(&p->local, &(Ray){0}, span.start, span.end);
@@ -274,15 +281,24 @@ unsigned port_received(Port *p) {
     return p->remote->received;
 }
 
-const char *port_verify(const Port *p, const uint8_t *before, const uint8_t *after) {
-    if (p->remote->cart)
-        return console_outcome(&p->job, before, after);
+const char *port_verify_visitor(const Port *p, const uint8_t *before) {
+    assert(!p->remote->cart);
     const uint8_t *original = p->original.image;
     const char *problem = visitor_outcome(original, before);
     if (problem)
         return problem;
     if (original[0xce80 + 72] != 108 || original[0xce80 + 0x8c + 132] != 9)
         return "reward and diary on original";
+    return NULL;
+}
+
+const char *port_verify(const Port *p, const uint8_t *before, const uint8_t *after) {
+    if (p->remote->cart)
+        return console_outcome(&p->job, before, after);
+    const char *problem = port_verify_visitor(p, before);
+    if (problem)
+        return problem;
+    const uint8_t *original = p->original.image;
     if (memcmp(after + 0xf6c0, "\0\0\0\x65\0\x0b", 6))
         return "visitor daily and hourly steps";
     if (after[0xce80 + 72] != 109 || after[0xce80 + 76])

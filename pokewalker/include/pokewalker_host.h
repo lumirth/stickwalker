@@ -54,11 +54,21 @@ bool pw_host_exchange_end(bool publish);
  * a byte count, zero on idle, or a negative result. The timeout limits
  * waiting for the first character. Always finish a burst already underway. */
 enum { PW_IR_CANCELLED = -1, PW_IR_INVALID = -2, PW_IR_CAPACITY = 144 };
-bool pw_host_ir_start(void);
+/* Start and stop once per attempt. Report a failed reservation even
+ * when the Stick cannot safely send its first probe. */
+bool pw_host_ir_start(bool storage_ready);
 bool pw_host_ir_cancel(void);
 bool pw_host_ir_send(const uint8_t *wire, unsigned count);
 int pw_host_ir_receive(uint8_t wire[PW_IR_CAPACITY], uint32_t timeout_us);
-void pw_host_ir_stop(uint8_t result, bool committed, bool save_error);
+/* Handoff to the UI. A locally saved exchange can still lose its
+ * last transmission. A remote action can precede our final receive. */
+typedef enum {
+  PW_IR_UNCHANGED,
+  PW_IR_CHECK_PARTNER,
+  PW_IR_SAVED,
+  PW_IR_REPLY_FAILED,
+} PwIrOutcome;
+void pw_host_ir_stop(uint8_t result, PwIrOutcome outcome, bool save_error);
 
 /* The applied calendar timestamp is the last whole second reflected in state. */
 bool pw_host_runtime_load(PwRuntimeState *state);

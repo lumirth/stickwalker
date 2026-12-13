@@ -25,7 +25,7 @@ void ir_report_send(uint64_t start, uint64_t stop, const uint8_t *wire, unsigned
 void ir_report_listen(uint64_t start, uint64_t stop, const uint8_t *wire, int count,
                       const Receiver *rx, unsigned after, unsigned first, unsigned end,
                       const uint16_t ring[IR_RING]);
-void ir_report_end(uint64_t now, uint8_t result, bool committed, unsigned heap, unsigned stack);
+void ir_report_end(uint64_t now, uint8_t result, PwIrOutcome outcome, unsigned heap, unsigned stack);
 
 unsigned ir_report_status(uint8_t *out);
 unsigned ir_report_read(uint64_t start, uint32_t offset, uint8_t *out, unsigned limit);

@@ -24,7 +24,7 @@ static uint32_t symbols[IR_TX_PULSES];
 static int64_t earliest;
 static bool enabled, released;
 
-void pw_host_ir_stop(uint8_t result, bool committed, bool save_error)
+void pw_host_ir_stop(uint8_t result, PwIrOutcome outcome, bool save_error)
 {
     if (enabled) {
         rmt_disable(transmitter);
@@ -44,11 +44,14 @@ void pw_host_ir_stop(uint8_t result, bool committed, bool save_error)
     board_link_clock(false);
     controls_wait_release();
     if (save_error) ir_report_fault(IR_STORAGE);
-    ir_report_end(esp_timer_get_time(), result, committed,
+    if (outcome == PW_IR_REPLY_FAILED) ui_link_notice(REPLY_FAILED);
+    else if (outcome == PW_IR_CHECK_PARTNER) ui_link_notice(CHECK_PARTNER);
+    else if (save_error) ui_link_notice(SAVE_FAILED);
+    ir_report_end(esp_timer_get_time(), result, outcome,
                   heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT), uxTaskGetStackHighWaterMark(NULL));
 }
 
-bool pw_host_ir_start(void)
+bool pw_host_ir_start(bool storage_ready)
 {
     // The port suspends movement and USB management for this foreground.
     // Stop audio DMA. Complete any display traffic before a train.
@@ -56,6 +59,8 @@ bool pw_host_ir_start(void)
     diagnostics_mark(ACTIVITY_IR, now);
     Battery battery = board_battery();
     ir_report_begin(now, battery.millivolts, battery.external);
+    ui_link_notice(LINK_OK);
+    if (!storage_ready) return false;
     board_motion(MOTION_OFF);
     audio_off();
     board_park(1ULL << TX_PIN);
@@ -86,7 +91,7 @@ bool pw_host_ir_start(void)
     IrFault fault = receiver_open();
     if (fault != IR_READY) {
         ir_report_fault(fault);
-        if (fault == IR_CLAMPED) ui_check_diode();
+        if (fault == IR_CLAMPED) ui_link_notice(CHECK_DIODE);
         return false;
     }
     earliest = esp_timer_get_time() + 5000;

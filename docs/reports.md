@@ -96,6 +96,12 @@ If either log fills, its prefix stays intact and the viewer flags the
 truncation.
 
 STATUS appends the first 32 bytes of SWIR v1 to the diagnostics record.
+Byte 5 carries the power source (bit 0 for USB), local publication (bit 1),
+a full query or turn log (bits 2 and 3), and a partner that may have
+saved while this Stick kept its previous save (bit 4). Bytes 6 and 7
+hold the game result and the first driver error. A missed reply after
+publication leaves the save bit set.
+
 Each REPORT request supplies the 64-bit start time and 32-bit byte
 offset in little-endian order. The firmware returns up to 4,095 bytes
 of that attempt inside the normal USB frame. [Desktop](../crates/sw-host/src/report.rs)

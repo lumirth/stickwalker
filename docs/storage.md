@@ -62,5 +62,9 @@ The first write puts the record magic on flash. Its length stays erased
 (0xffffffff), making an interrupted transfer a torn tail. Publication
 reads the payload back, verifies the running checksum and installs the new
 runtime and record CRC. Programming the length last makes the entire change
-visible. A cancelled exchange reloads the prior committed game. Neither a
+visible. The game reads the complete header back before acknowledging the
+transfer. Even if the driver timed out just as the length landed, that
+answer agrees with what the next boot will see.
+
+A cancelled exchange reloads the prior committed game. Neither a
 USB request nor the retained clock can publish part of the exchange.

@@ -141,6 +141,9 @@ const rows=turns.map(describe);
 const lastRx=rows.findLast(r=>!r.out && r.valid);
 const lastGood=rows.findLast(r=>r.valid && !r.ack && r.kind!=="failed");
 const why = () => {
+  if(s.flags&16) return "The Stick kept its previous save. The other device may have saved. Check both screens before starting another transfer.";
+  if(s.flags&2 && s.fault) return "The Stick stored this exchange but couldn’t finish its final reply. Check the other device before starting another transfer.";
+  if(s.fault===8) return "The Stick couldn’t store this exchange. Check the save in Desktop before trying again.";
   if(s.fault===9) return "Check for touching leads or a reversed diode. Put the flat side toward the screen on G5, with the other leg on GND.";
   if(s.fault===5) return "G5 couldn’t hold a steady reading. Check that the flat edge faces the screen and both leads are seated.";
   if(s.fault && s.fault<=4) return "The Stick stopped while starting the infrared hardware.";

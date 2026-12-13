@@ -84,7 +84,7 @@ static void check_report(void)
                          i * IR_RING + 12201, ring);
         ir_report_send(at + 15000, at + 15800, wire, 8, 35, IR_READY);
     }
-    ir_report_end(start + 6000000, 0, true, 60000, 12000);
+    ir_report_end(start + 6000000, 0, PW_IR_SAVED, 60000, 12000);
     assert(management_request(MANAGE_STATUS, NULL, 0, reply, &length) == MANAGE_OK);
     assert(length == sizeof(ManagementStatus) + 32); // no reset history in this fixture
     uint8_t summary[32];
@@ -109,12 +109,16 @@ static void check_report(void)
     memset(page + 8, 0, sizeof(size));
     ir_report_begin(start + 8000000, 3900, false);
     ir_report_fault(IR_CLOCK);
-    ir_report_end(start + 8000100, 2, false, 0, 0);
+    ir_report_end(start + 8000100, 2, PW_IR_UNCHANGED, 0, 0);
     assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID &&
            "Open Diagnostics again after another exchange replaces the selected report");
     assert(management_request(MANAGE_REPORT, page, 8, reply, &length) == MANAGE_INVALID);
     assert(ir_report_read(start + 8000000, 0, reply, sizeof(reply)) == 88);
     assert(reply[7] == IR_CLOCK);
+    ir_report_begin(start + 9000000, 3910, false);
+    ir_report_end(start + 9100000, 2, PW_IR_CHECK_PARTNER, 0, 0);
+    ir_report_status(reply);
+    assert(reply[5] == 16 && "Distinguish partner uncertainty from local publication");
     puts("USB report spans page boundaries, retains the final ring and rejects stale reads");
 }
 

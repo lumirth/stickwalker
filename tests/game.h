@@ -9,7 +9,9 @@ typedef struct {
     void *context;
     uint64_t now;
     unsigned program_us, erases, programs, starts, stops, frames, tones;
-    uint8_t id, held;
+    uint8_t id, held, result;
+    bool storage_ready, storage_error, fail_writes;
+    uint8_t outcome;
     bool (*start)(void *);
     bool (*send)(void *, const uint8_t *, unsigned);
     int (*receive)(void *, uint8_t *, unsigned);

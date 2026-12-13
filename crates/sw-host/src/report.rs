@@ -56,6 +56,13 @@ impl Summary {
                 "Saved here, final reply failed"
             };
         }
+        if self.flags & 16 != 0 {
+            return if self.fault == 8 {
+                "Save failed here, check partner"
+            } else {
+                "Check the other device"
+            };
+        }
         if self.fault != 0 {
             return match self.fault {
                 1 => "Clock unavailable",
@@ -313,6 +320,22 @@ mod tests {
             download(&changed).is_err(),
             "Bind report pages to one attempt"
         );
+    }
+
+    #[test]
+    fn tells_the_player_which_device_saved() {
+        let mut data = report();
+        for (flags, fault, message) in [
+            (0, 8, "Couldn’t save the exchange"),
+            (16, 0, "Check the other device"),
+            (16, 8, "Save failed here, check partner"),
+            (2, 0, "Saved on this Stick"),
+            (2, 7, "Saved here, final reply failed"),
+        ] {
+            data[5..8].copy_from_slice(&[flags, 2, fault]);
+            let summary = Summary::parse(&data).unwrap();
+            assert_eq!(summary.outcome(), message);
+        }
     }
 
     #[test]

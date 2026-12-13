@@ -429,8 +429,10 @@ void save_maintain(void) {
 // final length is programmed the entire record is an invalid tail. A reset
 // therefore replays either the prior game or the entire new one.
 bool pw_host_exchange_begin(void) {
-    if (!store.mounted || store.editing || store.dirty || store.failed || !prepare_log(false))
-        return false;
+    if (!store.mounted || store.editing || store.dirty) return false;
+    // A one-off error during background reservation must be recoverable
+    // even on a pristine walker with no steps or other pending changes.
+    if ((store.failed && !save_commit()) || !prepare_log(false)) return false;
     memset(&pending, 0, sizeof(pending));
     store.editing = store.linking = true;
     return true;
@@ -532,8 +534,14 @@ static bool seal_edit(void) {
     }
     if (check != pending.sum) return false;
     size_t offset = offsetof(Record, runtime);
-    if (!write_at(at + offset, &record.runtime, sizeof(record) - offset) ||
-        !write_at(at + offsetof(Record, bytes), &record.bytes, sizeof(record.bytes))) return false;
+    if (!write_at(at + offset, &record.runtime, sizeof(record) - offset)) return false;
+    // A timeout on the last program can still leave a complete record.
+    // Confirm the entire header against the verified payload before
+    // acknowledging. The bytes on flash decide which outcome to report.
+    (void)write_at(at + offsetof(Record, bytes), &record.bytes, sizeof(record.bytes));
+    Record written;
+    if (!read_at(at, &written, sizeof(written)) || memcmp(&written, &record, sizeof(record)))
+        return false;
     store.tail += sizeof(record) + record.bytes;
     remember_commit();
     store.linking = store.editing = false;

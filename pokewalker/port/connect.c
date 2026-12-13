@@ -26,6 +26,7 @@ typedef struct {
   u8 result;
   u8 receipt;
   bool finishing;
+  bool partnerMayAct;
   bool saveFailed;
   uint64_t start;
 } Link;
@@ -73,6 +74,13 @@ static bool send(Link *l, u8 cmd, u8 arg, const void *data, unsigned n)
     l->saveFailed = true;
     return false;
   }
+  // Return and Collect close at the DS on the pong. A walker can
+  // finish as soon as it sees our first PEER_START. In each case
+  // the local save still needs one more message from the partner.
+  if (cmd == IR_CMD_PEER_START ||
+      (cmd == IR_CMD_PING_REPLY && (l->receipt == IR_CMD_WALK_END_ACK ||
+                                   l->receipt == IR_CMD_GIFT_COLLECTION_ACK)))
+    l->partnerMayAct = true;
   return transmit(l, cmd, arg, data, n);
 }
 
@@ -474,6 +482,7 @@ static bool discover(Link *l)
         // HGSS's confirmed reset is a distinct first command. It carries
         // the console's entropy and closes without waiting for our ID.
         if (packet(l, IR_CMD_RESET_ALL, kind, DEVICE_ID_BYTES)) {
+          l->partnerMayAct = true;
           prepare(IR_CMD_RESET_ALL);
           l->receipt = IR_CMD_RESET_ALL;
           return true;
@@ -508,21 +517,24 @@ void IrProtocolTick(void)
   PresentationState screen = g_ui;
   Link l = {.result = IR_RESULT_CONNECTION_ERROR};
   bool editing = pw_save_changes() && pw_host_exchange_begin();
-  bool opened = editing && pw_host_ir_start();
+  bool opened = pw_host_ir_start(editing);
   l.start = pw_host_now_us();
-  bool complete = opened && discover(&l);
+  bool complete = editing && opened && discover(&l);
   bool durable = editing && pw_host_exchange_end(complete);
   bool committed = complete && durable;
   u8 result = committed ? IR_RESULT_NONE
       : complete || (editing && !durable) ? IR_RESULT_CONNECTION_ERROR : l.result;
+  PwIrOutcome outcome = l.partnerMayAct ? PW_IR_CHECK_PARTNER : PW_IR_UNCHANGED;
   if (committed) {
+    outcome = PW_IR_SAVED;
     pw_eeprom_mark_clean();
     if (l.receipt == IR_CMD_RESET_ALL) {
       u8 id[DEVICE_ID_BYTES];
       EepromMirrorRead(EEPROM_ID_PRIMARY, EEPROM_ID_BACKUP, id, sizeof(id));
-      transmit(&l, l.receipt, IR_WALKER_PARAMETER, id, sizeof(id));
-    } else if (l.receipt) {
-      transmit(&l, l.receipt, IR_WALKER_PARAMETER, NULL, 0);
+      if (!transmit(&l, l.receipt, IR_WALKER_PARAMETER, id, sizeof(id)))
+        outcome = PW_IR_REPLY_FAILED;
+    } else if (l.receipt && !transmit(&l, l.receipt, IR_WALKER_PARAMETER, NULL, 0)) {
+      outcome = PW_IR_REPLY_FAILED;
     }
   } else {
     u32 random = g_state.randomState;
@@ -537,5 +549,5 @@ void IrProtocolTick(void)
     g_work.irc.work.completionAction = IR_ACTION_NONE;
     IrComplete();
   }
-  if (editing) pw_host_ir_stop(result, committed, !durable || l.saveFailed);
+  pw_host_ir_stop(result, outcome, !durable || l.saveFailed);
 }

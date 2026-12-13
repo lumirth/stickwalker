@@ -39,6 +39,7 @@ int esp_partition_erase_range(const esp_partition_t *p, size_t at, size_t n) {
 }
 int esp_partition_write(const esp_partition_t *p, size_t at, const void *bytes, size_t n) {
     assert(p == &partition && at + n <= sizeof(flash));
+    if (host->fail_writes) return -1;
     const uint8_t *data = bytes;
     while (n) {
         size_t take = n > 64 ? 64 : n;
@@ -103,9 +104,10 @@ void pw_host_fault(const char *message) {
     abort();
 }
 
-bool pw_host_ir_start(void) {
+bool pw_host_ir_start(bool storage_ready) {
     host->starts++;
-    return host->start(host->context);
+    host->storage_ready = storage_ready;
+    return storage_ready && host->start(host->context);
 }
 bool pw_host_ir_cancel(void) { return false; }
 bool pw_host_ir_send(const uint8_t *wire, unsigned count) {
@@ -115,12 +117,13 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count) {
 int pw_host_ir_receive(uint8_t *wire, uint32_t timeout) {
     return host->receive(host->context, wire, timeout);
 }
-void pw_host_ir_stop(uint8_t result, bool committed, bool save_error) {
-    (void)result;
-    (void)committed;
-    (void)save_error;
+void pw_host_ir_stop(uint8_t result, PwIrOutcome outcome, bool save_error) {
+    host->result = result;
+    host->outcome = outcome;
+    host->storage_error = save_error;
     host->stops++;
-    host->stop(host->context);
+    if (host->storage_ready)
+        host->stop(host->context);
 }
 
 static void boot(void) {

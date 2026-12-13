@@ -16,6 +16,7 @@ static esp_partition_t device;
 static unsigned programs, erases, reads, cut_program;
 static bool cut_half;
 static bool fail_program;
+static unsigned fail_after;
 static unsigned fail_read;
 static unsigned erase_commands, cut_erase;
 static int reset_reason = ESP_RST_POWERON;
@@ -66,7 +67,7 @@ int esp_partition_write(const esp_partition_t *part, size_t at, const void *byte
         }
         if (programs == cut_program)
             longjmp(cut, 1);
-        if (fail_program) {
+        if (fail_program || programs == fail_after) {
             fail_program = false;
             return -1;
         }
@@ -200,6 +201,16 @@ static void check_staging(void) {
         boot_store();
         assert(!memcmp(previous, eeprom, sizeof(eeprom)));
     }
+    memcpy(flash, prepared, sizeof(flash));
+    boot_store();
+    programs = 0;
+    fail_after = total; // The NOR finished but the driver reported a failure.
+    staged_walk();
+    fail_after = 0;
+    assert(programs == total && !memcmp(expected, eeprom, sizeof(eeprom)));
+    boot_store();
+    assert(!memcmp(expected, eeprom, sizeof(eeprom)) &&
+           "Use the durable header if the last program reported late");
     printf("Connect kept saves atomic across %u power cuts, cancellation and write faults\n", total * 2);
 }
 

@@ -51,6 +51,7 @@ pub struct Scene {
     pub noise: f64,
     pub sensitivity: f64,
     pub stagger: f64,
+    pub cover: u8,
 }
 
 impl Default for Scene {
@@ -65,6 +66,7 @@ impl Default for Scene {
             noise: 1.,
             sensitivity: 0.055,
             stagger: 0.,
+            cover: 0,
         }
     }
 }
@@ -93,6 +95,8 @@ impl Scene {
 
 unsafe extern "C" {
     fn port_k150(setup: &Setup, mode: u32) -> *mut c_void;
+    fn port_cover_reply(port: *mut c_void, command: u8);
+    fn port_verify_visitor(port: *mut c_void, before: *const u8) -> *const std::ffi::c_char;
     fn port_verify(
         port: *mut c_void,
         before: *const u8,
@@ -118,11 +122,17 @@ struct World(*mut c_void);
 
 pub struct Outcome(Rc<World>);
 impl Outcome {
+    pub fn verify_visitor(&self, before: &[u8]) {
+        crate::save::verify(before);
+        Self::check(unsafe { port_verify_visitor(self.0 .0, before.as_ptr()) });
+    }
     pub fn verify(&self, before: &[u8], after: &[u8]) {
         for image in [before, after] {
             crate::save::verify(image);
         }
-        let message = unsafe { port_verify(self.0 .0, before.as_ptr(), after.as_ptr()) };
+        Self::check(unsafe { port_verify(self.0 .0, before.as_ptr(), after.as_ptr()) });
+    }
+    fn check(message: *const std::ffi::c_char) {
         if !message.is_null() {
             let reason = unsafe { std::ffi::CStr::from_ptr(message) };
             panic!("Wrong retained data: {reason:?}");
@@ -580,6 +590,7 @@ impl Device {
         }
         let unit = self.board.borrow().unit();
         let world = Rc::new(World(unsafe { port_k150(&scene.setup(unit), mode) }));
+        unsafe { port_cover_reply(world.0, scene.cover) };
         let score = self.attach(world.clone(), None, 0);
         let m = &mut self.machine;
         let prev = m.max_cycles;
@@ -593,9 +604,16 @@ impl Device {
         let ticks = m.bus.cycles - before;
         let s = score.borrow();
         let outcome = unsafe { port_result(world.0) };
-        eprintln!("Link in {} ms. {} TX, {} gates, {}/{} highs. Peer received {}, sent {}, result {outcome}.",
-            ticks/MS,s.packets,s.gates,s.highs,s.reads,
-            unsafe { port_received(world.0) }, unsafe { port_sent(world.0) });
+        eprintln!(
+            "Link in {} ms. {} TX, {} gates, {}/{} highs. Peer received {}, sent {}, result {outcome}.",
+            ticks / MS,
+            s.packets,
+            s.gates,
+            s.highs,
+            s.reads,
+            unsafe { port_received(world.0) },
+            unsafe { port_sent(world.0) }
+        );
         assert!(
             !connected(&m.bus),
             "Link stopped: {stop:?} {}",

@@ -23,7 +23,8 @@ static struct {
     unsigned menu_row;
     unsigned control_row;
     bool redraw;
-    bool check_diode;
+    LinkNotice notice;
+    uint64_t notice_until;
     uint64_t last_activity;
     uint64_t next_page;
 } ui = {.redraw = true};
@@ -139,8 +140,28 @@ static void diode(bool check)
 
 static void show_game(void)
 {
-    if (ui.check_diode) diode(true);
-    else display_game(game_frame);
+    if (ui.notice == CHECK_DIODE) {
+        diode(true);
+    } else if (ui.notice == SAVE_FAILED || ui.notice == CHECK_PARTNER) {
+        display_fill(0);
+        display_rect(0, 0, SCREEN_W, 16, 3);
+        display_text(9, 4, "Connect", 0);
+        if (ui.notice == CHECK_PARTNER) {
+            display_text(9, 31, "This Stick kept its previous save.", 3);
+            display_text(9, 53, "Your partner may have saved.", 3);
+            display_text(9, 67, "Check both devices before retrying.", 3);
+        } else {
+            display_text(9, 31, "Could not save on this Stick.", 3);
+            display_text(9, 53, "Check the save in Desktop", 3);
+            display_text(9, 67, "before trying again.", 3);
+        }
+    } else {
+        display_game(game_frame);
+        if (ui.notice == REPLY_FAILED) {
+            display_rect(0, 0, SCREEN_W, 16, 3);
+            display_text(9, 4, "Saved here. Check the other device.", 0);
+        }
+    }
 }
 
 static void draw_page(void)
@@ -281,18 +302,18 @@ uint8_t pw_host_buttons(void)
     return ui.view == VIEW_PLAY ? button_levels : 0;
 }
 
-void ui_check_diode(void)
+void ui_link_notice(LinkNotice notice)
 {
-    ui.check_diode = true;
+    if (ui.notice != LINK_OK && ui.view == VIEW_PLAY) display_fill(0);
+    ui.notice = notice;
+    ui.notice_until = pw_host_now_us() + 3000000;
 }
 
 void pw_host_present(const uint8_t pixels[PW_SCREEN_PIXELS])
 {
     memcpy(game_frame, pixels, sizeof(game_frame));
-    if (ui.check_diode && !pw_showing_ir_result()) {
-        ui.check_diode = false;
-        if (ui.view == VIEW_PLAY) display_fill(0);
-    }
+    if (ui.notice == REPLY_FAILED ? pw_host_now_us() >= ui.notice_until :
+        ui.notice != LINK_OK && !pw_showing_ir_result()) ui_link_notice(LINK_OK);
     if (ui.view == VIEW_PLAY) show_game();
 }
 
@@ -395,7 +416,7 @@ void ui_init(bool nvs_ready)
 
 void ui_restart(void)
 {
-    ui.check_diode = false;
+    ui.notice = LINK_OK;
     screen_asleep = false;
     board_motion(MOTION_LIVE);
     enter_view(VIEW_PLAY);

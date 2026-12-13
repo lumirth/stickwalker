@@ -9,6 +9,7 @@ enum {
     SAVED = 2,
     CAL_LIMIT = 4,
     TURN_LIMIT = 8,
+    CHECK_PARTNER = 16,
     TX = 1,
     RX,
     IDLE,
@@ -138,9 +139,11 @@ static unsigned ring_bytes(void) {
     return sizeof(*samples) * (h.end < IR_RING ? h.end : IR_RING);
 }
 
-void ir_report_end(uint64_t now, uint8_t result, bool committed, unsigned heap, unsigned stack) {
-    if (committed)
+void ir_report_end(uint64_t now, uint8_t result, PwIrOutcome outcome, unsigned heap, unsigned stack) {
+    if (outcome == PW_IR_SAVED || outcome == PW_IR_REPLY_FAILED)
         h.flags |= SAVED;
+    if (outcome == PW_IR_CHECK_PARTNER)
+        h.flags |= CHECK_PARTNER;
     h.result = result;
     h.elapsed = now - h.start;
     h.heap = heap;

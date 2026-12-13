@@ -11,6 +11,7 @@ pub const ALL: &[(&str, fn())] = &[
     ("simultaneous", simultaneous),
     ("walk", walk),
     ("visitors", visitors),
+    ("interrupted", interrupted),
     ("settings", settings),
     ("usb", usb),
     ("journal", journal),
@@ -225,6 +226,37 @@ fn visitors() {
     }
     let mut stick = Device::boot(&image, true);
     finish(&mut stick, MEET, "visitors", Default::default());
+}
+
+// Block the second PEER_START. The follower has earned a gift and
+// written our visit, the leader has heard no confirmation.
+fn interrupted() {
+    let mut image = empty_flash();
+    image[WALKER..WALKER + wire::SAVE_SIZE].copy_from_slice(&save::walking(19));
+    let mut stick = Device::boot(&image, true);
+    let before = stick.export();
+    stick.press(FRONT);
+    let outcome = stick.exchange_light(
+        MEET,
+        15,
+        optical::Scene {
+            stagger: 30_000.,
+            cover: 0x16,
+            ..Default::default()
+        },
+    );
+    outcome.verify_visitor(&before);
+    stick.report("interrupted", 2, false);
+    let panel = stick.screen("interrupted");
+    assert_ne!(panel[0], panel[30 * 240], "Show the warning on the LCD");
+    assert_ne!(
+        stick.status(0)[267 + 5] & 16,
+        0,
+        "Tell the player to check the other screen"
+    );
+    save::same_game(&before, &stick.export());
+    stick = stick.cold_start();
+    save::same_game(&before, &stick.export());
 }
 
 fn visitor(name: &str, scene: optical::Scene) {

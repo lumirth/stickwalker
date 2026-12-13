@@ -29,6 +29,8 @@ typedef enum {
     RESET_CLOSE,
     RESET_KIND,
     RESET_LATE,
+    NO_CLOSE,
+    FAIL_RECEIPT,
 } Fault;
 typedef struct {
     Host host;
@@ -88,6 +90,12 @@ static bool send(void *arg, const uint8_t *b, unsigned count) {
         deliver(t->other, burst);
         return true;
     }
+    if (t->fault == FAIL_RECEIPT && count >= 8 &&
+        ((b[0] ^ 0xaa) == 0x38 || (b[0] ^ 0xaa) == 0x5a ||
+         (b[0] ^ 0xaa) == 0x50 || (b[0] ^ 0xaa) == 0x68)) {
+        t->injected = true;
+        return false;
+    }
     if (ds->state > LINKED) {
         if (ds->job->mode == DS_RESET) {
             assert(count == 48 && (b[0] ^ 0xaa) == 0x2a && (b[1] ^ 0xaa) == 2);
@@ -124,7 +132,13 @@ static int inject(TrialGame *t, uint8_t *out, unsigned n) {
         return n;
     switch (t->fault) {
     case CLEAN:
+    case FAIL_RECEIPT:
         return n;
+    case NO_CLOSE:
+        if (cmd != 0x66 && cmd != 0x4e && cmd != 0x38 && cmd != 0x5a)
+            return n;
+        t->injected = true;
+        return 0;
     case RESET_LATE:
         if (cmd != 0x32)
             return n;
@@ -403,6 +417,37 @@ static void check_console(bool packed, unsigned program_us) {
     operate(&t, &j, DS_SEND, 15, VIEW_WALK_START);
 }
 
+// Import an existing, valid image. Fail both the idle reservation and
+// the initial attempt. A retry without walking or editing can recover.
+static void unavailable_storage(void) {
+    TrialGame t;
+    init(&t, 71, 800);
+    HgssJob j;
+    console_data(&j, 0x039926, false);
+    t.quiet = true;
+    operate(&t, &j, DS_SEND, 15, VIEW_WALK_START);
+    assert(t.host.outcome == PW_IR_SAVED);
+    uint8_t saved[65536], after[65536];
+    t.game->copy(saved);
+    t.host.fail_writes = true;
+    t.game->init(&t.host, saved);
+    unsigned sent = t.sent;
+    enter(&t);
+    assert(!t.host.storage_ready && t.host.storage_error && t.host.outcome == PW_IR_UNCHANGED &&
+           t.host.result == IR_RESULT_CONNECTION_ERROR &&
+           "Replace the previous report even if Connect failed before opening G5");
+    t.game->copy(after);
+    assert(sent == t.sent && !memcmp(after, saved, sizeof(saved)));
+    t.host.fail_writes = false;
+    assert(state(&t)->view == VIEW_IR_RESULT);
+    t.game->step(0);
+    t.game->step(CENTER);
+    for (unsigned i = 0; i < 8; ++i)
+        t.game->step(0);
+    operate(&t, &j, DS_SEND, 4, VIEW_IR_RESULT);
+    assert(t.host.storage_ready && !t.host.storage_error && t.host.outcome == PW_IR_UNCHANGED);
+}
+
 static void play_until_home(TrialGame *t) {
     unsigned before = t->host.frames;
     for (unsigned i = 0; i < 240 && state(t)->view != VIEW_HOME; i++)
@@ -437,6 +482,8 @@ static void check_meeting(bool lead, bool lost) {
                 state(&t)->irResult, w.state.irResult, w.tx.wire[0] ^ 0xaa, t.heard);
     assert(t.attempts == 1 && state(&t)->view == (lost ? VIEW_IR_RESULT : VIEW_PEER));
     assert(w.done && w.state.irResult == IR_RESULT_NONE);
+    assert(t.host.outcome == (lost ? PW_IR_CHECK_PARTNER : PW_IR_SAVED) &&
+           "A missing final response leaves the peer's reward possible");
     assert(!memcmp(w.image + 0xde24, j.record, sizeof(j.record)));
     assert(w.image[0xce80 + 0x8c + 132] == 9); // Higher step total, even index.
     assert(w.image[0xce80 + 72] == 108);
@@ -479,7 +526,51 @@ static void check_meeting(bool lead, bool lost) {
     play_until_home(&t);
 }
 
+// In Send and Update the console needs the echo. Collect and Return
+// finish on the DS before our acknowledgement. Lose each side of that
+// conversation separately and compare both participants.
+static void lost_console(DsMode mode, Fault fault) {
+    TrialGame t;
+    HgssJob j;
+    init(&t, 0x6b, 800);
+    t.quiet = true;
+    t.joined = true;
+    console_data(&j, 0x5317eac3, true);
+    if (mode != DS_SEND) {
+        operate(&t, &j, DS_SEND, 15, VIEW_WALK_START);
+        t.game->boot();
+    }
+    if (mode == DS_UPDATE) {
+        operate(&t, &j, DS_RETURN, 15, VIEW_WALK_END);
+        t.game->boot();
+    }
+    uint8_t before[65536], after[65536];
+    t.game->copy(before);
+    t.fault = fault;
+    j.mode = mode;
+    t.ds = (Hgss){.job = &j, .token = 0x391054b2};
+    enter(&t);
+    assert(t.injected && !t.ds.errors);
+    bool partner = mode == DS_RETURN || mode == DS_COLLECT;
+    assert(t.ds.result == (partner ? 15 : 0));
+    t.game->boot();
+    t.game->copy(after);
+    if (fault == NO_CLOSE) {
+        assert(t.host.outcome == (partner ? PW_IR_CHECK_PARTNER : PW_IR_UNCHANGED));
+        assert(!memcmp(before, after, sizeof(before)));
+    } else {
+        assert(t.host.outcome == PW_IR_REPLY_FAILED);
+        verify_result(console_outcome(&j, before, after));
+    }
+}
+
 void check_game(void) {
+    const DsMode modes[] = {DS_SEND, DS_UPDATE, DS_COLLECT, DS_RETURN};
+    for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
+        lost_console(modes[i], NO_CLOSE);
+        lost_console(modes[i], FAIL_RECEIPT);
+    }
+    unavailable_storage();
     check_meeting(false, false);
     check_meeting(true, false);
     check_meeting(true, true);
