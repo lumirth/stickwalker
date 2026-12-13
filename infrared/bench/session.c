@@ -45,6 +45,10 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
             }
         }
     }
+    // One poll can queue two SPI writes. Apply an obstruction to the
+    // selected train before the following close joins the queue.
+    if (e->cover && e->cover == (wire[0] ^ 0xaa))
+        e->output.count = first;
     e->tx_end = tx.end - e->pulse_delay;
     if (e->scope)
         sending(e->scope, e->part.tx, start, wire, n);

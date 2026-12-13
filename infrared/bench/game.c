@@ -546,6 +546,7 @@ static void lost_console(DsMode mode, Fault fault) {
     assert(t.ds.result == (partner ? 15 : 0));
     t.game->boot();
     t.game->copy(after);
+    verify_result(console_received(&j, before));
     if (fault == NO_CLOSE) {
         assert(t.host.outcome == (partner ? PW_IR_CHECK_PARTNER : PW_IR_UNCHANGED));
         assert(!memcmp(before, after, sizeof(before)));

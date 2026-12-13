@@ -81,6 +81,7 @@ typedef struct {
     double half_period, modulation; // Additional at-port square wave, µs and µW/cm²
     Frontend front;
     Serial serial;
+    uint8_t cover; // Obstruct this outgoing command while preserving the wire schedule.
     Light output;
     Ray signal;
     double next, tx_start, tx_end;

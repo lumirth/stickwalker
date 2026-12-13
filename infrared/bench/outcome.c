@@ -31,23 +31,12 @@ static bool clear(const uint8_t *p, size_t n) {
     return true;
 }
 
-const char *console_outcome(const HgssJob *j, const uint8_t *before, const uint8_t *after) {
-    const uint8_t *s = after + AT_STATUS;
-    if (j->mode == DS_RESET) {
-        MATCH(clear(s, 16) && clear(s + 72, 20) && clear(s + 96, 8), "release registration");
-        SAME(s + 16, before + 0x83, 40, "retain factory identity");
-        SAME(s + 56, before + AT_STATUS + 56, 16, "retain event receipts");
-        SAME(after + AT_EVENTS, before + AT_EVENTS, sizeof(j->events), "retain event data");
-        MATCH(clear(after + AT_SAVE, 8) && clear(after + AT_SAVE + 12, 8), "reset progress");
-        MATCH((after[AT_SAVE + 23] & 0x7f) == 0x24, "default contrast and volume");
-        MATCH(clear(after + AT_WALK, sizeof(j->walk)), "reset walk");
-        MATCH(clear(after + AT_FRIENDS, sizeof(j->friends)), "reset friends");
-        return NULL;
-    }
+// The Game Card can finish Collect or Return before the walker
+// even sees the closing command. Judge its inbox independently.
+const char *console_received(const HgssJob *j, const uint8_t *before) {
+    MATCH(j->mode != DS_RESET, "reset has no status transfer");
     SAME(j->device, before + AT_STATUS, 100, "status or identity delivered to the cartridge");
     SAME(j->device + 100, before + AT_SAVE, 4, "lifetime steps on console");
-    SAME(s + 16, before + AT_STATUS + 16, 40, "walker identity");
-    SAME(after + AT_SAVE, before + AT_SAVE, 4, "lifetime steps on walker");
     if (j->mode != DS_SEND) {
         uint8_t expected[sizeof(j->walk)];
         memcpy(expected, before + AT_WALK, sizeof(expected));
@@ -67,8 +56,30 @@ const char *console_outcome(const HgssJob *j, const uint8_t *before, const uint8
             SAME(j->friends, before + AT_FRIENDS, sizeof(j->friends), "visitor history on console");
         if (j->mode == DS_RETURN)
             SAME(j->name, before + AT_COURSE, sizeof(j->name), "returning companion on console");
-        SAME(after + 0x280, before + 0x280, sizeof(j->resources), "retained menu graphics");
     }
+    return NULL;
+}
+
+const char *console_outcome(const HgssJob *j, const uint8_t *before, const uint8_t *after) {
+    const uint8_t *s = after + AT_STATUS;
+    if (j->mode == DS_RESET) {
+        MATCH(clear(s, 16) && clear(s + 72, 20) && clear(s + 96, 8), "release registration");
+        SAME(s + 16, before + 0x83, 40, "retain factory identity");
+        SAME(s + 56, before + AT_STATUS + 56, 16, "retain event receipts");
+        SAME(after + AT_EVENTS, before + AT_EVENTS, sizeof(j->events), "retain event data");
+        MATCH(clear(after + AT_SAVE, 8) && clear(after + AT_SAVE + 12, 8), "reset progress");
+        MATCH((after[AT_SAVE + 23] & 0x7f) == 0x24, "default contrast and volume");
+        MATCH(clear(after + AT_WALK, sizeof(j->walk)), "reset walk");
+        MATCH(clear(after + AT_FRIENDS, sizeof(j->friends)), "reset friends");
+        return NULL;
+    }
+    const char *error = console_received(j, before);
+    if (error)
+        return error;
+    SAME(s + 16, before + AT_STATUS + 16, 40, "walker identity");
+    SAME(after + AT_SAVE, before + AT_SAVE, 4, "lifetime steps on walker");
+    if (j->mode != DS_SEND)
+        SAME(after + 0x280, before + 0x280, sizeof(j->resources), "retained menu graphics");
     MATCH(clear(after + AT_WALK + 12, 100), "clear returned inventory exactly once");
     if (j->mode == DS_SEND || j->mode == DS_UPDATE) {
         if (j->mode == DS_SEND)

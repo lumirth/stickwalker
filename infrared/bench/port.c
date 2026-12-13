@@ -21,13 +21,10 @@ struct Port {
     Pad pad;
     Light in;
     unsigned trains;
-    uint8_t cover;
 };
 
 static void illuminate_pad(void *pin, Span span) {
     Port *p = pin;
-    if (p->cover && p->remote->last_command == p->cover)
-        span.from = span.to = 0;
     // The same accumulated charge survives the change of speaker.
     if (p->echo) {
         Span outbound = incident(&p->local, &(Ray){0}, span.start, span.end);
@@ -86,7 +83,7 @@ Port *port_k150(const Setup *in, unsigned mode) {
     x.path.filtered = in->scene.filtered;
     x.older = in->scene.older;
     Port *p = port_new(&x, mode);
-    p->cover = in->scene.cover;
+    p->remote->cover = in->scene.cover;
     return p;
 }
 
@@ -298,8 +295,9 @@ const char *port_verify_transfer(const Port *p, const uint8_t *image, const uint
                           image, tx, sent, rx, received);
 }
 
-const char *port_verify_visitor(const Port *p, const uint8_t *before) {
-    assert(!p->remote->cart);
+const char *port_verify_partner(const Port *p, const uint8_t *before) {
+    if (p->remote->cart)
+        return console_received(&p->job, before);
     const uint8_t *original = p->original.image;
     const char *problem = visitor_outcome(original, before);
     if (problem)
@@ -312,7 +310,7 @@ const char *port_verify_visitor(const Port *p, const uint8_t *before) {
 const char *port_verify(const Port *p, const uint8_t *before, const uint8_t *after) {
     if (p->remote->cart)
         return console_outcome(&p->job, before, after);
-    const char *problem = port_verify_visitor(p, before);
+    const char *problem = port_verify_partner(p, before);
     if (problem)
         return problem;
     const uint8_t *original = p->original.image;

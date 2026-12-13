@@ -18,6 +18,7 @@ pub const ALL: &[(&str, fn())] = &[
     ("walk", walk),
     ("visitors", visitors),
     ("interrupted", interrupted),
+    ("collection", collection),
     ("settings", settings),
     ("usb", usb),
     ("journal", journal),
@@ -357,23 +358,44 @@ fn visitors() {
 // Block the second PEER_START. The follower has earned a gift and
 // written our visit, the leader has heard no confirmation.
 fn interrupted() {
-    let mut image = empty_flash();
-    image[WALKER..WALKER + wire::SAVE_SIZE].copy_from_slice(&save::walking(19));
-    let mut stick = Device::boot(&image, true);
-    let before = stick.export();
-    stick.press(FRONT);
-    let outcome = stick.exchange_light(
+    unconfirmed(
+        "interrupted",
+        save::walking(19),
         MEET,
-        15,
         optical::Scene {
             stagger: 30_000.,
             cover: 0x16,
             ..Default::default()
         },
     );
-    outcome.verify_visitor(&before);
+}
+
+// The console receives our Watts, gifts and history before it closes.
+// Block that command after our pong, leaving both players with the data.
+fn collection() {
+    let mut game = save::with_progress();
+    game[0xce80 + 72] = 109;
+    unconfirmed(
+        "collection",
+        game,
+        COLLECT,
+        optical::Scene {
+            cover: 0x66,
+            ..Default::default()
+        },
+    );
+}
+
+fn unconfirmed(name: &str, game: Vec<u8>, mode: u32, scene: optical::Scene) {
+    let mut image = empty_flash();
+    image[WALKER..WALKER + wire::SAVE_SIZE].copy_from_slice(&game);
+    let mut stick = Device::boot(&image, true);
+    let before = stick.export();
+    stick.press(FRONT);
+    let outcome = stick.exchange_light(mode, 15, scene);
+    outcome.verify_partner(&before);
     save::same_game(&before, &stick.retained());
-    let panel = stick.screen("interrupted");
+    let panel = stick.screen(name);
     assert_ne!(
         panel[0],
         panel[30 * 240],
@@ -385,7 +407,10 @@ fn interrupted() {
             "Print the warning at {y}"
         );
     }
-    stick.report("interrupted", 2, false);
+    let traffic = stick.report(name, 2, false);
+    if mode == COLLECT {
+        traffic.verify_close();
+    }
     assert_ne!(
         stick.status(0)[267 + 5] & 16,
         0,

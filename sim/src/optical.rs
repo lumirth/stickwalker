@@ -92,7 +92,7 @@ impl Scene {
 
 unsafe extern "C" {
     fn port_k150(setup: &Setup, mode: u32) -> *mut c_void;
-    fn port_verify_visitor(port: *mut c_void, before: *const u8) -> *const std::ffi::c_char;
+    fn port_verify_partner(port: *mut c_void, before: *const u8) -> *const std::ffi::c_char;
     fn port_verify(
         port: *mut c_void,
         before: *const u8,
@@ -154,6 +154,16 @@ impl Traffic {
         }
         assert!(end <= u32le(&record.header[20..]));
         bytes
+    }
+
+    pub fn verify_close(&self) {
+        assert_eq!(self.invalid, 0);
+        let at = self.rx.len() - 8;
+        assert_eq!(
+            &self.rx[at..at + 2],
+            &[0xf4 ^ 0xaa, 1 ^ 0xaa],
+            "Block only the Game Card's commit. Deliver the following close."
+        );
     }
 
     pub fn verify_silence(&self, probes: u32) {
@@ -243,9 +253,9 @@ impl Outcome {
             )
         });
     }
-    pub fn verify_visitor(&self, before: &[u8]) {
+    pub fn verify_partner(&self, before: &[u8]) {
         crate::save::verify(before);
-        Self::check(unsafe { port_verify_visitor(self.world.0, before.as_ptr()) });
+        Self::check(unsafe { port_verify_partner(self.world.0, before.as_ptr()) });
     }
     pub fn verify(&self, before: &[u8], after: &[u8]) {
         for image in [before, after] {

@@ -95,6 +95,7 @@ which charges for the same work across many more physical assemblies.
 | `twins` | Meet with independently booted Sticks, check reciprocal records and gifts, reboot and reverse roles. The other player's record must prevent a second gift. |
 | `simultaneous` | Match the two assemblies and press at the same instant. Check the initial collision and discovery under different identities. |
 | `interrupted` | Block the last walker confirmation. Check the original's reward, the Stick's unchanged save and the notice asking the player to check the other screen. |
+| `collection` | Block the Game Card’s gift commit, deliver the following close, and check its receipt of the inventory, Watts and visitor records against the unchanged Stick and both warnings. |
 | `receipt` | Replay every actual flash write. A gift and the rest of the visit must appear together, before the final optical receipt. Boot on both sides of publication. |
 | `wiring` | Clamp G5 during recharge, verify the wiring notice and check both socket contacts on the LCD. |
 | `blank` | Boot erased storage, see the unpaired screen, cancel a transfer, export and reboot. Check the signature, mirrors and unpaired state. |
