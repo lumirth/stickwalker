@@ -41,6 +41,7 @@ typedef struct {
     u32 disconnected;      // IrFinish, before local rewards and history
     u32 now, packet_delay; // Additional work before the first byte of each packet
     bool done;
+    u8 action; // Completion action actually dispatched, before scratch reuse
     Burst tx;
 } Walker;
 

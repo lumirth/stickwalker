@@ -70,7 +70,8 @@ void ClearWattsInventory(void);
 void finish_walker(void) {
     active->disconnected = active->now;
     active->done = true;
-    switch (g_work.irc.work.completionAction) {
+    active->action = g_work.irc.work.completionAction;
+    switch (active->action) {
     case IR_CMD_WALK_START_COMMIT:
         g_state.save.elapsedHours = 0;
         WalkStartCommit();
@@ -148,6 +149,7 @@ static void run(Walker *w, u32 now, int byte, void (*task)(void)) {
 
 void begin(Walker *w, u32 now) {
     w->done = false;
+    w->action = IR_ACTION_NONE;
     run(w, now, NO_BYTE, IrBegin);
 }
 

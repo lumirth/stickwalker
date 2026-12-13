@@ -1,0 +1,257 @@
+// Instantiate the released game behind the physical bench. Only pin() and
+// light() convey information between the guest and the environment. The
+// score is write-only while the participant is running.
+#include "play.h"
+#include "../../main/infrared/transmit.h"
+#include "bytes.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    Host host;
+    Sampler sampler;
+    Receiver rx;
+    Port *port;
+    Service cost;
+    uint64_t origin, earliest, ready;
+    unsigned erased;
+    double cycles_per_us;
+    uint64_t first;
+    Score observer;
+} Player;
+
+Service regular(void) {
+    return (Service){APB, 800, 42, 800, 90};
+}
+
+static uint64_t now(const Player *p) {
+    return (p->host.now - p->origin) * 240;
+}
+static void update_time(Player *p) {
+    p->host.now = p->origin + (p->sampler.tick + 239) / 240;
+}
+
+static bool pin(void *context, uint64_t tick, unsigned load) {
+    return port_step(context, tick, load);
+}
+
+static void query(void *context, Exposure e, uint16_t words[IR_CAL]) {
+    Sampler *s = context;
+    s->tick += 520 * s->price.issue;
+    ask(s, e, words);
+}
+
+static bool open_radio(void *context) {
+    Player *p = context;
+    p->origin = p->host.now;
+    p->erased = p->host.erases;
+    p->sampler = (Sampler){.price = price[p->cost.timing], .pin = p->port, .step = pin};
+    // Start calibration before the designated first probe. This aligns
+    // the two speakers on air across implementations. The K150 runs price
+    // the entire interval from the player's button press instead.
+    if (p->first)
+        p->sampler.tick = p->first - 16000 * 240;
+    if (!ir_aim(&p->rx, query, &p->sampler))
+        return false;
+    update_time(p);
+    p->earliest = now(p) + 5000 * 240;
+    return true;
+}
+
+static void close_radio(void *context) {
+    const Player *p = context;
+    assert(p->host.erases == p->erased && "Reserve flash before opening G5");
+}
+
+static bool light(void *context, const uint8_t *wire, unsigned n) {
+    Player *p = context;
+    Sampler *s = &p->sampler;
+    uint32_t symbols[IR_TX_PULSES];
+    unsigned count = ir_pulses(symbols, wire, n);
+    assert(count && "Produce a complete RMT waveform");
+    s->tick = now(p);
+    if (s->tick < p->earliest)
+        s->tick = p->earliest;
+    s->tick += p->cost.dispatch_us * 240;
+    ir_refresh(&p->rx, query, s);
+    s->tick += (4000 + 140 * n) * s->price.issue;
+    if (!p->observer.tx && p->first) {
+        assert(s->tick <= p->first && "Allow enough time for setup before aligning the probes");
+        s->tick = p->first;
+    }
+    port_send(p->port, s->tick, symbols, count);
+    p->earliest = s->tick + 240ull * ir_spacing_us(count);
+    Score *o = &p->observer;
+    o->tx++;
+    o->probes += n == 1;
+    if (p->ready) {
+        unsigned turn = (s->tick - p->ready) / 240;
+        if (turn > o->response_us)
+            o->response_us = turn;
+    }
+    if (n > 1 && (wire[0] ^ 0xaa) == 0x10)
+        o->request_us = s->tick / p->cycles_per_us;
+    // Duration comes from the RMT words, independently of the source bytes.
+    for (unsigned i = 0; i < count; ++i)
+        s->tick += 3 * ((symbols[i] & 32767) + ((symbols[i] >> 16) & 32767));
+    s->tick += 240 * p->cost.wake_us;
+    update_time(p);
+    return true;
+}
+
+static int read_light(void *context, uint8_t *wire, unsigned timeout) {
+    Player *p = context;
+    Sampler *s = &p->sampler;
+    s->tick = now(p);
+    int n = listen_radio(s, &p->rx, timeout, wire);
+    p->ready = s->tick;
+    if (s->trigger < s->words)
+        s->tick += (uint64_t)(s->words - s->trigger + IR_HEAD) * p->cost.decode_cycles;
+    update_time(p);
+    Score *o = &p->observer;
+    if (n > 0) {
+        o->bytes += n;
+        o->wrong += !port_matches(p->port, wire, n);
+    } else if (n < 0)
+        o->invalid++;
+    return n;
+}
+
+static void verify(const char *reason) {
+    if (reason) {
+        fprintf(stderr, "Incorrect acceptance: %s\n", reason);
+        abort();
+    }
+}
+
+Score play(const Fixture *f, Service cost, unsigned mode, bool refusal, const uint8_t *initial,
+           uint8_t *final) {
+    const Game *g = open_game();
+    const RuntimeState *state = g->state;
+    double scale = 240 * (1 + (f->right ? f->path.drift : -f->path.drift));
+    double arrival = f->launch + (!mode ? f->path.stagger : 0);
+    double first = f->right ? arrival : f->launch;
+    Player p = {.cost = cost,
+                .port = port_new(f, mode),
+                .cycles_per_us = scale,
+                .first = f->launch ? llround(first * scale) : 0};
+    p.host = (Host){.context = &p,
+                    .id = 33,
+                    .program_us = cost.program_us,
+                    .start = open_radio,
+                    .stop = close_radio,
+                    .send = light,
+                    .receive = read_light};
+    g->init(&p.host, initial);
+    g->step(0);
+    if (state->flags.bits.registered) {
+        g->step(CENTER);
+        assert(state->view == VIEW_MAIN_MENU);
+        g->step(0);
+    }
+    uint8_t before[65536];
+    g->copy(before);
+    g->step(CENTER);
+    assert(p.host.starts == 1 && "Select Connect from the real menu");
+    Score o = p.observer;
+    o.elapsed_us = now(&p) / scale;
+    o.calibrations = p.sampler.calls;
+    o.local = state->irResult;
+    o.view = state->view;
+    o.remote = port_result(p.port);
+    o.received = port_received(p.port);
+    o.sent = port_sent(p.port);
+    o.role = port_role(p.port);
+    if (!o.request_us)
+        o.request_us = port_request(p.port);
+    o.elapsed_us = fmax(port_finished(p.port), o.elapsed_us) - arrival;
+    if (o.request_us)
+        o.request_us -= arrival;
+    o.probes += port_probes(p.port);
+    g->boot();
+    g->copy(final);
+    bool success = o.local == IR_RESULT_NONE &&
+                   (o.view == VIEW_PEER || o.view == VIEW_WALK_START || o.view == VIEW_WALK_END);
+    if (success)
+        verify(port_verify(p.port, before, final));
+    else if (memcmp(before, final, sizeof(before)))
+        verify("local save changed on abort");
+    o.accepted = refusal
+                     ? o.remote == 4 && o.local == IR_RESULT_REJECTED && o.view == VIEW_IR_RESULT
+                     : success && o.remote == 15;
+    port_free(p.port);
+    return o;
+}
+
+static bool clean(Score o, bool ds) {
+    return o.accepted && !o.wrong && !o.invalid && o.probes == (ds ? 1u : 2u);
+}
+
+static void heading(void) {
+    puts("case,point,mode,side,cm,offset,yaw,loss,dc,drift,original,original_ms,matched,ms,request_"
+         "ms,"
+         "longest_us,probes,role,tx,bytes,invalid,wrong,remote,local,view");
+}
+
+static void report(const char *label, unsigned index, unsigned mode, const Fixture *f, Result a,
+                   Score b) {
+    Trial t = f->path;
+    printf("%s,%u,%02x,%u,%g,%g,%g,%g,%g,%g,%d,%.3f,%d,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+           label, index, mode, f->right, t.cm, t.lateral, t.yaw, t.throughput, t.dc, t.drift,
+           a.complete && !a.retries, a.elapsed / 1e3, clean(b, mode != 0), b.elapsed_us / 1e3,
+           b.request_us / 1e3, b.response_us, b.probes, b.role, b.tx, b.bytes, b.invalid, b.wrong,
+           b.remote, b.local, b.view);
+    fflush(stdout);
+}
+
+void matches(void) {
+    heading();
+    Fixture f = fixture();
+    uint8_t before[65536], after[65536];
+    new_walk(before, f.seed);
+    unsigned missed = 0;
+    for (unsigned ds = 0; ds <= 1; ++ds) {
+        unsigned mode = ds ? DS_SEND : 0;
+        for (unsigned i = 0; i < (ds ? DS_POINTS : MEETING_POINTS); ++i) {
+            f.path = placement(i);
+            f.path.program_us = 5000;
+            for (unsigned side = 0; side < (ds ? 1 : 2); ++side) {
+                f.right = side;
+                f.light.seed = 0x183415u + 91 * i + 149 * side;
+                f.launch = 24000;
+                Result r = originals(&f, mode, ds, before);
+                assert(r.complete && !r.retries && "Confirm the baseline before substituting");
+                Score b = play(&f, regular(), mode, ds, before, after);
+                report("ordinary", i, mode, &f, r, b);
+                missed += !clean(b, ds) ||
+                          (!ds && b.role != (side ? IR_PHASE_RESPONDER : IR_PHASE_INITIATOR));
+            }
+        }
+    }
+    assert(!missed && "Match both participants at every reference placement, on the first probe");
+}
+
+void route(void) {
+    heading();
+    uint8_t a[65536], b[65536];
+    Fixture f = fixture();
+    f.path.program_us = 5000;
+    f.launch = 24000;
+    Host host = {.id = 33, .program_us = 800};
+    const Game *g = open_game();
+    g->init(&host, NULL);
+    g->copy(a);
+    unsigned jobs[] = {DS_SEND, 0, DS_COLLECT, DS_RETURN, DS_UPDATE};
+    for (unsigned i = 0; i < 5; ++i) {
+        unsigned mode = jobs[i];
+        Result r = originals(&f, mode, false, a);
+        assert(r.complete && !r.retries && "Compare to the completed original game action");
+        Score o = play(&f, regular(), mode, false, i ? a : NULL, b);
+        report("route", i, mode, &f, r, o);
+        assert(clean(o, mode != 0) && "Check both bodies and the retained save before continuing");
+        memcpy(a, b, sizeof(a));
+    }
+}

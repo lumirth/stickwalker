@@ -40,6 +40,8 @@ typedef struct {
 } Comparison;
 
 extern const Trial facing;
+enum { DS_POINTS = 12, MEETING_POINTS = 13 };
+Trial placement(unsigned point);
 extern const double diagnostic_mw_sr;
 void configure_endpoint(Endpoint *, Trial, unsigned side, unsigned sticks);
 Path optical_path(Trial, unsigned side, unsigned sticks);

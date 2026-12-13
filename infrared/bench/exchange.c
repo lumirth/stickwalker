@@ -1,4 +1,5 @@
 #include "hgss.h"
+#include "play.h"
 #include "bytes.h"
 #include "stroll.h"
 #include "walker.h"
@@ -342,6 +343,14 @@ void standard(bool expanded);
 int main(int argc, char **argv) {
     if (argc == 7 && !strcmp(argv[1], "--diversity")) {
         diversity(atoi(argv[2]),atoi(argv[3]),argv[4],atof(argv[5]),atoi(argv[6]));
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--match")) {
+        matches();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--route")) {
+        route();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--stability")) {

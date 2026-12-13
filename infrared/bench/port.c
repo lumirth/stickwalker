@@ -4,6 +4,7 @@
 #include "stroll.h"
 #include <assert.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,7 +13,7 @@ struct Port {
     Cartridge cartridge;
     HgssJob job;
     Walker original;
-    double now, echo;
+    double now, echo, clock;
     Pad pad;
     Light in;
     unsigned trains;
@@ -65,23 +66,13 @@ Port *port_k150(const Setup *in, unsigned mode) {
     return port_new(&x, mode);
 }
 
-Port *port_new(const Fixture *f, unsigned mode) {
-    Port *p = calloc(1, sizeof(*p));
-    assert(p);
+static void setup_remote(Port *p, const Fixture *f, unsigned mode, unsigned sticks) {
     Trial t = f->path;
-    p->pad.board = f->board;
-    p->pad.board.background += t.dc * f->board.diode.sensitivity;
-    p->pad.environment = f->light;
-    p->stick = station(koi6002ae, 0);
-    p->stick->pin = p;
-    p->stick->illuminate_pin = illuminate_pad;
-    configure_endpoint(p->stick, t, 0, 1);
-    p->stick->part.tx.intensity = f->intensity * f->response * t.drive[0];
-    // Reflection is local to the emitter. The path to the other receiver
-    // can change with aim without altering the direct light on our diode.
-    double normalized = irradiance(p->stick->path, f->response);
-    p->echo = normalized ? f->echo / normalized : 0;
-    p->remote = station(mode ? koi6713bt : f->older ? koi6002a : koi6002ae, mode ? 0 : t.stagger);
+    unsigned side = f->right;
+    p->remote = station(mode       ? koi6713bt
+                        : f->older ? koi6002a
+                                   : koi6002ae,
+                        f->launch + ((mode || side) ? 0 : t.stagger));
     if (mode) {
         console_data(&p->job, f->seed, !f->plain);
         p->job.mode = mode;
@@ -96,7 +87,7 @@ Port *port_new(const Fixture *f, unsigned mode) {
                                    .write_gap = 100,
                                    .game = {.job = &p->job, .token = 0x576ffed1}};
         p->remote->cart = &p->cartridge;
-        p->remote->next = p->cartridge.period;
+        p->remote->next = f->launch + p->cartridge.period;
     } else {
         provision(&p->original, 44, WALKER_SSU);
         p->original.image[0x8f00 + 140 + 16] = 108;
@@ -105,8 +96,30 @@ Port *port_new(const Fixture *f, unsigned mode) {
         p->original.packet_delay = t.work;
         p->remote->walker = &p->original;
     }
-    configure_endpoint(p->remote, t, 1, 1);
+    configure_endpoint(p->remote, t, side ^ 1, sticks);
     p->remote->alternate = t.alternate;
+}
+
+Port *port_new(const Fixture *f, unsigned mode) {
+    Port *p = calloc(1, sizeof(*p));
+    assert(p);
+    Trial t = f->path;
+    unsigned side = f->right, sticks = 1u << side;
+    p->clock = 1 + (side ? t.drift : -t.drift);
+    p->pad.model = f->lumped ? LUMPED : JUNCTION;
+    p->pad.board = f->board;
+    p->pad.board.background += t.dc * f->board.diode.sensitivity;
+    p->pad.environment = f->light;
+    p->stick = station(koi6002ae, 0);
+    p->stick->pin = p;
+    p->stick->illuminate_pin = illuminate_pad;
+    configure_endpoint(p->stick, t, side, sticks);
+    p->stick->part.tx.intensity = f->intensity * f->response * t.drive[side];
+    // Reflection is local to the emitter. The path to the other receiver
+    // can change with aim without altering the direct light on our diode.
+    double normalized = irradiance(p->stick->path, f->response);
+    p->echo = normalized ? f->echo / normalized : 0;
+    setup_remote(p, f, mode, sticks);
     return p;
 }
 
@@ -117,7 +130,7 @@ void port_free(Port *p) {
 }
 
 static void advance_to(Port *p, uint64_t ticks) {
-    double end = ticks / 240.;
+    double end = ticks / (240. * p->clock);
     if (end != p->now)
         advance_pair(p->stick, p->remote, p->now, end);
     p->now = end;
@@ -142,7 +155,7 @@ void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count) {
         unsigned duration = half & 32767;
         if (!duration)
             break;
-        double next = t + duration / 80.;
+        double next = t + duration / (80. * p->clock);
         if (half & 32768)
             illuminate(&s->output, (Span){t, next, peak, peak});
         t = next;
@@ -158,6 +171,26 @@ unsigned port_result(Port *p) {
     return p->remote->cart ? p->cartridge.game.result
                            : (p->original.done ? (p->original.state.irResult ? 1 : 15) : 0);
 }
+bool port_matches(const Port *p, const uint8_t *wire, unsigned n) {
+    const Endpoint *remote = p->remote;
+    if (remote->written != n)
+        return false;
+    for (unsigned i = 0; i < n; ++i)
+        if (wire[i] != remote->ledger[i].data || remote->ledger[i].end > p->now)
+            return false;
+    return true;
+}
+
+unsigned port_probes(const Port *p) {
+    return p->remote->probes;
+}
+unsigned port_role(const Port *p) {
+    return p->original.work.irc.work.handshakePhase;
+}
+double port_request(const Port *p) {
+    return p->remote->first_request;
+}
+
 unsigned port_sent(Port *p) {
     return p->remote->sent;
 }
@@ -179,4 +212,70 @@ const char *port_verify(const Port *p, const uint8_t *before, const uint8_t *aft
     if (after[0xce80 + 72] != 109 || after[0xce80 + 76])
         return "visitor gift exactly once";
     return meeting_outcome(before, after, original);
+}
+
+// H8 control with the *same* local save, physical path, start order,
+// peer firmware and job. Swapping in a Stick changes both optical lobes.
+double port_finished(const Port *p) {
+    if (!p->remote->cart && p->original.done)
+        return p->remote->start + p->original.now / p->remote->ticks_per_us;
+    return p->remote->tx_end;
+}
+
+static unsigned big(const uint8_t *p, unsigned n) {
+    unsigned value = 0;
+    for (unsigned i = 0; i < n; ++i)
+        value = (value << 8) | p[i];
+    return value;
+}
+
+Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *image) {
+    Port *p = calloc(1, sizeof(*p));
+    assert(p);
+    setup_remote(p, f, mode, 0);
+    Trial t = f->path;
+    Walker w;
+    provision(&w, 33, WALKER_SSU);
+    memcpy(w.image, image, sizeof(w.image));
+    w.state.save.totalSteps = big(image + 0x156, 4);
+    w.state.save.watts = big(image + 0x156 + 14, 2);
+    w.state.save.diaryIndex = image[0x156 + 19];
+    w.state.flags.bits.registered = image[0xed + 91] & 1;
+    w.state.flags.bits.hasPokemon = (image[0xed + 91] >> 1) & 1;
+    w.packet_delay = t.work;
+    Endpoint *local = p->stick =
+        station(f->older ? koi6002a : koi6002ae, f->launch + (f->right ? t.stagger : 0));
+    local->walker = &w;
+    configure_endpoint(local, t, f->right, 0);
+    double start = fmax(local->start, p->remote->start);
+    double end = start + 16000000;
+    simulate(local, p->remote, end);
+    unsigned remote = mode ? p->cartridge.game.result
+                           : (p->original.done && !p->original.state.irResult ? 15 : 0);
+    // IrComplete dispatches a queued action before consulting irResult.
+    // In particular 68 can mask F4. The collection still runs on expiry.
+    uint8_t expected = !mode               ? IR_CMD_PEER_START
+                       : mode == DS_SEND   ? IR_CMD_WALK_START_COMMIT
+                       : mode == DS_UPDATE ? IR_CMD_WALK_UPDATE_COMMIT
+                       : mode == DS_RETURN ? IR_CMD_WALK_END_COMMIT
+                                           : IR_CMD_GIFT_COLLECTION_COMMIT;
+    bool done = w.done && (refusal ? remote == 4 && w.state.irResult == IR_RESULT_REJECTED &&
+                                         w.action == IR_ACTION_NONE
+                                   : remote == 15 && w.action == expected);
+    if (done && !refusal) {
+        const char *error = port_verify(p, image, w.image);
+        if (error) {
+            fprintf(stderr, "Original %02x: %s\n", mode, error);
+            abort();
+        }
+    }
+    double linked = local->first_request ? local->first_request : port_request(p);
+    double elapsed =
+        w.done ? fmax(port_finished(p), local->start + w.now / local->ticks_per_us) : end;
+    double disconnected = w.done ? local->start + w.disconnected / local->ticks_per_us : end;
+    unsigned attempts = local->probes + port_probes(p);
+    Result r = {done, attempts - (mode ? 1 : 2), linked ? linked - start : -1, elapsed - start,
+                disconnected - start};
+    port_free(p);
+    return r;
 }

@@ -30,6 +30,12 @@ static void exchange(Walker *w, HgssJob *job, DsMode mode, unsigned expect) {
     assert(w->done && ds->result == expect && !ds->errors && left->probes == 1);
     assert(ds->steps == 0x12345 && "Receive lifetime steps in H8 order");
     if (expect == 15) {
+        if (mode == DS_COLLECT) {
+            assert(
+                w->state.irResult == IR_RESULT_CONNECTION_ERROR &&
+                w->action == IR_CMD_GIFT_COLLECTION_COMMIT &&
+                "A 100 us close overlaps the acknowledgement. Run the queued collection on expiry");
+        }
         unsigned pages = mode == DS_SEND ? 368 : mode == DS_UPDATE ? 87 : 0;
         unsigned reads = mode == DS_SEND ? 0 : mode == DS_UPDATE ? 41 : mode == DS_RETURN ? 85 : 70;
         assert(ds->reads == reads && ds->pages == pages);

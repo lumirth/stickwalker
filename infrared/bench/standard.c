@@ -49,41 +49,12 @@ void study(bool ds, bool report, Comparison *c) {
                fabs(busy.elapsed - (ds ? 44830.32 : 772951.69)) < tick &&
                "Compare zero bus cost, SSU transfers alone and overlapping page programming");
     }
-    for (int i = 1; i <= 4; i++) {
-        if (i == 2)
-            continue;
-        t.cm = 2.5 * i;
-        ordinary(ds, report, t, c);
-    }
-    t = facing;
-    t.throughput = .25;
-    ordinary(ds, report, t, c);
-    t.lateral = .51;
-    ordinary(ds, report, t, c);
-    t.lateral = 0;
-    t.yaw = 15;
-    ordinary(ds, report, t, c);
-    t = facing;
-    t.filtered = true;
-    ordinary(ds, report, t, c);
+    for (unsigned i = 1; i < (ds ? DS_POINTS : MEETING_POINTS); ++i)
+        ordinary(ds, report, placement(i), c);
+    t = placement(7);
     t.dc = 490;
     Result steady = run(report, "steady", ds, t);
     assert(steady.complete && "Initialize the filter at the settled background");
-    t.dc = 0;
-    for (unsigned i = 20; i <= 200; i *= 10) {
-        t.khz = i;
-        ordinary(ds, report, t, c);
-    }
-    for (int sign = -1; sign <= 1; sign += 2) {
-        t = facing;
-        t.drift = sign * .0087;
-        ordinary(ds, report, t, c);
-    }
-    if (!ds) {
-        t = facing;
-        t.stagger = 50000;
-        ordinary(ds, report, t, c);
-    }
 
     if (c)
         return;

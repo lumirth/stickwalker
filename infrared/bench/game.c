@@ -33,7 +33,7 @@ typedef struct {
     uint64_t epoch;
     uint64_t since;
     unsigned attempts, max_turn, erases, sent, heard;
-    bool joined;
+    bool joined, quiet;
     int cancel_at;
     Fault fault;
     bool injected;
@@ -186,13 +186,21 @@ static int receive(void *arg, uint8_t *out, unsigned timeout) {
     return inject(t, out, n);
 }
 
-static void init(TrialGame *t, unsigned id, unsigned program_us) {
+const Game *open_game(void) {
+    static const Game *instance;
+    if (instance)
+        return instance;
     void *lib = dlopen("./game.so", RTLD_NOW | RTLD_LOCAL);
     if (!lib)
         fprintf(stderr, "%s\n", dlerror());
     assert(lib);
-    *t = (TrialGame){.game = dlsym(lib, "game")};
-    assert(t->game);
+    instance = dlsym(lib, "game");
+    assert(instance);
+    return instance;
+}
+
+static void init(TrialGame *t, unsigned id, unsigned program_us) {
+    *t = (TrialGame){.game = open_game()};
     t->host = (Host){.context = t,
                      .id = id,
                      .program_us = program_us,
@@ -246,9 +254,20 @@ static void operate(TrialGame *t, HgssJob *j, DsMode mode, unsigned result, unsi
         verify_result(console_outcome(j, before, after));
     else
         assert(!memcmp(before, after, sizeof(before)) && "Keep the original save on refusal");
-    if (result == 15)
+    if (result == 15 && !t->quiet)
         printf("Game %02x %s %u us flash, longest reply %u us, %u TX bytes\n", mode,
                j->compressed ? "LZ" : "plain", t->host.program_us, t->max_turn, t->sent);
+}
+
+void new_walk(uint8_t *image, uint32_t seed) {
+    TrialGame t;
+    HgssJob j;
+    init(&t, 33, 800);
+    t.quiet = true;
+    console_data(&j, seed, true);
+    operate(&t, &j, DS_SEND, 15, VIEW_WALK_START);
+    t.game->boot();
+    t.game->copy(image);
 }
 
 static void check_console(bool packed, unsigned program_us) {

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
-PEERS = ("peers", "game", "radio", "phase", "stability", "diversity", "standard", "turns", "conversation", "envelope", "life", "frontier")
+PEERS = ("peers", "match", "route", "game", "radio", "phase", "stability", "diversity", "standard", "turns", "conversation", "envelope", "life", "frontier")
 STUDIES = (
     "sampling",
     "sweep",
@@ -138,12 +138,12 @@ def main():
                     work.mkdir()
                     built[key] = compile_lab(work, *key)
                 binary = built[key]
-                if study == "game":
+                if study in ("game","match","route") and not (binary.parent/"game.so").exists():
                     sys.path.insert(0, str(ROOT / "tests"))
                     from host import game
 
                     game(binary.parent, ["-O1", "-g", "-fsanitize=address,undefined",
-                                         "-fno-sanitize-recover=all"])
+                                         "-fno-sanitize-recover=all"] if key[1] else ["-O3"])
                 params = [] if study == suite else ["--" + study]
                 if study == "diversity":
                     params += [str(args.first),str(args.count),args.timing,str(args.noise_mv),str(int(args.lumped))]

@@ -13,13 +13,16 @@ typedef struct {
     double intensity; // IR928 radiant intensity, mW/sr
     double response;  // Peer response at 940 nm relative to 875 nm
     double echo;      // Irradiance on this G5 per mW/sr of our own light
+    double launch;    // first probe in the shared wall clock (zero for the live firmware)
     double period;    // Console poll interval in µs
     uint32_t seed;
-    bool plain, older;
+    bool plain, older, right, lumped;
 } Fixture;
 
 Fixture fixture(void);
 Port *port_new(const Fixture *f, unsigned mode);
+Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *image);
+double port_finished(const Port *);
 
 // Cross-language setup for the physical unit, including the installed diode.
 typedef struct {
@@ -31,6 +34,11 @@ void port_free(Port *p);
 bool port_step(Port *p, uint64_t ticks, unsigned pin);
 void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count);
 unsigned port_result(Port *p);
+// Compare a publication to the peer ledger after the receiver has decided.
+bool port_matches(const Port *, const uint8_t *wire, unsigned n);
+unsigned port_probes(const Port *);
+unsigned port_role(const Port *);
+double port_request(const Port *);
 unsigned port_sent(Port *p);
 unsigned port_received(Port *p);
 const char *port_verify(const Port *p, const uint8_t *before, const uint8_t *after);

@@ -11,6 +11,50 @@ const Trial facing = {.cm = 5,
                       .stagger = 1000,
                       .id = 2};
 
+// One set of physical comparisons, used for originals and substitutions.
+// e.g. row 6 has both the reduced transmission and the right-hand rotation.
+Trial placement(unsigned point) {
+    Trial t = facing;
+    switch (point) {
+    case 0:
+        break;
+    case 1:
+        t.cm = 2.5;
+        break;
+    case 2:
+        t.cm = 7.5;
+        break;
+    case 3:
+        t.cm = 10;
+        break;
+    case 4:
+    case 5:
+    case 6:
+        t.throughput = .25;
+        if (point == 5)
+            t.lateral = .51;
+        if (point == 6)
+            t.yaw = 15;
+        break;
+    case 7:
+    case 8:
+    case 9:
+        t.filtered = true;
+        t.khz = point == 7 ? 0 : point == 8 ? 20 : 200;
+        break;
+    case 10:
+    case 11:
+        t.drift = point == 10 ? -.0087 : .0087;
+        break;
+    case 12:
+        t.stagger = 50000;
+        break;
+    default:
+        assert(0 && "Select a reference placement");
+    }
+    return t;
+}
+
 // Smooth alternatives through the candidate sheets' half-response points.
 // Receiver angular response includes projection. Do not multiply by cos twice.
 static double lobe(double radians, double half_degrees) {
