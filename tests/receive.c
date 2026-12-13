@@ -184,6 +184,21 @@ static void prefix(void) {
            "Recover a split mark when the tracking loop moves during a flash");
 }
 
+// A one-count crossing before a long silence could be real light or
+// ordinary background variation. The burst ending rule separates
+// either one from the actual reply.
+static void separated(void) {
+    const unsigned start = IR_RING + 19, period = 300;
+    Receiver rx = {.period = period};
+    for (unsigned j = start - IR_HEAD; j < start + 100; ++j)
+        put(j, period, 5);
+    put(start - IR_GAP / period - 2, period, 4);
+    put(start, period, 3);
+    put(start + 7, period, 3);
+    assert(ir_decode(&rx, words, start + 3, start + 100, wire) == 1 && wire[0] == 0xfe &&
+           "Apply the quiet interval to the leading hits before the trigger too");
+}
+
 // Every point on a flat bottom is at most eight samples from each
 // shoulder only in their intersection. A width of fifteen leaves one
 // such point, a width of sixteen leaves none. Check all count pairs
@@ -236,5 +251,6 @@ int main(void) {
     depth();
     shallow();
     prefix();
+    separated();
     puts("Read all bytes, drift, shallow contrasts, ring wrap and timing errors");
 }

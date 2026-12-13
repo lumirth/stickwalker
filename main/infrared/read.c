@@ -168,7 +168,12 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
                 continue;
         }
         if (begin >= 0 && t - last > 960) {
-            if (!mark(&train, (begin + last) / 2)) return PW_IR_INVALID;
+            // A shallow hit cannot extend the sampler's deadline. Apply
+            // the same burst boundary while looking back toward it.
+            if (i <= first && t - last > IR_GAP)
+                train.n = 0;
+            else if (!mark(&train, (begin + last) / 2))
+                return PW_IR_INVALID;
             begin = -1;
         }
         if (begin < 0) begin = t;
