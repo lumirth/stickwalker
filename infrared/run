@@ -16,6 +16,7 @@ PEERS = (
     "aiming",
     "match",
     "route",
+    "trips",
     "field",
     "fringe",
     "game",
@@ -176,7 +177,7 @@ def main():
                     built[key] = compile_lab(work, *key)
                 binary = built[key]
                 if (
-                    study in ("game", "match", "route", "field", "fringe")
+                    study in ("game", "match", "route", "trips", "field", "fringe")
                     and not (binary.parent / "game.so").exists()
                 ):
                     sys.path.insert(0, str(ROOT / "tests"))
@@ -194,7 +195,7 @@ def main():
                         else ["-O3"],
                     )
                 params = [] if study == suite else ["--" + study]
-                if study in ("diversity", "field", "fringe"):
+                if study in ("diversity", "trips", "field", "fringe"):
                     params += [
                         str(args.first),
                         str(args.count),

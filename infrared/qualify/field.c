@@ -79,6 +79,20 @@ static Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noi
     return f;
 }
 
+void trips(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped) {
+    play_heading();
+    Service s = prices(schedule_for(cost));
+    for (unsigned i = first; i < first + count; ++i) {
+        Fixture f = draw(i, draw_unit(i, 173) < .5, false, lumped, noise_mv);
+        // Keep one board, peer pair and console throughout the trip.
+        // Poll phase, dispatch and flash service vary across pairs.
+        f.period = 4000 + 1500 * draw_unit(i, 179);
+        s.dispatch_us = 400 + 1400 * draw_unit(i, 181);
+        s.program_us = 800 + 4200 * draw_unit(i, 191);
+        itinerary(&f, i, s);
+    }
+}
+
 static void heading(void) {
     puts("trial,mode,side,price,cm,x,y,yaw,window,dc,drift,version,width,filtered,original_rx,"
          "original_tx,g5,partner,original,original_extra,accepted,probes,role,invalid,wrong,tx,"
@@ -88,8 +102,7 @@ static void heading(void) {
 void field(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped,
            bool fringe) {
     heading();
-    Service s = regular();
-    s.timing = schedule_for(cost);
+    Service s = prices(schedule_for(cost));
     unsigned missed = 0;
     for (unsigned i = first; i < first + count; ++i) {
         unsigned job = (unsigned)(draw_unit(i, 173) * 3);
@@ -99,7 +112,7 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
         uint8_t before[65536], after[65536];
         new_walk(before, f.seed);
         bool refusal = mode != 0;
-        Result a = originals(&f, mode, refusal, before);
+        Result a = originals(&f, mode, refusal, before, NULL);
         Score o = play(&f, s, mode, refusal, before, after);
         Trial t = f.path;
         double rx = 3.6 * t.drive[peer], tx = 3.6 * t.drive[side];

@@ -2,6 +2,7 @@
 #include "outcome.h"
 #include "session.h"
 #include "stroll.h"
+#include "record_io.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -314,14 +315,8 @@ double port_finished(const Port *p) {
     return p->remote->tx_end;
 }
 
-static unsigned big(const uint8_t *p, unsigned n) {
-    unsigned value = 0;
-    for (unsigned i = 0; i < n; ++i)
-        value = (value << 8) | p[i];
-    return value;
-}
-
-Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *image) {
+Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *image,
+                 uint8_t *retained) {
     Port *p = calloc(1, sizeof(*p));
     assert(p);
     setup_remote(p, f, mode, 0);
@@ -329,9 +324,8 @@ Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *i
     Walker w;
     provision(&w, 33, WALKER_SSU);
     memcpy(w.image, image, sizeof(w.image));
-    w.state.save.totalSteps = big(image + 0x156, 4);
-    w.state.save.watts = big(image + 0x156 + 14, 2);
-    w.state.save.diaryIndex = image[0x156 + 19];
+    memcpy(&w.state.save, image + EEPROM_SAVE_PRIMARY, sizeof(w.state.save));
+    pw_mirror_swap(EEPROM_SAVE_PRIMARY, &w.state.save, sizeof(w.state.save));
     w.state.flags.bits.registered = image[0xed + 91] & 1;
     w.state.flags.bits.hasPokemon = (image[0xed + 91] >> 1) & 1;
     w.packet_delay = t.work;
@@ -362,6 +356,7 @@ Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *i
             abort();
         }
     }
+    if (retained) memcpy(retained, w.image, sizeof(w.image));
     double linked = local->first_request ? local->first_request : port_request(p);
     double elapsed =
         w.done ? fmax(port_finished(p), local->start + w.now / local->ticks_per_us) : end;

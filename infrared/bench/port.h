@@ -22,7 +22,8 @@ typedef struct {
 
 Fixture fixture(void);
 Port *port_new(const Fixture *f, unsigned mode);
-Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *image);
+Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *image,
+                 uint8_t *retained);
 double port_finished(const Port *);
 
 // Cross-language setup for the physical unit, including the installed diode.

@@ -18,10 +18,13 @@ typedef struct {
     bool accepted;
 } Score;
 
-Service regular(void);
+Service prices(Timing timing);
 Score play(const Fixture *f, Service price, unsigned mode, bool refusal, const uint8_t *initial,
            uint8_t *final);
 void field(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped,
            bool fringe);
 void matches(void);
 void route(void);
+void trips(unsigned first, unsigned count, const char *timing, double noise_mv, bool lumped);
+void play_heading(void);
+void itinerary(const Fixture *fixture, unsigned index, Service service);

@@ -23,8 +23,9 @@ typedef struct {
     Score observer;
 } Player;
 
-Service regular(void) {
-    return (Service){APB, 800, 42, 800, 90};
+Service prices(Timing timing) {
+    unsigned issue = price[timing].issue;
+    return (Service){timing, 800, 42 * issue, 800, 90 * issue};
 }
 
 static uint64_t now(const Player *p) {
@@ -190,7 +191,7 @@ static bool clean(Score o, bool ds) {
     return o.accepted && !o.wrong && !o.invalid && o.probes == (ds ? 1u : 2u);
 }
 
-static void heading(void) {
+void play_heading(void) {
     puts("case,point,mode,side,cm,offset,yaw,loss,dc,drift,original,original_ms,matched,ms,request_"
          "ms,"
          "longest_us,probes,role,tx,bytes,invalid,wrong,remote,local,view");
@@ -208,50 +209,72 @@ static void report(const char *label, unsigned index, unsigned mode, const Fixtu
 }
 
 void matches(void) {
-    heading();
+    play_heading();
     Fixture f = fixture();
     uint8_t before[65536], after[65536];
     new_walk(before, f.seed);
     unsigned missed = 0;
-    for (unsigned ds = 0; ds <= 1; ++ds) {
-        unsigned mode = ds ? DS_SEND : 0;
-        for (unsigned i = 0; i < (ds ? DS_POINTS : MEETING_POINTS); ++i) {
-            f.path = placement(i);
-            f.path.program_us = 5000;
-            for (unsigned side = 0; side < (ds ? 1 : 2); ++side) {
-                f.right = side;
-                f.light.seed = 0x183415u + 91 * i + 149 * side;
-                f.launch = 24000;
-                Result r = originals(&f, mode, ds, before);
-                assert(r.complete && !r.retries && "Confirm the baseline before substituting");
-                Score b = play(&f, regular(), mode, ds, before, after);
-                report("ordinary", i, mode, &f, r, b);
-                missed += !clean(b, ds) ||
-                          (!ds && b.role != (side ? IR_PHASE_RESPONDER : IR_PHASE_INITIATOR));
+    for (unsigned mounted = 0; mounted <= 1; ++mounted) {
+        for (unsigned ds = 0; ds <= 1; ++ds) {
+            unsigned mode = ds ? DS_SEND : 0;
+            for (unsigned i = 0; i < (ds ? DS_POINTS : MEETING_POINTS); ++i) {
+                f.path = placement(i);
+                if (mounted)
+                    f.path.mount = trimmed;
+                f.path.program_us = 5000;
+                for (unsigned side = 0; side < (ds ? 1 : 2); ++side) {
+                    f.right = side;
+                    f.light.seed = 0x183415u + 91 * i + 149 * side;
+                    f.launch = 24000;
+                    Result r = originals(&f, mode, ds, before, NULL);
+                    assert(r.complete && !r.retries && "Confirm the baseline before substituting");
+                    Score b = play(&f, prices(APB), mode, ds, before, after);
+                    report(mounted ? "mounted" : "ordinary", i, mode, &f, r, b);
+                    missed += !clean(b, ds) ||
+                              (!ds && b.role != (side ? IR_PHASE_RESPONDER : IR_PHASE_INITIATOR));
+                }
             }
         }
     }
     assert(!missed && "Match both participants at every reference placement, on the first probe");
 }
 
+// The reference and substitution start from a common, factory-new
+// identity. Each then carries its own persistent image between actions.
+// Verify both against the job before comparing the transferred records.
+void itinerary(const Fixture *fixture, unsigned index, Service service) {
+    uint8_t reference[65536], local[65536], out[65536];
+    Host host = {.id = 33, .program_us = service.program_us};
+    const Game *g = open_game();
+    g->init(&host, NULL);
+    g->copy(reference);
+    unsigned jobs[] = {DS_SEND, 0, DS_COLLECT, DS_RETURN, DS_UPDATE};
+    for (unsigned i = 0; i < sizeof(jobs) / sizeof(jobs[0]); ++i) {
+        unsigned mode = jobs[i];
+        Fixture f = *fixture;
+        f.right &= !mode;
+        f.light.seed ^= 0x1a9f63 * i;
+        f.path.lamp.phase += i * 2.41;
+        Result r = originals(&f, mode, false, reference, reference);
+        Score o = play(&f, service, mode, false, i ? local : NULL, out);
+        report(index ? "trip" : "route", index ? index : i, mode, &f, r, o);
+        assert(r.complete && !r.retries && "Confirm the reference game at this placement");
+        assert(clean(o, mode != 0) &&
+               "Check both participants and the retained save before continuing");
+        assert(!memcmp(reference + 0xed, out + 0xed, 96) &&
+               "Keep status, identities and event receipts");
+        assert(!memcmp(reference + 0x280, out + 0x280, 0xb800 - 0x280) &&
+               "Keep all active game resources through the next walk");
+        assert(!memcmp(reference + 0xcc00, out + 0xcc00, 548) &&
+               !memcmp(reference + 0xde24, out + 0xde24, 10 * 548) && "Keep Trainer House records");
+        memcpy(local, out, sizeof(local));
+    }
+}
+
 void route(void) {
-    heading();
-    uint8_t a[65536], b[65536];
+    play_heading();
     Fixture f = fixture();
     f.path.program_us = 5000;
     f.launch = 24000;
-    Host host = {.id = 33, .program_us = 800};
-    const Game *g = open_game();
-    g->init(&host, NULL);
-    g->copy(a);
-    unsigned jobs[] = {DS_SEND, 0, DS_COLLECT, DS_RETURN, DS_UPDATE};
-    for (unsigned i = 0; i < 5; ++i) {
-        unsigned mode = jobs[i];
-        Result r = originals(&f, mode, false, a);
-        assert(r.complete && !r.retries && "Compare to the completed original game action");
-        Score o = play(&f, regular(), mode, false, i ? a : NULL, b);
-        report("route", i, mode, &f, r, o);
-        assert(clean(o, mode != 0) && "Check both bodies and the retained save before continuing");
-        memcpy(a, b, sizeof(a));
-    }
+    itinerary(&f, 0, prices(APB));
 }
