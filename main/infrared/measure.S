@@ -4,9 +4,11 @@
 // A record is the number of highs and 12 bits of CCOUNT (240 MHz).
 .section .iram1,"ax"
 .align 4
-.global ir_measure
-.type ir_measure,@function
-ir_measure:
+.macro bank name,padding
+.align 4
+.global \name
+.type \name,@function
+\name:
     entry a1, 32
     movi a3, -1
     l32i a4, a2, 0                 // GPIO
@@ -19,12 +21,17 @@ ir_measure:
     s32i a10, a2, 48
     mov.n a9, a10
     s32i a5, a4, 0x24
-    j .Lcharge
+    j .Lcharge\@
 
 .align 4
-.Lread:
+.Lread\@:
     .irp reg,8,9,10,11,12,13,14,15
     ee.get_gpio_in a\reg
+    .if \reg != 15
+    .rept \padding
+    nop.n
+    .endr
+    .endif
     .endr
     s32i a5, a4, 0x24              // start recharge
     .irp reg,8,9,10,11,12,13,14,15
@@ -38,7 +45,8 @@ ir_measure:
     add.n a12, a12, a14
     add.n a8, a8, a12
     rsr.ccount a9
-.Lcharge:
+.Lcharge\@:
+    l32i a10, a4, 0x20             // synchronize to APB during recharge
     l32i a10, a2, 4                // IO_MUX_GPIO5
     l32i a11, a2, 8                // initial load
     s32i a11, a10, 0
@@ -81,13 +89,32 @@ ir_measure:
     movltz a11, a3, a12
     minu a14, a14, a11
     s32i a14, a2, 52
+    sub a15, a3, a14
+
+    // A real flash is shorter than four banks. To advance the reads,
+    // require four early crossings. Light can never delay a crossing.
+    // Hold the position fixed for all calibration calls.
+    l32i a11, a2, 72               // mask 0xcccc (four counts < 4)
+    and a11, a11, a6
+    l32i a12, a2, 28
+    addi.n a13, a12, -1
+    movnez a13, a12, a11
+    addi.n a14, a12, 1
+    addi a11, a8, -7
+    movgez a13, a14, a11
+    addi a11, a3, -3
+    movltz a13, a12, a11
+    l32i a14, a2, 64
+    maxu a13, a13, a14
+    l32i a14, a2, 68
+    minu a13, a13, a14
+    s32i a13, a2, 28
     l32i a11, a2, 56               // post-trigger storage limit
-    sub a13, a3, a14
-    beq a13, a11, .Ldone
-    bgeu a9, a7, .Ldone
+    beq a15, a11, .Ldone\@
+    bgeu a9, a7, .Ldone\@
     addi.n a3, a3, 1
     l32i a11, a2, 60               // exact gate count in calibration
-    beq a3, a11, .Lexit
+    beq a3, a11, .Lexit\@
     l32i a12, a2, 24
     l32i a13, a2, 16
     loop a12, 2f
@@ -99,10 +126,15 @@ ir_measure:
     loop a12, 3f
     nop.n
 3:
-    j .Lread
-.Ldone:
+    j .Lread\@
+.Ldone\@:
     addi.n a3, a3, 1
-.Lexit:
+.Lexit\@:
     mov.n a2, a3
     retw.n
-.size ir_measure, .-ir_measure
+.size \name, .-\name
+.endm
+
+bank ir_measure,0
+bank ir_measure3,2
+bank ir_measure5,4

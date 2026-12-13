@@ -48,15 +48,19 @@ bool pw_host_ir_start(void)
     audio_off();
     board_park(1ULL << TX_PIN);
     const rmt_tx_channel_config_t config = {
-        .gpio_num = TX_PIN, .clk_src = RMT_CLK_SRC_APB, .resolution_hz = IR_TX_CLOCK,
-        .mem_block_symbols = 1280, .trans_queue_depth = 1, .flags.with_dma = true,
+        .gpio_num = TX_PIN,
+        .clk_src = RMT_CLK_SRC_APB,
+        .resolution_hz = IR_TX_CLOCK,
+        .mem_block_symbols = 1280,
+        .trans_queue_depth = 1,
+        .flags.with_dma = true,
     };
     _Static_assert(IR_TX_PULSES + 1 <= 1280, "Hold a whole packet, including the end symbol");
     const rmt_copy_encoder_config_t encoder = {};
     if (!board_link_clock(true) || !board_ir_power(true) ||
         rmt_new_tx_channel(&config, &transmitter) != ESP_OK ||
-        rmt_new_copy_encoder(&encoder, &copy) != ESP_OK ||
-        rmt_enable(transmitter) != ESP_OK) goto fail;
+        rmt_new_copy_encoder(&encoder, &copy) != ESP_OK || rmt_enable(transmitter) != ESP_OK)
+        goto fail;
     enabled = true;
     if (!receiver_open()) goto fail;
     earliest = esp_timer_get_time() + 5000;
@@ -82,12 +86,13 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count)
     if (!n) return false;
     // Only this side has the turn. Render all dirty strips now, then give
     // the other tasks a tick while any optical duty allowance replenishes.
-    for (unsigned i = 0; i < SCREEN_H && display_tick() <= (uint64_t)esp_timer_get_time(); ++i) {}
+    for (unsigned i = 0; i < SCREEN_H && display_tick() <= (uint64_t)esp_timer_get_time(); ++i) {
+    }
     int64_t wait = earliest - esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS((wait > 0 ? wait / 1000 : 0) + 1));
+    receiver_prepare();
     rmt_transmit_config_t tx = {0};
-    if (rmt_transmit(transmitter, copy, symbols, n * sizeof(*symbols), &tx) != ESP_OK)
-        return false;
+    if (rmt_transmit(transmitter, copy, symbols, n * sizeof(*symbols), &tx) != ESP_OK) return false;
     earliest = esp_timer_get_time() + ir_spacing_us(n);
     return rmt_tx_wait_all_done(transmitter, 25) == ESP_OK;
 }

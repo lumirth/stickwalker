@@ -51,10 +51,11 @@ with TemporaryDirectory(prefix='stick-firmware-') as temporary:
     subprocess.run([*compiler, 'tests/controls.c', 'main/controls.c', '-o', controls], cwd=root, check=True)
     subprocess.run([controls], cwd=headers, check=True)
 
-    pulses = headers / 'transmit'
-    subprocess.run([*compiler, 'tests/transmit.c', 'main/infrared/transmit.c', '-o', pulses],
-                   cwd=root, check=True)
-    subprocess.run([pulses], cwd=headers, check=True)
+    for name, module in [('transmit', 'transmit'), ('receive', 'read')]:
+        binary = headers / name
+        subprocess.run([*compiler, f'tests/{name}.c', f'main/infrared/{module}.c', '-lm',
+                        '-o', binary], cwd=root, check=True)
+        subprocess.run([binary], cwd=headers, check=True)
 
     idf(headers)
     binary = headers / 'storage'

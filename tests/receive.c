@@ -1,0 +1,73 @@
+// Supply observed words directly. Use a free-running UART clock, arbitrary
+// pre-roll and a ring that has turned over several times. No optical model
+// or application packet constants take part in these reader tests.
+#include "infrared/radio.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static uint16_t words[IR_RING];
+static uint8_t wire[PW_IR_CAPACITY];
+
+static void put(unsigned index, unsigned period, unsigned q) {
+    words[index % IR_RING] = (q << 12) | ((index * period) & IR_STAMP);
+}
+
+static void decode(unsigned period, double baud, unsigned start, unsigned count) {
+    Receiver rx = {.period = period};
+    uint8_t expected[PW_IR_CAPACITY];
+    double bit = 240e6 / baud;
+    unsigned end = start + (unsigned)ceil(count * 10 * bit / period) + 32;
+    for (unsigned i = start - IR_HEAD; i < end; ++i)
+        put(i, period, 5);
+    for (unsigned i = 0; i < count; i++) {
+        expected[i] = (start + i * 73) & 255;
+        for (unsigned b = 0; b < 9; b++) {
+            if (b && (expected[i] & (1 << (b - 1))))
+                continue;
+            unsigned j = start + (unsigned)round((10 * i + b) * bit / period);
+            put(j, period, 2);
+            if ((i + b) & 1)
+                put(j + 1, period, 1);
+        }
+    }
+    assert(ir_decode(&rx, words, start, end, wire) == (int)count);
+    assert(!memcmp(wire, expected, count) &&
+           "Recover the 8N1 data, including the first pulse across ring wrap");
+    words[(start + 4) % IR_RING] += 110;
+    assert(ir_decode(&rx, words, start, end, wire) == PW_IR_INVALID &&
+           "Reject a discontinuous clock in the read window");
+}
+
+static void shallow(void) {
+    const unsigned start = IR_RING;
+    const unsigned end = start + 100;
+    Receiver rx = {.period = 300};
+    for (unsigned i = start - IR_HEAD; i < end; ++i)
+        put(i, 300, 5);
+    put(start, 300, 3);
+    put(start + 4, 300, 0);
+    assert(ir_decode(&rx, words, start, end, wire) == PW_IR_INVALID &&
+           "Reject a flash between slots instead of publishing a guessed bit");
+    put(start + 4, 300, 5);
+    put(start + 7, 300, 4);
+    put(start + 8, 300, 4);
+    assert(ir_decode(&rx, words, start, end, wire) == 1 && wire[0] == 0xfe);
+    put(start + 46, 300, 4);
+    assert(ir_decode(&rx, words, start, end, wire) == 1 && wire[0] == 0xff &&
+           "A one-count dip is ambiguous in the presence of isolated noise");
+    assert(ir_decode(&rx, words, INT32_MAX, end, wire) == 0);
+    assert(ir_decode(&rx, words, start, start + IR_RING - IR_HEAD, wire) == PW_IR_INVALID);
+}
+
+int main(void) {
+    for (int i = 0; i < 256; ++i)
+        decode(303, 115200, 12 * IR_RING - 100 + i, 1);
+    for (unsigned period = 240; period <= 420; period += 3) {
+        decode(period, 113250, 2 * IR_RING - 4, 136);
+        decode(period, 117150, 4 * IR_RING + 15, 136);
+    }
+    shallow();
+    puts("Read all bytes, drift, shallow contrasts, ring wrap and timing errors");
+}
