@@ -11,6 +11,8 @@ MEETING = {
     "role": "3",
     "original": "1",
     "accepted": "1",
+    "local": "0",
+    "remote": "15",
     "original_extra": "0",
     "invalid": "0",
     "wrong": "0",
@@ -101,6 +103,41 @@ class Score(unittest.TestCase):
         self.assertEqual(find("--==--=+-+--"), ["4…5", "8"])
         self.assertEqual(find("++-.-==..."), [])
         self.assertEqual(find("..=--"), [])
+
+    def test_saves_beyond_first_attempt(self):
+        rows = [
+            MEETING | {"probes": "4"},
+            MEETING | {"trial": "602", "accepted": "0", "local": "2"},
+            MEETING
+            | {
+                "trial": "603",
+                "mode": "32",
+                "probes": "1",
+                "local": "3",
+                "remote": "4",
+            },
+        ]
+        summary, errors = assess(Trial("fringe", 3), 601, rows)
+        self.assertFalse(errors)
+        self.assertIn("correct after extra or imperfect reads 1", summary)
+        self.assertIn("unfinished 1  one-sided saves 1", summary)
+
+    def test_card_coverage(self):
+        rows = [
+            MEETING
+            | {
+                "case": "card",
+                "point": str(p),
+                "mode": mode,
+                "probes": str(1 + (mode == "00")),
+            }
+            for p in range(12)
+            for mode in ("32", "00", "60", "40", "52")
+        ]
+        self.assertFalse(assess(Trial("cards"), 601, rows)[1])
+        rows[1] = rows[2]
+        with self.assertRaisesRegex(ValueError, "mode"):
+            assess(Trial("cards"), 601, rows)
 
     def test_incomplete(self):
         for rows in ([], [MEETING, MEETING], [MEETING, MEETING | {"invalid": None}]):

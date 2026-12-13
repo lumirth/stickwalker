@@ -218,13 +218,25 @@ static Score play_with(Visitor *other, const Fixture *f, Service cost, unsigned 
     g->copy(final);
     bool success = o.local == IR_RESULT_NONE &&
                    (o.view == VIEW_PEER || o.view == VIEW_WALK_START || o.view == VIEW_WALK_END);
+    if (p.host.stops != 1 || p.host.storage_error || success != (p.host.outcome == PW_IR_SAVED))
+        verify("the reported Connect outcome must agree with the game and journal");
     if (!success && memcmp(before, final, sizeof(before)))
         verify("local save changed on abort");
     if (other) {
         o.accepted = success && o.view == VIEW_PEER;
     } else {
-        if (success)
+        if (success) {
+            if (refusal)
+                verify("a second registration changed the game");
             verify(port_verify(p.port, before, final));
+        } else if (o.remote == 15) {
+            // A covered receipt can leave the other player with a
+            // visit or the cartridge with inventory. Score that data
+            // even outside the operating range, and check our notice.
+            verify(port_verify_partner(p.port, before));
+            if (p.host.outcome != PW_IR_CHECK_PARTNER)
+                verify("a partner finished without local confirmation or a warning");
+        }
         o.accepted =
             refusal ? o.remote == 4 && o.local == IR_RESULT_REJECTED && o.view == VIEW_IR_RESULT
                     : success && o.remote == 15;
@@ -304,7 +316,7 @@ void matches(void) {
 // The reference and substitution start from a common, factory-new
 // identity. Each then carries its own persistent image between actions.
 // Verify both against the job before comparing the transferred records.
-void itinerary(const Fixture *fixture, unsigned index, Service service) {
+void itinerary(const Fixture *fixture, Service service, const char *name, unsigned point) {
     uint8_t reference[65536], local[65536], out[65536];
     Host host = {.id = 33, .program_us = service.program_us};
     const Game *g = game_instance(0);
@@ -319,7 +331,7 @@ void itinerary(const Fixture *fixture, unsigned index, Service service) {
         f.path.lamp.phase += i * 2.41;
         Result r = originals(&f, mode, false, reference, reference);
         Score o = play(&f, service, mode, false, i ? local : NULL, out);
-        report(index ? "trip" : "route", index ? index : i, mode, &f, r, o, service);
+        report(name, point, mode, &f, r, o, service);
         assert(r.complete && !r.retries && "Confirm the reference game at this placement");
         assert(clean(o, mode != 0) &&
                "Check both participants and the retained save before continuing");
@@ -338,5 +350,5 @@ void route(void) {
     Fixture f = fixture();
     f.path.program_us = 5000;
     f.launch = 24000;
-    itinerary(&f, 0, prices(APB));
+    itinerary(&f, prices(APB), "route", 0);
 }

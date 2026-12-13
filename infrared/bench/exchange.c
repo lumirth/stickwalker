@@ -360,6 +360,10 @@ int main(int argc, char **argv) {
                atoi(argv[6]), mounted);
         return 0;
     }
+    if (argc == 7 && !strcmp(argv[1], "--cards")) {
+        cards(atoi(argv[2]), argv[4], atof(argv[5]), atoi(argv[6]));
+        return 0;
+    }
     if (argc == 7 && !strcmp(argv[1], "--trips")) {
         trips(atoi(argv[2]), atoi(argv[3]), argv[4], atof(argv[5]), atoi(argv[6]));
         return 0;

@@ -68,7 +68,7 @@ class Trial:
             cmd.extend(
                 ["--first", str(first), "--timing", self.clock, "--noise-mv", "2"]
             )
-            if self.name != "twins":
+            if self.name not in ("twins", "cards"):
                 cmd.extend(["--count", str(self.count)])
             if self.lumped:
                 cmd.append("--lumped")
@@ -100,6 +100,7 @@ def studies(full):
         yield Trial("dome", 192)
         yield Trial("tilt", 192)
         yield Trial("trips", 6, "grid")
+        yield Trial("cards")
         for clock, fixed in (("busy", False), ("posted", False), ("grid", True)):
             yield Trial("field", 96, clock, fixed)
             yield Trial("visits", 32, clock, fixed)
@@ -140,10 +141,16 @@ def coordinates(trial, first):
     if name in STRIPS:
         column, values = STRIPS[name]
         return ("trial", column), [(i, x) for i in ids for x in values]
+    if name == "cards":
+        return ("case", "point", "mode"), [
+            ("card", i, mode) for i in range(12) for mode in ACTIONS
+        ]
     if name == "trips":
-        return ("point", "mode"), [(i, mode) for i in ids for mode in ACTIONS]
+        return ("case", "point", "mode"), [
+            ("trip", i, mode) for i in ids for mode in ACTIONS
+        ]
     if name == "route":
-        return ("point", "mode"), list(enumerate(ACTIONS))
+        return ("case", "point", "mode"), [("route", 0, mode) for mode in ACTIONS]
     if name == "twins":
         return ("trial", "later"), [
             (first + i, side) for side in (1, 0) for i in range(13)
@@ -202,9 +209,20 @@ def assess(trial, first, rows):
     pairs, profiles = Counter(), defaultdict(str)
     deltas, replies, elapsed = [], [], []
     ordinary = reliable = 0
+    partial = rejected = recovered = 0
     for r in rows:
         old, new, required = verdict(name, r)
         pairs[old, new] += 1
+        if name in ("visits", "twins"):
+            partial += r["left"] != r["right"]
+            ended = r["left"] == r["right"] == "1"
+        else:
+            # A refused second pairing is the correct ending for the
+            # status probe. It has no transfers or committed inventory.
+            partial += (r["local"] == "0") != (r["remote"] == "15")
+            ended = r["accepted"] == "1"
+        recovered += ended and not new
+        rejected += not ended and not new
         if name in STRIPS:
             profiles[r["trial"]] += (
                 ("=" if new else "-") if old else ("+" if new else ".")
@@ -244,6 +262,11 @@ def assess(trial, first, rows):
         f"both {pairs[True, True]}  original only {pairs[True, False]}  "
         f"Stick only {pairs[False, True]}  neither {pairs[False, False]}"
     )
+    if recovered or rejected:
+        summary += (
+            f"\n    other endings  correct after extra or imperfect reads {recovered}  "
+            f"unfinished {rejected}  one-sided saves {partial}"
+        )
     if deltas:
         summary += (
             f"\n    Δ first request {min(deltas):+.2f}…{max(deltas):+.2f} ms"

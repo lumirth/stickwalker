@@ -27,6 +27,7 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
 void matches(void);
 void route(void);
 void trips(unsigned first, unsigned count, const char *timing, double noise_mv, bool lumped);
+void cards(unsigned id, const char *timing, double noise_mv, bool lumped);
 void play_heading(void);
-void itinerary(const Fixture *fixture, unsigned index, Service service);
+void itinerary(const Fixture *fixture, Service service, const char *name, unsigned point);
 Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv);

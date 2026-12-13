@@ -95,7 +95,28 @@ void trips(unsigned first, unsigned count, const char *cost, double noise_mv, bo
         f.period += 1500 * draw_unit(i, DRAW_POLL);
         s.dispatch_us = 400 + 1400 * draw_unit(i, DRAW_DISPATCH);
         s.program_us = 800 + 4200 * draw_unit(i, DRAW_PROGRAM);
-        itinerary(&f, i, s);
+        itinerary(&f, s, "trip", i);
+    }
+}
+
+// Each placement in match asks a paired walker to refuse a second
+// registration. Give one assembled Stick the whole 368-page transfer
+// and the rest of the walk at each of the same cartridge placements.
+void cards(unsigned id, const char *cost, double noise_mv, bool lumped) {
+    play_heading();
+    Fixture f = fixture();
+    Fixture unit = draw(id, false, false, lumped, noise_mv);
+    f.board = unit.board;
+    f.lumped = unit.lumped;
+    f.light = unit.light;
+    f.seed = unit.seed;
+    f.compressed = true;
+    f.launch = unit.launch;
+    for (unsigned i = 0; i < DS_POINTS; ++i) {
+        f.path = placement(i);
+        f.path.mount = trimmed;
+        f.path.program_us = 5000;
+        itinerary(&f, prices(schedule_for(cost)), "card", i);
     }
 }
 
