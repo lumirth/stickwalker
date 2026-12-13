@@ -245,7 +245,27 @@ static void check_short_pulses(void) {
             }
 }
 
+// A shallow final slope calls for wider reads. Widening beyond
+// that point quantizes weak flashes away. One assembly in the
+// 490 µW/cm² daylight study has enough headroom at a 1/27 contrast.
+static void check_contrast(void) {
+    Source d = {.pad.board = assembly(3912855)};
+    Board *b = &d.pad.board;
+    b->background = 490 * b->diode.sensitivity + .003;
+    d.pad.environment = (Disturbance){.trip_mv = 2, .seed = 0x581bdf32};
+    Sampler s = setup(&d, GRID);
+    Receiver rx;
+    assert(ir_aim(&rx, ask, &s));
+    uint8_t bytes[136];
+    payload(bytes, 17);
+    for (unsigned phase = 0; phase < rx.period; phase += 71) {
+        Result v = send_train(&s, &rx, walker(18), 24000 + phase, bytes, sizeof(bytes));
+        assert(v.correct && "Retain weak flashes by using the narrowest stable read spacing");
+    }
+}
+
 void check_radio(void) {
+    check_contrast();
     check_short_pulses();
     check_phase();
     check_marks();

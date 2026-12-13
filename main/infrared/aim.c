@@ -1,6 +1,6 @@
 // Calibrate the whole circuit, including the bus and the pad. Only this
 // file chooses the loads and delays. The same sampler answers each query
-// and acquires the reply. See the measurement chapter for the tradeoffs.
+// and acquires the reply. See infrared/design.md for the tradeoffs.
 #include "radio.h"
 
 enum {
@@ -129,20 +129,15 @@ static void center(Search *s, Exposure e, Reading r)
         e.after = next;
         r = ask(s, e);
     }
-    // Center between the fifth and sixth reads. Widening the spacing
-    // by two moves that midpoint by 4.5 × 2 delay steps.
-    if (e.finish == OPEN && e.after >= 24 && s->cost > 2 &&
-        (e.start == DOWN || s->min_stride > 1)) {
-        e.stride = 3;
-        e.after -= 9;
-        r = ask(s, e);
-        consider(s, e, r);
-        if (s->cost > 2 && e.start == DOWN) {
-            e.stride = 5;
-            e.after -= 9;
-            r = ask(s, e);
-            consider(s, e, r);
-        }
+    // Pay for the spacing the slope requires. Seeking a quieter
+    // count by widening it further would also shrink the signal.
+    // Preserve the midpoint (4.5 steps) and leave six steps of trim.
+    if (e.finish == OPEN && s->min_stride > 1 && s->min_stride < PULL_ONLY) {
+        int shift = 9 * (s->min_stride - 1) / 2;
+        if (e.after < shift + 6) return;
+        e.stride = s->min_stride;
+        e.after -= shift;
+        consider(s, e, ask(s, e));
     }
 }
 
@@ -178,7 +173,7 @@ static void balance(Search *s, Exposure base)
             center(s, e, r);
             // On a shallow landing, the nearest two pull durations
             // can put the crossing on opposite sides of all eight
-            // reads. Give both a chance to land in a wider aperture.
+            // reads. Try centering from both directions.
             if (s->cost > 4 && e.start == DOWN && e.finish == OPEN && coarse(s)) {
                 int delta = r.mean > TARGET ? 1 : -1;
                 e.before += delta;

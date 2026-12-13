@@ -60,13 +60,18 @@ static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end)
             unsigned p = highs(ring, j - LAG);
             if (p < floor) floor = q > p ? q : p;
         }
-        // A pulse that empties two adjacent banks between quiet
-        // shoulders has at least a whole bank of visible phases at
-        // depth four. Ignore one-count jitter even on the low end
-        // of the quiet range. A single empty bank buys less.
-        if (!q && !highs(ring, j - 1) && j + LAG < end &&
-            highs(ring, j - LAG) >= 4 && highs(ring, j + LAG) >= 4)
-            return 0;
+        // A split flash samples both sides of the recharge gap.
+        // Three counts on one side and four on the other give at
+        // least five steps of total displacement before drift, even
+        // after subtracting a rounding step on each side. In that
+        // regime require a local contrast of two for every mark.
+        if (q <= 3 && j + LAG < end) {
+            unsigned p = highs(ring, j - 1);
+            unsigned l = highs(ring, j - LAG), r = highs(ring, j + LAG);
+            unsigned h = l < r ? l : r;
+            if (h > 6) h = 6;
+            if (q + 3 <= h && p + 3 <= h && q + p + 7 <= 2 * h) return 0;
+        }
         if (j >= begin + FLANK && j + FLANK < end && highs(ring, j - FLANK) >= q + 5 &&
             highs(ring, j + FLANK) >= q + 5)
             return 0;

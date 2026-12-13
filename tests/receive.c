@@ -90,9 +90,19 @@ static void depth(void) {
     put(82, rx.period, 0);
     assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xff &&
            "Use a wide deep flash to separate one-count quiet jitter from a real start");
-    put(14, rx.period, 4);
-    put(22, rx.period, 4);
-    put(82, rx.period, 4);
+    // A shallow shadow after the last character can also be a
+    // single quiet transition. The earlier split tells us which.
+    for (unsigned i = 0; i < 184; ++i)
+        put(i, rx.period, i < 100 ? 6 : 5);
+    put(81, rx.period, 3);
+    put(82, rx.period, 2);
+    put(172, rx.period, 4);
+    put(173, rx.period, 4);
+    assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xff &&
+           "Use the depth relative to the shoulders to exclude a late one-count wobble");
+    for (unsigned i = 0; i < 184; ++i)
+        put(i, rx.period, 4);
+    put(81, rx.period, 0);
     put(88, rx.period, 3);
     assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xfe &&
            "An isolated zero at depth four still allows a one-count data flash");
