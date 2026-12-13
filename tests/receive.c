@@ -212,6 +212,16 @@ static void separated(void) {
     put(start + 7, period, 3);
     assert(ir_decode(&rx, words, start + 3, start + 100, wire) == 1 && wire[0] == 0xfe &&
            "Apply the quiet interval to the leading hits before the trigger too");
+
+    // The two earlier dips are nine banks apart. No data slot fits
+    // that spacing. A whole gap separates this noise from the reply.
+    put(start - IR_GAP / period - 23, period, 4);
+    put(start - IR_GAP / period - 14, period, 4);
+    assert(ir_decode(&rx, words, start + 3, start + 100, wire) == 1 && wire[0] == 0xfe &&
+           "Discard framing errors along with the hits before a complete packet gap");
+    put(start - IR_GAP / period + 12, period, 4);
+    assert(ir_decode(&rx, words, start + 3, start + 100, wire) == PW_IR_INVALID &&
+           "Keep the error when the malformed prefix belongs to the same reply");
 }
 
 // Every point on a flat bottom is at most eight samples from each

@@ -213,7 +213,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     // fourteen, so no carry can cross a four-bit lane.
     const uint32_t ones = 0x11111111u;
     const unsigned start = i;
-    bool second = false;
+    bool second = false, invalid = false;
     uint32_t left = 0, right = 0;
     for (unsigned d = 0; d < FLANK; ++d) {
         left = (left << 4) | highs(ring, i + d);
@@ -259,17 +259,21 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
             }
         }
         if (begin >= 0 && t - last > 960) {
-            // A shallow hit cannot extend the sampler's deadline. Apply
-            // the same burst boundary while looking back toward it.
-            if (i <= first && t - last > IR_GAP)
+            // A shallow hit cannot extend the sampler's deadline. While
+            // looking back, discard the entire earlier burst at a full
+            // gap, including any framing error in those weak hits.
+            if (i <= first && t - last > IR_GAP) {
                 train.n = 0;
-            else if (!mark(&train, (begin + last) / 2))
-                return PW_IR_INVALID;
+                invalid = false;
+            } else if (!invalid && !mark(&train, (begin + last) / 2)) {
+                if (i > first) return PW_IR_INVALID;
+                invalid = true;
+            }
             begin = -1;
         }
         if (begin < 0) begin = t;
         last = t;
     }
-    if (begin < 0 || !mark(&train, (begin + last) / 2)) return PW_IR_INVALID;
+    if (invalid || begin < 0 || !mark(&train, (begin + last) / 2)) return PW_IR_INVALID;
     return train.n;
 }
