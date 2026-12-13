@@ -646,7 +646,10 @@ impl Link {
                     0x8000,
                     "Emit a pulse followed by darkness"
                 );
-                assert!((128..=132).contains(&(word & 32767)));
+                assert!(
+                    (128..=132).contains(&(word & 32767)),
+                    "Check G46 pulse width against 3/16 of a bit at 80 MHz"
+                );
                 u64::from(word & 32767)
             })
             .sum();
@@ -908,7 +911,10 @@ impl Device {
                 record[6], record[7]
             );
         }
-        assert_eq!(outcome, result);
+        assert_eq!(
+            outcome, result,
+            "Unexpected peer outcome. Inspect the last exchange in unexpected.swir"
+        );
         if result == 0 {
             assert!(
                 s.packets > 5 && s.packets < 25,

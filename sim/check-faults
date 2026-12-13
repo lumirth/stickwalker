@@ -1,20 +1,111 @@
 #!/usr/bin/env python3
 """Check that broken firmware trips a specific observation on the pinned K150."""
+
+import argparse
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT / "build/sim"
+BUILD = ROOT / "build/sim/faults"
+
+# Each edit is made to a disposable firmware tree. The simulator, its
+# independent peer and the observations remain identical to the control.
+FAULTS = {
+    "pulse": (
+        "blank",
+        "main/infrared/transmit.c",
+        "Check G46 pulse width",
+        (b"HIGH_TICKS = 130", b"HIGH_TICKS = 65"),
+    ),
+    "fixed": (
+        "shade",
+        "main/infrared/aim.c",
+        "Unexpected peer outcome",
+        (
+            b"if (ir_aim(&candidate, probe, context))",
+            b"if (false && ir_aim(&candidate, probe, context))",
+        ),
+    ),
+    "receipt": (
+        "receipt",
+        "pokewalker/port/connect.c",
+        "Publish the visit before confirming it on G46",
+        (
+            b"bool durable = editing && pw_host_exchange_end(complete);",
+            b"bool durable = editing;",
+        ),
+        (
+            b"  pw_host_ir_stop(result,",
+            b"  if (editing) pw_host_exchange_end(complete);\n  pw_host_ir_stop(result,",
+        ),
+    ),
+    "early-init": (
+        "blank",
+        "main/board/board.c",
+        "BMI270 upload before power save exit",
+        (
+            b"esp_rom_delay_us(450);\n    if (!write_reg(imu, 0x59, 0))",
+            b"if (!write_reg(imu, 0x59, 0))",
+        ),
+    ),
+    "backlight": (
+        "blank",
+        "main/board/display.c",
+        "panel enabled but dark: check the G38 backlight duty",
+        (b"LEDC_CHANNEL_0, intensity);", b"LEDC_CHANNEL_0, 0);"),
+    ),
+    "stalled-import": (
+        "usb",
+        "main/usb/commands.c",
+        "unexpected USB status 1 for op 6",
+        (b"now >= transfer.deadline", b"now >= transfer.deadline + 60000000"),
+    ),
+    "image": (
+        "blank",
+        "main/board/bmi270_config.bin",
+        "verify the uploaded BMI270 image against the Bosch profile",
+    ),
+}
 
 
-def trial(copy, name, expected=None, case="blank"):
-    print(f"Booting {name}…", flush=True)
-    log = BUILD / f"fault-{name}.log"
+def firmware(copy, name):
+    log = BUILD / f"{name}-build.log"
     with log.open("w") as output:
-        run = subprocess.run(["sim/run", case], cwd=copy, stdout=output, stderr=subprocess.STDOUT)
+        run = subprocess.run(
+            ["tools/build.sh", "build"],
+            cwd=copy,
+            check=False,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+    if run.returncode:
+        raise SystemExit(f"Build failed for {name}. See {log}")
+    (bundle,) = (copy / "dist/firmware").glob("*.swfw")
+    return bundle
+
+
+def trial(bundle, name, case, expected=None):
+    print(f"Booting {name}…", flush=True)
+    log = BUILD / f"{name}.log"
+    with log.open("w") as output:
+        run = subprocess.run(
+            [
+                "sim/run",
+                "--service",
+                "--firmware",
+                bundle,
+                "--output",
+                BUILD / name,
+                case,
+            ],
+            cwd=ROOT,
+            check=False,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
     text = log.read_text()
     if expected is None:
         if run.returncode == 0 and f"Passed {case}" in text:
@@ -25,43 +116,51 @@ def trial(copy, name, expected=None, case="blank"):
     raise SystemExit(f"{name} should produce {expected or 'a normal boot'}. See {log}")
 
 
-def check(copy):
-    for path in ("CMakeLists.txt", "VERSION", "sdkconfig.defaults", "partitions.csv",
-                 "tools/build.sh", "sim/run", "sim/Cargo.toml", "sim/Cargo.lock",
-                 "crates/sw-host/src/protocol/wire.rs"):
+def check(copy, names):
+    for path in (
+        "CMakeLists.txt",
+        "VERSION",
+        "sdkconfig.defaults",
+        "partitions.csv",
+        "tools/build.sh",
+        "tools/package.py",
+        "crates/sw-desktop/app-id",
+    ):
         (copy / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / path, copy / path)
-    for path in ("main", "pokewalker", "sim/src"):
+    for path in ("main", "pokewalker"):
         shutil.copytree(ROOT / path, copy / path)
 
-    trial(copy, "control")
-    trial(copy, "control-usb", case="usb")
-    for source, case, name, old, new, expected in (
-        ("board/board.c", "blank", "early-init", b"esp_rom_delay_us(450);\n    if (!write_reg(imu, 0x59, 0))",
-         b"if (!write_reg(imu, 0x59, 0))", "BMI270 upload before power save exit"),
-        ("board/display.c", "blank", "backlight", b"LEDC_CHANNEL_0, intensity);",
-         b"LEDC_CHANNEL_0, 0);", "panel enabled but dark: check the G38 backlight duty"),
-        ("usb/commands.c", "usb", "stalled-import", b"now >= transfer.deadline",
-         b"now >= transfer.deadline + 60000000", "unexpected USB status 1 for op 6"),
-    ):
-        path = copy / "main" / source
+    print("Building a clean control…", flush=True)
+    control = firmware(copy, "control")
+    for case in dict.fromkeys(FAULTS[name][0] for name in names):
+        trial(control, f"control-{case}", case)
+    for name in names:
+        case, source, expected, *changes = FAULTS[name]
+        path = copy / source
         original = path.read_bytes()
-        if original.count(old) != 1:
-            raise SystemExit(f"Update the {name} mutation in sim/check-faults for {source}")
-        path.write_bytes(original.replace(old, new))
-        trial(copy, name, expected, case)
+        data = bytearray(original)
+        if name == "image":
+            data[32] ^= 1
+        for old, new in changes:
+            if data.count(old) != 1:
+                raise SystemExit(
+                    f"Update the {name} mutation in sim/check-faults for {source}"
+                )
+            data = data.replace(old, new)
+        path.write_bytes(data)
+        trial(firmware(copy, name), name, case, expected)
         path.write_bytes(original)
-
-    path = copy / "main/board/bmi270_config.bin"
-    image = bytearray(path.read_bytes())
-    image[32] ^= 1
-    path.write_bytes(image)
-    trial(copy, "image", "verify the uploaded BMI270 image against the Bosch profile")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("faults", nargs="*", help="choose from " + ", ".join(FAULTS))
+    args = parser.parse_args()
+    if set(args.faults) - FAULTS.keys():
+        parser.error("Choose faults from " + ", ".join(FAULTS))
     BUILD.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("IDF_PATH", str(ROOT / ".deps/esp-idf"))
     os.environ.setdefault("IDF_TOOLS_PATH", str(ROOT / ".deps/idf-tools"))
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
-        check(Path(folder))
+        check(Path(folder), args.faults or FAULTS)

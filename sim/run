@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -32,8 +32,12 @@ def cargo_options(checkout):
             continue
         path = checkout / crate
         if not (path / "Cargo.toml").is_file():
-            sys.exit(f"Missing {path}/Cargo.toml. Pass the esp32sim repo root to --esp32sim.")
-        options.extend(["--config", f'patch."{dep["git"]}".{crate}.path={json.dumps(str(path))}'])
+            sys.exit(
+                f"Missing {path}/Cargo.toml. Pass the esp32sim repo root to --esp32sim."
+            )
+        options.extend(
+            ["--config", f'patch."{dep["git"]}".{crate}.path={json.dumps(str(path))}']
+        )
     # Start from the same versions for dependencies outside the emulator.
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.write_bytes((ROOT / "sim/Cargo.lock").read_bytes())
@@ -53,7 +57,9 @@ def measure(firmware, functions):
         if len(parts) == 3 and parts[1] == "T":
             symbols[parts[2]] = int(parts[0], 16)
     if missing := set(functions) - symbols.keys():
-        sys.exit(f"Choose exported, non-inlined firmware functions. Missing {sorted(missing)}")
+        sys.exit(
+            f"Choose exported, non-inlined firmware functions. Missing {sorted(missing)}"
+        )
     return ",".join(f"{name}={symbols[name]}" for name in functions)
 
 
@@ -137,7 +143,8 @@ def scenarios(executable, output, selected, jobs, env, summary):
 
     failed = []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for name, code, line in pool.map(run, selected):
+        for result in as_completed([pool.submit(run, case) for case in selected]):
+            name, code, line = result.result()
             print(line, file=summary, flush=True)
             if code:
                 failed.append(name)
@@ -158,13 +165,25 @@ def main():
         "--esp32sim", type=Path, metavar="DIR", help="use a local esp32sim checkout"
     )
     parser.add_argument(
-        "--fine", action="store_true", help="one instruction and one sleeping RTC tick at a time"
+        "--fine",
+        action="store_true",
+        help="one instruction and one sleeping RTC tick at a time",
     )
     parser.add_argument(
         "--double-cost", action="store_true", help="charge two cycles per instruction"
     )
-    parser.add_argument(
-        "--service", action="store_true", help="price branches, cache misses, MMIO and DMA service"
+    pricing = parser.add_mutually_exclusive_group()
+    pricing.add_argument(
+        "--service",
+        action="store_true",
+        default=True,
+        help="price branches, cache misses, MMIO and DMA service (default)",
+    )
+    pricing.add_argument(
+        "--ideal",
+        action="store_false",
+        dest="service",
+        help="compare an idealized core without memory or bus stalls",
     )
     parser.add_argument(
         "--mmio",
@@ -179,7 +198,9 @@ def main():
         choices=range(3),
         help="place G5 writes on the last APB edge at this phase with --service",
     )
-    parser.add_argument("--slow-flash", action="store_true", help="use the K150 slow flash profile")
+    parser.add_argument(
+        "--slow-flash", action="store_true", help="use the K150 slow flash profile"
+    )
     parser.add_argument(
         "--time",
         action="append",
@@ -199,7 +220,9 @@ def main():
         metavar="FILE.swfw",
         help="boot an existing package instead of rebuilding",
     )
-    parser.add_argument("--list", action="store_true", help="list the compiled scenarios")
+    parser.add_argument(
+        "--list", action="store_true", help="list the compiled scenarios"
+    )
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
     if args.jobs < 1:
@@ -209,14 +232,20 @@ def main():
     if not args.service and (args.mmio != 9 or args.apb_phase is not None):
         parser.error("Use --service with --mmio and --apb-phase")
     if args.mmio < 3:
-        parser.error("Allow at least one 80 MHz bus period (3 ticks) per register access")
+        parser.error(
+            "Allow at least one 80 MHz bus period (3 ticks) per register access"
+        )
     executable = build_runner(cargo_options(args.esp32sim))
     choices = subprocess.check_output([executable, "--list"], text=True).splitlines()
     if args.list:
         print("\n".join(choices))
         return
     selected = args.cases or choices
-    if not selected or len(set(selected)) != len(selected) or set(selected) - set(choices):
+    if (
+        not selected
+        or len(set(selected)) != len(selected)
+        or set(selected) - set(choices)
+    ):
         parser.error("Choose distinct scenarios from " + ", ".join(choices))
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -224,14 +253,18 @@ def main():
         "tools/esp-rom-elfs/20241011/esp32s3_rev0_rom.elf"
     )
     if not rom.is_file() or hashlib.sha256(rom.read_bytes()).hexdigest() != ROM_SHA256:
-        sys.exit(f"Expected the ESP-IDF 20241011 S3 ROM at {rom}. See docs/building.md.")
+        sys.exit(
+            f"Expected the ESP-IDF 20241011 S3 ROM at {rom}. See docs/building.md."
+        )
     image = bytearray(b"\xff" * (8 << 20))
     for offset, data in segments(output, args.firmware):
         memoryview(image)[offset : offset + len(data)] = data
     digest = hashlib.sha256(image).hexdigest()
     print(f"Flash SHA-256 {digest} · {output}", flush=True)
     firmware = ROOT / "build/firmware"
-    environment = {k: v for k, v in os.environ.items() if not k.startswith("STICK_SIM_")}
+    environment = {
+        k: v for k, v in os.environ.items() if not k.startswith("STICK_SIM_")
+    }
     settings = {
         "TIME": measure(firmware, args.time) if args.time else "",
         "ROM": str(rom),
@@ -246,7 +279,10 @@ def main():
     environment.update({f"STICK_SIM_{k}": v for k, v in settings.items()})
     # Keep the harness and firmware constant across workers even if another
     # experiment rebuilds while a long journey is running.
-    with TemporaryDirectory(dir=output) as tmp, (output / "summary.txt").open("w") as summary:
+    with (
+        TemporaryDirectory(dir=output) as tmp,
+        (output / "summary.txt").open("w") as summary,
+    ):
         runner = Path(tmp) / executable.name
         shutil.copy2(executable, runner)
         flash = Path(tmp) / "firmware.bin"

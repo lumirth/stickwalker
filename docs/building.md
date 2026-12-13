@@ -54,12 +54,12 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 python3 tests/sources.py
 python3 tests/port.py
-infrared/run check conversation
+infrared/run check match route twins
 python3 tests/firmware.py
 python3 tools/lint_text.py
 tools/build.sh build
 infrared/run compiled
-sim/run
+sim/run --firmware dist/firmware/*.swfw connect weak shade receipt
 ```
 
 The [source guide](../SOURCES.md) checks run offline without downloading reference material.
@@ -68,11 +68,17 @@ The [infrared lab](../infrared/README.md) uses Python, Git and a C11
 compiler. `infrared/run check` runs the optics, sampling and peer checks
 with address and undefined-behavior sanitizers. The [protocol checks](protocol.md)
 verify a pair of cancelling bit errors that the game accepts and stores.
-`conversation` adds the first-attempt substitution grid. After installing
-the SDK, `compiled` exercises the independent sampler on the K150 model.
+`match` substitutes the game for one original on the first-attempt grid.
+`twins` replaces both. `route` follows the same walk through five actions.
+Use `infrared/run qualify` for the operating range and surrounding margins.
+After installing the SDK, `compiled` exercises the independent sampler on
+the K150 model.
 
 The [port workflow](../pokewalker/README.md) tests use Python and Git. The firmware tests need a C compiler with address and undefined-behavior sanitizers and zlib. They exercise boot recovery, native record layouts, button mappings and USB commands. They interrupt flash operations and check the recovered image with the Desktop reader. The USB checks call the command handler directly, bypassing the serial transport.
 
-The [simulator](../sim/README.md) boots the compiled app and exercises the board, screen, sleep, USB transport and save recovery. Run `sim/run connect` for a single scenario or `sim/run` for the full suite. It uses the SDK's S3 ROM and the default placeholder artwork.
+The [simulator](../sim/README.md) boots the compiled app from the S3 ROM.
+Run `sim/run connect` to rebuild and play one scenario, or omit scenario
+names for the full suite. `--firmware` boots an existing package. Use
+`sim/check-faults` to exercise the checks with deliberate firmware errors.
 
 See [release instructions](../crates/sw-desktop/release.md) for signing and distribution.

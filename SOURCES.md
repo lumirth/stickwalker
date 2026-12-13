@@ -10,7 +10,7 @@ show the calculations and connect each estimate to its operating conditions.
 | What reaches G5? What does the Stick emit? | [The two optical paths](docs/hardware/infrared.md) |
 | What do we know about each Nintendo endpoint and its timing? | [Walker and cartridge](docs/hardware/peers.md) |
 | What do the peers accept and save? | [Timed protocol experiments](docs/protocol.md) |
-| What can the board simulator establish? | [Independent K150 checks](sim/README.md#simulator-boundary) |
+| What can the board simulator establish? | [Independent K150 checks](sim/README.md#two-views-of-a-conversation) |
 | How do we know a receiver can distinguish two inputs? | [Infrared research guide](infrared/README.md) |
 
 A schematic establishes connections for a board revision. A datasheet limit

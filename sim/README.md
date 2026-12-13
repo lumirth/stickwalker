@@ -1,52 +1,102 @@
-# Booting the StickS3 firmware
+# Play on a simulated StickS3
 
-The harness boots Stickwalker on [the frozen K150](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-freeze.md).
-[The first trial](held-out.md) records the predictions, failures and follow-up
-checks. Use the fork's [independent workloads](https://github.com/lumirth/esp32sim/tree/b97347db/docs/evidence/k150-freeze)
-to evaluate the board itself.
-
-Run from the repo root with the [firmware SDK](../docs/building.md#firmware),
-Rust from rustup and Python 3.11 or newer. Cargo fetches the pinned esp32sim commit.
-No serial port, cartridge, game ROM, personal save or previous run is needed.
+The simulator runs the same ESP32-S3 boot ROM, bootloader and application
+that a Stick runs. Choose a firmware package or build the current tree.
+You need the [firmware SDK](../docs/building.md#firmware), Rust and Python
+3.11 or newer. Each scenario supplies its own flash and player actions.
+The peers, game saves and artwork for the experiments all come from code.
 
 ```sh
-sim/run                  # all scenarios
-sim/run connect          # one cold boot
-sim/run usb recovery     # a selection
-sim/run --fine sleep     # one instruction per core, one sleeping RTC edge
-sim/run --service --time ir_decode --time esp_partition_write walk
-sim/run --double-cost motion
-sim/run --slow-flash recovery
-sim/run --slow-flash --fine recovery
+sim/run --list
+sim/run connect
+sim/run --time ir_decode --time esp_partition_write walk
+sim/run --slow-flash --double-cost --apb-phase 2 contrast receipt
+sim/run --firmware dist/firmware/*.swfw --jobs 2 journey twins
 ```
 
-The default schedule allows 64 instructions per core at one cycle each.
-`--fine` changes scheduling, `--double-cost` changes issue cost and
-`--slow-flash` changes program and erase times. Combine them to investigate
-a timing-sensitive result. Keep a given board profile through cold boots.
+Run from the repository root. Omit the names to play all scenarios.
+A run starts from the same 8 MiB flash image in every process. The
+runner checks the SDK's 20241011 revision 0 ROM by SHA-256. For a
+package, it runs the [firmware checks](../tools/package.py) and lays
+out the bootloader, table and application at the manifest offsets. For a
+local build, IDF supplies the offsets in `flasher_args.json`.
 
-`--service` charges branch, cache, peripheral and DMA work. Use `--time NAME`
-once per exported function to measure its inclusive duration during the
-optical exchange. The observer reads the PC and CALL8 return address, so
-the firmware runs unchanged. Choose a nonrecursive, windowed function.
-Interrupts, scheduling delays and stalls count toward its time.
-Sum only disjoint calls to avoid counting callees twice.
+The default output directory is `build/sim/`. Use `--output DIR` to
+keep a particular experiment. Look in `summary.txt` for the flash hash,
+timing settings and wall times. Each scenario produces `run.log` and
+can write panel PNGs and [Connect reports](../docs/reports.md).
+Selecting several scenarios gives each a subdirectory. Independent
+processes can run concurrently, up to four by default. Use `--jobs 1`
+for a sequential run. The executable and flash image stay fixed across
+the run, even during a subsequent build.
 
-Use `--output DIR` to keep the flash image, panel images and USB reports for
-one campaign together. The default is `build/sim`. The runner prints the
-SHA-256 of the image and uses the same firmware for every boot in that run.
+## Two views of a conversation
 
-Each case starts with a fresh 8 MiB flash image. The runner builds the current
-development firmware, places the files at the offsets in IDF's
-`flasher_args.json`, then runs the S3 mask ROM, bootloader and app. It checks
-the ROM ELF against the SHA-256 of the SDK's 20241011 S3 revision 0 file.
-The firmware build log and screen PNGs are under `build/sim/`. The PNGs show
-the panel RAM at twice native size. Tests inspect the current pixels in memory.
+[The K150 model](https://github.com/lumirth/esp32sim/blob/6ea7b81b4188e27cfa527f2cf06c6a7a3e852b2a/esp32s3/src/board/k150/mod.rs)
+supplies the processor, rails, straps, clocks, flash, display, motion
+sensor, buttons and GPIO. [The first application trial](held-out.md)
+explains how the board was evaluated using unrelated programs before
+Stickwalker booted. The board runs without the game or the optical attachment.
+
+[The optical attachment](src/optical.rs) watches actual GPIO and RMT
+activity. Its inputs are physical. Read the DMA words to recover
+G46's pulse levels and durations. Propagate that light through the
+[optics and the other device](../infrared/bench/port.c). Advance the
+external diode through each load change and dedicated input read.
+Only the resulting pad level reaches the processor. A second Stick
+runs a second machine. The two clocks synchronize to exchange light.
+
+[The observer](../infrared/bench/observer.c) has a different job.
+What did each end deliver, what does the display say, and what remains
+after a cold boot? Read the partner's record of the conversation, the
+panel memory, the NOR contents and the same USB exports available to
+Desktop. The byte comparison accounts for which device was listening
+during discovery and which terminal replies the cartridge waits for.
+Unexpected peer results save `unexpected.swir` for replay.
+
+## Reading the clocks
+
+The default `--service` schedule charges for taken branches, load
+dependencies, cache misses, peripheral accesses and DMA contention.
+One cycle of an active 240 MHz CPU takes 4.17 ns. At 80 MHz quad I/O,
+an uncached 32-byte read takes 8 command, 6 address, 6 dummy and 64
+payload clocks. That's 252 reference ticks. The [schedule](src/main.rs)
+uses 9 reference ticks per peripheral access. Try `--mmio 6` or
+`--mmio 12`. With `--apb-phase 0`, `1` or `2`, G5 writes land
+on the latest 80 MHz edge at the chosen phase. The dedicated input
+retains CPU resolution.
+
+Use `--double-cost` to charge two issue cycles, `--slow-flash` to
+stretch program and erase, and `--ideal` to isolate instruction count
+without service costs. The ideal schedule batches up to 64 instructions.
+`--fine` reduces that batch to one and advances a sleeping RTC one tick
+at a time. [The timing evidence](../docs/hardware/esp32s3.md) explains
+why the costs are varied. The useful comparison is whether a decision
+or deadline changes.
+
+Use `--time NAME` once per nonrecursive, exported LX7 windowed function.
+This needs the ELF of a local build. The observer reads the PC and CALL8
+return address while the optical attachment is present. Inclusive time
+includes callees, interrupts, stalls and scheduling delays. For
+`ir_decode`, the observer also divides time by the actual number of
+retained samples. Compare with [the native experiment](../infrared/qualify/play.c),
+which charges for the same work across many more physical assemblies.
 
 ## What each case observes
 
 | Case | Exercise and check |
 | --- | --- |
+| `journey` | On battery, pair and receive a first walk, meet an original walker, collect gifts, return the companion, then go for another walk. Follow the animation back to the uploaded course and the retained game after each action. Connect USB only at the end. |
+| `pair`, `reset` | Inspect first registration and a cartridge reset separately, including the replies, identity and subsequent cold boot. |
+| `walk`, `lead` | Meet a walker in each role. In `lead` move out to 10 cm and vary the background at 120 Hz. |
+| `visitors` | Shift a full Trainer House history and earn a gift. |
+| `weak`, `bright`, `contrast` | Try a 0.9 mW/sr older walker, 490 µW/cm² steady illumination, then a dim walker 10° off axis against a rippling bright background. Change pad, wiring, leakage, pulse width and clock. |
+| `shade` | Move a shadow across the [thermal source](../infrared/illumination.md) at 2 Hz. Check all turns while the background current swings between 9.96 and 23.15 µA. |
+| `twins` | Meet with independently booted Sticks, check reciprocal records and gifts, reboot and reverse roles. The other player's record must prevent a second gift. |
+| `simultaneous` | Match the two assemblies and press at the same instant. Check the initial collision and discovery under different identities. |
+| `interrupted` | Block the last walker confirmation. Check the original's reward, the Stick's unchanged save and the notice asking the player to check the other screen. |
+| `receipt` | Replay every actual flash write. A gift and the rest of the visit must appear together, before the final optical receipt. Boot on both sides of publication. |
+| `wiring` | Clamp G5 during recharge, verify the wiring notice and check both socket contacts on the LCD. |
 | `blank` | Boot erased storage, see the unpaired screen, cancel a transfer, export and reboot. Check the signature, mirrors and unpaired state. |
 | `cancel` | Send complete 40 ms Side and Front taps inside the masked listen, check the unchanged save and try again. |
 | `silent` | Let all twenty probes go unanswered. Check the USB report, one-line message and return to play. |
@@ -116,52 +166,39 @@ comparison tests and `cargo test --locked -p sw-host` for Desktop. Neither
 needs a ROM. Use a single scenario for routine integration work. Every
 restart runs a fresh boot from the mask ROM. The runner reports wall time
 per case separately from simulated milliseconds. Polling resolution limits
-the timing claims. See [the trial](held-out.md) for measured costs.
+the timing claims. See [the trial](held-out.md) for the first boot costs.
 
 ## Challenge the checks
 
-Run `sim/check-faults` separately. It uses the pinned fork and disposable
-copies of the firmware. Clean blank and USB controls must pass first. Each independent
-edit must reach the scenario and produce the expected diagnostic. A build
-failure or an unrelated timeout fails the check. Logs stay in `build/sim/`.
+Run `sim/check-faults` for all deliberate mistakes or select edits
+with `sim/check-faults pulse fixed receipt`. This builds a disposable
+copy of the firmware and boots the packaged result on the same K150
+with the same peer. Each clean control must pass before any mutation.
+Each change must then reach the scenario and trigger its specific
+observation. Build failures and unrelated timeouts fail the test.
+Read the logs and replay the reports under `build/sim/faults/`.
 
 | Change in the copy | What catches it |
 | --- | --- |
+| Halve each outgoing pulse | The observer measures the high interval at G46. |
+| Keep the opening calibration through `shade` | The original walker cannot complete its exchange. Compare the tracking limits and checksums in the two reports. |
+| Publish after confirming the visit | The same gift survives a reboot, but `receipt` discovers that the last transmission started too early. |
 | Remove the first 450 µs wait after clearing power save | The BMI270 reports an early initialization attempt. The resulting device behavior is undocumented. |
 | Force G38 PWM duty to zero | The panel is enabled but has no illumination. |
 | Hold the unfinished import for another minute | Identify still reports busy after reconnect. |
 | Flip one bit of the embedded BMI270 image | The board compares the uploaded bytes with its independently sourced Bosch profile. |
 
-## Simulator boundary
+## Other board observations
 
-The [same K150 constructor](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/src/board/k150/mod.rs)
-supplies package, straps, clocks, rails and devices to Stickwalker and
-independent programs. The app harness supplies flash contents, USB host
-actions, button presses, motion and observations. Boot polls for an enabled
-panel and a routed, nonzero backlight for up to five simulated seconds.
+The [timeline](https://github.com/lumirth/esp32sim/blob/6ea7b81b4188e27cfa527f2cf06c6a7a3e852b2a/esp32s3/src/timeline.rs)
+schedules button contacts, releases, active execution and RTC wakes.
+The host delivers reset, address and configuration at USB attach. The
+firmware sees 1 ms frame events. The [flash journal](../docs/storage.md)
+experiments boot prefixes of the SPI1 operation log. Complement those
+with [partial writes and driver errors](../tests/storage.c).
 
-- The [S3 timeline](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/src/timeline.rs)
-  schedules button contacts and releases, active execution and RTC wakes.
-  Tests check visible actions, timer and GPIO wakes and saved time.
-  Instruction timing, oscillator bounds and wake races need [separate evidence](../docs/hardware/esp32s3.md).
-- The USB host supplies completed reset, address and configuration requests
-  at attach. The firmware sees 1 ms frame events. This leaves host-specific
-  enumeration latency and electrical reattachment untested.
-- Journal and bank scenarios replay completed operations from the SPI1 log.
-  They check the replay against live flash before booting prefixes. The fork
-  models WIP, polling, power loss and flash startup. [Storage tests](../tests/storage.c)
-  cover assumed partial writes. Exact interrupted bit patterns are unknown.
-- The [board](../docs/hardware/sticks3.md) models digital power and device
-  state. The sine wave tests step counting under a known input. Battery life,
-  gait accuracy, audio quality, analog wake behavior and optical reception
-  remain open. See the independent [rail and reset checks](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-power.md)
-  and [mixed workloads](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-challenge.md).
-- The [G5 input experiments](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-inputs.md)
-  cover selected pad and PCNT paths. The pinned fork adds
-  [dedicated input routing](../infrared/g5.md#dedicated-input) beyond that freeze.
-  Capture, ADC and touch still need independent evidence. Missing emulator behavior
-  cannot disqualify hardware. The [diode, light and peers](../infrared/README.md)
-  belong here in Stickwalker, outside the K150 board model.
-
-A passing boot is evidence for the tested sequence. Establish timing margins
-with the independent probes before relying on cache, DMA or interrupt latency.
+For power sequencing, sleep and board variation, start with the
+[rail and reset checks](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-power.md)
+and [mixed workloads](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-challenge.md).
+For G5 see [input paths](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-inputs.md)
+and [dedicated routing](../infrared/g5.md#dedicated-input).

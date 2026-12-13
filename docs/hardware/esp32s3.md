@@ -1,7 +1,7 @@
 # ESP32-S3 timing and execution
 
 [Manuals, software pins and local copies](../../SOURCES.md#processor-and-tools) ·
-[Board](sticks3.md) · [Simulator checks](../../sim/README.md#simulator-boundary)
+[Board](sticks3.md) · [Simulator checks](../../sim/README.md#two-views-of-a-conversation)
 
 The K150 uses a **PICO-1-N8R8**. PICO-1 v1.2 table 1-1 specifies 8 MB quad
 flash and 8 MB octal PSRAM at 3.3 V. Account for the package's reserved pins

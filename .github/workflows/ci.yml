@@ -21,9 +21,12 @@ jobs:
           cargo clippy --locked --release --manifest-path sim/Cargo.toml --features g5 --example g5 -- -D warnings
           cargo test --locked --release --manifest-path sim/Cargo.toml --features g5 --example g5
           infrared/run compiled
-      - name: Boot and exercise the StickS3 firmware
-        timeout-minutes: 15
-        run: sim/run
+      - name: Boot the packaged firmware and play Connect on the K150
+        timeout-minutes: 30
+        run: |
+          sim/run --firmware dist/firmware/*.swfw --jobs 2 \
+            blank connect weak shade interrupted receipt cancel wiring \
+            settings motion usb journal recovery power-cut sleep
       - name: Check the application harness
         run: |
           cargo test --locked --release --manifest-path sim/Cargo.toml
@@ -53,9 +56,9 @@ jobs:
       - name: Check optics, independent solvers, inference and timed peers
         if: runner.os == 'Linux'
         run: infrared/run check
-      - name: Compare first attempts across the original pair grid
+      - name: Compare first attempts and retained saves across the original pair grid
         if: runner.os == 'Linux'
-        run: infrared/run conversation
+        run: infrared/run match route twins
       - name: Test firmware components with ASan and UBSan
         if: runner.os == 'Linux'
         run: python3 tests/firmware.py
