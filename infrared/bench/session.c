@@ -219,6 +219,13 @@ static void expose(Endpoint *e, Endpoint *other, double now, double end) {
         }
         return;
     }
+    // The ideal ambient-rejecting comparison removes slow light. The
+    // two-pole receiver sees the same lamp that illuminates the bare G5.
+    if (e->lamp.peak) {
+        double w = 2. * acos(-1.) * e->lamp.hz * 1e-6;
+        input.from += e->lamp.peak * sin(e->lamp.phase + w * now);
+        input.to += e->lamp.peak * sin(e->lamp.phase + w * end);
+    }
     Pulse p = detect(&e->front, e->detector, input, rx);
     if (p.end > p.start)
         edge(&e->serial, e->clock, p);

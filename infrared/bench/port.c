@@ -119,6 +119,12 @@ static Port *pad_port(const Fixture *f, unsigned sticks) {
     p->pad.board = f->board;
     p->pad.board.background += t.dc * f->board.diode.sensitivity;
     p->pad.environment = f->light;
+    if (t.lamp.peak) {
+        assert(!f->light.ripple_ua && "Choose shared light or local electrical ripple");
+        p->pad.environment.ripple_ua = t.lamp.peak * f->board.diode.sensitivity;
+        p->pad.environment.hz = t.lamp.hz;
+        p->pad.environment.phase = t.lamp.phase;
+    }
     p->stick = station(koi6002ae, 0);
     p->stick->pin = p;
     p->stick->illuminate_pin = illuminate_pad;

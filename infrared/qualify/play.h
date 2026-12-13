@@ -21,5 +21,7 @@ typedef struct {
 Service regular(void);
 Score play(const Fixture *f, Service price, unsigned mode, bool refusal, const uint8_t *initial,
            uint8_t *final);
+void field(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped,
+           bool fringe);
 void matches(void);
 void route(void);

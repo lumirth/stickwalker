@@ -216,7 +216,27 @@ static void sensitivity(Part part, Detector d) {
     }
 }
 
+static void lamp(void) {
+    const double rate = 120, period = 1e6 / rate;
+    for (unsigned i = 0; i < 2; ++i) {
+        double peak = i ? 80 : 24.5;
+        Frontend f = settled_lamp(490, peak, rate, .63);
+        Frontend start = f;
+        Detector d = {FILTER_DECISION, 2.2, true};
+        for (unsigned j = 0; j < 8192; ++j) {
+            double a = 2 * acos(-1.) / 8192, dt = period / 8192;
+            Span s = {j * dt, (j + 1) * dt, peak * sin(.63 + a * j), peak * sin(.63 + a * (j + 1))};
+            detect(&f, d, s, (Recovery){0});
+        }
+        assert(fabs(f.fast - start.fast) < 1e-5 && fabs(f.slow - start.slow) < 1e-5 &&
+               "Initialize both detector poles to their steady periodic response");
+        assert(f.edges == i &&
+               "At 120 Hz about 8% of the lamp amplitude reaches the 4.5 µW/cm² decision");
+    }
+}
+
 static void ambient(void) {
+    lamp();
     // IrPHY table 8 total RMS is about 1.05 nA at the example detector.
     assert(fabs(noise_rms(490) * 17.2 - 1.05) < .02);
     assert(noise_rms(490) > noise_rms(0));

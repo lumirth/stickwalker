@@ -14,6 +14,7 @@ extern const Mount trimmed;
 
 typedef struct {
     Mount mount;
+    Lamp lamp;
     double height; // right sight above the left, cm
     double cm, lateral, yaw, throughput;
     double drive[2];       // Independent optical output factors, not battery voltages

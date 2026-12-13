@@ -341,6 +341,11 @@ void envelope(void);
 void standard(bool expanded);
 
 int main(int argc, char **argv) {
+    if (argc == 7 && (!strcmp(argv[1], "--field") || !strcmp(argv[1], "--fringe"))) {
+        field(atoi(argv[2]), atoi(argv[3]), argv[4], atof(argv[5]), atoi(argv[6]),
+              !strcmp(argv[1], "--fringe"));
+        return 0;
+    }
     if (argc == 7 && !strcmp(argv[1], "--diversity")) {
         diversity(atoi(argv[2]),atoi(argv[3]),argv[4],atof(argv[5]),atoi(argv[6]));
         return 0;

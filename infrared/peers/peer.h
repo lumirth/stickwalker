@@ -41,6 +41,7 @@ typedef struct {
 } Recovery;
 Recovery recovery(double tx_end, double origin, double duration, double initial_multiple);
 Frontend settled(double background);
+Frontend settled_lamp(double background, double peak, double hz, double phase);
 Pulse detect(Frontend *f, Detector detector, Span input, Recovery rx);
 double noise_rms(double ambient);
 

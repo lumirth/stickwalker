@@ -31,6 +31,24 @@ For the underlying evidence see [parts and wiring](../docs/hardware/infrared.md)
 and the [source archive](../SOURCES.md). [TASKS](../TASKS.md) describes
 the work between an experiment and a player using Connect.
 
+## A different instrument on every run
+
+`infrared/run field --first 61001 --count 120 --noise-mv 2` plays
+the actual game against a cartridge or original walker. Read one CSV
+row as two exchanges in the same surroundings. First give the player
+an original and score both ends, then give them a Stick. `g5` and
+`partner` are the peak irradiances reaching the two receivers after
+substitution, in µW/cm². `wrong` counts raw reader publications that
+disagree with the sender, before the game checks the packet.
+
+Change `--timing` to `posted`, `long` or `busy` to reprice the same
+operations. Use `--lumped` for the fast constant-capacitance comparison.
+Use `fringe` in place of `field` to reduce the original's drive,
+widen the beam search and explore weaker Stick transmitters. Pick an
+index with `--first N --count 1` to reproduce that pair. [The placements](qualify/field.c)
+and [assembly coordinates](qualify/assembly.c) are deterministic. Their
+relative frequencies describe coverage of the chosen space.
+
 ## Run the lab
 
 From the repository root, use Python 3, Git and a C11 compiler with

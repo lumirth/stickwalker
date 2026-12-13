@@ -6,6 +6,10 @@
 
 typedef enum { STOP_END, PULSE_END } RecoveryOrigin;
 
+typedef struct {
+    double peak, phase, hz; // peak departure from DC, µW/cm²
+} Lamp;
+
 // All endpoint times except the walker's native counters are in µs.
 typedef struct {
     double period, pause, spi_byte, processing, write_gap;
@@ -54,6 +58,7 @@ typedef struct {
     Walker *walker;
     Cartridge *cart;
 
+    Lamp lamp;
     Ray interference;
     double half_period, modulation; // Additional at-port square wave, µs and µW/cm²
     Frontend front;

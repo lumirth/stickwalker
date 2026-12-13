@@ -233,34 +233,16 @@ void stability(void) {
                 }
 }
 
-static double radical(unsigned n, unsigned p) {
-    double result = 0, scale = 1.;
-    while (n) {
-        scale /= p;
-        result += (n % p) * scale;
-        n /= p;
-    }
-    return result;
-}
-
 void diversity(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped) {
     // Equal optical power links the ambient and modulated currents at a
     // given sensitivity. Coordinates probe the set, without population weights.
-    Timing c = APB;
-    while (c < TIMINGS && strcmp(cost, timing[c]))
-        c++;
-    assert(c < TIMINGS);
+    Timing c = schedule_for(cost);
     puts("trial,base,peak,pf,pull,up,trip,gain,price,calls,period,early,middle,late,stride,before,"
          "during,after,q,spread,trigger,words,out,correct");
     for (unsigned i = first; i < first + count; ++i) {
         Source d = {.pad = {.board = specimen(0), .model = lumped ? LUMPED : JUNCTION}};
         Board *b = &d.pad.board;
-        b->diode.fixed_pf = 2 + 4 * radical(i, 2);
-        b->pull_kohm = 32 + 26 * radical(i, 3);
-        b->pull_up_kohm = 32 + 26 * radical(i, 5);
-        b->threshold = 1.15 + .74 * radical(i, 7);
-        b->physics.hysteresis = .2;
-        b->diode.sensitivity = .03 + .03 * radical(i, 11);
+        *b = assembly(i);
         double base = (double[]){0, 20, 60, 100, 230, 490}[(unsigned)(6 * radical(i, 13))];
         b->background = base * b->diode.sensitivity + .003;
         d.pad.environment = (Disturbance){.ripple_ua = base * b->diode.sensitivity *

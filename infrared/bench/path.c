@@ -160,11 +160,17 @@ void configure_endpoint(Endpoint *e, Trial t, unsigned side, unsigned sticks) {
     e->detector.bandpass = t.filtered;
     e->detector.decision = t.sensitivity[side] * (t.filtered ? FILTER_DECISION : e->part.high);
     e->front = settled(t.dc);
+    if (e->detector.bandpass && t.lamp.peak) {
+        assert(t.lamp.peak <= t.dc && t.lamp.hz > 0 && t.lamp.hz < 500);
+        e->lamp = t.lamp;
+        double phase = t.lamp.phase + 2 * acos(-1.) * t.lamp.hz * e->start * 1e-6;
+        e->front = settled_lamp(t.dc, t.lamp.peak, t.lamp.hz, phase);
+    }
     if (t.khz) {
         e->half_period = 500 / t.khz;
         e->modulation = .3;
     }
-    e->part.recovery = t.latency[side];
+    if (t.latency[side] > 0) e->part.recovery = t.latency[side];
     e->initial_multiple = t.multiple;
     e->recovery_from = t.origin;
 }

@@ -81,6 +81,16 @@ Frontend settled(double background) {
     return (Frontend){.fast = background, .slow = background, .background = background};
 }
 
+// A source already flickering when the player presses Connect has run
+// through both poles. The amplitude and phase follow 1 / (1 + jωτ).
+Frontend settled_lamp(double background, double peak, double hz, double phase) {
+    Frontend f = settled(background);
+    double w = hz * 2 * acos(-1.) / 1e6, a = w / fast, b = w / slow;
+    f.fast += peak * (sin(phase) - a * cos(phase)) / (1 + a * a);
+    f.slow += peak * (sin(phase) - b * cos(phase)) / (1 + b * b);
+    return f;
+}
+
 // In the hard limit no crossing survives until full sensitivity. For
 // finite loss, the threshold falls linearly from a multiple of the normal
 // threshold at origin. The UART remains half duplex in both cases.
