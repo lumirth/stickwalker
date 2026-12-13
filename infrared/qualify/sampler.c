@@ -41,7 +41,7 @@ static void charge_pin(Sampler *s, Exposure e, bool entry) {
 static uint16_t measure(Sampler *s, Exposure e, bool entry) {
     unsigned c = s->price.issue;
     charge_pin(s, e, entry);
-    s->tick += (49 + e.during) * c;
+    s->tick += (51 + e.during) * c;
     write_pin(s, e.finish);
     s->tick += (3 + e.after) * c + s->price.branch;
     unsigned high = 0;
@@ -81,7 +81,8 @@ int listen_radio(Sampler *s, const Receiver *r, unsigned wait_us, uint8_t wire[P
         if (i >= 3 && q >= 7 && gate.after < limit)
             gate.after++;
         s->ring[i & (IR_RING - 1)] = word;
-        if (i >= 3 && (s->ring[(i - 3) & (IR_RING - 1)] >> 12) >= q + IR_TRIGGER) {
+        unsigned valley = (s->ring[(i - 3) & (IR_RING - 1)] >> 12) + IR_TRIGGER;
+        if (i >= 6 && q >= valley && (s->ring[(i - 6) & (IR_RING - 1)] >> 12) >= valley) {
             if (first == INT_MAX)
                 first = i;
             deadline = s->tick + IR_GAP;

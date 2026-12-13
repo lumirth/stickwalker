@@ -73,13 +73,16 @@
     addx2 a12, a13, a12
     s16i a11, a12, 0
 
-    // Trigger on a fall from three gates ago. Only frames the acquisition.
-    // The reader has all the counts, including the ones before the trigger.
-    extui a11, a6, 8, 4
+    // A pulse falls and recovers. Slewing back from a saturated count
+    // after our own transmission produces a fall alone. Look three gates
+    // to either side. The ring retains the beginning of the pulse.
+    extui a11, a6, 20, 4           // q[i-6]
+    minu a11, a11, a8              // min(q[i-6], q[i])
+    extui a13, a6, 8, 4            // q[i-3]
     slli a6, a6, 4
     or a6, a6, a8
     l32i a12, a2, 40               // contrast less one, 8 inhibits
-    add.n a12, a12, a8
+    add.n a12, a12, a13
     sub a12, a12, a11
     l32i a13, a2, 36               // quiet interval
     add.n a13, a13, a9

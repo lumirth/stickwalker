@@ -10,8 +10,8 @@ enum {
     IR_STAMP = 4095,
     IR_GAP = 400 * 240, // µs to cycles at 240 MHz
     IR_HEAD = 24,
-    IR_ADVANCE = 32,
-    IR_RETARD = 44,
+    IR_ADVANCE = 56,
+    IR_RETARD = 76,
     IR_EARLY = 0xcccc, // any of four successive counts greater than three
     IR_TRIGGER = 2,
 };

@@ -52,7 +52,33 @@ static Emitter walker(double peak) {
 
 static const uint8_t examples[] = {0x00, 0xff, 0x56, 0xc5, 0xaa, 0x00, 0xff, 0x33};
 
+static void check_turn(void) {
+    // A long reply can span half a lighting period. The feedback loop
+    // must be free to walk off the rail without declaring a packet.
+    for (int j = -8; j <= 8; j++) {
+        Source d = {.pad.board = specimen(0)};
+        d.pad.environment = (Disturbance){.trip_mv = 1., .seed = 0x93921};
+        d.pad.board.diode.sensitivity = .035;
+        d.pad.board.background = 3.975;
+        Sampler s = setup(&d, FAST);
+        Receiver r;
+        assert(ir_aim(&r, ask, &s));
+        d.pad.board.background += .1 * j;
+        s.tick += 11806 * 240;
+        Result v = send_train(&s, &r, walker(36), 1250 * 240, examples, sizeof(examples));
+        if (!v.correct) {
+            fprintf(stderr, "turn %.3f: first=%u words=%u result=%d\n", d.pad.board.background,
+                    s.trigger, s.words, v.bytes);
+            for (int k = 0; k < 64; k++)
+                fprintf(stderr, "%d", s.ring[k] >> 12);
+            fputc('\n', stderr);
+        }
+        assert(v.correct && "Wait for the answer while recovering from changed ambient light");
+    }
+}
+
 void check_radio(void) {
+    check_turn();
     for (int unit = 0; unit < 4; ++unit) {
         Source d = {.pad.board = specimen(unit)};
         Sampler s = setup(&d, APB);
