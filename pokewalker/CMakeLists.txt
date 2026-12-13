@@ -30,6 +30,7 @@ idf_component_register(
     port/drivers/pw_eeprom_m95512_io.c
     port/drivers/pw_nt7508.c
     port/drivers/pw_player_input.c
+    port/connect.c
     port/eeprom.c
     port/lifecycle.c
   INCLUDE_DIRS "include"

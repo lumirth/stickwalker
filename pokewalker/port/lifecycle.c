@@ -8,6 +8,7 @@
 #include "application/pw_nt7508.h"
 #include "application/pw_power.h"
 #include "application/pw_main.h"
+#include "support/ir.h"
 #include "application/pw_rtc.h"
 #include <string.h>
 
@@ -238,6 +239,20 @@ uint64_t pw_tick(void)
     } else {
       acceleration_available = pw_host_acceleration(next_sample, acceleration);
       MainTick();
+      if (g_task == IrProtocolTick) {
+        /* Run to a protocol boundary before USB, sleep, steps or autosave can
+         * observe the working image. Motion resumes with a fresh sample ring. */
+        IrProtocolTick();
+        now = pw_host_now_us();
+        calendar_now = pw_host_calendar_us();
+        next_frame = next_sample = now;
+        previous_levels = input_levels = input_pending = 0;
+        g_state.buttons = g_state.previousButtons = g_state.pressedButtons = 0;
+        g_state.events.bits.uiRefreshPending = 1;
+        apply_elapsed_time(calendar_now);
+        pw_keep_awake();
+        break;
+      }
     }
     bool inactive =
         (g_state.flags.byte & SYSTEM_MODE_MASK) == SYSTEM_MODE_INACTIVE &&

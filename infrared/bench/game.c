@@ -1,0 +1,373 @@
+// The actual Connect foreground speaks through the same host ABI on the
+// desktop and on the board. Only this side of the ABI can see both images.
+#include "../../tests/game.h"
+#include "bytes.h"
+#include "hgss.h"
+#include "pokewalker_host.h"
+#include "stroll.h"
+#include <assert.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef enum {
+    CLEAN,
+    BAD_SUM,
+    STALE_TOKEN,
+    WRONG_PAGE,
+    MALFORMED_LZ,
+    EARLY_COMMIT,
+    OTHER_RECORD,
+    NO_COMMIT,
+    CANCEL_PREPARED,
+} Fault;
+typedef struct {
+    Host host;
+    const Game *game;
+    Hgss ds;
+    Walker *other;
+    bool lead, drop_finish;
+    uint64_t epoch;
+    uint64_t since;
+    unsigned attempts, max_turn, erases, sent, heard;
+    bool joined;
+    int cancel_at;
+    Fault fault;
+    bool injected;
+} TrialGame;
+
+static const RuntimeState *state(const TrialGame *t) {
+    return t->game->state;
+}
+
+static bool start(void *arg) {
+    TrialGame *t = arg;
+    t->since = t->host.now;
+    t->erases = t->host.erases;
+    t->epoch = t->since - 2000;
+    if (t->other && !t->lead)
+        begin(t->other, 0);
+    t->attempts = t->max_turn = t->sent = t->heard = 0;
+    return true;
+}
+
+static void stop(void *arg) {
+    TrialGame *t = arg;
+    assert(t->host.erases == t->erases && "Reserve flash before discovery");
+}
+
+static bool send(void *arg, const uint8_t *b, unsigned count) {
+    TrialGame *t = arg;
+    t->attempts += count == 1;
+    unsigned delay = t->host.now - t->since;
+    if (delay > t->max_turn)
+        t->max_turn = delay;
+    uint64_t at = t->host.now;
+    t->host.now += (count * 10000000u + 115199) / 115200;
+    t->sent += count;
+    Hgss *ds = &t->ds;
+    if (t->other) {
+        if (delay > 90000)
+            fprintf(stderr, "slow peer turn %02x %u us\n", b[0] ^ 0xaa, delay);
+        assert(delay <= 90000 && "Budget peer history and final publication");
+        if (t->lead && count == 1) {
+            begin(t->other, 4000 * GRID_PER_US);
+            return true;
+        }
+        Burst burst = {.start = ceil((at - t->epoch) * GRID_PER_US), .size = count};
+        memcpy(burst.wire, b, count);
+        deliver(t->other, burst);
+        return true;
+    }
+    if (ds->state > LINKED) {
+        assert(count == 8 && ((b[0] ^ 0xaa) == 0x68 || (b[0] ^ 0xaa) == 0x50));
+        return true;
+    }
+    if (delay > 90000)
+        fprintf(stderr, "slow turn %02x %u us at page %u\n", b[0] ^ 0xaa, delay, ds->pages);
+    assert(delay <= 90000 && "Keep the full turn inside the earlier peer deadline");
+    read_range(ds, t->host.now * 33514 / 64000, count, b);
+    return true;
+}
+
+// Recompute a valid checksum when exercising semantic guards. The wire has
+// already been whitened. Except BAD_SUM each change crosses the frame check.
+static void reseal(uint8_t *wire, unsigned n) {
+    unsigned sum = 2;
+    for (unsigned i = 0; i < n; i++)
+        if (i != 2 && i != 3)
+            sum += (wire[i] ^ 0xaa) << (i % 2 ? 0 : 8);
+    while (sum > 65535)
+        sum = (sum >> 16) + (sum & 65535);
+    wire[2] = sum ^ 0xaa;
+    wire[3] = (sum >> 8) ^ 0xaa;
+}
+
+static int inject(TrialGame *t, uint8_t *out, unsigned n) {
+    unsigned cmd = out[0] ^ 0xaa;
+    if (t->injected || n < 8)
+        return n;
+    switch (t->fault) {
+    case CLEAN:
+        return n;
+    case NO_COMMIT:
+    case CANCEL_PREPARED:
+        if (cmd != 0x38)
+            return n;
+        t->injected = true;
+        return t->fault == NO_COMMIT ? 0 : PW_IR_CANCELLED;
+    case MALFORMED_LZ:
+        if ((cmd & 0x7f) || n < 15 || n == 136)
+            return n;
+        out[12] = 0x80 ^ 0xaa; // Match with no previous bytes
+        break;
+    case OTHER_RECORD:
+        if (t->ds.segment != RECORD || t->ds.address != 0xd480)
+            return n;
+        out[8 + 8] ^= 4;
+        break;
+    default:
+        if (t->ds.pages != 295)
+            return n;
+        if (t->fault == BAD_SUM)
+            out[2] ^= 4;
+        if (t->fault == STALE_TOKEN)
+            out[5] ^= 4;
+        if (t->fault == WRONG_PAGE)
+            out[0] ^= 128;
+        if (t->fault == EARLY_COMMIT) {
+            out[0] = 0x38 ^ 0xaa;
+            out[1] = 1 ^ 0xaa;
+            n = 8;
+        }
+        break;
+    }
+    t->injected = true;
+    if (t->fault != BAD_SUM)
+        reseal(out, n);
+    return n;
+}
+
+static int receive(void *arg, uint8_t *out, unsigned timeout) {
+    TrialGame *t = arg;
+    Hgss *ds = &t->ds;
+    t->heard++;
+    if (t->heard == t->cancel_at)
+        return PW_IR_CANCELLED;
+    if (t->other) {
+        Burst b = t->other->tx;
+        if (!b.size || (t->drop_finish && (b.wire[0] ^ 0xaa) == 0x16)) {
+            t->host.now += timeout;
+            return 0;
+        }
+        uint64_t at = t->epoch + ceil(b.start / GRID_PER_US);
+        assert(at >= t->host.now && at - t->host.now < timeout);
+        t->host.now = at + ceil(b.size * CHAR_TIME / GRID_PER_US) + 300;
+        t->since = t->host.now;
+        memcpy(out, b.wire, b.size);
+        return b.size;
+    }
+    if (!ds->writes) {
+        t->host.now += timeout;
+        return 0;
+    }
+    unsigned n = ds->size[0];
+    memcpy(out, ds->wire[0], n);
+    if (ds->writes == 2 && t->joined) {
+        memcpy(out + n, ds->wire[1], ds->size[1]);
+        n += ds->size[1];
+    }
+    t->host.now += 4000 + n * 10000000u / 115200 + 300;
+    t->since = t->host.now;
+    ds->writes = 0;
+    return inject(t, out, n);
+}
+
+static void init(TrialGame *t, unsigned id, unsigned program_us) {
+    void *lib = dlopen("./game.so", RTLD_NOW | RTLD_LOCAL);
+    if (!lib)
+        fprintf(stderr, "%s\n", dlerror());
+    assert(lib);
+    *t = (TrialGame){.game = dlsym(lib, "game")};
+    assert(t->game);
+    t->host = (Host){.context = t,
+                     .id = id,
+                     .program_us = program_us,
+                     .start = start,
+                     .stop = stop,
+                     .send = send,
+                     .receive = receive};
+    t->game->init(&t->host, NULL);
+}
+
+static void enter(TrialGame *t) {
+    const Game *g = t->game;
+    unsigned begins = t->host.starts;
+    g->step(0);
+    assert(state(t)->view == VIEW_HOME);
+    if (state(t)->flags.bits.registered) {
+        g->step(CENTER);
+        assert(state(t)->view == VIEW_MAIN_MENU);
+        g->step(0);
+    }
+    unsigned before = t->host.frames;
+    g->step(CENTER);
+    assert(t->host.starts == begins + 1 && t->host.stops == t->host.starts);
+    assert(t->host.frames >= before + 2 && "Present both connection frames");
+}
+
+static void operate(TrialGame *t, HgssJob *j, DsMode mode, unsigned result, unsigned view) {
+    j->mode = mode;
+    t->ds = (Hgss){.job = j, .token = 0x1f85d602 ^ (uint32_t)t->host.now};
+    enter(t);
+    if (t->ds.result != result || state(t)->view != view || t->attempts != 1) {
+        fprintf(
+            stderr,
+            "mode %02x result %u errors %u view %u ir %u attempts %u cmd %02x pages %u reads %u\n",
+            mode, t->ds.result, t->ds.errors, state(t)->view, state(t)->irResult, t->attempts,
+            t->ds.wire[0][0] ^ 0xaa, t->ds.pages, t->ds.reads);
+        abort();
+    }
+    assert(!t->ds.errors);
+    if (result == 15)
+        printf("Game %02x %s %u us flash, longest reply %u us, %u TX bytes\n", mode,
+               j->compressed ? "LZ" : "plain", t->host.program_us, t->max_turn, t->sent);
+}
+
+static void check_console(bool packed, unsigned program_us) {
+    TrialGame t;
+    init(&t, 0x6b, program_us);
+    HgssJob j;
+    console_data(&j, 0x5317eac3, packed);
+    t.joined = packed;
+    uint8_t image[65536], before[65536];
+    t.game->copy(before);
+    t.cancel_at = 310;
+    operate(&t, &j, DS_SEND, 0, VIEW_HOME);
+    assert(t.ds.pages > 281);
+    t.game->copy(image);
+    assert(!memcmp(before, image, sizeof(image)) && "Cancel restores even overlapped pages");
+    t.game->boot();
+    t.cancel_at = 0;
+    if (packed) {
+        for (Fault f = BAD_SUM; f <= CANCEL_PREPARED; f++) {
+            t.fault = f;
+            t.injected = false;
+            operate(&t, &j, DS_SEND, 0, f == CANCEL_PREPARED ? VIEW_HOME : VIEW_IR_RESULT);
+            assert(t.injected && !state(&t)->flags.bits.registered);
+            t.game->boot();
+            t.game->copy(image);
+            assert(!memcmp(before, image, sizeof(image)) && "Rollback must survive reboot");
+        }
+        t.fault = CLEAN;
+    }
+    operate(&t, &j, DS_SEND, 15, VIEW_WALK_START);
+    assert(state(&t)->flags.bits.registered && state(&t)->flags.bits.hasPokemon);
+    t.game->boot();
+    t.game->copy(image);
+    assert(!memcmp(image + 0x280, j.resources, sizeof(j.resources)));
+    assert(!memcmp(image + 0x8f00, j.course, sizeof(j.course)));
+    assert(!memcmp(image + 0xcc00, j.record, sizeof(j.record)));
+    assert(image[0xed + 16] == 0x6b && !memcmp(image + 0xed + 16, j.record + 8, 40));
+    assert(!memcmp(image + 0xed, j.trainer, 16));
+    assert(state(&t)->flags.bits.registered && state(&t)->flags.bits.hasPokemon);
+    operate(&t, &j, DS_SEND, 4, VIEW_IR_RESULT);
+    assert(state(&t)->irResult == IR_RESULT_REJECTED);
+    t.game->boot();
+    operate(&t, &j, DS_COLLECT, 15, VIEW_WALK_END);
+    assert(state(&t)->flags.bits.hasPokemon && j.walk[0x8c + 132] == 0x19);
+    t.game->boot();
+    j.trainer[12] ^= 8;
+    operate(&t, &j, DS_RETURN, 11, VIEW_IR_RESULT);
+    j.trainer[12] ^= 8;
+    t.game->boot();
+    operate(&t, &j, DS_RETURN, 15, VIEW_WALK_END);
+    assert(!memcmp(j.name, j.course, sizeof(j.name)));
+    t.game->boot();
+    assert(state(&t)->flags.bits.registered && !state(&t)->flags.bits.hasPokemon);
+    j.course[0] = 133;
+    j.trainer[4] ^= 1;
+    operate(&t, &j, DS_UPDATE, 15, VIEW_WALK_START);
+    t.game->boot();
+    assert(state(&t)->flags.bits.hasPokemon);
+    t.game->copy(image);
+    assert(!memcmp(image + 0x8f00, j.course, sizeof(j.course)));
+}
+
+static void play_until_home(TrialGame *t) {
+    unsigned before = t->host.frames;
+    for (unsigned i = 0; i < 240 && state(t)->view != VIEW_HOME; i++)
+        t->game->step(0);
+    assert(state(t)->view == VIEW_HOME && t->host.frames > before);
+}
+
+static void check_meeting(bool lead, bool lost) {
+    TrialGame t;
+    init(&t, 33, 5000);
+    HgssJob j;
+    console_data(&j, 0x9a16, true);
+    operate(&t, &j, DS_SEND, 15, VIEW_WALK_START);
+    play_until_home(&t);
+    uint8_t before[65536], after[65536];
+    t.game->copy(before);
+    Walker w;
+    provision(&w, 44, WALKER_SSU);
+    w.storage.program = 5000 * GRID_PER_US;
+    w.image[0x8f00 + 140 + 16] = 108;
+    w.state.dailySteps = 101;
+    w.state.hourSteps = 11;
+    t.other = &w;
+    t.lead = lead;
+    t.drop_finish = lost;
+    enter(&t);
+    if (state(&t)->irResult != (lost ? IR_RESULT_CONNECTION_ERROR : IR_RESULT_NONE))
+        fprintf(stderr, "peer %d lost %d result %u w %u cmd %02x turns %u\n", lead, lost,
+                state(&t)->irResult, w.state.irResult, w.tx.wire[0] ^ 0xaa, t.heard);
+    assert(t.attempts == 1 && state(&t)->view == (lost ? VIEW_IR_RESULT : VIEW_PEER));
+    assert(w.done && w.state.irResult == IR_RESULT_NONE);
+    assert(!memcmp(w.image + 0xde24, j.record, sizeof(j.record)));
+    assert(w.image[0xce80 + 0x8c + 132] == 9); // Higher step total, even index.
+    assert(w.image[0xce80 + 72] == 108);
+    if (!lost)
+        play_until_home(&t);
+    t.game->boot();
+    t.game->copy(after);
+    if (!lost) {
+        assert(!memcmp(after + 0xde24, w.image + 0xcc00, 548));
+        assert(!memcmp(after + 0xf6c0, "\0\0\0\x65\0\x0b", 6));
+        assert(after[0xce80 + 72] == 109 && after[0xce80 + 76] == 0);
+        assert(after[0xce80 + 0x8c + 136 + 132] == 10);
+    } else {
+        assert(!memcmp(before + 0xb800, after + 0xb800, 0x4800));
+    }
+    unsigned longest = t.max_turn;
+    w.now = w.storage.ready = 0;
+    t.drop_finish = false;
+    enter(&t);
+    assert(state(&t)->irResult == IR_RESULT_PEER_ALREADY_SEEN);
+    assert(w.done && w.state.irResult == IR_RESULT_PEER_ALREADY_SEEN);
+    t.game->boot();
+    t.game->copy(before);
+    assert(!memcmp(before + 0xb800, after + 0xb800, 0x4800));
+    printf("Game %s peer %s, slow-flash max reply %u us, rematch suppressed\n",
+           lead ? "leads" : "follows", lost ? "lost confirmation" : "reward", longest);
+    t.other = NULL;
+    operate(&t, &j, DS_COLLECT, 15, VIEW_WALK_END);
+    assert(j.walk[72] == (lost ? 0 : 109));
+    if (!lost)
+        assert(!memcmp(j.friends, w.image + 0xcc00, 548));
+    play_until_home(&t);
+    operate(&t, &j, DS_RETURN, 15, VIEW_WALK_END);
+    assert(!j.walk[72] && "Never collect a gift twice");
+    play_until_home(&t);
+}
+
+void check_game(void) {
+    check_meeting(false, false);
+    check_meeting(true, false);
+    check_meeting(true, true);
+    check_console(false, 800);
+    check_console(true, 5000);
+}

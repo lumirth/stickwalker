@@ -91,6 +91,7 @@ void finish_walker(void) {
         ScratchReset();
         memcpy(ScratchAlloc(sizeof(ScratchStorage)), &g_work.motion.scratch,
                sizeof(ScratchStorage));
+        PeerStoreHistory();
         PeerFinalize();
         break;
     default:

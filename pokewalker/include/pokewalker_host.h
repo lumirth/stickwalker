@@ -50,6 +50,15 @@ bool pw_host_exchange_begin(void);
 bool pw_host_exchange_step(void);
 bool pw_host_exchange_end(bool publish);
 
+/* A burst carries wire bytes, including the transport XOR. Receive returns
+ * a byte count, zero on idle, or a negative result. The timeout limits
+ * waiting for the first character. Always finish a burst already underway. */
+enum { PW_IR_CANCELLED = -1, PW_IR_INVALID = -2, PW_IR_CAPACITY = 144 };
+bool pw_host_ir_start(void);
+bool pw_host_ir_send(const uint8_t *wire, unsigned count);
+int pw_host_ir_receive(uint8_t wire[PW_IR_CAPACITY], uint32_t timeout_us);
+void pw_host_ir_stop(void);
+
 /* The applied calendar timestamp is the last whole second reflected in state. */
 bool pw_host_runtime_load(PwRuntimeState *state);
 void pw_host_runtime_checkpoint(const PwRuntimeState *state);

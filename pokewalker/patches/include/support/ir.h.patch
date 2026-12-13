@@ -1,0 +1,17 @@
+--- a/include/support/ir.h
++++ b/include/support/ir.h
+@@ -20,12 +20,9 @@
+  * receive bursts reuse it, so retain incoming values before those operations.
+  */
+ u8 *IrPayload(void);
+-/* Initialize the shared IR workspace and peripherals and send a probe.
+- * The caller installs IrProtocolTick as the foreground task. */
++/* The caller installs IrProtocolTick after drawing the two connection frames. */
+ void IrBegin(void);
+-/* Accumulate a burst, settle the handshake, then dispatch application packets
+- * and bulk transfers. Completion stops the peripherals and applies the queued
+- * action through IrComplete, which chooses the next foreground task. */
++/* Own the foreground for one exchange. IrComplete selects the next view. */
+ void IrProtocolTick(void);
+ 
+ void IrInit(void);

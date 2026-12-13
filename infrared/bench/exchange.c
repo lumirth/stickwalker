@@ -1,4 +1,5 @@
 #include "hgss.h"
+#include "bytes.h"
 #include "stroll.h"
 #include "walker.h"
 #include <assert.h>
@@ -15,7 +16,7 @@ static void idle_before(Walker *w, u32 until) {
     }
 }
 
-static void deliver(Walker *w, Burst b) {
+void deliver(Walker *w, Burst b) {
     assert(b.size && b.start >= w->now);
     u32 at = b.start;
     for (unsigned i = 0; i < b.size; i++) {
@@ -33,7 +34,7 @@ static void deliver(Walker *w, Burst b) {
     assert(!w->state.irReceivedBytes);
 }
 
-static void expire(Walker *w, unsigned elapsed) {
+void expire(Walker *w, unsigned elapsed) {
     // A bad checksum returns without resetting the reference at dispatch.
     assert((u16)(w->now / COUNT - w->state.irTimerReference) == elapsed);
     u32 deadline = (w->now / COUNT - elapsed + 3201) * COUNT;
@@ -326,6 +327,7 @@ static void check_wrong_token(void) {
     assert(w.done && w.state.irResult == IR_RESULT_CONNECTION_ERROR);
 }
 
+void check_game(void);
 void check_physical(void);
 void turns(void);
 void check_listener(void);
@@ -336,6 +338,10 @@ void envelope(void);
 void standard(bool expanded);
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--game")) {
+        check_game();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--envelope")) {
         envelope();
         return 0;

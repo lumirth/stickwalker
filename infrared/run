@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
-PEERS = ("peers", "standard", "turns", "conversation", "envelope", "life", "frontier")
+PEERS = ("peers", "game", "standard", "turns", "conversation", "envelope", "life", "frontier")
 STUDIES = (
     "sampling",
     "sweep",
@@ -24,7 +24,7 @@ STUDIES = (
     "shape",
 )
 LX7 = ("compiled", "assembly", "placement", "ambient", "turn")
-CHECK = ("optics", "sampling", "peers")
+CHECK = ("optics", "sampling", "peers", "game")
 
 
 def native(tree, options):
@@ -119,6 +119,7 @@ def compile_lab(tree, suite, sanitize):
             *(f"-I{LAB / g}" for g in groups),
             *sources,
             "-lm",
+            *(["-ldl"] if suite == "peers" and sys.platform != "darwin" else []),
             "-o",
             binary,
         ],
@@ -189,6 +190,12 @@ def main():
                     work.mkdir()
                     built[key] = compile_lab(work, *key)
                 binary = built[key]
+                if study == "game":
+                    sys.path.insert(0, str(ROOT / "tests"))
+                    from host import game
+
+                    game(binary.parent, ["-O1", "-g", "-fsanitize=address,undefined",
+                                         "-fno-sanitize-recover=all"])
                 subprocess.run(
                     [binary] + ([] if study == suite else ["--" + study]),
                     cwd=binary.parent,

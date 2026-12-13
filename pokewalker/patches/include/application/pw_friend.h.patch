@@ -1,0 +1,14 @@
+--- a/include/application/pw_friend.h
++++ b/include/application/pw_friend.h
+@@ -3,8 +3,9 @@
+ 
+ #include "types.h"
+ 
+-/* Apply the received peer session: award its gift, rotate EEPROM history,
+- * append an item-gift diary entry and start the presentation sequence. */
++/* Stage the rotation before overwriting the peer record. */
++void PeerStoreHistory(void);
++/* Award the gift, append an item diary entry and start the presentation. */
+ void PeerFinalize(void);
+ /* The peer presentation advances in render calls; update has no work. */
+ void PeerUpdate(void);

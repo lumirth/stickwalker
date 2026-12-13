@@ -1,53 +1,19 @@
 --- a/src/application/pw_home.c
 +++ b/src/application/pw_home.c
-@@ -8,7 +8,6 @@
- #include "application/pw_buzzer.h"
- #include "application/pw_eeprom_m95512.h"
- #include "application/pw_follower_events.h"
--#include "support/ir.h"
- #include "application/pw_home.h"
- #include "application/pw_main.h"
- #include "application/pw_pictogram_menu.h"
-@@ -31,35 +30,15 @@
-   g_task = nextTarget;
+@@ -32,7 +32,7 @@
  }
  
--/* With MainTick in the foreground, prepare the two connection frames and start
+ /* With MainTick in the foreground, prepare the two connection frames and start
 - * IR with interrupts masked. Registered walkers use uploaded artwork and a
-- * battery icon; unregistered walkers use the resident smile/signal images. */
-+/* Connect is unavailable during development. Neither entry point
-+ * may take over the foreground task or modify the paired save. */
++ * the exclusive foreground session. Registered walkers use uploaded artwork and a
+  * battery icon; unregistered walkers use the resident smile/signal images. */
  void TryBeginIr(void)
  {
--  SystemFlags flags;
--
--  if (g_task == MainTick) {
--    flags.byte = g_state.flags.byte;
--    if (flags.bits.registered == 0) {
--      DisplayClear(HOME_DISPLAY_HEIGHT_PIXELS);
--      RenderIrRomFrame(0);
--      DisplayToggleBank();
--      DisplayClear(HOME_DISPLAY_HEIGHT_PIXELS);
--      RenderIrRomFrame(1);
--    } else {
--      DisplayClear(HOME_DISPLAY_HEIGHT_PIXELS);
--      RenderIrUploadedFrame(0);
--      RenderBattery(0, 0);
--      DisplayToggleBank();
--      DisplayClear(HOME_DISPLAY_HEIGHT_PIXELS);
--      RenderIrUploadedFrame(1);
--      RenderBattery(0, 0);
--    }
--    DisplayToggleBank();
+@@ -56,7 +56,6 @@
+       RenderBattery(0, 0);
+     }
+     DisplayToggleBank();
 -    set_ccr(0x80);
--    IrBegin();
--    InstallTask(IrProtocolTick);
--  }
-+  g_state.events.bits.irRequested = 0;
-+  HomeInit();
-+  SetView(VIEW_HOME);
-+  g_state.events.bits.uiRefreshPending = 1;
-+  if (g_state.flags.bits.registered) BeepLoadScore(SCORE_FAILURE);
- }
- 
- void SetView(u8 nextView)
+     IrBegin();
+     InstallTask(IrProtocolTick);
+   }

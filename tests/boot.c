@@ -38,25 +38,6 @@ void pw_host_fault(const char *message)
 void BeepSetOutputMode(u8 mode) { (void)mode; }
 void DisplaySetContrast(u8 contrast) { (void)contrast; }
 
-static unsigned failures;
-void BeepLoadScore(u8 score)
-{
-  assert(score == SCORE_FAILURE);
-  failures++;
-}
-
-static void check_connect(bool paired)
-{
-  memcpy(expected, image, sizeof(image));
-  assert(!!(g_state.flags.byte & SYSTEM_REGISTERED) == paired);
-  g_state.events.byte = EVENT_IR_REQUEST | EVENT_MOTION;
-  g_state.view = 0xff;
-  TryBeginIr();
-  assert(g_state.events.byte == (EVENT_UI_REFRESH | EVENT_MOTION));
-  assert(g_state.view == VIEW_HOME && failures == (unsigned)paired);
-  assert(memcmp(image, expected, sizeof(image)) == 0);
-}
-
 void RadarChooseEncounter(void);
 
 static void check_course_threshold(void)
@@ -80,7 +61,6 @@ int main(void)
   BootRestore();
   assert(BootSignatureValid());
   assert(!g_state.flags.bits.registered);
-  check_connect(false);
 
   DeviceStatus paired = {.registered = 1, .hasPokemon = 1, .trainerIdLe = 12345};
   EepromMirrorWrite(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)&paired, sizeof(paired));
@@ -104,7 +84,6 @@ int main(void)
   expected[EEPROM_COURSE] ^= 1;
   BootRestore();
   assert(memcmp(image, expected, sizeof(image)) == 0);
-  check_connect(true);
   check_course_threshold();
   puts("Blank save and pending walk recovered, pairing intact on next boot");
 }

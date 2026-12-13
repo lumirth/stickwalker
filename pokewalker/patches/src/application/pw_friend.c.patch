@@ -1,6 +1,24 @@
 --- a/src/application/pw_friend.c
 +++ b/src/application/pw_friend.c
-@@ -107,7 +107,7 @@
+@@ -60,8 +60,7 @@
+ 
+ void RenderPeerNote(u8 x, u8 y, u8 columnBitShift);
+ 
+-/* Apply the peer's sprite orientation, resolve the gift, and update the peer
+- * history and diary. */
++/* The link stages the history shift before applying gifts and the diary. */
+ void PeerFinalize(void)
+ {
+   PeerInfo *peer;
+@@ -73,7 +72,6 @@
+   g_ui.view.peer.phase = PEER_ENTER;
+   g_ui.view.peer.phaseFrame = 0;
+   PeerAwardGift();
+-  PeerStoreHistory();
+   PeerAppendDiary();
+ }
+ 
+@@ -107,7 +105,7 @@
    EepromRead(PW_EEPROM_MEMBER_ADDRESS(EEPROM_WALK, WalkData, friendItems),
               items, sizeof(Item) * 10);
    giftScore = g_state.dailySteps + peer->dailySteps +

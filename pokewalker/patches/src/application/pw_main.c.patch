@@ -103,23 +103,23 @@
          (g_state.events.bits.centerPressed != 0)) {
        MotionSessionWake();
      }
-@@ -574,13 +541,8 @@
+@@ -574,13 +541,11 @@
      if ((g_state.flags.byte & SYSTEM_MODE_MASK) == SYSTEM_MODE_INTERACTIVE) {
        SocialOfferCheck();
        ViewUpdate();
 -      /* After the view starts IR, advance sampleIndex and return. IR owns the
 -       * motion and scratch storage from this point. */
--      if (g_task == IrProtocolTick) {
+       if (g_task == IrProtocolTick) {
 -        goto tickTail;
--      }
--    }
++        return; /* The two connection frames and shared work now belong to IR. */
+       }
+     }
 -    if ((g_state.flags.bits.registered != 0) &&
-+    }
 +    if (sample_available && (g_state.flags.bits.registered != 0) &&
          (g_state.sampleIndex == PW_ACCEL_RING_LAST)) {
        MotionProcess();
      } else {
-@@ -605,9 +567,7 @@
+@@ -605,9 +570,7 @@
              g_state.centerHoldScans = 0;
            }
          } else {
@@ -129,7 +129,7 @@
            MotionSessionIdleCheck();
          }
        }
-@@ -615,25 +575,18 @@
+@@ -615,25 +578,18 @@
      StepPacingTick();
      if (BeepHasScore() != 0) {
        InstallTask(BeepTick);

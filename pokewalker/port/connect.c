@@ -1,0 +1,506 @@
+/* Connect owns the foreground from the two prepared LCD frames until a
+ * game action or an abort. Each operation below follows the turns on air.
+ * Addresses come from the operation, never from an unchecked packet. */
+#include "pokewalker_host.h"
+#include "port_internal.h"
+#include "record_io.h"
+#include "project.h"
+#include "application/pw_eeprom_m95512.h"
+#include "application/pw_friend.h"
+#include "application/pw_nt7508.h"
+#include "startup/h8_resetprg.h"
+#include "support/ir.h"
+#include "support/lib_common.h"
+#include <string.h>
+
+enum {
+  PROBE = 0xfc, RESPONSE = 0xfa, ACK = 0xf8, CLOSE = 0xf4,
+  WAIT_US = 97687,
+  ATTEMPTS = 20
+};
+
+typedef struct {
+  u8 frame[PW_IR_CAPACITY];
+  unsigned length;
+  u32 token;
+  u8 result;
+  u8 receipt;
+  uint64_t start;
+} Link;
+
+u8 *IrPayload(void)
+{
+  return g_work.irc.packet + IR_HEADER_BYTES;
+}
+
+static u16 sum(const u8 *p, unsigned length)
+{
+  u32 value = 2;
+  for (unsigned i = 0; i < length; ++i) {
+    if (i != 2 && i != 3) value += (u32)p[i] << ((i & 1) ? 0 : 8);
+  }
+  value = (u16)value + (value >> 16);
+  return value + (value >> 16);
+}
+
+static bool intact(const u8 *p, unsigned length)
+{
+  return length >= IR_HEADER_BYTES && length <= IR_HEADER_BYTES + IR_PAYLOAD_BYTES &&
+      sum(p, length) == (p[2] | p[3] << 8);
+}
+
+static bool transmit(Link *l, u8 cmd, u8 arg, const void *data, unsigned n)
+{
+  u8 p[IR_HEADER_BYTES + IR_PAYLOAD_BYTES];
+  if (n > IR_PAYLOAD_BYTES) return false;
+  p[0] = cmd;
+  p[1] = arg;
+  memcpy(p + 4, &l->token, 4);
+  if (n) memcpy(p + 8, data, n);
+  u16 check = sum(p, n + 8);
+  p[2] = check;
+  p[3] = check >> 8;
+  for (unsigned i = 0; i < n + 8; ++i) p[i] ^= PW_IR_TRANSPORT_XOR;
+  return pw_host_ir_send(p, n + 8);
+}
+
+static bool send(Link *l, u8 cmd, u8 arg, const void *data, unsigned n)
+{
+  DisplaySelectBank(((pw_host_now_us() - l->start) / 500000) & 1);
+  return pw_host_exchange_step() && transmit(l, cmd, arg, data, n);
+}
+
+static bool reply(Link *l, u8 cmd)
+{
+  return send(l, cmd, IR_WALKER_PARAMETER, NULL, 0);
+}
+
+// Separate SPI writes for a terminal command and F4 can share a burst.
+// Check both headers, both tokens and the exact length before splitting.
+static bool closed_together(const Link *l, unsigned n)
+{
+  const u8 *b = l->frame;
+  if (n != 16 && n != 120) return false;
+  switch (b[0]) {
+  case IR_CMD_WALK_START_REJECTED:
+  case IR_CMD_WALK_END_REJECTED:
+  case IR_CMD_WALK_UPDATE_REJECTED:
+  case IR_CMD_WALK_END_COMMIT:
+  case IR_CMD_GIFT_COLLECTION_COMMIT:
+  case IR_CMD_GIFT_REJECTED:
+    return b[n - 8] == CLOSE && intact(b + n - 8, 8) &&
+        !memcmp(b + n - 4, &l->token, 4);
+  default:
+    return false;
+  }
+}
+
+static int read_burst(Link *l, u32 wait_us)
+{
+  int n = pw_host_ir_receive(l->frame, wait_us);
+  if (n == PW_IR_CANCELLED) l->result = IR_RESULT_NONE;
+  if (n <= 0) return n;
+  if (n > PW_IR_CAPACITY) return PW_IR_INVALID;
+  for (int i = 0; i < n; ++i) l->frame[i] ^= PW_IR_TRANSPORT_XOR;
+  if (n == 1 && l->frame[0] == PROBE) return n;
+  if (l->frame[0] == IR_CMD_PEER_ALREADY_RECORDED && n == 8 && intact(l->frame, n) &&
+      !memcmp(l->frame + 4, &l->token, 4)) l->result = IR_RESULT_PEER_ALREADY_SEEN;
+  if (closed_together(l, n)) n -= 8;
+  if (!intact(l->frame, n)) return PW_IR_INVALID;
+  l->length = n - IR_HEADER_BYTES;
+  return n;
+}
+
+static bool receive(Link *l)
+{
+  return read_burst(l, WAIT_US) >= IR_HEADER_BYTES && !memcmp(l->frame + 4, &l->token, 4);
+}
+
+static bool packet(const Link *l, u8 cmd, u8 arg, unsigned length)
+{
+  return l->frame[0] == cmd && l->frame[1] == arg && l->length == length;
+}
+
+static bool expect(Link *l, u8 cmd, u8 arg, unsigned length)
+{
+  return receive(l) && packet(l, cmd, arg, length);
+}
+
+static void status(DeviceStatus *s)
+{
+  EepromMirrorRead(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)s, sizeof(*s));
+}
+
+static bool send_status(Link *l, u8 cmd, DeviceStatus s)
+{
+  pw_mirror_swap(EEPROM_STATUS_PRIMARY, &s, sizeof(s));
+  return send(l, cmd, IR_WALKER_PARAMETER, &s, sizeof(s));
+}
+
+// A proposed action can be expensive. Run it inside the private working
+// image before the final turn. Only its matching command can publish it.
+static void prepare(u8 action)
+{
+  g_state.irResult = IR_RESULT_NONE;
+  g_work.irc.work.completionAction = action;
+  IrComplete();
+  EepromMirrorWrite(EEPROM_SAVE_PRIMARY, EEPROM_SAVE_BACKUP,
+                    (u8 *)&g_state.save, sizeof(g_state.save));
+  pw_checkpoint();
+}
+
+static bool unpack(const u8 *src, unsigned n, u8 page[128])
+{
+  if (n < 5 || src[0] != 0x10 || src[1] != 128 || src[2] || src[3]) return false;
+  unsigned in = 4, out = 0;
+  while (out < 128) {
+    if (in >= n) return false;
+    u8 flags = src[in++];
+    for (unsigned bit = 128; bit && out < 128; bit >>= 1) {
+      if (in >= n) return false;
+      if (flags & bit) {
+        if (in + 2 > n) return false;
+        unsigned run = (src[in] >> 4) + 3;
+        unsigned back = ((src[in] & 15) << 8) + src[in + 1] + 1;
+        if (back > out || run > 128 - out) return false;
+        in += 2;
+        while (run--) {
+          page[out] = page[out - back];
+          out++;
+        }
+      } else {
+        page[out++] = src[in++];
+      }
+    }
+  }
+  return n - in < 4; // Word padding from the DS compressor.
+}
+
+static bool upload(Link *l, unsigned dest, unsigned active, unsigned size)
+{
+  for (unsigned off = 0; off < size; off += 128) {
+    unsigned a = dest + off;
+    unsigned n = size - off < 128 ? size - off : 128;
+    if (!receive(l) || l->frame[1] != a >> 8) return false;
+    unsigned count = l->length;
+    u8 page[128];
+    const u8 *data = l->frame + 8;
+    if (l->frame[0] == (a & 128)) {
+      if (count != 128) {
+        if (!unpack(data, count, page)) return false;
+        data = page;
+      }
+      count = 128;
+    } else if (l->frame[0] != ((a & 128) | IR_CMD_PAGE_WRITE_A) ||
+               (count != n && count != 128)) {
+      return false;
+    }
+    pw_eeprom_write_raw(a, data, count);
+    // Both copies are private. The final native page copy now only needs
+    // to change padding, so publication fits in the last turn.
+    if (active != dest) pw_eeprom_write_raw(active + off, data, count);
+    if (!send(l, IR_CMD_PAGE_REPLY, a >> 8, NULL, 0)) return false;
+  }
+  return true;
+}
+
+static bool serve(Link *l, unsigned address, unsigned length)
+{
+  while (length) {
+    unsigned n = length < 128 ? length : 128;
+    const u8 *p = l->frame + 8;
+    if (!expect(l, IR_CMD_EEPROM_READ, IR_WALKER_PARAMETER, 3) ||
+        (p[0] << 8 | p[1]) != address || p[2] != n) return false;
+    u8 page[128];
+    pw_eeprom_read_raw(address, page, n);
+    if (!send(l, IR_CMD_EEPROM_REPLY, IR_WALKER_PARAMETER, page, n)) return false;
+    address += n;
+    length -= n;
+  }
+  return true;
+}
+
+static bool same_trainer(const DeviceStatus *local, const DeviceStatus *remote, bool returning)
+{
+  if (!local->registered || !!local->hasPokemon != returning ||
+      local->trainerIdLe != remote->trainerIdLe ||
+      local->consoleProtocolLevel > remote->consoleProtocolLevel) return false;
+  if (returning)
+    return local->pokemonCompatibilityLe == remote->pokemonCompatibilityLe &&
+        !((local->pokemonGameVersionLe ^ remote->pokemonGameVersionLe) & ~3u);
+  return local->consoleCompatibilityLe == remote->consoleCompatibilityLe &&
+      !((local->gameVersionLe ^ remote->gameVersionLe) & ~3u);
+}
+
+static bool record_matches(const u8 id[DEVICE_ID_BYTES], unsigned address)
+{
+  u8 saved[DEVICE_ID_BYTES];
+  pw_eeprom_read_raw(address + offsetof(PeerRecords, deviceId), saved, sizeof(saved));
+  return !memcmp(saved, id, sizeof(saved));
+}
+
+static bool console(Link *l)
+{
+  DeviceStatus self;
+  status(&self);
+  self.totalSteps = g_state.save.totalSteps;
+  EepromWrite(EEPROM_WALK + offsetof(WalkData, watts), &g_state.save.watts, 2);
+  if (!send_status(l, IR_CMD_STATUS_REPLY, self) || !receive(l)) return false;
+  u8 request = l->frame[0];
+  if (request == IR_CMD_WALK_START_REJECTED || request == IR_CMD_WALK_END_REJECTED ||
+      request == IR_CMD_WALK_UPDATE_REJECTED || request == IR_CMD_GIFT_REJECTED) {
+    l->result = IR_RESULT_REJECTED;
+    return false;
+  }
+  if (!packet(l, request, IR_CONSOLE_PARAMETER, sizeof(DeviceStatus))) return false;
+  DeviceStatus trainer;
+  memcpy(&trainer, l->frame + 8, sizeof(trainer));
+  u8 commit;
+  switch (request) {
+  case IR_CMD_WALK_START_REQUEST:
+    if (self.registered) return false;
+    commit = IR_CMD_WALK_START_COMMIT;
+    l->receipt = commit;
+    break;
+  case IR_CMD_WALK_UPDATE_REQUEST:
+    if (!same_trainer(&self, &trainer, false)) return false;
+    commit = IR_CMD_WALK_UPDATE_COMMIT;
+    l->receipt = commit;
+    break;
+  case IR_CMD_WALK_END_REQUEST:
+    if (!same_trainer(&self, &trainer, true)) return false;
+    commit = IR_CMD_WALK_END_COMMIT;
+    l->receipt = IR_CMD_WALK_END_ACK;
+    break;
+  case IR_CMD_GIFT_REQUEST:
+    if (!self.registered || self.consoleProtocolLevel > trainer.consoleProtocolLevel) return false;
+    commit = IR_CMD_GIFT_COLLECTION_COMMIT;
+    l->receipt = IR_CMD_GIFT_COLLECTION_ACK;
+    break;
+  default:
+    return false;
+  }
+  memcpy(IrPayload(), &trainer, sizeof(trainer));
+  StatusApplyTime();
+  if (!reply(l, request + 2)) return false;
+  if (request == IR_CMD_WALK_START_REQUEST &&
+      !upload(l, EEPROM_UI, EEPROM_UI, 0x8c50)) return false;
+  if (request == IR_CMD_WALK_START_REQUEST || request == IR_CMD_WALK_UPDATE_REQUEST) {
+    if (!upload(l, EEPROM_COURSE_TEMP, EEPROM_COURSE, 0x28be) ||
+        !upload(l, EEPROM_RECORD_TEMP, EEPROM_OWN_RECORDS, sizeof(PeerRecords)) ||
+        !record_matches(self.deviceId, EEPROM_RECORD_TEMP)) return false;
+  }
+  if (request == IR_CMD_WALK_END_REQUEST && !serve(l, EEPROM_COURSE, 42)) return false;
+  if (request != IR_CMD_WALK_START_REQUEST) {
+    if (!serve(l, EEPROM_WALK, sizeof(WalkData))) return false;
+    if (request != IR_CMD_GIFT_REQUEST && !serve(l, EEPROM_EVENTS, EEPROM_EVENT_BYTES)) return false;
+    if (request != IR_CMD_WALK_UPDATE_REQUEST &&
+        !serve(l, EEPROM_PEER_RECORDS + sizeof(PeerRecords),
+               PEER_HISTORY_SLOTS * sizeof(PeerRecords))) return false;
+  }
+  if (!expect(l, IR_CMD_PING_REQUEST, IR_CONSOLE_PARAMETER, 0)) return false;
+  prepare(commit);
+  return reply(l, IR_CMD_PING_REPLY) && expect(l, commit, IR_CONSOLE_PARAMETER, 0);
+}
+
+typedef struct {
+  u16 source, destination, bytes;
+} Transfer;
+
+static const Transfer artwork[] = {
+  {EEPROM_COURSE + offsetof(CourseResources, pokemonImage), EEPROM_PEER_IMAGE,
+   sizeof(((CourseResources *)0)->pokemonImage)},
+  {EEPROM_COURSE + offsetof(CourseResources, pokemonName), EEPROM_PEER_NAME,
+   sizeof(((CourseResources *)0)->pokemonName)},
+  {EEPROM_OWN_RECORDS, EEPROM_PEER_RECORDS, sizeof(PeerRecords)}
+};
+
+// The walker which answered the probe pushes all three regions, then
+// requests its partner's equivalents. Each direction has one outstanding page.
+static bool trade(Link *l, bool lead, bool receiving)
+{
+  for (unsigned i = 0; i < sizeof(artwork) / sizeof(*artwork); ++i) {
+    Transfer t = artwork[i];
+    if (!lead && !receiving) {
+      if (!serve(l, t.source, t.bytes)) return false;
+      continue;
+    }
+    for (unsigned off = 0; off < t.bytes; off += 128) {
+      unsigned src = t.source + off, dst = t.destination + off;
+      unsigned n = t.bytes - off < 128 ? t.bytes - off : 128;
+      u8 cmd = IR_CMD_PAGE_WRITE_A | (dst & 128);
+      if (!receiving) {
+        u8 data[128];
+        pw_eeprom_read_raw(src, data, n);
+        if (!send(l, cmd, dst >> 8, data, n) ||
+            !expect(l, IR_CMD_PAGE_REPLY, dst >> 8, 0)) return false;
+        continue;
+      }
+      if (lead) {
+        u8 read[3] = {src >> 8, src, n};
+        if (!send(l, IR_CMD_EEPROM_READ, IR_WALKER_PARAMETER, read, 3) ||
+            !expect(l, IR_CMD_EEPROM_REPLY, IR_WALKER_PARAMETER, n)) return false;
+      } else if (!expect(l, cmd, dst >> 8, n)) {
+        return false;
+      }
+      pw_eeprom_write_raw(dst, l->frame + 8, n);
+      if (t.destination == EEPROM_PEER_RECORDS)
+        pw_eeprom_write_raw(dst + sizeof(PeerRecords), l->frame + 8, n);
+      if (!lead && !send(l, IR_CMD_PAGE_REPLY, dst >> 8, NULL, 0)) return false;
+    }
+  }
+  return true;
+}
+
+static void peer_info(PeerInfo *info, const DeviceStatus *self)
+{
+  Pokemon p;
+  pw_eeprom_read_raw(EEPROM_COURSE, &p, sizeof(p));
+  info->dailySteps = __builtin_bswap32(g_state.dailySteps);
+  info->hourSteps = __builtin_bswap16(g_state.hourSteps);
+  info->fixedFacing = p.fixedFacing;
+  info->idLe = p.idLe;
+  info->form = p.form;
+  info->sex = p.sex;
+  info->shiny = p.shiny;
+  info->compatibilityLe = self->consoleCompatibilityLe;
+  info->gameVersionLe = self->gameVersionLe;
+  memcpy(info->trainerName, self->trainerNameData, sizeof(info->trainerName));
+  pw_eeprom_read_raw(EEPROM_COURSE + offsetof(Course, nickname), info->nickname,
+                     sizeof(info->nickname));
+}
+
+static bool meet(Link *l, bool lead)
+{
+  DeviceStatus self, other;
+  status(&self);
+  if (lead) {
+    if (!send_status(l, IR_CMD_PEER_STATUS_REQUEST, self) || !receive(l)) return false;
+    if (packet(l, IR_CMD_PEER_ALREADY_RECORDED, IR_WALKER_PARAMETER, 0)) {
+      l->result = IR_RESULT_PEER_ALREADY_SEEN;
+      return false;
+    }
+    if (!packet(l, IR_CMD_PEER_STATUS_REPLY, IR_WALKER_PARAMETER, sizeof(other))) return false;
+  }
+  memcpy(&other, l->frame + 8, sizeof(other));
+  if (!self.registered || !other.registered || !other.hasPokemon ||
+      self.peerProtocol != other.peerProtocol || other.firmwareCompatibility ||
+      !self.hasPokemon) {
+    if (!lead) send_status(l, IR_CMD_PEER_STATUS_REPLY, self);
+    l->result = self.registered && other.registered && other.hasPokemon && !self.hasPokemon
+        ? IR_RESULT_NO_POKEMON : IR_RESULT_REJECTED;
+    return false;
+  }
+  if (!memcmp(self.deviceId, other.deviceId, DEVICE_ID_BYTES) || SeenPeer(other.deviceId)) {
+    reply(l, IR_CMD_PEER_ALREADY_RECORDED);
+    l->result = IR_RESULT_PEER_ALREADY_SEEN;
+    return false;
+  }
+  if (!lead && !send_status(l, IR_CMD_PEER_STATUS_REPLY, self)) return false;
+  // Rotate inside the transaction. The incoming trainer bytes fill both the
+  // temporary slot and the new first slot. Abort restores all ten originals.
+  PeerStoreHistory();
+  if (!trade(l, lead, !lead) || !trade(l, lead, lead) ||
+      !record_matches(other.deviceId, EEPROM_PEER_RECORDS)) return false;
+
+  PeerInfo info;
+  if (!lead && !expect(l, IR_CMD_PEER_INFO, IR_WALKER_PARAMETER, sizeof(info))) return false;
+  // Construction preserves the two unused bytes of the preceding payload.
+  memcpy(&info, l->frame + 8, sizeof(info));
+  peer_info(&info, &self);
+  if (lead && (!send(l, IR_CMD_PEER_INFO, IR_WALKER_PARAMETER, &info, sizeof(info)) ||
+               !expect(l, IR_CMD_PEER_INFO, IR_WALKER_PARAMETER, sizeof(info)))) return false;
+  pw_eeprom_write_raw(EEPROM_PEER_INFO, l->frame + 8, sizeof(info));
+  prepare(IR_CMD_PEER_START);
+  if (lead) {
+    if (!reply(l, IR_CMD_PEER_START)) return false;
+  } else {
+    l->receipt = IR_CMD_PEER_START;
+    if (!send(l, IR_CMD_PEER_INFO, IR_WALKER_PARAMETER, &info, sizeof(info))) return false;
+  }
+  return expect(l, IR_CMD_PEER_START, IR_WALKER_PARAMETER, 0);
+}
+
+static bool discover(Link *l)
+{
+  // Identical game saves can have identical random states. Break symmetry
+  // between simultaneous probes without advancing the game's PRNG on success.
+  u8 id[DEVICE_ID_BYTES];
+  pw_host_device_id(id);
+  u32 phase = l->start;
+  for (unsigned i = 0; i < sizeof(id); ++i) phase = (phase ^ id[i]) * 16777619u;
+  l->token = __builtin_bswap32(g_state.randomState);
+  bool heard = false;
+  for (unsigned attempt = 0; attempt < ATTEMPTS; ++attempt) {
+    const u8 probe = PROBE ^ PW_IR_TRANSPORT_XOR;
+    if (!pw_host_ir_send(&probe, 1)) return false;
+    u32 backoff = attempt + 1 < ATTEMPTS ? ((phase >> 16) & 15u) * 96u : 0;
+    int n = read_burst(l, WAIT_US + (backoff * 1000000u >> 15));
+    if (n == PW_IR_CANCELLED) return false;
+    if (n == 1) {
+      heard = true;
+      if (!reply(l, RESPONSE)) return false;
+      n = read_burst(l, WAIT_US);
+      if (n == PW_IR_CANCELLED) return false;
+      if (n == 8 && packet(l, ACK, IR_WALKER_PARAMETER, 0)) {
+        u32 theirs;
+        memcpy(&theirs, l->frame + 4, 4);
+        l->token ^= theirs;
+        return meet(l, true);
+      }
+    } else if (n == 8 && l->frame[0] == RESPONSE &&
+               (l->frame[1] == IR_CONSOLE_PARAMETER || l->frame[1] == IR_WALKER_PARAMETER)) {
+      u8 kind = l->frame[1];
+      u32 theirs;
+      memcpy(&theirs, l->frame + 4, 4);
+      if (!reply(l, ACK)) return false;
+      l->token ^= theirs;
+      if (!receive(l)) return false;
+      if (kind == IR_CONSOLE_PARAMETER && packet(l, IR_CMD_STATUS_REQUEST, kind, 0))
+        return console(l);
+      if (kind == IR_WALKER_PARAMETER &&
+          packet(l, IR_CMD_PEER_STATUS_REQUEST, kind, sizeof(DeviceStatus)))
+        return meet(l, false);
+      return false;
+    }
+    heard |= n != 0;
+    phase = RandomNext() ^ (phase * 1664525u + 1013904223u);
+  }
+  l->result = heard ? IR_RESULT_CONNECTION_ERROR : IR_RESULT_NO_RESPONSE;
+  return false;
+}
+
+void IrBegin(void)
+{
+  g_state.events.bits.irRequested = 0;
+  g_state.irResult = IR_RESULT_NONE;
+}
+
+void IrProtocolTick(void)
+{
+  RuntimeState before = g_state;
+  PresentationState screen = g_ui;
+  Link l = {.result = IR_RESULT_CONNECTION_ERROR};
+  bool editing = pw_save_changes() && pw_host_exchange_begin();
+  bool opened = editing && pw_host_ir_start();
+  l.start = pw_host_now_us();
+  bool complete = opened && discover(&l);
+  bool durable = editing && pw_host_exchange_end(complete);
+  if (complete && durable) {
+    pw_eeprom_mark_clean();
+    if (l.receipt) transmit(&l, l.receipt, IR_WALKER_PARAMETER, NULL, 0);
+  } else {
+    u32 random = g_state.randomState;
+    g_state = before;
+    g_ui = screen;
+    if (editing) {
+      pw_restore_runtime();
+      pw_eeprom_mark_clean();
+    }
+    g_state.randomState = random;
+    g_state.irResult = complete || (editing && !durable) ? IR_RESULT_CONNECTION_ERROR : l.result;
+    g_work.irc.work.completionAction = IR_ACTION_NONE;
+    IrComplete();
+  }
+  if (opened) pw_host_ir_stop();
+}
