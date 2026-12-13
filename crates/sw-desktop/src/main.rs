@@ -117,14 +117,14 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(480.), px(310.)),
+                    size(px(480.), px(370.)),
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Stickwalker".into()),
                     ..TitleBar::title_bar_options()
                 }),
-                window_min_size: Some(size(px(460.), px(310.))),
+                window_min_size: Some(size(px(460.), px(370.))),
                 app_id: Some(APP_ID.into()),
                 ..TitleBar::window_options()
             };

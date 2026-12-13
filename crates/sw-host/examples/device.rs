@@ -33,6 +33,10 @@ fn main() -> Result<()> {
                 std::io::stdout().write_all(&runtime)?;
             }
         }
+        "report" => {
+            let html = host::report::render(&fs::read(&a[2])?, "simulator", "local")?;
+            fs::write(&a[3], html)?;
+        }
         "decode-public" => {
             let bytes = fs::read(&a[2])?;
             fs::write(&a[3], save::decode_public(&bytes)?)?;

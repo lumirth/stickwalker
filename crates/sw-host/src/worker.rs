@@ -37,6 +37,7 @@ pub enum Command {
     InstallPackage(Box<Package>),
     InstallVersion(Version),
     Export(PathBuf),
+    ExportReport(PathBuf, crate::report::Summary),
     Reset,
     Import(save::EepromImage),
     SetSettings {
@@ -49,11 +50,11 @@ impl Command {
         let access = connection.access();
         match self {
             Self::SetSettings { .. } | Self::Export(_) => access == DeviceAccess::Ready,
-            Self::Import(_) | Self::Reset => access.can_write_save(),
+            Self::Import(_) | Self::Reset | Self::ExportReport(..) => access.can_write_save(),
             Self::Update
-                | Self::CleanInstall
-                | Self::InstallPackage(_)
-                | Self::InstallVersion(_) => access.can_install(),
+            | Self::CleanInstall
+            | Self::InstallPackage(_)
+            | Self::InstallVersion(_) => access.can_install(),
             _ => true,
         }
     }
@@ -68,6 +69,7 @@ impl Command {
                 | Self::InstallPackage(_)
                 | Self::InstallVersion(_)
                 | Self::Export(_)
+                | Self::ExportReport(..)
                 | Self::Import(_)
                 | Self::Reset
         )
@@ -463,6 +465,7 @@ impl WorkerState<'_> {
         if work.operation.is_some() {
             self.state.status = match work.command {
                 Command::Export(_) => Some("Exporting EEPROM…".into()),
+                Command::ExportReport(..) => Some("Exporting Connect report…".into()),
                 Command::Import(_) => Some("Importing EEPROM…".into()),
                 _ => None,
             };
@@ -524,6 +527,12 @@ impl WorkerState<'_> {
                     .active
                     .with_session(|session, _| usb::read_eeprom(session))?;
                 save::atomic_write(&path, &bytes)?;
+            }
+            Command::ExportReport(path, summary) => {
+                let html = self
+                    .active
+                    .with_session(|session, info| crate::report::export(session, info, summary))?;
+                save::atomic_write(&path, html.as_bytes())?;
             }
             Command::Import(image) => self.active.with_session(|session, info| {
                 usb::write_eeprom(session, &image)?;

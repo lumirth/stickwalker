@@ -14,6 +14,7 @@ impl AssetSource for Assets {
             "solar/full" => include_bytes!("../assets/icons/full.svg"),
             "solar/half" => include_bytes!("../assets/icons/half.svg"),
             "solar/low" => include_bytes!("../assets/icons/low.svg"),
+            "diode.svg" => include_bytes!("../assets/diode.svg"),
             "stickwalker.png" => include_bytes!("../assets/icon.png"),
             _ => return gpui_kit::assets::Assets.load(path),
         };

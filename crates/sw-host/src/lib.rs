@@ -3,6 +3,7 @@ pub mod legacy;
 pub mod palette;
 pub mod protocol;
 pub mod release;
+pub mod report;
 pub mod save;
 pub mod settings;
 pub mod usb;

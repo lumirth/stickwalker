@@ -223,6 +223,7 @@ fn diagnostics_copies_resets_and_legacy_link_summary(cx: &mut TestAppContext) {
         diagnostics: Some(Diagnostics {
             resets: 0,
             recent: vec![],
+            report: None,
             link: Some(Link {
                 outcome: "Succeeded",
                 packets: 30,
@@ -250,7 +251,10 @@ fn diagnostics_copies_resets_and_legacy_link_summary(cx: &mut TestAppContext) {
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Copy");
     cx.run_until_parked();
-    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default();
     assert!(copied.contains("Unexpected restarts: 0"));
     assert!(copied.contains("Last connection: Succeeded"));
     assert!(copied.contains("Stickwalker 0.1.2"));
@@ -465,4 +469,41 @@ fn dropping_a_swfw_bundle_prompts_and_rejects_corrupt_files(cx: &mut TestAppCont
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
     cx.update(|cx| assert!(view.read(cx).local_error.is_some()));
+}
+
+#[gpui_kit::test]
+fn diagnostics_opens_the_report_picker_for_the_selected_attempt(cx: &mut TestAppContext) {
+    let (window, view) = open_device(cx);
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.show_state(4, w, cx);
+            let info = v.state.connection.info_mut().unwrap();
+            info.diagnostics = Some(host::usb::Diagnostics {
+                resets: 0,
+                recent: vec![],
+                link: None,
+                report: Some(host::report::Summary {
+                    start_us: 54321,
+                    size: 12345,
+                    duration_us: 102400,
+                    sent: 3,
+                    received: 2,
+                    idle: 0,
+                    invalid: 1,
+                    flags: 0,
+                    result: 2,
+                    fault: 0,
+                }),
+            });
+            assert!(super::format_diagnostics(info).contains("2 bursts read"));
+        });
+        w.dispatch_action(Box::new(crate::ShowDiagnostics), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Export Report…");
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
 }

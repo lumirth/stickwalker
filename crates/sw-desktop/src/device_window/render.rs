@@ -75,7 +75,45 @@ impl StickView {
             .border_t_1()
             .border_color(cx.theme().border)
     }
+    fn guide_button(&self, cx: &Context<Self>) -> Button {
+        Button::new("diode-guide")
+            .label("Diode Guide")
+            .small()
+            .disabled(self.locked())
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.guide = true;
+                cx.notify();
+            }))
+    }
+
+    fn guide_panel(&self, cx: &Context<Self>) -> AnyElement {
+        div()
+            .v_flex()
+            .gap_2()
+            .p_4()
+            .child(
+                div()
+                    .h_flex()
+                    .child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Connecting the BPV10NF"))
+                    .child(Button::new("guide-back").small().label("Done").on_click(cx.listener(
+                        |v, _, _, cx| {
+                            v.guide = false;
+                            cx.notify();
+                        },
+                    ))),
+            )
+            .child(div().flex().justify_center().child(img("diode.svg").w(px(330.)).h(px(112.))))
+            .child("Look into the socket, screen up. Use the leftmost pair.")
+            .child("Flat side to G5, other leg to GND. Trim both legs so the diode sits close to the socket.")
+            .child(div().text_color(cx.theme().muted_foreground)
+                .child("Aim at the infrared window from about 5 cm away. With two Sticks, line up the diodes."))
+            .into_any_element()
+    }
+
     fn device_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.guide && !self.locked() {
+            return self.guide_panel(cx);
+        }
         if let ConnectionState::Flashing {
             title,
             step,
@@ -156,6 +194,7 @@ impl StickView {
                             .on_click(cx.listener(|v, _, w, cx| v.install(w, cx))),
                     )
                 })
+                .when(!reconnecting, |d| d.child(self.guide_button(cx).ghost()))
                 .into_any_element();
         };
         let linking = matches!(self.state.connection, ConnectionState::LinkingInGame { .. });
@@ -311,6 +350,22 @@ impl StickView {
                             .on_click(
                                 cx.listener(|v, _, w, cx| v.files(FileAction::Import, w, cx)),
                             ),
+                    ),
+            ),
+        )
+        .child(
+            self.band(cx).child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child("Connect"))
+                    .child(self.guide_button(cx))
+                    .child(
+                        Button::new("diagnostics")
+                            .small()
+                            .label("Diagnostics")
+                            .disabled(self.locked() || linking)
+                            .on_click(cx.listener(|v, _, w, cx| v.show_diagnostics(w, cx))),
                     ),
             ),
         )

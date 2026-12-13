@@ -96,6 +96,7 @@ pub struct Diagnostics {
     pub resets: u8,
     pub recent: Vec<Reset>,
     pub link: Option<Link>,
+    pub report: Option<crate::report::Summary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,7 +160,12 @@ impl Diagnostics {
             damaged: u16::from_le_bytes([bytes[40], bytes[41]]),
             last_command: bytes[36],
         });
-        Some(Self { resets, recent, link })
+        Some(Self {
+            resets,
+            recent,
+            link,
+            report: crate::report::Summary::parse(&bytes[42..]),
+        })
     }
 }
 impl Info {
@@ -189,7 +195,7 @@ impl Info {
     }
 
     /// The status reply: a fixed 225-byte prefix (`ManagementStatus` in
-    /// main/usb/management.h), then fields newer firmware appends, which Desktop ignores.
+    /// main/usb/management.h), reset history, then versioned extensions.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let base = 74 + crate::settings::SETTINGS_SIZE;
         ensure!(
@@ -282,14 +288,24 @@ mod tests {
         reply[71..73].copy_from_slice(&3900u16.to_le_bytes());
         reply[73] = 1;
         reply.extend(settings);
-        assert_eq!(reply.len(), 225, "main/usb/management.h: ManagementStatus is 225 bytes");
+        assert_eq!(
+            reply.len(),
+            225,
+            "main/usb/management.h: ManagementStatus is 225 bytes"
+        );
         let known = Info::parse(&reply).unwrap();
-        assert_eq!((known.version.as_str(), known.mac.as_str(), known.millivolts), ("1.2.3", "01:02:03:04:05:06", 3900));
+        assert_eq!(
+            (known.version.as_str(), known.mac.as_str(), known.millivolts),
+            ("1.2.3", "01:02:03:04:05:06", 3900)
+        );
         assert_eq!(known.settings.to_bytes(), settings);
         let mut newer = reply.clone();
         newer.extend([0xa5; 300]);
         let extended = Info::parse(&newer).unwrap();
-        assert_eq!((extended.version, extended.millivolts), (known.version, known.millivolts));
+        assert_eq!(
+            (extended.version, extended.millivolts),
+            (known.version, known.millivolts)
+        );
         assert!(Info::parse(&reply[..224]).is_err());
     }
 

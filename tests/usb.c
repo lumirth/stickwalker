@@ -59,12 +59,28 @@ static void check_report(void)
     static uint16_t ring[IR_RING];
     for (unsigned i = 0; i < IR_RING; i++) ring[i] = (5 << 12) | ((i * 309) & IR_STAMP);
     Receiver aim = {{OPEN, OPEN, OPEN, 1, 1, 107, 1}, 309, 5, 0};
-    ir_report_probe(aim.gate, ring);
+    // An independent linear clock. 200 fixed cycles plus the three
+    // delays, with a quiet landing of five highs in all three queries.
+    uint16_t samples[IR_CAL];
+    Exposure questions[] = {{OPEN, OPEN, OPEN, 1, 1, 10, 1},
+                            {OPEN, OPEN, OPEN, 1, 1, 82, 1}, aim.gate};
+    for (unsigned i = 0; i < 3; i++) {
+        for (unsigned j = 0; j < IR_CAL; j++)
+            samples[j] = (5 << 12) | ((j * (202 + questions[i].after)) & IR_STAMP);
+        ir_report_probe(questions[i], samples);
+    }
     ir_report_aim(&aim);
     uint8_t wire[136] = {0x56};
+    for (unsigned i = 0; i < sizeof(wire); ++i) {
+        for (unsigned j = 0; j <= 8; j++) {
+            if (j && (wire[i] & (1u << (j - 1)))) continue;
+            unsigned at = 2500 + ((10 * i + j) * 6250 + 463) / 927;
+            ring[at] &= IR_STAMP;
+        }
+    }
     for (unsigned i = 0; i < 368; i++) {
         uint64_t at = start + 100 + 16000 * i;
-        ir_report_listen(at, at + 14000, wire, 136, &aim, 112, i * IR_RING + 1,
+        ir_report_listen(at, at + 14000, wire, 136, &aim, 112, i * IR_RING + 2503,
                          i * IR_RING + 12201, ring);
         ir_report_send(at + 15000, at + 15800, wire, 8, 35, IR_READY);
     }
@@ -74,7 +90,7 @@ static void check_report(void)
     uint8_t summary[32];
     memcpy(summary, reply + sizeof(ManagementStatus), sizeof(summary));
     assert(!memcmp(summary, "SWIR\1\3\0\0", 8));
-    static uint8_t bytes[88 + 30 + 368 * 168 + sizeof(ring)];
+    static uint8_t bytes[88 + 3 * 30 + 368 * 168 + sizeof(ring)];
     uint32_t size;
     memcpy(&size, summary + 16, 4);
     assert(size == sizeof(bytes));
@@ -86,6 +102,8 @@ static void check_report(void)
     }
     assert(!memcmp(summary, bytes, sizeof(summary)));
     assert(!memcmp(bytes + size - sizeof(ring), ring, sizeof(ring)));
+    FILE *out = fopen("report.swir", "wb");
+    assert(out && fwrite(bytes, 1, size, out) == size && !fclose(out));
     memcpy(page + 8, &size, sizeof(size));
     assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID);
     memset(page + 8, 0, sizeof(size));

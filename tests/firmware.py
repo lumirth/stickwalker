@@ -2,6 +2,7 @@
 """Exercise native game code, controls, USB commands and flash recovery on the host."""
 from pathlib import Path
 from host import idf
+import json
 import os
 import subprocess
 import sys
@@ -64,6 +65,22 @@ with TemporaryDirectory(prefix='stick-firmware-') as temporary:
                     '-lz', '-o', str(binary)],
                    cwd=root, check=True)
     subprocess.run([binary], cwd=headers, check=True, timeout=120)
+    report = headers / 'report.html'
+    subprocess.run([reader(), 'report', headers / 'report.swir', report], check=True)
+    replay = [sys.executable, root / 'tools/replay.py', report]
+    subprocess.run(replay, check=True)
+    html = report.read_text()
+    data = html.split('<script type="application/json" id="swir">')[1].split('</script>')[0]
+    for change, reason in [('gate', 'Calibration diverged'), ('wire', 'Reader disagrees')]:
+        changed = json.loads(data)
+        if change == 'gate':
+            changed['calibration'][0]['gate'][3] += 1
+        else:
+            changed['turns'][changed['listen'] - 1]['wire'][4] ^= 1
+        report.write_text(html.replace(data, json.dumps(changed)))
+        rejected = subprocess.run(replay, text=True, capture_output=True)
+        assert rejected.returncode and reason in rejected.stderr, rejected.stderr
+    print('Desktop export replays through the firmware and detects divergent gates and packets')
     flash = (headers / 'storage-flash.bin').read_bytes()
     actual = decode(flash)
     assert actual == (headers / 'storage-expected.bin').read_bytes()

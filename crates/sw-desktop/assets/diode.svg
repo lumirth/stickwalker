@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="224" viewBox="0 0 330 112">
+  <title>BPV10NF flat side to G5, other lead to GND. Screen up, looking into the socket.</title>
+  <rect width="330" height="112" rx="9" fill="#dfebdf"/>
+  <!-- StickS3 top, emitter on the left -->
+  <g stroke="#192933" stroke-width="3" stroke-linejoin="round">
+    <rect x="170" y="14" width="145" height="87" rx="7" fill="#4e5c61"/>
+    <rect x="170" y="14" width="145" height="28" rx="6" fill="#6b7779"/>
+    <path d="M171 42H314"/>
+    <path d="M186 13H298" stroke="#1e9ec4" stroke-width="5" stroke-linecap="round"/>
+    <rect x="193" y="54" width="20" height="11" rx="2" fill="#2e373e"/>
+    <circle cx="203" cy="59" r="4.5" fill="#f3f3cd" stroke-width="1.5"/>
+    <rect x="271" y="53" width="20" height="12" rx="2" fill="#0c181d"/>
+    <path d="M231 51V59M242 51V59M253 51V59" stroke-width="6" stroke-linecap="round"/>
+    <rect x="180" y="66" width="126" height="34" rx="2" fill="#33434c"/>
+  </g>
+  <g fill="#111e22">
+    <path d="M199 71h10v10h-10zM214 71h10v10h-10zM229 71h10v10h-10zM244 71h10v10h-10zM259 71h10v10h-10zM274 71h10v10h-10zM289 71h10v10h-10z"/>
+    <path d="M199 86h10v10h-10zM214 86h10v10h-10zM229 86h10v10h-10zM244 86h10v10h-10zM259 86h10v10h-10zM274 86h10v10h-10zM289 86h10v10h-10z"/>
+    <rect x="184" y="71" width="10" height="10" stroke="#ffd078" stroke-width="2"/>
+    <rect x="184" y="86" width="10" height="10" stroke="#66e6e2" stroke-width="2"/>
+  </g>
+  <!-- The two trimmed leads are the same length -->
+  <path d="M73 45H106M73 65H106" stroke="#243b49" stroke-width="5"/>
+  <path d="M73 45H105M73 65H105" stroke="#a9b7b4" stroke-width="2"/>
+  <path d="M70 33H39a23 23 0 0 0 0 46h31v4h7V33Z" fill="#253748" stroke="#14262f" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M24 47q4-8 15-8h18" stroke="#8496a7" stroke-width="4" stroke-linecap="round" fill="none"/>
+  <path d="M54 74H67V39" stroke="#10212f" stroke-width="4" stroke-linejoin="round" fill="none"/>
+  <path d="M30 55V59M53 55V59" stroke="#f7f3e3" stroke-width="4" stroke-linecap="round"/>
+  <path d="M38 60q3 6 7 0" stroke="#f7f3e3" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M70 14V25M64 20L70 26L76 20" fill="none" stroke="#855119" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"/>
+  <path d="M98 45H122Q143 45 153 65Q159 76 171 76H183" fill="none" stroke="#996018" stroke-width="2.5"/>
+  <path d="M98 65H112Q132 65 142 81Q148 91 160 91H183" fill="none" stroke="#137270" stroke-width="2.5"/>
+  <!-- G5 and GND in pixel lettering -->
+  <g fill="none" stroke-width="2.5">
+    <path d="M120 28h-8v10h8v-4h-4m17-6h-8v5h8v5h-9" stroke="#70420e"/>
+    <path d="M106 80h-8v10h8v-4h-4m9 5V80l8 10V79m5 1h5l3 3v4l-3 3h-5Z" stroke="#116261"/>
+  </g>
+</svg>

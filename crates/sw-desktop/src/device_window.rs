@@ -15,6 +15,7 @@ use std::{sync::atomic::Ordering, time::Duration};
 #[derive(Clone, Copy)]
 pub(super) enum FileAction {
     Export,
+    Report(host::report::Summary),
     Import,
     Package,
 }
@@ -55,6 +56,7 @@ pub struct StickView {
     pub(super) live_update: Option<AppUpdate>,
     exit: ExitState,
     local_error: Option<String>,
+    guide: bool,
     device_mac: Option<String>,
     connection_epoch: u64,
     next_revision: u64,
@@ -204,6 +206,7 @@ impl StickView {
             next_revision: 0,
             pending_revision: None,
             pending_install: None,
+            guide: false,
             latest_check: CheckFeedback::Firmware,
             updates,
             _subscriptions: subscriptions,
@@ -470,7 +473,7 @@ impl StickView {
         let available = match action {
             FileAction::Package => access.can_install(),
             FileAction::Export => access == DeviceAccess::Ready,
-            FileAction::Import => access.can_write_save(),
+            FileAction::Report(_) | FileAction::Import => access.can_write_save(),
         };
         if self.locked() || !available {
             return;
@@ -483,11 +486,17 @@ impl StickView {
             .map(|dirs| dirs.document_dir().unwrap_or(dirs.home_dir()).to_owned())
             .unwrap_or_default();
         let target = self.state.connection.target();
+        let epoch = self.connection_epoch;
         cx.spawn_in(window, async move |view, cx| {
             let result = match action {
-                FileAction::Export => {
+                FileAction::Export | FileAction::Report(_) => {
+                    let name = if matches!(action, FileAction::Report(_)) {
+                        "Connect report.html"
+                    } else {
+                        "eeprom.bin"
+                    };
                     let Ok(prompt) =
-                        cx.update(|_, cx| cx.prompt_for_new_path(&directory, Some("eeprom.bin")))
+                        cx.update(|_, cx| cx.prompt_for_new_path(&directory, Some(name)))
                     else {
                         return;
                     };
@@ -537,7 +546,14 @@ impl StickView {
                     None
                 };
                 let _ = view.update_in(cx, |view, window, cx| {
-                    if view.locked() || target != view.state.connection.target() {
+                    if view.locked()
+                        || target != view.state.connection.target()
+                        || epoch != view.connection_epoch
+                    {
+                        return;
+                    }
+                    if let FileAction::Report(summary) = action {
+                        view.send(Command::ExportReport(path, summary));
                         return;
                     }
                     match (image, package) {
@@ -590,18 +606,34 @@ impl StickView {
             return;
         };
         let detail = format_diagnostics(info);
-        let buttons: &[&str] = if info.diagnostics.is_some() {
+        let summary = info
+            .diagnostics
+            .as_ref()
+            .and_then(|d| d.report)
+            .filter(|s| s.size > 0);
+        let epoch = self.connection_epoch;
+        let buttons: &[&str] = if summary.is_some() && !self.locked() {
+            &["OK", "Copy", "Export Report…"]
+        } else if info.diagnostics.is_some() {
             &["OK", "Copy"]
         } else {
             &["OK"]
         };
         let answer = w.prompt(PromptLevel::Info, "Diagnostics", Some(&detail), buttons, cx);
-        cx.spawn_in(w, async move |_, cx| {
-            if let Ok(1) = answer.await {
+        cx.spawn_in(w, async move |view, cx| match (answer.await, summary) {
+            (Ok(1), _) => {
                 let _ = cx.update(|_, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(detail));
                 });
             }
+            (Ok(2), Some(summary)) => {
+                let _ = view.update_in(cx, |v, w, cx| {
+                    if epoch == v.connection_epoch {
+                        v.files(FileAction::Report(summary), w, cx);
+                    }
+                });
+            }
+            _ => {}
         })
         .detach();
     }
@@ -643,9 +675,8 @@ impl StickView {
     ) {
         let info = self.state.connection.info();
         let installed_same = info.is_some_and(|i| i.build == package.build());
-        let downgrade = info.is_some_and(|i| {
-            host::flash::is_downgrade(&i.version, &package.manifest.version)
-        });
+        let downgrade =
+            info.is_some_and(|i| host::flash::is_downgrade(&i.version, &package.manifest.version));
         let artwork_note = if package.manifest.artwork.as_deref() == Some("rom") {
             "Includes custom ROM artwork. "
         } else {
@@ -673,7 +704,9 @@ impl StickView {
                 package.manifest.version
             )
         } else if installed_same {
-            format!("{artwork_note}This build is already on the Stick. Your save and settings are kept.")
+            format!(
+                "{artwork_note}This build is already on the Stick. Your save and settings are kept."
+            )
         } else {
             format!("{artwork_note}Your save and settings are kept.")
         };
@@ -703,12 +736,10 @@ impl StickView {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = paths.iter().find(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|name| {
-                    let lower = name.to_ascii_lowercase();
-                    lower.ends_with(".swfw") || lower == "firmware.json"
-                })
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.ends_with(".swfw") || lower == "firmware.json"
+            })
         }) else {
             return;
         };
@@ -758,44 +789,43 @@ impl StickView {
             cx.new(|cx| VersionsWindow::new(snapshot, locked, owner, w, cx))
         }) {
             Ok((handle, versions)) => {
-                self._versions_subscription =
-                    Some(cx.subscribe(&versions, |v, _, event: &VersionEvent, cx| {
-                        match event {
-                            VersionEvent::Refresh => {
-                                if !v.locked() && !v.state.checking_firmware {
-                                    v.clear_local_error(cx);
-                                    v.latest_check = CheckFeedback::Firmware;
-                                    v.send(Command::CheckFirmware);
-                                    cx.notify();
-                                }
-                            }
-                            VersionEvent::OpenLocal => {
-                                let main_window = v.window;
-                                let entity = cx.weak_entity();
-                                cx.defer(move |cx| {
-                                    let _ = main_window.update(cx, |_, w, cx| {
-                                        w.activate_window();
-                                        let _ = entity.update(cx, |v, cx| {
-                                            v.files(FileAction::Package, w, cx)
-                                        });
-                                    });
-                                });
-                            }
-                            VersionEvent::Select(version) => {
-                                let version = version.clone();
-                                let main_window = v.window;
-                                let entity = cx.weak_entity();
-                                cx.defer(move |cx| {
-                                    let _ = main_window.update(cx, |_, w, cx| {
-                                        w.activate_window();
-                                        let _ = entity.update(cx, |v, cx| {
-                                            v.request_version_install(version, w, cx)
-                                        });
-                                    });
-                                });
+                self._versions_subscription = Some(cx.subscribe(
+                    &versions,
+                    |v, _, event: &VersionEvent, cx| match event {
+                        VersionEvent::Refresh => {
+                            if !v.locked() && !v.state.checking_firmware {
+                                v.clear_local_error(cx);
+                                v.latest_check = CheckFeedback::Firmware;
+                                v.send(Command::CheckFirmware);
+                                cx.notify();
                             }
                         }
-                    }));
+                        VersionEvent::OpenLocal => {
+                            let main_window = v.window;
+                            let entity = cx.weak_entity();
+                            cx.defer(move |cx| {
+                                let _ = main_window.update(cx, |_, w, cx| {
+                                    w.activate_window();
+                                    let _ = entity
+                                        .update(cx, |v, cx| v.files(FileAction::Package, w, cx));
+                                });
+                            });
+                        }
+                        VersionEvent::Select(version) => {
+                            let version = version.clone();
+                            let main_window = v.window;
+                            let entity = cx.weak_entity();
+                            cx.defer(move |cx| {
+                                let _ = main_window.update(cx, |_, w, cx| {
+                                    w.activate_window();
+                                    let _ = entity.update(cx, |v, cx| {
+                                        v.request_version_install(version, w, cx)
+                                    });
+                                });
+                            });
+                        }
+                    },
+                ));
                 self.versions = Some((handle, versions));
                 if self.state.catalog.is_empty() && !self.state.checking_firmware {
                     self.latest_check = CheckFeedback::Firmware;
@@ -1259,7 +1289,25 @@ fn format_diagnostics(info: &host::usb::Info) -> String {
         return "This firmware doesn’t provide diagnostics.".to_string();
     };
     let mut lines = Vec::new();
-    if let Some(link) = &diagnostics.link {
+    if let Some(s) = diagnostics.report {
+        lines.push(format!("Connect · {}", s.outcome()));
+        if s.size == 0 {
+            lines.push("Try Connect in the game, then come back here before restarting.".into());
+        } else {
+            lines.push(format!(
+                "{:.2} s · {} sends · {} bursts read · {} quiet · {} unreadable",
+                s.duration_us as f64 / 1e6,
+                s.sent,
+                s.received,
+                s.idle,
+                s.invalid
+            ));
+            lines.push(
+                "The HTML report opens offline and includes the packets and G5 readings.".into(),
+            );
+        }
+        lines.push(String::new());
+    } else if let Some(link) = &diagnostics.link {
         lines.push(format!(
             "Last connection: {} ({} packets received, {} damaged, last command 0x{:02X}).",
             link.outcome, link.packets, link.damaged, link.last_command
@@ -1272,7 +1320,11 @@ fn format_diagnostics(info: &host::usb::Info) -> String {
             reset.cause, reset.activity, reset.uptime_s
         ));
     }
-    let power = if info.power != 0 { "External power" } else { "Battery" };
+    let power = if info.power != 0 {
+        "External power"
+    } else {
+        "Battery"
+    };
     let build: String = info.build.chars().take(12).collect();
     lines.push(format!(
         "Stickwalker {} ({}) · {} {} mV",

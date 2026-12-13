@@ -18,7 +18,11 @@ To install firmware from a file, drag a `.swfw` package onto the window, or choo
 
 ## Diagnostics
 
-Choose **Device → Diagnostics** to see unexpected restarts and, on firmware that reports it, the last connection result. Choose **Copy** to include the summary in an [issue](https://github.com/lumirth/stickwalker/issues).
+Choose **Diode Guide** to see how the BPV10NF fits into the socket. The guide works before you plug in a Stick.
+
+After trying Connect in the game, choose **Diagnostics → Export Report…**. Do this before another attempt or a restart. The Stick keeps the latest attempt in memory, including during ordinary screen sleep. You can connect the USB cable after playing.
+
+Open the HTML file in a browser. Pick a turn to inspect the packet, or zoom in on the last listen. To help investigate an [issue](https://github.com/lumirth/stickwalker/issues), include the report, what you were trying to do and what the other screen showed. **Copy** gives you a short summary including any unexpected restarts. See [reading a report](../../docs/reports.md) to replay it offline.
 
 ## Windows
 
