@@ -1,66 +1,50 @@
-# Connect
+# Shipping Connect
 
-Someone plugs a BPV10NF into G5 and ground on an ordinary StickS3,
-installs Stickwalker and aims at a childhood Pokéwalker. Connect should
-work on the first attempt with the freedom to aim that the originals
-give them. The same goes for HeartGold, SoulSilver and another Stick.
+Someone fits a trimmed BPV10NF to an ordinary StickS3 and points it
+at a Pokéwalker, a HeartGold or SoulSilver Game Card, or a friend's
+Stick. They choose Connect and get the original game experience on
+the first try. The Stick takes care of differences between assemblies.
 
-**Connect is unavailable in the app.** Selecting it returns home.
-Release builds stay blocked through qualification. The [research lab](infrared/README.md)
-can already run two independent walkers, a cartridge registration
-refusal and experimental Stick substitutions. The [native game](pokewalker/README.md)
-and [K150 simulator](sim/README.md) remain independently testable.
+The [game](pokewalker/README.md), [radio](infrared/design.md),
+[save journal](main/save.c) and [Desktop report](crates/sw-host/src/report.rs)
+are connected. The release build stays gated while qualification runs.
 
-## The comparison comes first
+## How to judge the result
 
-Use [original pairs](infrared/standard.md) to define the ordinary
-conditions. Keep the transition beyond them visible. Price both directions,
-from the weak walker to G5 and back through G46. Compare the same
-conditions with either endpoint replaced and with unlike Sticks. Count
-extra attempts even when the trade eventually succeeds. Check the actual
-data and both outcomes even when both screens say success.
+Start with [the reach of an original pair](infrared/standard.md).
+Substitute one Stick, then two. Keep the other participant and the
+world they share fixed. Count extra discovery attempts, late or wrong
+bytes and changes in what either participant keeps. A convincing
+comparison also shows where each pair starts to struggle outside
+ordinary use.
 
-Develop the comparison and implementation together using source analysis,
-component documentation, mathematics and simulation. Keep physical tests,
-captures and traces out of the workflow. A receiver result can expose a
-bad assumption. Change the model on independent physical evidence.
+- **Reception.** Give the sampler the toughest useful question first.
+  Can it resolve a dim, short walker pulse at every point in its cycle,
+  across the projected range of components and background light?
+  Vary the clock and the lamp through the entire conversation. Compare
+  physical margin with what the [reader](main/infrared/read.c) can infer.
+- **Transmission.** Price G46, the Game Card and walker windows and the
+  940 nm response independently. Check both beams when the player
+  [aims between the lenses](docs/hardware/infrared.md).
+- **Time.** Measure the compiled loop and whole turns on the
+  [simulated K150](sim/README.md). Keep the faster
+  [pair experiments](infrared/qualify) honest about work outside the
+  measurement loop. Test with competing activity, flash latency, bus
+  phase, realistic execution costs and a slower alternative.
+- **The game.** Follow a player through pairing, sending, a meeting,
+  gifts, return and subsequent play. Check both identities, contents,
+  rewards and history across reboots. Interrupt before and after the
+  points where either party commits. Preserve the original
+  [protocol and its limits](docs/protocol.md#what-a-timeout-can-tell-us).
+- **Help with a failed connection.** Check the wiring illustration,
+  the message a player sees and the report they can export after a
+  failure. Reproduce the recorded decision through the same reader.
+  Develop and qualify with generated light and independent scoring.
 
-## Next experiment
+## Before release
 
-Build the [continuous instrument and bounded reader](infrared/design.md)
-on the simulated K150. Keep the [desktop calculation](infrared/inference.md)
-available to explain every disagreement. A good result will answer three
-questions together.
-
-- Which settings preserve a weak flash across launch phase and unit
-  variation, including when background drives the crossing? Compare
-  one simple repeating load with timed assistance on the same circuits.
-  Near [pull-up balance](infrared/measurement.md#what-a-quiet-word-buys),
-  try ending assistance within the gate. Keep enough listening time
-  after calibration to identify the first start.
-- Can acquisition, placement and inference keep up under real instruction,
-  buffer and service costs? Exercise concurrent board work. Detect gaps
-  and protect against timing changes that timestamps alone miss.
-- Does the receiver answer in time on the shortest turns while letting
-  longer packets supply evidence? Include G46 control, power, pulse
-  timing and the cost of changing direction. Check the outgoing beam
-  independently of incoming byte recovery.
-
-Keep the [original protocol](docs/protocol.md) in charge of game decisions.
-Adapt the [hardware boundary](docs/architecture.md#connect-during-development)
-where the Stick needs it. A desktop receiver experiment has no authority
-to write a player's save.
-
-## Qualify the experience
-
-Extend the console side through pairing, sending, returning and gifts.
-Exercise both walker roles, discovery, cancellation, disconnection and
-return to play. Compare request time, last reply and local completion
-separately. Interrupt around saves and resume from persistent storage.
-Verify identities, progress, rewards and history on both devices.
-[What a timeout can tell us](docs/protocol.md#what-a-timeout-can-tell-us)
-sets the limit for messages about remote success.
-
-Lift the release block when reproducible comparisons support the ordinary
-exchanges, local save protection and player experience. Publish the
-supported conditions and explain remaining differences at the edges.
+Run the fast checks, the [full comparison](infrared/qualify/assess.py)
+and compiled firmware scenarios against the same implementation.
+Challenge the result with fresh assembly numbers. Publish the measured
+coverage, behavior at the edges and reproduction commands. Lift the
+release block on that evidence and verify local packaging.
