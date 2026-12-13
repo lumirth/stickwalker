@@ -82,6 +82,18 @@ includes callees, interrupts, stalls and scheduling delays. For
 retained samples. Compare with [the native experiment](../infrared/qualify/play.c),
 which charges for the same work across many more physical assemblies.
 
+Two timings need only the peripheral observer and work with a packaged
+build. Measure the interval from our last RMT stop bit to releasing G5
+for the first sample. Then measure from the start of one transmission
+to the **end** of our next one. In an alternating exchange this longer
+interval contains the peer’s response, all of our thinking, saving and
+drawing, and both of our trains. It bounds the wait a partner experiences
+even when a scheduler switch falls in the middle. Compare it to the
+[walker's 3,201 ticks](../docs/protocol.md#walker-time) or the
+[DS worker's 100 ms](../docs/protocol.md#the-ds-game-and-the-cartridge).
+A repeated discovery after silence includes an intentional timeout,
+so check the reported TX number.
+
 ## What each case observes
 
 [The cartridge's miniature language pack](src/language.rs) supplies

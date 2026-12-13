@@ -291,12 +291,31 @@ struct Score {
     next_burst: u64,
     end_of_stop: Option<u64>,
     longest_switch: u64,
+    previous_launch: u64,
+    longest_round: u64,
+    round_ending_at: u32,
     reads: u64,
     highs: u64,
     banks: u64,
     last_start: Option<u64>,
     min: u64,
     max: u64,
+}
+
+impl Score {
+    fn report_timing(&self) {
+        eprintln!(
+            "Stop bit to first G5 release took up to {} µs",
+            self.longest_switch.div_ceil(240)
+        );
+        if self.packets > 1 {
+            eprintln!(
+                "Longest round from one TX start through the next stop took {} µs, ending at TX {}",
+                self.longest_round.div_ceil(240),
+                self.round_ending_at
+            );
+        }
+    }
 }
 
 // The two machines share only incident light and a common time origin.
@@ -673,7 +692,16 @@ impl Link {
         );
         s.next_burst = self.tick + high * 3 * 20;
         let low: u64 = fifo[..n].iter().map(|word| u64::from(word >> 16)).sum();
-        s.end_of_stop = Some(self.tick + 3 * (low + high));
+        let stop = self.tick + 3 * (low + high);
+        s.end_of_stop = Some(stop);
+        // A conservative clock for an alternating exchange. Includes both
+        // of our transmissions and everything the two players did between
+        // them. A deliberate timeout also shows up here.
+        if s.packets > 0 && stop - s.previous_launch > s.longest_round {
+            s.longest_round = stop - s.previous_launch;
+            s.round_ending_at = s.packets + 1;
+        }
+        s.previous_launch = self.tick;
         s.packets += 1;
         s.writes_before_last_tx = bus.flash_log.as_ref().map(Vec::len);
         if s.packets <= 6 || s.packets.is_multiple_of(25) {
@@ -911,10 +939,7 @@ impl Device {
             s.banks, s.min, s.max, s.releases
         );
         assert!(s.packets > 0 && s.reads > s.highs && s.highs > 0);
-        eprintln!(
-            "Stop bit to first G5 release took up to {} µs",
-            s.longest_switch.div_ceil(240)
-        );
+        s.report_timing();
         if outcome != result {
             // Ask for exactly what a player could export after a failure.
             // Wait until the outcome is known before attaching any cable.
@@ -984,6 +1009,7 @@ impl Device {
             s.gates,
             s.packets
         );
+        s.report_timing();
         assert!(s.gates > 0 && s.highs > 0 && s.highs < s.reads);
         self.run(330);
         Radiation {
