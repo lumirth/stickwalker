@@ -316,8 +316,17 @@ impl Device {
         let all = self.fetch_report(name);
         let record = swir::parse(&all).expect("Desktop can parse the exported record");
         let summary = record.header;
+        let mut checks = [0; 3];
+        for turn in &record.events {
+            let [_, b] = turn
+                .instrument
+                .expect("Export the G5 checks for every turn");
+            if matches!(turn.kind, swir::Kind::Sent | swir::Kind::Failed) {
+                checks[b as usize] += 1;
+            }
+        }
         eprintln!(
-            "{name} used {} calibration queries and retained {} samples",
+            "{name} used {} calibration queries, G5 checks {checks:?} (centered, retuned, kept), retained {} samples",
             record.queries.len(),
             record.samples.len()
         );

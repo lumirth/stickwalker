@@ -82,15 +82,15 @@ static void check_report(void)
         uint64_t at = start + 100 + 16000 * i;
         ir_report_listen(at, at + 14000, wire, 136, &aim, 112, i * IR_RING + 2503,
                          i * IR_RING + 12201, ring);
-        ir_report_send(at + 15000, at + 15800, wire, 8, 35, IR_READY);
+        ir_report_send(at + 15000, at + 15800, wire, 8, 35, IR_READY, (IrCheck){4, 6, IR_CENTERED});
     }
     ir_report_end(start + 6000000, 0, PW_IR_SAVED, 60000, 12000);
     assert(management_request(MANAGE_STATUS, NULL, 0, reply, &length) == MANAGE_OK);
     assert(length == sizeof(ManagementStatus) + 32); // no reset history in this fixture
     uint8_t summary[32];
     memcpy(summary, reply + sizeof(ManagementStatus), sizeof(summary));
-    assert(!memcmp(summary, "SWIR\1\3\0\0", 8));
-    static uint8_t bytes[88 + 3 * 30 + 368 * 168 + sizeof(ring)];
+    assert(!memcmp(summary, "SWIR\1", 5) && summary[5] == (32 | 3) && !summary[6] && !summary[7]);
+    static uint8_t bytes[88 + 3 * 30 + 368 * 172 + sizeof(ring)];
     uint32_t size;
     memcpy(&size, summary + 16, 4);
     assert(size == sizeof(bytes));
@@ -118,23 +118,26 @@ static void check_report(void)
     ir_report_begin(start + 9000000, 3910, false);
     ir_report_end(start + 9100000, 2, PW_IR_CHECK_PARTNER, 0, 0);
     ir_report_status(reply);
-    assert(reply[5] == 16 && "Distinguish partner uncertainty from local publication");
+    assert(reply[5] == (32 | 16) && "Distinguish partner uncertainty from local publication");
     // A bad reply restarts discovery. The sampler reuses the entire
     // ring before a later timeout. Keep the bad reply replayable anyway.
     for (int recovers = 0; recovers <= 1; ++recovers) {
         uint64_t when = start + 9500000;
         ir_report_begin(when, 3890, false);
         ir_report_aim(&aim);
-        ir_report_send(when, when + 100, wire, 1, 5, IR_READY);
+        ir_report_send(when, when + 100, wire, 1, 5, IR_READY,
+                       (IrCheck){4, 5, IR_CENTERED});
         ring[2501] = ring[2500]; // repeated timestamp makes this burst invalid
         ir_report_listen(when + 110, when + 14500, NULL, PW_IR_INVALID, &aim, 112,
                          2503, IR_RING, ring);
         ir_report_resume_discovery();
-        ir_report_send(when + 16000, when + 16100, wire, 1, 5, IR_READY);
+        ir_report_send(when + 16000, when + 16100, wire, 1, 5, IR_READY,
+                       (IrCheck){0, 2, IR_RETUNED});
         memset(ring, 0, sizeof(ring));
         ir_report_listen(when + 16110, when + 116110, NULL, 0, &aim, 105, INT32_MAX, 76000, ring);
         ir_report_resume_discovery();
-        ir_report_send(when + 117000, when + 117100, wire, 1, 5, IR_READY);
+        ir_report_send(when + 117000, when + 117100, wire, 1, 5, IR_READY,
+                       (IrCheck){7, 8, IR_KEPT});
         ir_report_listen(when + 117110, when + 118000, wire, recovers, &aim, 106,
                          recovers ? 42 : INT32_MAX, 800, ring);
         ir_report_end(when + 120000, 2, PW_IR_UNCHANGED, 52000, 12000);
@@ -142,9 +145,9 @@ static void check_report(void)
         assert(bytes[76] == (recovers ? 6 : 2) && bytes[78] == (recovers ? 106 : 112) &&
                "Keep activity over silence and release its storage on the next burst");
         if (recovers) {
-            assert(size == 88 + 6 * 12 + 4 + 1600);
+            assert(size == 88 + 6 * 14 + 4 + 1600);
         } else {
-            assert(size == 88 + 6 * 12 + 3 + sizeof(ring));
+            assert(size == 88 + 6 * 14 + 3 + sizeof(ring));
             out = fopen("backoff.swir", "wb");
             assert(out && fwrite(bytes, 1, size, out) == size && !fclose(out));
         }

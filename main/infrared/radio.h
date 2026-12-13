@@ -31,6 +31,12 @@ typedef struct {
     unsigned period, quiet, spread;
 } Receiver;
 
+// High counts from the quiet check we make before sending.
+typedef struct {
+    unsigned low, high;
+    enum { IR_CENTERED, IR_RETUNED, IR_KEPT } action;
+} IrCheck;
+
 // More light reduces the high count on either edge. Moving a read
 // later reduces it on a falling edge, and increases it on a rising edge.
 static inline int ir_direction(Exposure gate)
@@ -42,6 +48,6 @@ static inline int ir_direction(Exposure gate)
 // bits of elapsed CCOUNT. Arm and read use the same hot loop.
 typedef void (*Probe)(void *, Exposure, uint16_t words[IR_CAL]);
 bool ir_aim(Receiver *receiver, Probe probe, void *context);
-void ir_refresh(Receiver *receiver, Probe probe, void *context);
+IrCheck ir_refresh(Receiver *receiver, Probe probe, void *context);
 int ir_decode(const Receiver *receiver, const uint16_t ring[IR_RING], unsigned first, unsigned end,
               uint8_t wire[PW_IR_CAPACITY]);

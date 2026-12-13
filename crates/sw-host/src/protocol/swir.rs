@@ -23,6 +23,7 @@ pub enum Kind {
 pub struct Event<'a> {
     pub meta: &'a [u8; 12],
     pub kind: Kind,
+    pub instrument: Option<[u8; 2]>,
     pub wire: &'a [u8],
 }
 
@@ -55,6 +56,12 @@ pub fn parse(data: &[u8]) -> Result<Record<'_>> {
     let mut last_activity = 0;
     while !turns.is_empty() {
         let (meta, rest) = turns.split_first_chunk::<12>().context(SHORT)?;
+        let (instrument, rest) = if h[5] & 32 != 0 {
+            let (pair, rest) = rest.split_first_chunk::<2>().context(SHORT)?;
+            (Some(*pair), rest)
+        } else {
+            (None, rest)
+        };
         let (wire, rest) = rest.split_at_checked(meta[9].into()).context(SHORT)?;
         let (kind, bucket) = match meta[8] {
             1 => (Kind::Sent, 0),
@@ -68,8 +75,20 @@ pub fn parse(data: &[u8]) -> Result<Record<'_>> {
             wire.len() <= 144 && wire.is_empty() == (bucket >= 2),
             "{SHORT}"
         );
+        if let Some([a, b]) = instrument {
+            if bucket == 0 {
+                ensure!(a & 15 <= a >> 4 && a >> 4 <= 8 && b <= 2, "{SHORT}");
+            } else {
+                ensure!(matches!(a / 27, 1 | 2 | 3 | 5), "{SHORT}");
+            }
+        }
         counts[bucket] += 1;
-        events.push(Event { meta, kind, wire });
+        events.push(Event {
+            meta,
+            kind,
+            instrument,
+            wire,
+        });
         if bucket != 0 {
             last_listen = events.len() as u16;
             if bucket != 2 {

@@ -10,6 +10,7 @@ enum {
     CAL_LIMIT = 4,
     TURN_LIMIT = 8,
     CHECK_PARTNER = 16,
+    TRACKING = 32,
     TX = 1,
     RX,
     IDLE,
@@ -58,7 +59,7 @@ _Static_assert(sizeof(Header) == 88 && offsetof(Header, queries) == 32 && sizeof
 
 static Header h = {.magic = "SWIR", .version = 1};
 static Query calibration[192];
-// 368 full page turns with headings take 61,824 bytes. The rest holds
+// 368 full page turns with headings take 63,296 bytes. The rest holds
 // discovery, status, ping and confirmation even for an uncompressed stroll.
 static uint8_t turns[65536];
 // While still in discovery, turn records occupy only a few hundred
@@ -82,8 +83,8 @@ void ir_report_resume_discovery(void) {
 }
 
 void ir_report_begin(uint64_t now, unsigned mv, bool external) {
-    h = (Header){
-        .magic = "SWIR", .version = 1, .start = now, .mv = mv, .flags = external ? EXTERNAL : 0};
+    h = (Header){.magic = "SWIR", .version = 1, .start = now, .mv = mv,
+                 .flags = TRACKING | (external ? EXTERNAL : 0)};
     samples = NULL;
 }
 
@@ -115,27 +116,30 @@ void ir_report_aim(const Receiver *rx) {
 }
 
 static void append(uint64_t start, uint64_t stop, const uint8_t *wire, unsigned n, unsigned kind,
-                   unsigned detail) {
+                   unsigned detail, uint8_t a, uint8_t b) {
     if (h.flags & TURN_LIMIT)
         return;
     unsigned limit = parked() ? RESERVE : sizeof(turns);
-    if (n > PW_IR_CAPACITY || h.bytes + sizeof(Turn) + n > limit) {
+    if (n > PW_IR_CAPACITY || h.bytes + sizeof(Turn) + 2 + n > limit) {
         h.flags |= TURN_LIMIT;
         return;
     }
     Turn t = {start - h.start, stop - start, kind, n, detail};
     memcpy(turns + h.bytes, &t, sizeof(t));
     h.bytes += sizeof(t);
+    turns[h.bytes++] = a;
+    turns[h.bytes++] = b;
     if (n)
         memcpy(turns + h.bytes, wire, n);
     h.bytes += n;
 }
 
 void ir_report_send(uint64_t start, uint64_t stop, const uint8_t *wire, unsigned count,
-                    unsigned pulses, IrFault fault) {
+                    unsigned pulses, IrFault fault, IrCheck check) {
     ir_report_fault(fault);
     h.tx++;
-    append(start, stop, wire, count, fault ? TX_FAILED : TX, pulses);
+    append(start, stop, wire, count, fault ? TX_FAILED : TX, pulses, check.low | (check.high << 4),
+           check.action);
 }
 
 void ir_report_listen(uint64_t start, uint64_t stop, const uint8_t *wire, int count,
@@ -147,7 +151,12 @@ void ir_report_listen(uint64_t start, uint64_t stop, const uint8_t *wire, int co
     h.invalid += kind == INVALID;
     if (kind != IDLE)
         samples = NULL;
-    append(start, stop, wire, count > 0 ? count : 0, kind, rx->period);
+    // Three ternary pull choices and the read spacing fit in a byte.
+    _Static_assert(27 * (5 + 1) <= 256 && IR_ADVANCE <= 128 && IR_RETARD <= 127,
+                   "Update SWIR and sw-host when extending the tracking range");
+    Exposure e = rx->gate;
+    unsigned pulls = e.start + 3 * e.middle + 9 * e.finish + 27 * e.stride;
+    append(start, stop, wire, count > 0 ? count : 0, kind, rx->period, pulls, after - e.after);
     if (parked())
         return;
     h.listen = h.tx + h.rx + h.idle + h.invalid;

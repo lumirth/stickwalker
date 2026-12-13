@@ -61,7 +61,7 @@ footer div{min-width:0}
 <div class="line">
 <h2>Conversation</h2>
 <nav aria-label="Step through turns">
-<select aria-label="Show turns" id="filter"><option value="all">All turns</option><option value="issues">Issues</option><option value="received">Incoming</option><option value="sent">Outgoing</option></select>
+<select aria-label="Show turns" id="filter"><option value="all">All turns</option><option value="issues">Issues</option><option id="tuning" value="tuning" hidden>Recalibrations</option><option value="received">Incoming</option><option value="sent">Outgoing</option></select>
 <button id="prev">Previous</button><button id="next">Next</button>
 </nav>
 </div>
@@ -70,6 +70,7 @@ footer div{min-width:0}
 <div id="packet" aria-live="polite">
 <h3 id="heading"></h3>
 <p id="timing" class="muted"></p>
+<p id="instrument" class="muted" hidden></p>
 <p id="integrity"></p>
 <pre id="contents"></pre>
 <button id="mask">Show wire bytes</button>
@@ -135,7 +136,8 @@ function describe(t,i) {
   const valid=ack || joint || intact(p);
   const name=({idle:"Quiet", invalid:"Unreadable", failed:"Send failed"})[t.kind]
       || (names[cmd] ?? "Other command") + (joint?" + close":"");
-  return {...t,i,p,cmd,out,valid,name,ack,joint,issue:!valid||t.kind==="failed"};
+  const action=t.instrument?.action, tuning=action==="retuned" || action==="kept";
+  return {...t,i,p,cmd,out,valid,name,ack,joint,tuning,issue:!valid||t.kind==="failed"||action==="kept"};
 }
 const rows=turns.map(describe);
 const lastRx=rows.findLast(r=>!r.out && r.valid);
@@ -150,18 +152,34 @@ const why = () => {
   if(s.flags&2) return "The Stick stored this exchange. Check the other screen for the partner’s result.";
   if(s.result===0 && !s.fault) return "The player stopped this exchange. The Stick kept the previous save.";
   if(!lastRx && !s.fault) return (s.received+s.invalid ? "The Stick saw activity but couldn’t verify a reply. " : "The Stick heard no reply. ")
-      + "Check the flat edge faces the screen. Aim the diode at the partner’s window, about 5 cm away.";
+      + "Check that the flat edge faces the screen. Aim the gap beside the diode at the other window, about 5 cm away.";
   if(lastGood) return "Last intact command · " + lastGood.name + " (" + hex(lastGood.cmd) + "), " + (lastGood.out?"sent":"received") + " at " + ms(lastGood.at_us) + " ms.";
   return "The Stick kept the previous save.";
 };
 text("outcome",data.outcome);
 text("story",why());
 text("time","Connect report  /  "+ms(s.duration_us)+" ms");
-text("totals",s.sent+" sends · "+s.received+" bursts read · "+s.idle+" quiet · "+s.invalid+" unreadable");
+const searches=rows.filter(r=>r.tuning).length;
+$("tuning").hidden=!searches;
+text("totals",s.sent+" sends · "+s.received+" bursts read · "+s.idle+" quiet · "+s.invalid+" unreadable"
+  +(searches?" · "+searches+(searches===1?" recalibration":" recalibrations"):""));
 $("limited").hidden=!(s.flags&12);
 text("build","Firmware "+data.firmware+" · "+data.build);
 text("resources", (s.flags&1?"USB":"Battery")+" · "+data.millivolts+" mV · Minimum free "+fmt(data.heap_free)+" B heap, "+fmt(data.stack_free)+" B stack");
 let selected=rows[data.listen-1]?.issue ? data.listen-1 : rows.length-1, showWire=false, list=rows;
+function pull(gate) {
+  return gate.slice(0,3).map(i=>["open","down","up"][i]).join(" → ");
+}
+function instrument(r) {
+  const a=r.instrument;
+  if(!a) return "";
+  if(r.out){
+    const range=a.low===a.high ? a.low : a.low+"–"+a.high;
+    const result={centered:"centered",retuned:"recalibrated",kept:"no stable replacement, kept previous setting"};
+    return "G5 before send · "+range+"/8 high · "+result[a.action];
+  }
+  return "G5 · "+pull(a.pulls)+" · stride "+a.stride+" · final delay shift "+(a.shift>0?"+":"")+a.shift;
+}
 function select(i,focus=false) {
   selected=i;
   const r=rows[i], pos=list.indexOf(r);
@@ -183,6 +201,8 @@ function select(i,focus=false) {
   const gap=i?r.at_us-rows[i-1].at_us-rows[i-1].duration_us:r.at_us;
   const detail=r.out?r.detail+" pulses":r.detail+" cycles per nominal sample";
   text("timing",ms(r.at_us)+" ms · "+fmt(r.duration_us)+" µs "+(r.out?"send":"listen")+" · "+fmt(gap)+" µs since "+(i?"last turn":"start")+" · "+detail);
+  $("instrument").hidden=!r.instrument;
+  text("instrument",instrument(r));
   let check=r.ack?"Single discovery byte":r.joint?"Both checksums match":r.valid?"Checksum matches":"Checksum mismatch";
   if(r.p.length>=8 && r.valid) check+=" · Token "+r.p.slice(4,8).map(hex).join("");
   if(r.valid && [0,2,128,130].includes(r.cmd)) check+=" · Page "+hex(r.p[1])+hex(r.cmd&128);
@@ -196,7 +216,7 @@ function select(i,focus=false) {
 function loadList() {
   $("log").replaceChildren();
   const filter=$("filter").value;
-  list=rows.filter(r=>filter==="all"||r.kind===filter||(filter==="issues"&&r.issue));
+  list=rows.filter(r=>filter==="all"||r.kind===filter||(filter==="issues"&&r.issue)||(filter==="tuning"&&r.tuning));
   if(!list.length) $("log").textContent="No matching turns.";
   for(const r of list) {
     const btn=document.createElement("button");
@@ -229,7 +249,6 @@ $("log").onkeydown=e=>{
   if(e.key==="ArrowUp"||e.key==="ArrowDown"){e.preventDefault();move(e.key==="ArrowUp"?-1:1,true)}
 };
 if(rows.length){$("conversation").hidden=false;loadList()}
-const pull = gate => gate.slice(0,3).map(i=>["open","down","up"][i]).join(" → ");
 function describeGate(a) {
   const g=a.gate;
   return pull(g)+" · delays "+g.slice(3,6).join("/")+" · stride "+g[6]+" · quiet "+a.quiet+"/8 · "+a.period+" cycles";

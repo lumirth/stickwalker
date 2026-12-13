@@ -73,6 +73,10 @@ with TemporaryDirectory(prefix='stick-firmware-') as temporary:
     replayed = subprocess.run([*replay, backoff], text=True, capture_output=True, check=True)
     print(replayed.stdout, end='')
     assert 'Turn 2 reproduced from 16384 samples. Reader returned invalid.' in replayed.stdout
+    turns = json.loads(backoff.read_text().split('id="swir">')[1].split('</script>')[0])['turns']
+    assert [t['instrument']['action'] for t in turns[::2]] == ['centered', 'retuned', 'kept']
+    assert turns[2]['instrument'] == {'low': 0, 'high': 2, 'action': 'retuned'}
+    assert turns[3]['instrument'] == {'pulls': [0, 0, 0], 'stride': 1, 'shift': -2}
     html = report.read_text()
     data = html.split('<script type="application/json" id="swir">')[1].split('</script>')[0]
     for change, reason in [('gate', 'Calibration diverged'), ('wire', 'Reader disagrees')]:

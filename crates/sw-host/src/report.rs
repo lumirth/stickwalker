@@ -155,11 +155,27 @@ struct Setting {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+enum Instrument {
+    Check {
+        low: u8,
+        high: u8,
+        action: &'static str,
+    },
+    Listen {
+        pulls: [u8; 3],
+        stride: u8,
+        shift: i8,
+    },
+}
+
+#[derive(Serialize)]
 struct Turn<'a> {
     at_us: u32,
     duration_us: u32,
     kind: &'static str,
     detail: u16,
+    instrument: Option<Instrument>,
     wire: &'a [u8],
 }
 
@@ -209,6 +225,18 @@ fn parse<'a>(data: &'a [u8], firmware: &'a str, build: &'a str) -> Result<Report
                 Kind::Failed => "failed",
             },
             detail: u16le(&event.meta[10..]),
+            instrument: event.instrument.map(|[a, b]| match event.kind {
+                Kind::Sent | Kind::Failed => Instrument::Check {
+                    low: a & 15,
+                    high: a >> 4,
+                    action: ["centered", "retuned", "kept"][b as usize],
+                },
+                _ => Instrument::Listen {
+                    pulls: [a % 3, a / 3 % 3, a / 9 % 3],
+                    stride: a / 27,
+                    shift: b as i8,
+                },
+            }),
             wire: event.wire,
         })
         .collect();
@@ -292,6 +320,43 @@ mod tests {
             data[5..8].copy_from_slice(&[flags, 2, fault]);
             let summary = Summary::parse(&data).unwrap();
             assert_eq!(summary.outcome(), message);
+        }
+    }
+
+    #[test]
+    fn turn_extensions_stay_out_of_the_wire_bytes() {
+        let mut frame = report().to_vec();
+        frame[24] = 1;
+        frame.extend([0, 0, 0, 0, 10, 0, 0, 0, 1, 1, 5, 0, 0x56]);
+        frame[16] = 88 + 13;
+        frame[44] = 13;
+        let plain = parse(&frame, "", "").unwrap();
+        assert_eq!(plain.turns[0].wire, [0x56]);
+        assert!(plain.turns[0].instrument.is_none());
+        frame[5] |= 32;
+        assert!(
+            parse(&frame, "", "").is_err(),
+            "Require both check bytes on every turn"
+        );
+        frame.splice(100..100, [0x76, 1]);
+        frame[16] += 2;
+        frame[44] += 2;
+        let current = parse(&frame, "", "").unwrap();
+        assert_eq!(current.turns[0].wire, [0x56]);
+        assert!(matches!(
+            current.turns[0].instrument,
+            Some(Instrument::Check {
+                low: 6,
+                high: 7,
+                action: "retuned"
+            })
+        ));
+        for value in [0x33ff, 0x0197, 0x0103, 0x0343u16] {
+            frame[100..102].copy_from_slice(&value.to_le_bytes());
+            assert!(
+                parse(&frame, "", "").is_err(),
+                "Use ordered 0–8 high counts and a known tuning result"
+            );
         }
     }
 

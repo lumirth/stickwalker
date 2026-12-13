@@ -143,15 +143,16 @@ IrFault receiver_open(void)
     return IR_READY;
 }
 
-void receiver_prepare(void)
+IrCheck receiver_prepare(void)
 {
     // A final receipt can follow the last listen. Its calibration uses
     // slots 0..9 and the dummy predecessor. Keep that decision replayable.
     uint16_t first[IR_CAL], predecessor = records[IR_RING - 1];
     memcpy(first, records, sizeof(first));
-    ir_refresh(&radio, probe, NULL);
+    IrCheck check = ir_refresh(&radio, probe, NULL);
     memcpy(records, first, sizeof(first));
     records[IR_RING - 1] = predecessor;
+    return check;
 }
 
 void receiver_close(void)

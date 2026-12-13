@@ -349,11 +349,19 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
 // Check the landing point while we still own the turn. The handset or
 // a hand may have moved since the last exchange. A ten-bank query is
 // normally enough. Search again only if the old slope has lost its range.
-void ir_refresh(Receiver *rx, Probe probe, void *context)
+IrCheck ir_refresh(Receiver *rx, Probe probe, void *context)
 {
     Search s = {.probe = probe, .ctx = context};
     Reading r = ask(&s, rx->gate);
-    if (r.low >= 4 && r.high <= 6) return;
-    Receiver candidate;
-    if (ir_aim(&candidate, probe, context)) *rx = candidate;
+    IrCheck check = {r.low, r.high, IR_CENTERED};
+    if (r.low < 4 || r.high > 6) {
+        Receiver candidate;
+        if (ir_aim(&candidate, probe, context)) {
+            *rx = candidate;
+            check.action = IR_RETUNED;
+        } else {
+            check.action = IR_KEPT;
+        }
+    }
+    return check;
 }

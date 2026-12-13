@@ -58,6 +58,21 @@ look back through 512 earlier samples. Choose **Fit** to see the whole
 retained window, then zoom and pan. In a long quiet listen this is the
 last 16,384 samples.
 
+Before every send the Stick checks the setting in the expected quiet
+interval. A check showing **4–6/8 high** is centered. If any of the four
+paired observations falls outside that band the Stick searches again.
+Choose **Recalibrations** to jump to those sends. A run of checks tending
+toward zero means earlier discharge or a later return. Watch the following
+listen to see which pull sequence and read spacing the Stick chose. A
+failed search keeps the last usable setting.
+
+The **final delay shift** on an incoming row measures tracking during
+that listen, in loop iterations relative to its opening setting. A
+negative shift moves the reads earlier. Repeated shifts toward the
+advance or delay limit (56 earlier or 76 later) suggest the light is
+changing within turns. The detailed [measurement design](../infrared/design.md)
+explains how to distinguish those shifts from individual flashes.
+
 Expand **Calibration** to see every question from the opening search.
 Compare the first setting with the retained listen. For example, a transition
 from open → open → down to down → open → up means the Stick changed
@@ -85,7 +100,7 @@ firmware version can make different choices even with the same input.
 For a reproducible software example, use the simulated board.
 
 ```sh
-sim/run connect
+sim/run --service connect
 cargo run --locked -p sw-host --example device -- report build/sim/refused.swir build/sim/refused.html
 python3 tools/replay.py build/sim/refused.html
 ```
@@ -102,9 +117,13 @@ truncation.
 
 STATUS appends the first 32 bytes of SWIR v1 to the diagnostics record.
 Byte 5 carries the power source (bit 0 for USB), local publication (bit 1),
-a full query or turn log (bits 2 and 3), and a partner that may have
-saved while this Stick kept its previous save (bit 4). Bytes 6 and 7
-hold the game result and the first driver error. A missed reply after
+a full query or turn log (bits 2 and 3), a partner that may have saved
+while this Stick kept its previous save (bit 4), and the presence of
+two instrument bytes after each 12-byte turn heading (bit 5). Each
+send records the high-count range and check result. Each listen records
+the three pulls, stride and signed delay shift. The 368 pages and their
+replies take 63,296 bytes including those headings. Bytes 6 and 7 of
+STATUS's SWIR prefix hold the game result and the first driver error. A missed reply after
 publication leaves the save bit set.
 
 Each REPORT request supplies the 64-bit start time and 32-bit byte

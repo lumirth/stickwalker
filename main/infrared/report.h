@@ -22,7 +22,7 @@ void ir_report_probe(Exposure gate, const uint16_t words[IR_CAL]);
 void ir_report_aim(const Receiver *rx);
 void ir_report_resume_discovery(void);
 void ir_report_send(uint64_t start, uint64_t stop, const uint8_t *wire, unsigned count,
-                    unsigned pulses, IrFault fault);
+                    unsigned pulses, IrFault fault, IrCheck check);
 void ir_report_listen(uint64_t start, uint64_t stop, const uint8_t *wire, int count,
                       const Receiver *rx, unsigned after, unsigned first, unsigned end,
                       const uint16_t ring[IR_RING]);
