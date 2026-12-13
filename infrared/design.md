@@ -1,97 +1,171 @@
-# What I'd build
+# Listening with one pin
 
-**A continuously running charge measurement with a small set of loads
-and a reader that can wait until the end of a transmission.** The
-best reason to choose it is how many problems it lets the hardware
-solve for us. The diode integrates. The pad gives us an adjustable
-discharge. The clock resolves differences the GPIO could never report
-as voltages. The peer supplies a start flash every character and
-repeated opportunities to see quiet.
+The BPV10NF is a useful integrator. The ESP32-S3 can reset it, apply a
+load, take the load away and tell us which side of a threshold the
+voltage is on. We can do all of that in the time a single flash lasts.
 
-## Spend effort once, repeat something simple
+Consider a walker delivering 18 µW/cm² to a diode with a sensitivity
+of 0.04 µA per µW/cm². A 1.6 µs pulse supplies 1.15 pC. Capturing just
+half on 10 pF buys about **58 mV**. A millivolt matters near a particular
+read, yet there is plenty of signal to measure. We want the Stick to
+find this useful region by itself. The principal design choice is what
+to make repeatable.
 
-Fix the recharge and the bus phase. Center the reads on this Stick's
-quiet crossing. Start with free discharge. In low light put most of
-the pull-down early and finish on a short slope. In strong background
-try a steady pull-up when the crossing still fits. Delay it when the
-steady pull would cross too late. If it can **hold** the pin high
-indefinitely, return to free discharge or end the pull before reading.
-[The load comparison](measurement.md)
-shows exactly where the extra switch buys information.
+## A bank of eight reads
 
-During calibration I would spend switches to save whole questions.
-A [nine-bit answer](measurement.md#what-a-quiet-word-buys) often tells
-us exactly how far to move. That can leave enough time to see a start
-unambiguously even when two full binary searches would cost us the train.
+Take a look at [the whole loop](../main/infrared/measure.S).
+A bank consists of a recharge, three choices of load, and eight reads.
+There are only three loads available, each selected with a register
+write. Leave G5 open, enable the internal pull-down, or enable the
+pull-up. We often write the same setting twice. This gives calibration
+and reception exactly the same sequence of bus transactions.
 
-In darkness a down–up–down question can separate units that agree on every
-ordinary quiet query. But if a longer float makes both see the weak
-signal, I'd take the longer float and leave their identities unresolved.
-The same principle applies to the clock. We can know every byte
-without knowing which compatible clock sent it.
+| Start | Middle | Finish | Why |
+| --- | --- | --- | --- |
+| Open | Open | Open | Ambient alone takes us through the threshold at a useful time. |
+| Down | Open | Open | Remove most of the charge before integrating. Let ambient set the final slope. |
+| Down | Open | Down | In darkness the last pull supplies a clock even on a perfect float. |
+| Down | Open | Up | Cross through low and read on the way back. The gentler edge can give more counts per flash. |
+| Up | Up or open | Open | Delay discharge under strong background. Release the pull-up to get a definite crossing. |
 
-## Protect the expensive information
+For a falling edge, more light means an earlier crossing. For a rising
+edge it means a later one. **Both give fewer high reads.** This makes
+the same evidence useful to the reader on every instrument. The one
+place we need to know the direction is when moving the reads in time.
 
-Keep the packed word, timing exceptions and a local TX marker. A
-one-count dip carries an entire bit in some of our best weak trades.
-A deeper dip can price subsequent dimming. The first and last hits
-of different runs can together rule out a missed start. Keep the
-read preceding the last quiet high. Sometimes it has far more
-[voltage reserve](measurement.md#choose-depth-before-width).
+Record the count in four bits and the low twelve bits of the CPU
+cycle counter in the rest of a halfword. A 32 KiB ring holds 16,384
+banks. Computing the count, timestamp and next alignment occupies
+time we wanted to spend recharging anyway. We finish the previous
+record and choose the next read delay while the diode integrates.
+There is no queue of unfinished work to drain at the end of a flash.
 
-The desktop reader still discards most of that shape. Once it chooses
-hits it fits their endpoints, treating a shallow and deep run with
-the same endpoints alike. My preferred next inference experiment
-would retain nested runs at several depths. Ask which changes in
-threshold or light explain **all** their edges together. Keep the
-[compact clock calculation](inference.md#how-much-history-does-the-proof-need)
-as the simpler rival. It earns its place already. A single global
-edge allowance and a fixed decision on the first character do poorly
-on the [same observations](conversation.md).
+## How much to learn about this Stick
 
-I like the valley comparison for monotone drift. It has an inexpensive
-proof and preserves small changes. The fastest way to fool it is to
-make the board generate its own dips. I would first spend engineering
-effort on deterministic switching and scheduling discretionary display
-traffic away from acquisition. [Timestamp equality](g5.md#the-same-timestamps-can-tell-two-stories)
-alone cannot buy that property.
+[Calibration](../main/infrared/aim.c) asks the very same loop for ten
+banks. Discard the first two, compare the rest in pairs four banks apart
+and take the higher count of each pair. At ordinary cadence a lone
+flash can reduce only one member of a pair. Four surviving readings
+give us the center and spread. The first two questions differ only
+by 72 loop iterations, so we can separate the price of waiting one
+step from the fixed cost of the bank.
 
-## Learn on the time scale of the cause
+The next question is how far apart to put the reads. Too close and
+normal switching motion spans several counts. Too far apart and a
+real flash can slip between them. We can estimate this **without
+knowing the current, the pad threshold or the capacitance**.
 
-Use part variation to choose one placement per instrument, local
-neighbors to follow slow light changes and the known G46 pattern to
-check for a change while sending. Keep sampling through the turn.
-The other device can change our quiet current more by [casting a shadow](turnaround.md#the-peer-can-shade-the-instrument)
-than by sending a flash. A reflection is a useful diagnostic when
-present. The receiver should work without one.
+Let $T$ be the time to cross on a free discharge in steady light.
+Write $Q$ for the charge between release and crossing and $C_f$ for
+the incremental capacitance at the crossing. In the constant-current
+approximation, $I = Q/T$. Moving a read by $s$ seconds therefore moves
+the voltage by about
 
-Use a fresh clock fit for each uninterrupted train. Let evidence
-accumulate while receiving. Publish only when the alternatives agree
-in time for the foreground. Give the game its normal timeout and
-retry behavior. Never request another attempt to finish a decoding
-decision or fill a missing bit with a checksum guess.
+$$
+|\Delta V| = \frac{Q}{C_f} \frac{s}{T}.
+$$
 
-## What would change my mind?
+For constant capacitance, the first factor is just the voltage
+excursion. Even with the curved junction it varies remarkably little.
+The [circuit calculation](checks/circuit.c) gives 1.216–2.089 V over
+the assembly sweep. At 256 read spacings per free discharge that is
+**4.75–8.16 mV per count**. A timed free discharge measures the ratio
+we need. The firmware tests successive spacings of one, three and
+five instruction steps, choosing the shortest with enough slope.
+If all are too short we supply our own final slope.
 
-- A repeatable autonomous edge path preserving weak signals under
-  ordinary board load would draw me back to [feedback](alternatives.md).
-  It could eliminate much of the timing-sensitive CPU work.
-- If one read matches the bank across neighboring thresholds, phases,
-  short probes and long trains, take the cheaper read. One lucky
-  threshold giving a correct trade is poor evidence for discarding
-  the rest.
-- If timing variation sits near the [ambiguity](inference.md#when-even-the-length-is-ambiguous),
-  move the cadence or change the electrical action before spending
-  cycles on a more permissive decoder. 249 cycles is a useful working
-  point. I'd choose production timing by the width of the good region
-  around it.
-- Let the [original pairs](standard.md) set the target. Keep the weak
-  walker prominent. Price **outgoing** light independently wherever
-  the Stick is turned. A reader cannot fix insufficient emitted light
-  and a more powerful emitter cannot recover a lost input distinction.
+This changes the value of a quiet result. Seeing five highs in every
+bank looks wonderful at any spacing. Five steps between reads can
+make quiet perfectly stable by throwing away the entire signal.
+[Try one of the bright assemblies](qualify/sensitivity.c) at 490 µW/cm²
+background with 18 µW/cm² flashes. Success here depends on retaining
+the gain of the narrower read.
 
-I would now build a live producer and consumer as an experiment. It
-should tell us whether these simple actions can keep their timing
-while software changes settings, serves the game and answers short
-turns. The best production design is the smallest one that keeps
-those properties across the comparison, including its edges.
+Keep the total bank time roughly fixed and trade one load against
+another. When the crossing enters the aperture, one reading tells us how
+many read spacings to move to center it on five highs. Favor a stable
+middle count, time to integrate and room to adjust earlier after a
+change in background. In darkness a large pull or expensive read
+can swallow a flash in one step. Try a longer integration and the
+return edge. Each candidate is cheap to ask about in advance.
+
+## Hold the bus phase still
+
+With a 240 MHz CPU and an 80 MHz peripheral bus there are three
+possible CPU phases at a bus edge. A change of just one bus tick
+can move enough charge to impersonate a flash. Equal times between
+banks alone [do not fix this](g5.md#the-same-timestamps-can-tell-two-stories).
+
+Spend one to three extra instructions while still driving high.
+Let $d$ be elapsed CPU cycles since a common origin and $c$ the cost
+of a delay instruction in cycles. We want the same phase on every
+pass. With $c=1$, the extra delays beyond one should be 0, 2, 1
+as $d$ runs through the residues modulo three. With $c=2$, we want
+0, 1, 2. Either way, $d + c × \text{extra}$ is divisible by three.
+
+[One multiplication](../main/infrared/bus_phase.h) does it. Rotate by
+two thirds of a turn per cycle in the first case and one third in the
+second. Take the **top two bits of the low word**. The three positions
+0, 1/3 and 2/3 give 0, 1 and 2. Round the rotation constant up. Over
+$2^{29}$ cycles the error is less than 1/12 turn, too small to push
+2/3 into the last quadrant. Rebase by whole bus clocks between calls.
+Unsigned subtraction carries the alignment across a counter wrap.
+
+## Follow quiet through a reply
+
+A hand can change the light between turns. Check the landing point
+while we still have the turn and recalibrate if needed. Once listening,
+move only the last delay. Four consecutive counts below four call for
+one step toward more highs. A seven or eight calls for a step toward
+fewer. The asymmetry comes from the sensor. A flash can take highs
+away, so a low count deserves patience. It cannot add one.
+
+A valley two counts deep relative to readings three banks either side
+keeps the sampler listening another 400 µs. Protect 512 earlier banks
+at the first such valley. A train can start with several weaker
+characters. The [reader](../main/infrared/read.c) sees them all at once.
+A drift that took several steps to leave a rail on entry also has a
+recognizable history. Begin the quiet estimate after those corrections.
+
+For a short flash, at least one of two samples separated by three banks
+usually represents quiet. Take the larger of each pair. The smallest
+of these maxima is evidence for how low quiet itself could have gone.
+A single step below that level can carry a bit. Also look for a dip
+of two counts relative to shoulders within eight banks on either side.
+This local comparison still works on a brighter stretch of the train.
+
+Sometimes the train shows us enough light to insist on local contrast
+throughout. A drop of five counts is strong evidence. So is a split
+across adjacent banks with depths of at least three and four. On a
+repeatable crossing the latter gives over five steps of total motion
+after allowing one step of quantization on each side. It also samples
+both sides of a recharge. A single drop of four gives less information.
+In [the counterexample](../tests/receive.c) the next data bit depends on
+one count. These are engineering choices about repeatability. The
+[visibility calculation](inference.md) explains what can actually
+be proved from widths and depths under a specified response law.
+
+## Spend one start bit at a time
+
+Every 8N1 character starts with light. We can restart the timing
+calculation there. Take the midpoint of each group of hits. Compare
+its offset from the start with multiples of $6250/3$ CPU cycles,
+one bit at 115200 baud. Allow 1½ bank periods of relative placement
+error plus 2% clock difference per slot. Even at 468 cycles per
+bank and the eighth data bit the allowance is
+
+$$
+1.5 × 468 + 0.02 × 8 × 6250/3 = 1035.33 < 1041.67
+$$
+
+cycles, just under half a bit. The implementation compares integers.
+A new start must leave room for the stop after the last zero. Silence
+can last longer between characters. Competing or out-of-time marks
+invalidate the read. There is no search over likely game messages.
+
+This is why I favor storing the short record and deciding at the end.
+A late flash can change how we read early ones, yet the timing
+calculation needs only the current character. The diode handles
+integration, the bus sets the cadence, and the sender keeps giving
+us fresh clock references. The game can keep its own rules about
+[checksums, replies and retrying](../docs/protocol.md).
