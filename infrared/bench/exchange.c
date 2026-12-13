@@ -327,7 +327,8 @@ static void check_wrong_token(void) {
     assert(w.done && w.state.irResult == IR_RESULT_CONNECTION_ERROR);
 }
 
-#include "sampler.h"
+#include "receiver.h"
+#include <stdlib.h>
 void check_game(void);
 void check_physical(void);
 void turns(void);
@@ -339,6 +340,14 @@ void envelope(void);
 void standard(bool expanded);
 
 int main(int argc, char **argv) {
+    if (argc == 7 && !strcmp(argv[1], "--diversity")) {
+        diversity(atoi(argv[2]),atoi(argv[3]),argv[4],atof(argv[5]),atoi(argv[6]));
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--stability")) {
+        stability();
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "--radio") || !strcmp(argv[1], "--phase"))) {
         sensitivity(!strcmp(argv[1], "--phase"));
         return 0;
@@ -372,6 +381,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     assert(argc == 1);
+    check_radio();
     check_storage();
     check_strolls();
     standard(false);

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
-PEERS = ("peers", "game", "radio", "phase", "standard", "turns", "conversation", "envelope", "life", "frontier")
+PEERS = ("peers", "game", "radio", "phase", "stability", "diversity", "standard", "turns", "conversation", "envelope", "life", "frontier")
 STUDIES = (
     "sampling",
     "sweep",
@@ -83,7 +83,15 @@ def main():
     parser.add_argument(
         "--sanitize", action="store_true", help="Also instrument long studies"
     )
+    survey = parser.add_argument_group("diversity")
+    survey.add_argument("--first", type=int, default=1, help="first assembly index")
+    survey.add_argument("--count", type=int, default=96, help="number of assemblies")
+    survey.add_argument("--timing",default="apb",choices=("apb","ideal","double","long","busy","posted","short"))
+    survey.add_argument("--noise-mv",type=float,default=1.0,help="switching displacement in either direction")
+    survey.add_argument("--lumped",action="store_true",help="compare a fixed capacitance")
     args = parser.parse_args()
+    if min(args.first,args.count)<1 or args.first+args.count>100000000 or not 0 <= args.noise_mv <=100:
+        parser.error("Use positive indices and counts through 99,999,999 and a displacement from 0 to 100 mV.")
     names = args.experiments or ["check"]
     unknown = set(names) - {"check", "optics", *PEERS, *STUDIES, *LX7}
     if unknown:
@@ -136,8 +144,11 @@ def main():
 
                     game(binary.parent, ["-O1", "-g", "-fsanitize=address,undefined",
                                          "-fno-sanitize-recover=all"])
+                params = [] if study == suite else ["--" + study]
+                if study == "diversity":
+                    params += [str(args.first),str(args.count),args.timing,str(args.noise_mv),str(int(args.lumped))]
                 subprocess.run(
-                    [binary] + ([] if study == suite else ["--" + study]),
+                    [binary, *params],
                     cwd=binary.parent,
                     check=True,
                 )

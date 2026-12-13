@@ -1,4 +1,5 @@
 #include "port.h"
+#include "pad.h"
 #include "session.h"
 #include "stroll.h"
 #include <assert.h>
@@ -11,9 +12,7 @@ struct Port {
     HgssJob job;
     Walker original;
     double now, echo;
-    ReferenceNode node;
-    Board board;
-    Load bias;
+    Pad pad;
     Light in;
     unsigned trains;
 };
@@ -26,22 +25,22 @@ static void illuminate_pad(void *pin, Span span) {
         span.from += p->echo * outbound.from;
         span.to += p->echo * outbound.to;
     }
-    p->in.count = p->node.span = 0;
+    p->in.count = p->pad.state.span = 0;
     if (span.from || span.to)
         illuminate(&p->in, span);
-    propagate(&p->node, p->board, &p->in, p->bias, span.end);
+    pad_until(&p->pad, &p->in, span.end);
 }
 
 Port *port_new(double pf, double pull, double falling, double rising, double current, unsigned mode,
                double cm, double strength) {
     Port *p = calloc(1, sizeof(*p));
     assert(p);
-    p->board = specimen(0);
-    p->board.diode.fixed_pf = pf;
-    p->board.pull_kohm = p->board.pull_up_kohm = pull;
-    p->board.threshold = 3.3 * falling;
-    p->board.physics.hysteresis = (rising - falling) * 3.3;
-    p->board.background = current;
+    p->pad.board = specimen(0);
+    p->pad.board.diode.fixed_pf = pf;
+    p->pad.board.pull_kohm = p->pad.board.pull_up_kohm = pull;
+    p->pad.board.threshold = 3.3 * falling;
+    p->pad.board.physics.hysteresis = (rising - falling) * 3.3;
+    p->pad.board.background = current;
     p->stick = station(koi6002ae, 0);
     p->stick->pin = p;
     p->stick->illuminate_pin = illuminate_pad;
@@ -87,8 +86,7 @@ static void advance_to(Port *p, uint64_t ticks) {
 
 bool port_step(Port *p, uint64_t ticks, unsigned pin) {
     advance_to(p, ticks);
-    p->bias = pad_load(p->board, pin);
-    return p->node.high;
+    return pad_load_at(&p->pad, pin);
 }
 
 void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count) {

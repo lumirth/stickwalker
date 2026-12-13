@@ -54,7 +54,7 @@ static Gates instructions(Exposure e)
         .after = e.after,
         .min_after = e.after,
         .max_after = e.after,
-        .early_mask = 0xcccc,
+        .early_mask = IR_EARLY,
         .ring = records,
         .first = INT32_MAX,
         .post = IR_RING - IR_HEAD,
@@ -105,9 +105,9 @@ int receiver_read(uint8_t *wire, unsigned timeout_us)
     Gates g = instructions(radio.gate);
     g.count = UINT32_MAX;
     g.wait = timeout_us * 240;
-    g.spread = 1;
-    g.min_after = g.after > 32 ? g.after - 32 : 1;
-    g.max_after = g.after + 44;
+    g.spread = IR_TRIGGER - 1;
+    g.min_after = g.after > IR_ADVANCE ? g.after - IR_ADVANCE : 1;
+    g.max_after = g.after + IR_RETARD;
     unsigned level = portSET_INTERRUPT_MASK_FROM_ISR();
     unsigned end = measure(&g, radio.gate);
     portCLEAR_INTERRUPT_MASK_FROM_ISR(level);
