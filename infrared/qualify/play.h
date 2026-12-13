@@ -9,7 +9,7 @@ typedef struct {
     unsigned program_us;
     unsigned wake_us;       // RMT end to opening G5
     unsigned dispatch_us;   // game work and RTOS overhead, per turn
-    unsigned decode_cycles; // per bank after trigger
+    unsigned decode_cycles; // per retained bank, including the lead-in
 } Service;
 typedef struct {
     unsigned tx, probes, invalid, wrong, bytes, calibrations, response_us;

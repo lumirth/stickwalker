@@ -29,7 +29,14 @@ typedef struct {
 
 Service prices(Timing timing) {
     unsigned issue = price[timing].issue;
-    return (Service){timing, 800, 42 * issue, 800, 90 * issue};
+    // Compare with sim/run --service --time ir_decode weak contrast.
+    // Spend 180 clocks per retained bank (360 at double issue cost).
+    // Allow 60/80 µs after the stop, then pay for the sampler entry.
+    return (Service){.timing = timing,
+                     .program_us = 800,
+                     .wake_us = issue == 1 ? 60 : 80,
+                     .dispatch_us = 800,
+                     .decode_cycles = 180 * issue};
 }
 
 static uint64_t now(const Player *p) {
@@ -128,8 +135,10 @@ static int read_light(void *context, uint8_t *wire, unsigned timeout) {
     int n = listen_radio(s, &p->rx, timeout, wire);
     p->listening = false;
     p->ready = s->tick;
-    if (s->trigger < s->words)
-        s->tick += (uint64_t)(s->words - s->trigger + IR_HEAD) * p->cost.decode_cycles;
+    if (s->trigger < s->words) {
+        unsigned begin_bank = s->trigger > IR_HEAD ? s->trigger - IR_HEAD : 0;
+        s->tick += (uint64_t)(s->words - begin_bank) * p->cost.decode_cycles;
+    }
     update_time(p);
     Score *o = &p->observer;
     if (n > 0) {
