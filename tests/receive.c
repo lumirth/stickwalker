@@ -62,6 +62,19 @@ static void settled(void) {
     }
 }
 
+// Two bright flashes, nine banks apart. A high of seven shifts the
+// read head. The intervening five is quiet on the adjusted trajectory.
+static void adjacent(void) {
+    Receiver rx = {.period = 234};
+    for (unsigned i = 0; i < 100; ++i)
+        put(i, rx.period, 6);
+    unsigned pattern[] = {1, 0, 0, 2, 6, 6, 7, 5, 6, 1, 0, 0, 2, 7};
+    for (unsigned i = 0; i < sizeof(pattern) / sizeof(pattern[0]); ++i)
+        put(40 + i, rx.period, pattern[i]);
+    assert(ir_decode(&rx, words, 43, 100, wire) == 1 && wire[0] == 0xfe &&
+           "Keep adjacent bright flashes separate across a tracking correction");
+}
+
 static void shallow(void) {
     const unsigned start = IR_RING;
     const unsigned end = start + 100;
@@ -172,6 +185,7 @@ int main(void) {
         decode(period, 117150, 4 * IR_RING + 15, 136);
     }
     settled();
+    adjacent();
     shallow();
     prefix();
     puts("Read all bytes, drift, shallow contrasts, ring wrap and timing errors");

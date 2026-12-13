@@ -97,6 +97,11 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     // The first flank may still be moving off a rail on entry.
     unsigned floor = quiet_floor(ring, i + FLANK, end);
     unsigned early = leading_floor(ring, i + FLANK, first, floor);
+    // A seven or eight moves the read head toward a lower count.
+    // On a high-contrast train, treating the resulting return to five
+    // as another dip can bridge adjacent zeros. Use settled shoulders
+    // up to six. Keep the full range for shallow contrasts.
+    unsigned ceiling = floor ? 7 : 5;
     Train train = {.wire = wire, .tolerance = (3 * period + 1) / 2};
     int t = 0, begin = -1, last = 0;
     // Eight counts per register. For q <= 6, x + (6 - q) has bit
@@ -125,7 +130,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
         bool rise = (right + bias) & (ones << 3);
         left = (left << 4) | q;
         unsigned quiet = i + 2 * LAG < first ? early : floor;
-        if (q >= quiet && (q > 6 || !fall || !rise)) continue;
+        if (q >= quiet && (q >= ceiling || !fall || !rise)) continue;
         if (begin >= 0 && t - last > 960) {
             if (!mark(&train, (begin + last) / 2)) return PW_IR_INVALID;
             begin = -1;
