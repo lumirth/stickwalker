@@ -270,6 +270,8 @@ struct Score {
     releases: [u32; 3],
     last_release: Option<(u64, u32)>,
     next_burst: u64,
+    end_of_stop: Option<u64>,
+    longest_switch: u64,
     reads: u64,
     highs: u64,
     banks: u64,
@@ -384,6 +386,10 @@ struct Timer {
     total: u64,
     peak: u64,
     calls: u64,
+    window: u32,
+    banks: u64,
+    active: u64,
+    costliest: u64,
 }
 
 impl Timer {
@@ -406,6 +412,12 @@ impl Timer {
         if self.back == Some(pc) {
             let elapsed = tick - self.start;
             self.calls += 1;
+            if self.window != 0 {
+                let banks = u64::from(self.window);
+                self.banks += banks;
+                self.active += elapsed;
+                self.costliest = self.costliest.max(elapsed.div_ceil(banks));
+            }
             self.total += elapsed;
             self.peak = self.peak.max(elapsed);
             self.back = None;
@@ -416,10 +428,29 @@ impl Timer {
             assert_eq!(link >> 30, 2, "Choose a CALL8 or CALLX8 callee");
             self.back = Some((link & 0x3fff_ffff) | (pc & 0xc000_0000));
             self.start = tick;
+            if self.name == "ir_decode" {
+                // Arguments three and four in the caller window are the
+                // trigger and end indices. Include the same pre-roll as
+                // the fast model. Exclude empty listens and overruns.
+                let (first, end) = (cpu.get_ar(12), cpu.get_ar(13));
+                self.window = if first < end && end - first < 16384 - 512 {
+                    end - first + first.min(512)
+                } else {
+                    0
+                };
+            }
         }
     }
 
     fn report(&self) {
+        if self.banks != 0 {
+            eprintln!(
+                "{} retained banks, {} ticks/bank, {} peak mean for one reply",
+                self.banks,
+                self.active.div_ceil(self.banks),
+                self.costliest
+            );
+        }
         eprintln!(
             "{} · {} completed calls, {} µs total, {} µs peak{}",
             self.name,
@@ -514,6 +545,13 @@ impl Link {
                 // Count issue phases before applying an optional APB grid.
                 // At a locked 240 MHz one CCOUNT tick is one wall tick.
                 s.releases[(self.tick % 3) as usize] += 1;
+                if let Some(end) = s.end_of_stop.take() {
+                    assert!(
+                        self.tick >= end,
+                        "Finish the stop bit before switching direction"
+                    );
+                    s.longest_switch = s.longest_switch.max(self.tick - end);
+                }
                 if let Some((tick, counter)) = s.last_release {
                     assert_eq!(
                         self.ccount.wrapping_sub(counter),
@@ -612,6 +650,8 @@ impl Link {
             "Limit the high time in one DMA burst to 2 ms"
         );
         s.next_burst = self.tick + high * 3 * 20;
+        let low: u64 = fifo[..n].iter().map(|word| u64::from(word >> 16)).sum();
+        s.end_of_stop = Some(self.tick + 3 * (low + high));
         s.packets += 1;
         s.writes_before_last_tx = bus.flash_log.as_ref().map(Vec::len);
         if s.packets <= 6 || s.packets.is_multiple_of(25) {
@@ -808,6 +848,10 @@ impl Device {
             s.banks, s.min, s.max, s.releases
         );
         assert!(s.packets > 0 && s.reads > s.highs && s.highs > 0);
+        eprintln!(
+            "Stop bit to first G5 release took up to {} µs",
+            s.longest_switch.div_ceil(240)
+        );
         if outcome != result {
             // Ask for exactly what a player could export after a failure.
             // Wait until the outcome is known before attaching any cable.

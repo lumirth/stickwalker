@@ -236,7 +236,55 @@ static void drift(void) {
            "Reject a single stall even after settling at a new cadence");
 }
 
+// A single lamp cycle can take quiet from four to three and back.
+// The missed bit in each of these characters splits evenly across the
+// recharge. Compare both sources of evidence across the ring seam.
+static void split_flash(void) {
+    const unsigned m = IR_RING - 1;
+    Receiver rx = {.period = 297};
+    for (unsigned i = m - IR_HEAD - 18; i < m + 140; ++i)
+        put(i, 297, 4);
+    put(m + 90, 297, 3);
+    put(m + 93, 297, 3); // the quiet floor over the whole train is three
+    put(m - 7, 297, 2);  // start
+    put(m, 297, 3);
+    put(m + 1, 297, 3);
+    put(m + 14, 297, 5); // higher level on just one side
+    assert(ir_decode(&rx, words, m - 4, m + 140, wire) == 1 && wire[0] == 0xfe &&
+           "Look for a second count of displacement before the next change of delay");
+    put(m - 7, 297, 4);
+    put(m - 21, 297, 0);
+    put(m - 29, 297, 5);
+    put(m - 13, 297, 5);
+    assert(ir_decode(&rx, words, m - 18, m + 140, wire) == 1 && wire[0] == 0xfb &&
+           "A large displacement in just one bank still allows a shallow pair");
+    put(m - 20, 297, 0);
+    assert(ir_decode(&rx, words, m - 18, m + 140, wire) == 1 && wire[0] == 0xff &&
+           "Skip the shallow pair test after a broad, deep flash");
+    put(m - 29, 297, 4);
+    put(m - 21, 297, 4);
+    put(m - 20, 297, 4);
+    put(m - 13, 297, 4);
+    put(m - 7, 297, 2);
+    // The same apparent depth across a tracking shift carries less
+    // evidence. A one-tick displacement changes both adjacent intervals.
+    words[(m + 10) % IR_RING]++;
+    assert(ir_decode(&rx, words, m - 4, m + 140, wire) == 1 && wire[0] == 0xff &&
+           "Compare distant shoulders only while the read timing stays fixed");
+    put(m + 10, 297, 4);
+    put(m + 14, 297, 4);
+    put(m - 6, 297, 2); // two independent split references
+    put(m + 7, 297, 3);
+    put(m + 8, 297, 2);
+    assert(ir_decode(&rx, words, m - 4, m + 140, wire) == 1 && wire[0] == 0xfc &&
+           "Check the quiet readings between neighboring split flashes on the same bit clock");
+    put(m + 18, 297, 3); // between bit times
+    assert(ir_decode(&rx, words, m - 4, m + 140, wire) == 1 && wire[0] == 0xfd &&
+           "A dip in a required quiet interval defeats a flat background estimate");
+}
+
 int main(void) {
+    split_flash();
     drift();
     shoulders();
     for (int i = 0; i < 256; ++i)

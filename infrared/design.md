@@ -172,6 +172,35 @@ one count. These are engineering choices about repeatability. The
 [visibility calculation](inference.md) explains what can actually
 be proved from widths and depths under a specified response law.
 
+### What two shallow counts can tell us
+
+Imagine reading `4 4 3 3 4 4`. A change in background elsewhere
+in the reply has already shown that three can mean quiet. Locally
+we appear to be one count short of the evidence we need. Look at
+both the readings **and their timestamps**.
+
+* A five nearby, even on just one side, gives a second count of
+  contrast. Look out to sixteen banks, staying on the same delay.
+  An adjustment by the tracker can make a five from a four all
+  by itself. A one- or two-cycle step breaks the time pattern even
+  on a Stick where every release lands on the same bus phase.
+* On a flat stretch we can turn this around. Suppose a bank takes
+  297 cycles. Seven banks come to 2079 cycles, very nearly one bit.
+  Two stronger split flashes a bit away on either side put the
+  center of our pair right where light belongs. And we have many
+  readings where **light cannot belong**. Do they all say four?
+  The [reader](../main/infrared/read.c) checks five slots in each
+  direction. Require two such split centers within a quarter of
+  a bank plus 1% of the separation. An unexplained dip halfway
+  between slots defeats this interpretation.
+
+This lets the circuit and the transmitter qualify each other's
+evidence. A strong, broad flash switches the whole comparison off.
+Even a five can occur close to a quiet pair of threes on a moving
+background. The [same pair](../tests/receive.c) can be persuasive in
+one place and quite ordinary elsewhere. We only pay for the longer
+comparison at the bottom of a shallow, isolated two-bank dip.
+
 ## Spend one start bit at a time
 
 Every 8N1 character starts with light. We can restart the timing

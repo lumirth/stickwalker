@@ -51,7 +51,7 @@ static unsigned highs(const uint16_t *ring, unsigned i) { return ring[i & (IR_RI
 // five still leaves at least three counts of contrast.
 enum { FLANK = 8, LAG = 3 };
 
-static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end)
+static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end, bool *broad)
 {
     unsigned floor = IR_READS;
     for (unsigned j = begin + LAG; j < end; ++j) {
@@ -70,11 +70,16 @@ static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end)
             unsigned l = highs(ring, j - LAG), r = highs(ring, j + LAG);
             unsigned h = l < r ? l : r;
             if (h > 6) h = 6;
-            if (q + 3 <= h && p + 3 <= h && q + p + 7 <= 2 * h) return 0;
+            if (q + 3 <= h && p + 3 <= h && q + p + 7 <= 2 * h) {
+                *broad = true;
+                return 0;
+            }
         }
-        if (j >= begin + FLANK && j + FLANK < end && highs(ring, j - FLANK) >= q + 5 &&
-            highs(ring, j + FLANK) >= q + 5)
-            return 0;
+        // An isolated deep mark settles the floor question. Keep
+        // looking for a broad one before excluding shallow pairs.
+        if (floor && j >= begin + FLANK && j + FLANK < end &&
+            highs(ring, j - FLANK) >= q + 5 && highs(ring, j + FLANK) >= q + 5)
+            floor = 0;
     }
     return floor;
 }
@@ -113,6 +118,58 @@ static unsigned leading_floor(const uint16_t *ring, unsigned begin, unsigned fir
     return high;
 }
 
+static unsigned interval(const uint16_t *ring, unsigned i)
+{
+    return (ring[i & (IR_RING - 1)] - ring[(i - 1) & (IR_RING - 1)]) & IR_STAMP;
+}
+
+// When light falls equally on both sides of recharge, even the bottom
+// of a two-bank dip can be only one below its immediate neighbors.
+// Only compare at the same delay. A time step smaller than a bus
+// clock reveals head motion even if the high count stays constant.
+static bool split_flash(const uint16_t *ring, unsigned start, unsigned i, unsigned end, unsigned q)
+{
+    if (highs(ring, i - 2) <= q || highs(ring, i + 3) <= q) return false;
+    int period = interval(ring, i + 1);
+    if (period % 3 || period < IR_PERIOD_MIN / 2) return false;
+    bool flat = true;
+    unsigned matches = 0;
+    for (int step = -1; step <= 1; step += 2) {
+        unsigned j = i + (step > 0);
+        for (int dt = period; dt <= 11 * 6250 / 6; dt += period) {
+            j += step;
+            if (j <= start || j >= end - 1 || interval(ring, j + (step < 0)) != (unsigned)period) {
+                flat = false;
+                break;
+            }
+            // One shoulder suffices to establish the second count of
+            // contrast. Limit how much drift it could include.
+            unsigned x = highs(ring, j);
+            if (x >= q + 2 && dt <= 2 * FLANK * period) return true;
+            if (!flat && dt >= 2 * FLANK * period) break;
+            if (x == q + 1 || !flat) continue;
+
+            // Otherwise test one character's worth of a flat plateau.
+            // Every departure must fit a possible pulse, including the
+            // half-period from the center of the split to its edge.
+            int offset = 3 * (dt + period / 2);
+            int slot = (offset + 3125) / 6250;
+            int margin = slot * 63; // 1% within this local comparison
+            if (x > q || !slot || abs(offset - slot * 6250) > 2 * period + margin) {
+                flat = false;
+                continue;
+            }
+            // Require two *other* splits with one or two more counts
+            // of total displacement and centers within a quarter bank.
+            unsigned y = highs(ring, j + step);
+            if (y <= q && x + y < 2 * q && x + y + 2 >= 2 * q &&
+                abs(3 * (dt + period) - slot * 6250) <= 3 * period / 4 + margin)
+                ++matches;
+        }
+    }
+    return flat && matches >= 2;
+}
+
 int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, unsigned end,
               uint8_t wire[PW_IR_CAPACITY])
 {
@@ -123,7 +180,8 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     if (period < IR_PERIOD_MIN || period > IR_PERIOD_MAX || end - i <= 2 * FLANK)
         return PW_IR_INVALID;
     // The first flank may still be moving off a rail on entry.
-    unsigned floor = quiet_floor(ring, i + FLANK, end);
+    bool broad = false;
+    unsigned floor = quiet_floor(ring, i + FLANK, end, &broad);
     unsigned early = leading_floor(ring, i + FLANK, first, floor);
     // A seven or eight moves the read head toward a lower count.
     // On a high-contrast train, treating the resulting return to five
@@ -136,6 +194,8 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     // three set exactly when x >= q + 2. Even x = 8 gives at most
     // fourteen, so no carry can cross a four-bit lane.
     const uint32_t ones = 0x11111111u;
+    const unsigned start = i;
+    bool second = false;
     uint32_t left = 0, right = 0;
     for (unsigned d = 0; d < FLANK; ++d) {
         left = (left << 4) | highs(ring, i + d);
@@ -161,11 +221,17 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
         left = (left << 4) | q;
         right = (right << 4) | highs(ring, i + FLANK);
         unsigned quiet = i + 2 * LAG < first ? early : floor;
-        if (q >= quiet) {
+        if (second) {
+            second = false;
+        } else if (q >= quiet) {
             if (q >= ceiling) continue;
             uint32_t bias = (6 - q) * ones;
-            if (!((before + bias) & (ones << 3)) || !((right + bias) & (ones << 3)))
-                continue;
+            if (!((before + bias) & (ones << 3)) || !((right + bias) & (ones << 3))) {
+                if (broad || q > 5 || (right >> 28) != q || (before & 15) <= q ||
+                    ((right >> 24) & 15) <= q || !split_flash(ring, start, i, end, q))
+                    continue;
+                second = true;
+            }
         }
         if (begin >= 0 && t - last > 960) {
             // A shallow hit cannot extend the sampler's deadline. Apply
