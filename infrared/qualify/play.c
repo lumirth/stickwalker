@@ -244,19 +244,19 @@ static bool clean(Score o, bool ds) {
 }
 
 void play_heading(void) {
-    puts("case,point,mode,side,cm,offset,yaw,loss,dc,drift,original,original_ms,matched,ms,request_"
-         "ms,"
-         "longest_us,probes,role,tx,bytes,invalid,wrong,remote,local,view");
+    puts("case,point,mode,side,cm,x,yaw,loss,dc,drift,original,original_ms,accepted,elapsed_ms,"
+         "request_ms,reply_us,probes,role,tx,bytes,invalid,wrong,remote,local,view,"
+         "original_request_ms,original_extra");
 }
 
 static void report(const char *label, unsigned index, unsigned mode, const Fixture *f, Result a,
                    Score b) {
     Trial t = f->path;
-    printf("%s,%u,%02x,%u,%g,%g,%g,%g,%g,%g,%d,%.3f,%d,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+    printf("%s,%u,%02x,%u,%g,%g,%g,%g,%g,%g,%d,%.3f,%d,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u\n",
            label, index, mode, f->right, t.cm, t.lateral, t.yaw, t.throughput, t.dc, t.drift,
-           a.complete && !a.retries, a.elapsed / 1e3, clean(b, mode != 0), b.elapsed_us / 1e3,
+           a.complete, a.elapsed / 1e3, b.accepted, b.elapsed_us / 1e3,
            b.request_us / 1e3, b.response_us, b.probes, b.role, b.tx, b.bytes, b.invalid, b.wrong,
-           b.remote, b.local, b.view);
+           b.remote, b.local, b.view, a.linked / 1e3, a.retries);
     fflush(stdout);
 }
 

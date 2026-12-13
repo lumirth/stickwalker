@@ -21,7 +21,7 @@ typedef struct {
 Service prices(Timing timing);
 Score play(const Fixture *f, Service price, unsigned mode, bool refusal, const uint8_t *initial,
            uint8_t *final);
-typedef enum { FIELD, FRINGE, WEAK } Study;
+typedef enum { FIELD, FRINGE, WEAK, DISTANCE, BEARING } Study;
 void field(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped,
            Study study);
 void matches(void);

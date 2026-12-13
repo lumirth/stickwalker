@@ -14,7 +14,7 @@ from native import native
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
 PAIRS = ("twins", "visits")
-PLACES = ("trips", *PAIRS, "field", "fringe", "weak")
+PLACES = ("trips", *PAIRS, "field", "fringe", "weak", "distance", "bearing")
 GAME = ("game", "match", "route", *PLACES)
 PEERS = (
     "peers",
@@ -47,13 +47,17 @@ LX7 = ("compiled", "assembly", "placement", "ambient", "turn")
 CHECK = ("optics", "sampling", "peers", "game")
 
 
-def compile_lab(tree, suite, sanitize):
-    binary = tree / suite
-    flags = (
+def options(sanitize):
+    return (
         ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
         if sanitize
         else ["-O3"]
     )
+
+
+def compile_lab(tree, suite, sanitize):
+    binary = tree / suite
+    flags = options(sanitize)
     flags += ["-Wformat", "-Werror=format"]
     groups = ["physics", "peers"]
     if suite == "peers":
@@ -91,7 +95,31 @@ def compile_lab(tree, suite, sanitize):
     return binary
 
 
+def players(tree, sanitize=False, pair=False):
+    if not (tree / "game.so").exists():
+        sys.path.insert(0, str(ROOT / "tests"))
+        from host import game
+
+        game(tree, options(sanitize))
+    if pair and not (tree / "other.so").exists():
+        shutil.copyfile(tree / "game.so", tree / "other.so")
+
+
+def qualification():
+    from qualify.assess import arguments, campaign
+
+    args = arguments(sys.argv[2:], ROOT / "build/qualification")
+    with TemporaryDirectory(prefix="stick-qualify-") as tmp:
+        tree = Path(tmp)
+        binary = compile_lab(tree, "peers", False)
+        players(tree, pair=True)
+        campaign(binary, args)
+
+
 def main():
+    if sys.argv[1:2] == ["qualify"]:
+        qualification()
+        return
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog="See infrared/README.md for the questions and units.",
@@ -100,7 +128,7 @@ def main():
         "experiments",
         nargs="*",
         metavar="NAME",
-        help="check | optics | " + " | ".join(PEERS + STUDIES + LX7),
+        help="check | qualify [-h] | optics | " + " | ".join(PEERS + STUDIES + LX7),
     )
     parser.add_argument(
         "--sanitize", action="store_true", help="Also instrument long studies"
@@ -111,7 +139,17 @@ def main():
     survey.add_argument(
         "--timing",
         default="apb",
-        choices=("apb", "ideal", "double", "long", "busy", "posted", "short", "grid", "heavy"),
+        choices=(
+            "apb",
+            "ideal",
+            "double",
+            "long",
+            "busy",
+            "posted",
+            "short",
+            "grid",
+            "heavy",
+        ),
     )
     survey.add_argument(
         "--noise-mv",
@@ -135,6 +173,12 @@ def main():
     unknown = set(names) - {"check", "optics", *PEERS, *STUDIES, *LX7}
     if unknown:
         parser.error(f"Unknown study {sorted(unknown)}. See infrared/run -h")
+    if "check" in names:
+        subprocess.run(
+            [sys.executable, "-m", "unittest", "qualify.test_assess"],
+            cwd=LAB,
+            check=True,
+        )
     with TemporaryDirectory(prefix="stick-ir-") as tmp:
         tree = Path(tmp)
         built = {}
@@ -177,25 +221,8 @@ def main():
                     work.mkdir()
                     built[key] = compile_lab(work, *key)
                 binary = built[key]
-                if study in GAME and not (binary.parent / "game.so").exists():
-                    sys.path.insert(0, str(ROOT / "tests"))
-                    from host import game
-
-                    game(
-                        binary.parent,
-                        [
-                            "-O1",
-                            "-g",
-                            "-fsanitize=address,undefined",
-                            "-fno-sanitize-recover=all",
-                        ]
-                        if key[1]
-                        else ["-O3"],
-                    )
-                if study in PAIRS and not (binary.parent / "other.so").exists():
-                    shutil.copyfile(
-                        binary.parent / "game.so", binary.parent / "other.so"
-                    )
+                if study in GAME:
+                    players(binary.parent, key[1], pair=study in PAIRS)
                 params = [] if study == suite else ["--" + study]
                 if study in ("diversity", *PLACES):
                     params += [

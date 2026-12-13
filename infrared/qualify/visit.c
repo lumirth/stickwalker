@@ -171,8 +171,8 @@ static void together(Visitor *v) {
 void visits(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped,
             bool mounted) {
     puts("trial,price,cm,x,y,yaw,dc,drift,stagger,original,original_extra,original_ms,"
-         "left,right,probes,wrong,invalid,first_request_ms,ms,tx_left,tx_right,g5_left,g5_right,rx_"
-         "left,rx_right,missed");
+         "left,right,probes,wrong,invalid,request_ms,elapsed_ms,tx_left,tx_right,g5_left,g5_right,rx_"
+         "left,rx_right,missed,original_request_ms,reply_us");
     unsigned losses = 0;
     Service s = prices(schedule_for(cost));
     unsigned trials = count * (mounted ? 2 : 1);
@@ -218,13 +218,14 @@ void visits(unsigned first, unsigned count, const char *cost, double noise_mv, b
         double end = fmax(l.elapsed_us, r.elapsed_us);
         Trial t = a.path;
         printf("%u,%s,%.3f,%.3f,%.3f,%.3f,%g,%.5f,%.3f,%u,%u,%.3f,%u,%u,%u,%u,%u,%.3f,%.3f,"
-               "%u,%u,%.3f,%.3f,%u,%u,%u\n",
+               "%u,%u,%.3f,%.3f,%u,%u,%u,%.3f,%u\n",
                i, cost, t.cm, t.lateral, t.height, t.yaw, t.dc, t.drift, t.stagger,
                control.complete, control.retries, control.elapsed / 1e3, l.accepted, r.accepted,
                probes, wrong, invalid, fmax(l.request_us, r.request_us) / 1e3, end / 1e3, l.tx,
                r.tx, irradiance(optical_path(t, 1, 3), b.intensity),
                irradiance(optical_path(t, 0, 3), a.intensity), v[0].received, v[1].received,
-               v[0].missed + v[1].missed);
+               v[0].missed + v[1].missed, control.linked / 1e3,
+               l.response_us > r.response_us ? l.response_us : r.response_us);
         fflush(stdout);
         // Each game sends a probe and 26 messages. The later player
         // arrives after its partner's probe, then hears every message.

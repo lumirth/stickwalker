@@ -1,0 +1,119 @@
+"""Give correct-looking endings to the wrong participants and to the wrong attempts."""
+
+import unittest
+
+from .assess import Trial, assess, studies, verdict
+
+MEETING = {
+    "trial": "601",
+    "mode": "00",
+    "side": "0",
+    "role": "3",
+    "original": "1",
+    "accepted": "1",
+    "original_extra": "0",
+    "invalid": "0",
+    "wrong": "0",
+    "probes": "2",
+    "request_ms": "5",
+    "original_request_ms": "4",
+    "reply_us": "1250",
+    "elapsed_ms": "625",
+    "original_ms": "628",
+}
+
+
+class Score(unittest.TestCase):
+    def test_first_try(self):
+        self.assertEqual(verdict("field", MEETING), (True, True, True))
+        for change in (
+            {"probes": "3"},
+            {"invalid": "1"},
+            {"wrong": "1"},
+            {"side": "1"},
+            {"accepted": "0"},
+        ):
+            self.assertEqual(verdict("field", MEETING | change), (True, False, True))
+        cartridge = MEETING | {"mode": "32", "probes": "1", "role": "0"}
+        self.assertEqual(verdict("field", cartridge), (True, True, True))
+        self.assertEqual(
+            verdict("field", cartridge | {"probes": "2"}), (True, False, True)
+        )
+        summary, errors = assess(
+            Trial("field"), 601, [MEETING | {"original_extra": "2"}]
+        )
+        self.assertIn("Stick only 1", summary)
+        self.assertIn("original controls", errors[0])
+
+    def test_both_players(self):
+        pair = MEETING | {
+            "stagger": "1000",
+            "left": "1",
+            "right": "1",
+            "missed": "0",
+            "tx_left": "27",
+            "tx_right": "27",
+            "rx_left": "27",
+            "rx_right": "26",
+        }
+        self.assertTrue(verdict("visits", pair)[1])
+        for change in (
+            {"right": "0"},
+            {"tx_right": "26"},
+            {"rx_left": "26"},
+            {"missed": "1"},
+            {"stagger": "-1000"},
+        ):
+            self.assertFalse(verdict("visits", pair | change)[1])
+
+    def test_both_sides_of_a_limit(self):
+        for field, name, limit, outside in (
+            ("cm", "distance", 10, 11.25),
+            ("yaw", "bearing", -15, -17.5),
+            ("source_mw_sr", "weak", 0.9, 0.45),
+        ):
+            self.assertTrue(verdict(name, MEETING | {field: str(limit)})[2])
+            self.assertFalse(verdict(name, MEETING | {field: str(outside)})[2])
+        rows = [MEETING | {"source_mw_sr": str(p)} for p in (1.8, 0.9, 0.45, 0.225)]
+        rows[2]["accepted"] = "0"
+        rows[3]["original"] = "0"
+        report, errors = assess(Trial("weak"), 601, rows)
+        self.assertIn("==-+", report)
+        self.assertFalse(errors)
+        rows[1]["wrong"] = "1"
+        report, errors = assess(Trial("weak"), 601, rows)
+        self.assertIn("=--+", report)
+        self.assertIn("source_mw_sr=0.9", errors[0])
+        self.assertIn("1/2 required", report)
+
+    def test_incomplete(self):
+        for rows in ([], [MEETING, MEETING], [MEETING, MEETING | {"invalid": None}]):
+            with self.assertRaises(ValueError):
+                assess(Trial("field", 2), 601, rows)
+
+    def test_all_bytes(self):
+        rows = [
+            {
+                "trial": "601",
+                "peak": str(p),
+                "out": "136",
+                "lost": "0",
+                "extra": "0",
+                "correct": "1",
+            }
+            for p in (144, 36, 18, 12, 9, 6, 4.5)
+        ]
+        rows[1]["lost"] = "1"
+        rows[2]["correct"] = "0"
+        report, errors = assess(Trial("diversity"), 601, rows)
+        self.assertIn("18=0/1", report)
+        self.assertEqual(errors, ["601 at 36 µW/cm²"])
+
+    def test_parallel_outputs(self):
+        for full in (True, False):
+            labels = [trial.label() for trial in studies(full)]
+            self.assertEqual(len(labels), len(set(labels)))
+
+
+if __name__ == "__main__":
+    unittest.main()

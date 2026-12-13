@@ -1,0 +1,290 @@
+"""Compare complete games, then look past the edge of each comparison."""
+
+import argparse
+import csv
+import os
+import shlex
+import subprocess
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+ACTIONS = ("32", "00", "60", "40", "52")
+STRIPS = {
+    "weak": ("source_mw_sr", [1.8, 0.9, 0.45, 0.225]),
+    "distance": ("cm", [2.5 + 1.25 * i for i in range(17)] + [25.0, 30.0]),
+    "bearing": ("yaw", [-30 + 2.5 * i for i in range(25)]),
+    "diversity": ("peak", [144, 36, 18, 12, 9, 6, 4.5]),
+}
+
+
+def arguments(argv, default):
+    parser = argparse.ArgumentParser(prog="infrared/run qualify", description=__doc__)
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="vary clocks, circuits and placements more widely",
+    )
+    parser.add_argument(
+        "--first", type=int, default=3912873, help="first assembly number"
+    )
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument(
+        "--output", type=Path, help="directory for the CSVs and summary"
+    )
+    args = parser.parse_args(argv)
+    if not 0 < args.first < 99_999_000 or args.jobs < 1:
+        parser.error("Use positive job and assembly numbers below 99,999,000.")
+    if not args.output:
+        args.output = default / f"{'full' if args.full else 'regular'}-{args.first}"
+    return args
+
+
+@dataclass(frozen=True)
+class Trial:
+    name: str
+    count: int = 1
+    clock: str = "grid"
+    lumped: bool = False
+
+    def label(self):
+        if self.name in ("match", "route"):
+            return self.name
+        return f"{self.name}-{self.clock}" + ("-fixed" if self.lumped else "")
+
+    def command(self, binary, first):
+        cmd = [binary, f"--{self.name}"]
+        if self.name not in ("match", "route"):
+            cmd.extend(
+                [str(first), str(self.count), self.clock, "2", str(int(self.lumped))]
+            )
+        return cmd
+
+    def repeat(self, first):
+        cmd = ["infrared/run", self.name]
+        if self.name not in ("match", "route"):
+            cmd.extend(
+                ["--first", str(first), "--timing", self.clock, "--noise-mv", "2"]
+            )
+            if self.name != "twins":
+                cmd.extend(["--count", str(self.count)])
+            if self.lumped:
+                cmd.append("--lumped")
+        return shlex.join(cmd)
+
+
+def studies(full):
+    # Only the job and physical set points determine the sample. All timing
+    # and circuit alternatives see the same assemblies and external clocks.
+    yield Trial("route")
+    yield Trial("match")
+    yield Trial("twins")
+    yield Trial("trips", 3 if full else 1, "heavy")
+    yield Trial("distance", 12 if full else 3)
+    yield Trial("bearing", 12 if full else 3)
+    for name, quick, deep in [
+        ("field", 32, 192),
+        ("visits", 12, 64),
+        ("weak", 6, 36),
+        ("fringe", 12, 96),
+        ("diversity", 80, 640),
+    ]:
+        for clock in ("grid", "heavy"):
+            yield Trial(name, deep if full else quick, clock)
+    if full:
+        yield Trial("trips", 3, "grid")
+        for clock, fixed in (("busy", False), ("posted", False), ("grid", True)):
+            yield Trial("field", 96, clock, fixed)
+            yield Trial("visits", 32, clock, fixed)
+            yield Trial("diversity", 256, clock, fixed)
+
+
+def verdict(name, row):
+    """Return first-try original, clean substitution, inside the design region."""
+    original = row["original"] == "1" and int(row["original_extra"]) == 0
+    ok = int(row["invalid"]) == int(row["wrong"]) == 0
+    if name in ("visits", "twins"):
+        second = int(float(row["stagger"]) > 0)
+        ok &= row["left"] == row["right"] == "1" and int(row["probes"]) == 2
+        ok &= int(row["tx_left"]) == int(row["tx_right"]) == 27
+        ok &= int(row["rx_left"]) == 26 + second and int(row["rx_right"]) == 27 - second
+        ok &= int(row["missed"]) == 0
+    else:
+        meeting = row["mode"] == "00"
+        ok &= row["accepted"] == "1"
+        ok &= int(row["probes"]) == (2 if meeting else 1)
+        if meeting:
+            ok &= int(row["role"]) == 3 + int(row["side"])
+    if name == "distance":
+        required = float(row["cm"]) <= 10
+    elif name == "bearing":
+        required = abs(float(row["yaw"])) <= 15
+    elif name == "weak":
+        required = float(row["source_mw_sr"]) >= 0.9
+    else:
+        required = name != "fringe"
+    return original, ok, required
+
+
+def coordinates(trial, first):
+    """An interrupted run or repeated assembly must never stand in for the entire study."""
+    ids = range(first, first + trial.count)
+    name = trial.name
+    if name in STRIPS:
+        column, values = STRIPS[name]
+        return ("trial", column), [(i, x) for i in ids for x in values]
+    if name == "trips":
+        return ("point", "mode"), [(i, mode) for i in ids for mode in ACTIONS]
+    if name == "route":
+        return ("point", "mode"), list(enumerate(ACTIONS))
+    if name == "twins":
+        return ("trial", "later"), [
+            (first + i, side) for side in (1, 0) for i in range(13)
+        ]
+    if name == "match":
+        points = [(i, "00", side) for i in range(13) for side in (0, 1)]
+        points += [(i, "32", 0) for i in range(12)]
+        return ("case", "point", "mode", "side"), [
+            (k, *t) for k in ("ordinary", "mounted") for t in points
+        ]
+    return ("trial",), [(i,) for i in ids]
+
+
+def validate(trial, first, rows):
+    fields, expected = coordinates(trial, first)
+    if len(rows) != len(expected) or any(None in r or None in r.values() for r in rows):
+        raise ValueError(
+            f"Expected {len(expected)} complete rows for {trial.name}, got {len(rows)}. Check the bench output."
+        )
+    for r, ref in zip(rows, expected):
+        for field, x in zip(fields, ref):
+            v = int(float(r["stagger"]) > 0) if field == "later" else type(x)(r[field])
+            if v != x:
+                raise ValueError(
+                    f"Expected {field}={x}, got {v}. Restore the order and range of {trial.name}."
+                )
+
+
+def assess(trial, first, rows):
+    validate(trial, first, rows)
+    name = trial.name
+    lines, failures = [], []
+    if name == "diversity":
+        for level in STRIPS[name][1]:
+            points = [r for r in rows if float(r["peak"]) == level]
+            bad = [
+                r
+                for r in points
+                if r["correct"] != "1"
+                or r["out"] != "136"
+                or int(r["lost"])
+                or int(r["extra"])
+            ]
+            if level >= 36:
+                failures.extend(f"{r['trial']} at {level} µW/cm²" for r in bad)
+            lines.append(f"{level:g}={len(points) - len(bad)}/{len(points)}")
+        return "exact 136-byte reads at µW/cm²  " + "  ".join(lines), failures
+
+    pairs, profiles = Counter(), defaultdict(str)
+    deltas, replies, elapsed = [], [], []
+    ordinary = reliable = 0
+    for r in rows:
+        old, new, required = verdict(name, r)
+        pairs[old, new] += 1
+        if name in STRIPS:
+            profiles[r["trial"]] += (
+                ("=" if new else "-") if old else ("+" if new else ".")
+            )
+        if old and required:
+            ordinary += 1
+            reliable += int(new)
+            if new:
+                deltas.append(float(r["request_ms"]) - float(r["original_request_ms"]))
+                replies.append(int(r["reply_us"]))
+                elapsed.append(float(r["elapsed_ms"]) - float(r["original_ms"]))
+            else:
+                failures.append(
+                    " ".join(
+                        f"{k}={r[k]}"
+                        for k in (
+                            "trial",
+                            "case",
+                            "point",
+                            "mode",
+                            "side",
+                            "cm",
+                            "yaw",
+                            "source_mw_sr",
+                        )
+                        if k in r
+                    )
+                )
+    if name != "fringe" and ordinary == 0:
+        failures.append(
+            "No successful original controls. Check the peer and placement."
+        )
+    summary = f"{reliable}/{ordinary} required matches  " if ordinary else ""
+    summary += (
+        f"both {pairs[True, True]}  original only {pairs[True, False]}  "
+        f"Stick only {pairs[False, True]}  neither {pairs[False, False]}"
+    )
+    if deltas:
+        summary += (
+            f"\n    Δ first request {min(deltas):+.2f}…{max(deltas):+.2f} ms"
+            f"  Δ completion {min(elapsed):+.2f}…{max(elapsed):+.2f} ms"
+            f"  longest Stick turn {max(replies)} µs"
+        )
+    for key, strip in profiles.items():
+        summary += f"\n    {key}  {strip}"
+    return summary, failures
+
+
+def campaign(binary, args):
+    folder = args.output.resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    summary = folder / "summary.txt"
+    trials = list(studies(args.full))
+
+    def run(trial):
+        path = folder / f"{trial.label()}.csv"
+        with path.open("w") as output:
+            p = subprocess.run(
+                trial.command(binary, args.first),
+                cwd=binary.parent,
+                stdout=output,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+        if p.returncode:
+            return f"bench exited {p.returncode}", [p.stderr.strip()]
+        try:
+            with path.open() as data:
+                return assess(trial, args.first, list(csv.DictReader(data)))
+        except (KeyError, ValueError) as e:
+            return "Incomplete study", [str(e)]
+
+    failed = 0
+    with summary.open("w") as log, ThreadPoolExecutor(max_workers=args.jobs) as pool:
+
+        def show(text):
+            print(text, flush=True)
+            print(text, file=log, flush=True)
+
+        show(
+            f"First assembly {args.first}. First try only. Profiles use = both, "
+            "- original only, + Stick only, . neither."
+        )
+        for trial, (score, errors) in zip(trials, pool.map(run, trials)):
+            show(f"{trial.label()}  {score}")
+            if errors:
+                failed += len(errors)
+                show("\n".join(f"  {error}" for error in errors))
+                show(f"  Reproduce with {trial.repeat(args.first)}")
+        show(f"Required comparisons with a problem: {failed}")
+    print(f"Results in {folder}")
+    if failed:
+        raise SystemExit(
+            "Inspect the flagged comparisons and rerun the corresponding study."
+        )
