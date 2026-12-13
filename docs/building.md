@@ -14,7 +14,7 @@ IDF_TOOLS_PATH="$PWD/.deps/idf-tools" .deps/esp-idf/install.sh esp32s3
 tools/build.sh build
 ```
 
-The build produces a development package in `dist/firmware/`. Open the `.swfw` file with **Device → Open Firmware…** in Stickwalker Desktop. Connect is unavailable and CMake rejects release versions until the [infrared port](../TASKS.md) passes qualification.
+The build produces a development package in `dist/firmware/`. Open the `.swfw` file with **Device → Open Firmware…** in Stickwalker Desktop.
 
 ### Flash a local build over USB
 
@@ -73,6 +73,6 @@ the SDK, `compiled` exercises the independent sampler on the K150 model.
 
 The [port workflow](../pokewalker/README.md) tests use Python and Git. The firmware tests need a C compiler with address and undefined-behavior sanitizers and zlib. They exercise boot recovery, native record layouts, button mappings and USB commands. They interrupt flash operations and check the recovered image with the Desktop reader. The USB checks call the command handler directly, bypassing the serial transport.
 
-The [simulator](../sim/README.md) boots the compiled app and exercises the board, screen, sleep, USB transport and save recovery. Run `sim/run connect` for a single scenario or `sim/run` for the full suite. It uses the SDK's S3 ROM and the default placeholder artwork. Connect is unavailable in this build.
+The [simulator](../sim/README.md) boots the compiled app and exercises the board, screen, sleep, USB transport and save recovery. Run `sim/run connect` for a single scenario or `sim/run` for the full suite. It uses the SDK's S3 ROM and the default placeholder artwork.
 
 See [release instructions](../crates/sw-desktop/release.md) for signing and distribution.

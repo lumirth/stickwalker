@@ -22,8 +22,8 @@ costs separately. Retain disagreements. Previous application runs through
 
 [HomeUpdate](../pokewalker/upstream/src/application/pw_home.c) distinguishes
 unregistered Center from the registered menu. [Menu selection](../pokewalker/upstream/src/application/pw_pictogram_menu.c)
-dispatches Connect. [The port](../docs/architecture.md#connect-during-development)
-currently ends that action at Home. [Controls](../docs/controls.md),
+dispatches Connect. In the frozen app, that action ends at Home.
+[The current foreground](../docs/architecture.md#a-turn-in-connect) runs the exchange. [Controls](../docs/controls.md),
 [Desktop requests](../crates/sw-host/src/protocol.rs) and
 [the storage format](../docs/storage.md) specify the port behavior.
 

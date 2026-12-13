@@ -8,23 +8,40 @@ The game runs the Pokéwalker menus, pedometer and clock. The board supplies the
 
 [The main loop](../main/main.c) schedules game ticks, motion, display, audio and sleep. [Board drivers](../main/board/) report physical switches. [Controls](../main/controls.c) turns those into game buttons, a wake request or a Settings hold. [The UI](../main/ui.c) handles the active screen and [settings](../main/settings.c) handles persistence and Desktop updates. Only the control mapping is staged while editing it on the Stick.
 
-## Connect during development
+## A turn in Connect
 
-Both the unpaired home screen and the paired menu call `TryBeginIr`. The port returns to the home screen without starting an exchange or borrowing the save buffer. See the [infrared port plan](../TASKS.md).
+The unpaired home screen and the paired menu both call
+[`TryBeginIr`](../pokewalker/upstream/src/application/pw_home.c#L37-L63).
+The game prepares the two LCD frames and lends the foreground to
+[`IrProtocolTick`](../pokewalker/port/connect.c). On a Stick this
+call lasts through discovery, exchange and the local decision. The
+normal loop resumes with the game's own result or arrival screen.
 
-The [original entry point](../pokewalker/upstream/src/application/pw_home.c#L37-L63)
-prepares two display banks and gives the foreground task to
-[`IrProtocolTick`](../pokewalker/upstream/src/support/ir.c#L307-L378).
-[Motion processing](../pokewalker/upstream/src/application/pw_main.c#L574-L585)
-yields the shared workspace. [Completion](../pokewalker/upstream/src/startup/h8_resetprg.c#L64-L188)
-uses that workspace before returning it to motion.
+1. Checkpoint progress and [reserve space](storage.md#connect-while-the-game-owns-the-save)
+   for the entire transaction. Stop motion sampling and audio. The
+   [link driver](../main/infrared/link.c) sets the CPU to 240 MHz and
+   the peripheral bus to 80 MHz for the duration of the exchange.
+2. Check that G5 can charge. [Choose the loads and delays](../main/infrared/aim.c)
+   on this assembly using the very same loop that will listen.
+3. While we own the turn, render dirty strips, yield to the scheduler,
+   and check the quiet level again. [Encode the whole burst](../main/infrared/transmit.c)
+   for RMT and DMA. G46 drives the built-in LED. As soon as it finishes,
+   listen through the external photodiode.
+4. The [sampler](../main/infrared/measure.S) owns the core during a
+   listen. Each bank contributes one count and its timestamp. After
+   the burst, the [reader](../main/infrared/read.c) reconstructs
+   8N1 bytes. Only the game knows which bytes make sense on this turn.
+   The [report](reports.md) preserves the decision for Desktop.
+5. Check the checksum, session, command and data for that turn. Stage
+   changed pages as we go. The end of a successful exchange publishes
+   the save before a final receipt. An abort reloads the previous image.
+   [What the partner knows](protocol.md#what-a-timeout-can-tell-us)
+   depends on who sent the last message. Release the radio, put
+   the pins and clocks back and wait for button release.
 
-The [host experiment](protocol.md#following-a-transfer) runs the packet
-logic with simulated byte delivery. Production also has to preserve the
-[ordering of reads, gaps and timeouts](protocol.md#walker-time). A decoder
-may learn a byte's value after the interval in which it arrived. Keep those
-times distinct when adapting the UART and timer access. Use the
-[port workflow](../pokewalker/README.md) for changes to the original game.
+[How the receiver works](../infrared/design.md) ·
+[Whole-game comparisons](../infrared/README.md) ·
+[Boot the actual firmware](../sim/README.md)
 
 ## Motion and sleep
 

@@ -44,9 +44,10 @@ changed while you had unsaved edits, move the edit directory aside, run
 | --- | --- |
 | Native drivers, compiler options, artwork selection | [CMakeLists.txt](CMakeLists.txt) |
 | Bit order, EEPROM member offsets, record layouts | [Header patches](patches/include/) |
-| Little-endian fields, 16-bit arithmetic, unavailable Connect, host motion and time | [Application patches](patches/src/application/) |
+| Little-endian fields, 16-bit arithmetic, host motion and time | [Application patches](patches/src/application/) |
 | Scratch pointer width and bounds | [Scratch patch](patches/src/support/lib_common.c.patch) |
 | Boot, display, sound, battery, buttons, EEPROM device | [Native drivers](port/drivers/) |
+| Discovery, exchanges, completion and rollback | [Connect](port/connect.c) and [the host radio](../main/infrared/) |
 | Stored counter byte order and raw transfers | [EEPROM](port/eeprom.c) |
 | Scheduling and calls into the board | [Lifecycle](port/lifecycle.c) and [host interface](include/pokewalker_host.h) |
 
@@ -64,5 +65,7 @@ edits. The game compiles once, with ordinary C definitions. The native
 register header leaves H8 peripherals undefined so live access fails to link.
 
 Run `python3 tests/port.py` to exercise the workflow in a temporary checkout.
-`python3 tests/firmware.py` uses the same source preparation for boot, unavailable
-Connect, an encounter threshold and save recovery.
+`python3 tests/firmware.py` uses the same source preparation for boot, the
+radio, an encounter threshold and save recovery. `infrared/run game`
+selects Connect in the game and checks what the participants keep after
+successful and interrupted transfers.

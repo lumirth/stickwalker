@@ -4,10 +4,11 @@ Report bugs and propose changes in [Issues](https://github.com/lumirth/stickwalk
 
 Run the [build checks](docs/building.md#checks) for the code you change. Describe which behavior you exercised and what remains unverified. For save changes, include a recovery case that checks the resulting EEPROM.
 
-For infrared work, start with the [port plan](TASKS.md) and
-[research guide](infrared/README.md). Use documented evidence,
-derivations and simulation. Keep physical tests and captures out of the
-development and qualification process.
+For a Connect issue, export the [Desktop report](docs/reports.md)
+before the next attempt and describe the result on both screens.
+For infrared changes, start with the [operating standard](infrared/standard.md)
+and [research guide](infrared/README.md). Develop and qualify with
+calculations, generated light and matched simulated exchanges.
 
 For game changes, follow the [native port guide](pokewalker/README.md). Keep ROMs, retail artwork, and personal saves out of commits.
 
