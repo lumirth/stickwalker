@@ -29,3 +29,4 @@ void route(void);
 void trips(unsigned first, unsigned count, const char *timing, double noise_mv, bool lumped);
 void play_heading(void);
 void itinerary(const Fixture *fixture, unsigned index, Service service);
+Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv);

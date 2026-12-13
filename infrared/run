@@ -3,24 +3,23 @@
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
-from native import native
 from tempfile import TemporaryDirectory
+
+from native import native
 
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
+PAIRS = ("twins", "visits")
+PLACES = ("trips", *PAIRS, "field", "fringe", "weak")
+GAME = ("game", "match", "route", *PLACES)
 PEERS = (
     "peers",
     "aiming",
-    "match",
-    "route",
-    "trips",
-    "field",
-    "fringe",
-    "weak",
-    "game",
+    *GAME,
     "radio",
     "phase",
     "stability",
@@ -59,6 +58,7 @@ def compile_lab(tree, suite, sanitize):
     groups = ["physics", "peers"]
     if suite == "peers":
         flags.extend(native(tree, flags))
+        flags.append("-pthread")
         groups += ["bench", "reader", "instrument", "qualify"]
     else:
         flags += ["-Wall", "-Wextra", "-Werror", "-Wpedantic"]
@@ -177,10 +177,7 @@ def main():
                     work.mkdir()
                     built[key] = compile_lab(work, *key)
                 binary = built[key]
-                if (
-                    study in ("game", "match", "route", "trips", "field", "fringe", "weak")
-                    and not (binary.parent / "game.so").exists()
-                ):
+                if study in GAME and not (binary.parent / "game.so").exists():
                     sys.path.insert(0, str(ROOT / "tests"))
                     from host import game
 
@@ -195,8 +192,12 @@ def main():
                         if key[1]
                         else ["-O3"],
                     )
+                if study in PAIRS and not (binary.parent / "other.so").exists():
+                    shutil.copyfile(
+                        binary.parent / "game.so", binary.parent / "other.so"
+                    )
                 params = [] if study == suite else ["--" + study]
-                if study in ("diversity", "trips", "field", "fringe", "weak"):
+                if study in ("diversity", *PLACES):
                     params += [
                         str(args.first),
                         str(args.count),

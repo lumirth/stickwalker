@@ -159,6 +159,11 @@ Port *port_new(const Fixture *f, unsigned mode) {
 Port *port_twin(const Setup *in, bool right) {
     Fixture f = mounted(in);
     f.right = right;
+    return port_stick(&f);
+}
+
+Port *port_stick(const Fixture *source) {
+    Fixture f = *source;
     f.response = 1; // sensitivity is specified at 940 nm at the other G5
     Port *p = pad_port(&f, 3);
     p->remote = station(koi6002ae, 0); // A passive optical source. No UART.
@@ -319,19 +324,28 @@ double port_finished(const Port *p) {
     return p->remote->tx_end;
 }
 
-Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *image,
-                 uint8_t *retained) {
+static void load_image(Walker *w, const uint8_t *image) {
+    memcpy(w->image, image, sizeof(w->image));
+    memcpy(&w->state.save, image + EEPROM_SAVE_PRIMARY, sizeof(w->state.save));
+    pw_mirror_swap(EEPROM_SAVE_PRIMARY, &w->state.save, sizeof(w->state.save));
+    w->state.flags.bits.registered = image[0xed + 91] & 1;
+    w->state.flags.bits.hasPokemon = (image[0xed + 91] >> 1) & 1;
+}
+
+static Result control(const Fixture *f, unsigned mode, bool refusal, const uint8_t *image,
+                      const uint8_t *other, uint8_t *retained) {
     Port *p = calloc(1, sizeof(*p));
     assert(p);
     setup_remote(p, f, mode, 0);
     Trial t = f->path;
+    if (other) {
+        assert(!mode && !f->right);
+        load_image(&p->original, other);
+        p->original.state.dailySteps = p->original.state.hourSteps = 0;
+    }
     Walker w;
     provision(&w, 33, WALKER_SSU);
-    memcpy(w.image, image, sizeof(w.image));
-    memcpy(&w.state.save, image + EEPROM_SAVE_PRIMARY, sizeof(w.state.save));
-    pw_mirror_swap(EEPROM_SAVE_PRIMARY, &w.state.save, sizeof(w.state.save));
-    w.state.flags.bits.registered = image[0xed + 91] & 1;
-    w.state.flags.bits.hasPokemon = (image[0xed + 91] >> 1) & 1;
+    load_image(&w, image);
     w.packet_delay = t.work;
     Endpoint *local = p->stick =
         station(f->older ? koi6002a : koi6002ae, f->launch + (f->right ? t.stagger : 0));
@@ -354,7 +368,9 @@ Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *i
                                          w.action == IR_ACTION_NONE
                                    : remote == 15 && w.action == expected);
     if (done && !refusal) {
-        const char *error = port_verify(p, image, w.image);
+        const char *error = other ? visit_outcome(image, w.image, other)
+                                  : port_verify(p, image, w.image);
+        if (!error && other) error = visit_outcome(other, p->original.image, image);
         if (error) {
             fprintf(stderr, "Original %02x: %s\n", mode, error);
             abort();
@@ -370,4 +386,13 @@ Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *i
                 disconnected - start};
     port_free(p);
     return r;
+}
+
+Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *image,
+                 uint8_t *retained) {
+    return control(f, mode, refusal, image, NULL, retained);
+}
+
+Result original_visit(const Fixture *f, const uint8_t *left, const uint8_t *right) {
+    return control(f, 0, false, left, right, NULL);
 }

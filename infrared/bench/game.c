@@ -237,21 +237,23 @@ static int receive(void *arg, uint8_t *out, unsigned timeout) {
     return inject(t, out, n);
 }
 
-const Game *open_game(void) {
-    static const Game *instance;
-    if (instance)
-        return instance;
-    void *lib = dlopen("./game.so", RTLD_NOW | RTLD_LOCAL);
+const Game *game_instance(unsigned index) {
+    static const Game *instance[2];
+    assert(index < 2);
+    if (instance[index])
+        return instance[index];
+    void *lib = dlopen(index ? "./other.so" : "./game.so", RTLD_NOW | RTLD_LOCAL);
     if (!lib)
         fprintf(stderr, "%s\n", dlerror());
     assert(lib);
-    instance = dlsym(lib, "game");
-    assert(instance);
-    return instance;
+    instance[index] = dlsym(lib, "game");
+    assert(instance[index] && instance[0] != instance[1] &&
+           "Load a distinct library for each Stick so they own different saves and clocks");
+    return instance[index];
 }
 
 static void init(TrialGame *t, unsigned id, unsigned program_us) {
-    *t = (TrialGame){.game = open_game()};
+    *t = (TrialGame){.game = game_instance(0)};
     t->host = (Host){.context = t,
                      .id = id,
                      .program_us = program_us,
@@ -310,10 +312,10 @@ static void operate(TrialGame *t, HgssJob *j, DsMode mode, unsigned result, unsi
                j->compressed ? "LZ" : "plain", t->host.program_us, t->max_turn, t->sent);
 }
 
-void new_walk(uint8_t *image, uint32_t seed) {
+void start_walk(uint8_t *image, uint32_t seed, uint8_t id) {
     TrialGame t;
     HgssJob j;
-    init(&t, 33, 800);
+    init(&t, id, 800);
     t.quiet = true;
     console_data(&j, seed, true);
     operate(&t, &j, DS_SEND, 15, VIEW_WALK_START);

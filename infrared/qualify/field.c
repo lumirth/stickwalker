@@ -21,7 +21,7 @@ static double draw_unit(unsigned id, unsigned column) {
 // Choose the assembly and surroundings before placing either endpoint.
 // The columns are physical coordinates. No knowledge of gate duration,
 // chosen edge or reader thresholds enters the drawing of this sample.
-static Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv) {
+Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv) {
     Fixture f = fixture();
     f.right = right;
     f.board = assembly(i);
@@ -103,7 +103,7 @@ static bool missed(unsigned i, const char *cost, Fixture f, unsigned mode) {
     Service s = prices(schedule_for(cost));
     unsigned side = f.right, peer = side ^ 1;
     uint8_t before[65536], after[65536];
-    new_walk(before, f.seed);
+    start_walk(before, f.seed, 33);
     bool refusal = mode != 0;
     Result a = originals(&f, mode, refusal, before, NULL);
     Score o = play(&f, s, mode, refusal, before, after);

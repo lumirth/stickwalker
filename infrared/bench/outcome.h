@@ -7,3 +7,4 @@
 const char *console_outcome(const HgssJob *, const uint8_t *before, const uint8_t *after);
 const char *visitor_outcome(const uint8_t *host, const uint8_t *visitor);
 const char *meeting_outcome(const uint8_t *before, const uint8_t *after, const uint8_t *visitor);
+const char *visit_outcome(const uint8_t *before, const uint8_t *after, const uint8_t *visitor);

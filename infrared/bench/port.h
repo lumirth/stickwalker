@@ -24,6 +24,8 @@ Fixture fixture(void);
 Port *port_new(const Fixture *f, unsigned mode);
 Result originals(const Fixture *f, unsigned mode, bool refusal, const uint8_t *image,
                  uint8_t *retained);
+Result original_visit(const Fixture *f, const uint8_t *left, const uint8_t *right);
+Port *port_stick(const Fixture *);
 double port_finished(const Port *);
 
 // Cross-language setup for the physical unit, including the installed diode.

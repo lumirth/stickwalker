@@ -123,3 +123,13 @@ const char *meeting_outcome(const uint8_t *before, const uint8_t *after, const u
     SAME(after + AT_SAVE + 14, before + AT_SAVE + 14, 2, "retain Watts");
     return visitor_outcome(after, visitor);
 }
+
+// Both participants started fresh walks on the same synthetic course.
+const char *visit_outcome(const uint8_t *before, const uint8_t *after, const uint8_t *visitor) {
+    const char *problem = meeting_outcome(before, after, visitor);
+    if (problem) return problem;
+    SAME(after + AT_INFO, "\0\0\0\0\0\0", 6, "daily and hourly visitor steps");
+    SAME(after + AT_WALK + 72, "\x6d\0\0\0\0\0\0\0", 8, "first visitor gift exactly once");
+    MATCH(after[AT_WALK + 0x8c + 136 + 132] == 10, "gift entry after departure in diary");
+    return NULL;
+}

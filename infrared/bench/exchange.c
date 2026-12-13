@@ -329,6 +329,7 @@ static void check_wrong_token(void) {
 }
 
 #include "receiver.h"
+#include "visit.h"
 #include <stdlib.h>
 void check_game(void);
 void check_physical(void);
@@ -344,6 +345,12 @@ int main(int argc, char **argv) {
     if (argc == 7 && (!strcmp(argv[1], "--field") || !strcmp(argv[1], "--fringe") || !strcmp(argv[1], "--weak"))) {
         field(atoi(argv[2]), atoi(argv[3]), argv[4], atof(argv[5]), atoi(argv[6]),
               !strcmp(argv[1], "--fringe") ? FRINGE : !strcmp(argv[1], "--weak") ? WEAK : FIELD);
+        return 0;
+    }
+    if (argc == 7 && (!strcmp(argv[1], "--visits") || !strcmp(argv[1], "--twins"))) {
+        bool mounted = !strcmp(argv[1], "--twins");
+        visits(atoi(argv[2]), mounted ? MEETING_POINTS : atoi(argv[3]), argv[4], atof(argv[5]),
+               atoi(argv[6]), mounted);
         return 0;
     }
     if (argc == 7 && !strcmp(argv[1], "--trips")) {

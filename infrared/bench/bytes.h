@@ -6,6 +6,7 @@
 void deliver(Walker *w, Burst burst);
 void expire(Walker *w, unsigned elapsed);
 
-// Load the production game behind the host ABI, one instance per process.
-const Game *open_game(void);
-void new_walk(uint8_t *image, uint32_t seed);
+// Open the production game behind the host ABI. Load both instances
+// before starting threads. Prepare independent saves through real sends.
+const Game *game_instance(unsigned index);
+void start_walk(uint8_t *image, uint32_t seed, uint8_t id);
