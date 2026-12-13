@@ -1,6 +1,7 @@
 // The actual Connect foreground speaks through the same host ABI on the
 // desktop and on the board. Only this side of the ABI can see both images.
 #include "../../tests/game.h"
+#include "application/pw_eeprom_m95512.h"
 #include "bytes.h"
 #include "hgss.h"
 #include "outcome.h"
@@ -312,6 +313,39 @@ void start_walk(uint8_t *image, uint32_t seed, uint8_t id) {
     t.game->copy(image);
 }
 
+// After returning from a walk, one player needs a companion. The other
+// sees the ordinary refusal. Incompatibility takes priority on both ends.
+static void check_without_companion(TrialGame *t) {
+    uint8_t before[65536], after[65536], partner[65536];
+    t->game->copy(before);
+    for (int lead = 0; lead < 2; lead++) {
+        for (int incompatible = 0; incompatible < 2; incompatible++) {
+            Walker w;
+            provision(&w, 44, RAM_CONTROL);
+            if (incompatible) {
+                DeviceStatus s;
+                EepromMirrorRead(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)&s, sizeof(s));
+                s.firmwareCompatibility = 1;
+                EepromMirrorWrite(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)&s, sizeof(s));
+            }
+            memcpy(partner, w.image, sizeof(partner));
+            t->other = &w;
+            t->lead = lead;
+            enter(t);
+            assert(w.done && w.state.irResult == IR_RESULT_REJECTED);
+            unsigned expected = incompatible ? IR_RESULT_REJECTED : IR_RESULT_NO_POKEMON;
+            assert(state(t)->view == VIEW_IR_RESULT && state(t)->irResult == expected &&
+                   "Check the partner's eligibility before reporting a missing companion");
+            t->other = NULL;
+            t->game->boot();
+            t->game->copy(after);
+            assert(!memcmp(before, after, sizeof(before)) &&
+                   !memcmp(partner, w.image, sizeof(partner)) &&
+                   "Decline the visit before either walker changes history or awards a gift");
+        }
+    }
+}
+
 static void check_console(bool packed, unsigned program_us) {
     TrialGame t;
     init(&t, 0x6b, program_us);
@@ -371,6 +405,8 @@ static void check_console(bool packed, unsigned program_us) {
     assert(!memcmp(j.name, j.course, sizeof(j.name)));
     t.game->boot();
     assert(state(&t)->flags.bits.registered && !state(&t)->flags.bits.hasPokemon);
+    if (packed)
+        check_without_companion(&t);
     j.course[0] = 133;
     j.trainer[4] ^= 1;
     operate(&t, &j, DS_UPDATE, 15, VIEW_WALK_START);

@@ -92,9 +92,13 @@ different boundary.
 
 Call the walker which answered the probe A. In the test its own initial
 probe preceded B's arrival. A requests status with `10`, B answers `12`.
-Each checks registration, Pokémon presence, matching peer protocol,
-the remote firmware compatibility byte and the remote device ID against
-history slots 1–10. A known peer can end the exchange with `1C`.
+The order of the checks determines what each player sees. Both must
+be registered. Check the *other* player's companion, matching peer
+protocol and the other firmware's compatibility byte first. Only then
+can a missing local companion give the specific “no Pokémon” result.
+The partner sees a refusal. With both companions present, look for the
+remote device ID in history slots 1–10. A known peer can end the
+exchange with `1C`.
 
 A pushes its icon, name and 548-byte record in chunks of at most 128 bytes.
 `02/82` encode address bit 7, the argument gives the high byte. B writes

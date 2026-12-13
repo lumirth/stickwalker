@@ -403,12 +403,11 @@ static bool meet(Link *l, bool lead)
     if (!packet(l, IR_CMD_PEER_STATUS_REPLY, IR_WALKER_PARAMETER, sizeof(other))) return false;
   }
   memcpy(&other, l->frame + 8, sizeof(other));
-  if (!self.registered || !other.registered || !other.hasPokemon ||
-      self.peerProtocol != other.peerProtocol || other.firmwareCompatibility ||
-      !self.hasPokemon) {
+  bool compatible = self.registered && other.registered && other.hasPokemon &&
+      self.peerProtocol == other.peerProtocol && !other.firmwareCompatibility;
+  if (!compatible || !self.hasPokemon) {
     if (!lead) send_status(l, IR_CMD_PEER_STATUS_REPLY, self);
-    l->result = self.registered && other.registered && other.hasPokemon && !self.hasPokemon
-        ? IR_RESULT_NO_POKEMON : IR_RESULT_REJECTED;
+    l->result = compatible ? IR_RESULT_NO_POKEMON : IR_RESULT_REJECTED;
     return false;
   }
   if (!memcmp(self.deviceId, other.deviceId, DEVICE_ID_BYTES) || SeenPeer(other.deviceId)) {
