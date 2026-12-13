@@ -131,7 +131,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     // up to six. Keep the full range for shallow contrasts.
     unsigned ceiling = floor ? 7 : 5;
     Train train = {.wire = wire, .tolerance = (3 * period + 1) / 2};
-    int t = 0, begin = -1, last = 0;
+    int begin = -1, last = 0;
     // Eight counts per register. For q <= 6, x + (6 - q) has bit
     // three set exactly when x >= q + 2. Even x = 8 gives at most
     // fourteen, so no carry can cross a four-bit lane.
@@ -141,24 +141,32 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
         left = (left << 4) | highs(ring, i + d);
         right = (right << 4) | highs(ring, i + FLANK + d);
     }
-    unsigned previous = (ring[(i + FLANK - 1) & (IR_RING - 1)] -
-                         ring[(i + FLANK - 2) & (IR_RING - 1)]) & IR_STAMP;
-    for (i += FLANK; i + FLANK < end; i++) {
-        right = (right << 4) | highs(ring, i + FLANK);
-        unsigned dt = (ring[i & (IR_RING - 1)] - ring[(i - 1) & (IR_RING - 1)]) & IR_STAMP;
-        // Tracking changes the final delay one step at a time. A slow
-        // drift can accumulate much more than one discontinuity would.
-        if (dt < period / 2 || dt > period + 4 * IR_RETARD || abs((int)dt - (int)previous) > 96)
+    // Keep t on the same clock as the records. Subtracting
+    // the low bits of t recovers each delta, including through wrap.
+    i += FLANK;
+    int t = ring[(i - 1) & (IR_RING - 1)] & IR_STAMP;
+    unsigned previous = (t - ring[(i - 2) & (IR_RING - 1)]) & IR_STAMP;
+    unsigned low = period / 2, range = period + 4 * IR_RETARD - low;
+    for (; i + FLANK < end; i++) {
+        unsigned word = ring[i & (IR_RING - 1)];
+        unsigned dt = (word - t) & IR_STAMP;
+        // Unsigned subtraction tests both ends of the interval. Also
+        // reject a discontinuity even within the full tracking range.
+        if (dt - low > range || abs((int)dt - (int)previous) > 96)
             return PW_IR_INVALID;
         previous = dt;
         t += dt;
-        unsigned q = highs(ring, i);
-        uint32_t bias = (6 - q) * ones;
-        bool fall = (left + bias) & (ones << 3);
-        bool rise = (right + bias) & (ones << 3);
+        unsigned q = word >> 12;
+        uint32_t before = left;
         left = (left << 4) | q;
+        right = (right << 4) | highs(ring, i + FLANK);
         unsigned quiet = i + 2 * LAG < first ? early : floor;
-        if (q >= quiet && (q >= ceiling || !fall || !rise)) continue;
+        if (q >= quiet) {
+            if (q >= ceiling) continue;
+            uint32_t bias = (6 - q) * ones;
+            if (!((before + bias) & (ones << 3)) || !((right + bias) & (ones << 3)))
+                continue;
+        }
         if (begin >= 0 && t - last > 960) {
             if (!mark(&train, (begin + last) / 2)) return PW_IR_INVALID;
             begin = -1;
