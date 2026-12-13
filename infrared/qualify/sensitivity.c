@@ -116,6 +116,27 @@ static void check_tracking(void) {
     assert(edges == 3 && "Choose specimens that exercise both rising and falling crossings");
 }
 
+// A longer delay is available on a free discharge. Use its full
+// useful range while waiting for a player moving in or out of shade.
+// The large negative displacement must still leave room for the payload.
+static void check_shadow(void) {
+    uint8_t bytes[PW_IR_CAPACITY];
+    for (unsigned i = 0; i < sizeof(bytes); ++i)
+        bytes[i] = (uint8_t)(i * 173);
+    for (int i = 8; i <= 18; i++)
+        for (int direction = -1; direction <= 1; direction += 2) {
+            Source d = {.pad.board = specimen(0)};
+            d.pad.board.background = i;
+            Sampler s = setup(&d, GRID);
+            Receiver r;
+            assert(ir_aim(&r, ask, &s));
+            d.pad.board.background += 3 * direction;
+            TrainScore v = send_train(&s, &r, walker(36), 2400 * 240, bytes, sizeof(bytes));
+            assert(v.correct &&
+                   "Track the changing background to the first flash and retain a whole reply");
+        }
+}
+
 static void check_headroom(void) {
     // Across a long send the lamp can move from trough to crest. Leave
     // the pin alone for 5 ms and answer after a further 5 ms page write.
@@ -359,6 +380,7 @@ void check_radio(void) {
     check_turn();
     check_tracking();
     check_headroom();
+    check_shadow();
     for (int unit = 0; unit < 4; ++unit) {
         Source d = {.pad.board = specimen(unit)};
         Sampler s = setup(&d, APB);

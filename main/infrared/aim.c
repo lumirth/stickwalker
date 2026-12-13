@@ -77,6 +77,11 @@ static int finish_time(const Search *s)
     return (10 * DELAY_TEST + s->price / 2) / s->price;
 }
 
+static int advance(const Search *s, int period)
+{
+    return (period - IR_TRACK_MIN) * DELAY_TEST / s->price;
+}
+
 static void consider(Search *s, Exposure e, Reading r)
 {
     if (r.low < 3 || r.high > 7 || r.period < IR_PERIOD_MIN ||
@@ -97,7 +102,10 @@ static void consider(Search *s, Exposure e, Reading r)
         Exposure test = e;
         test.before += 3;
         test.after += 3;
-        if (s->best.gate.start == DOWN && ask(s, test).mean > r.mean) return;
+        // A fall already below the tracking band needs more room
+        // even if a steeper return costs a little signal.
+        if (s->best.gate.start == DOWN && s->best.quiet >= 4 && ask(s, test).mean > r.mean)
+            return;
         cost += 5;
     } else if (e.finish == DOWN) {
         int margin = finish_time(s);
@@ -111,13 +119,14 @@ static void consider(Search *s, Exposure e, Reading r)
         int reserve = coarse(s) ? 24 : 48;
         // Count the delay we can remove before falling below four
         // highs. On a widely spaced bank one more high buys five steps.
-        int room = e.after + (r.mean - 4) * e.stride;
+        int time = advance(s, r.period);
+        int room = (e.after < time ? e.after : time) + (r.mean - 4) * e.stride;
         if (room < reserve) cost += reserve - room;
         if (e.stride > 1) cost += 2;
         if (e.start != UP && e.stride < s->min_stride) return;
     }
     if (cost < s->cost) {
-        s->best = (Receiver){e, r.period, r.mean, r.high - r.low};
+        s->best = (Receiver){e, r.period, r.mean, r.high - r.low, 0, 0};
         s->cost = cost;
     }
 }
@@ -204,7 +213,9 @@ static void balance(Search *s, Exposure base)
 // clearance, then center the reads on the return under a pull-up.
 static void rising(Search *s)
 {
-    int n = loops(s, 325);
+    // The final upward pull adds time beyond n. On a two-cycle
+    // schedule allow another 55 cycles of integration on OPEN.
+    int n = loops(s, coarse(s) ? 380 : 325);
     Exposure e = {DOWN, OPEN, UP, 1, n, 1, 1};
     int lo = 1, hi = n;
     while (lo < hi) {
@@ -260,7 +271,7 @@ static void trim(Search *s)
         int i = 2;
         while (i < IR_CAL && (w[i] >> 12) == TARGET) ++i;
         if (i == IR_CAL) {
-            s->best = (Receiver){next, check.period, TARGET, 0};
+            s->best = (Receiver){next, check.period, TARGET, 0, 0, 0};
             nearest = distance(d - 1);
         }
     }
@@ -343,7 +354,18 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
     }
     trim(&s);
     *rx = s.best;
-    return s.cost < NO_SOLUTION;
+    if (s.cost == NO_SOLUTION) return false;
+
+    // While waiting for a partner the background can move a long way.
+    // Spend the actual time between this landing and each cadence limit.
+    // LOOP requires at least one step. No divisions in the listening loop.
+    int earlier = advance(&s, rx->period);
+    int later = (IR_PERIOD_MAX - rx->period) * DELAY_TEST / s.price;
+    if (earlier > IR_ADVANCE) earlier = IR_ADVANCE;
+    if (later > IR_RETARD) later = IR_RETARD;
+    rx->min_after = rx->gate.after > earlier ? rx->gate.after - earlier : 1;
+    rx->max_after = rx->gate.after + later;
+    return true;
 }
 
 // Check the landing point while we still own the turn. The handset or

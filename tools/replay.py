@@ -23,7 +23,14 @@ class Exposure(c.Structure):
 
 
 class Receiver(c.Structure):
-    _fields_ = [("gate", Exposure), ("period", c.c_uint), ("quiet", c.c_uint), ("spread", c.c_uint)]
+    _fields_ = [
+        ("gate", Exposure),
+        ("period", c.c_uint),
+        ("quiet", c.c_uint),
+        ("spread", c.c_uint),
+        ("min_after", c.c_int),
+        ("max_after", c.c_int),
+    ]
 
     def values(self):
         return dict(gate=self.gate.values(), period=self.period, quiet=self.quiet, spread=self.spread)

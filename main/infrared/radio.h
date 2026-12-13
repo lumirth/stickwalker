@@ -7,13 +7,14 @@ enum {
     IR_RING = 16384,
     IR_CAL = 10,
     IR_READS = 8,
+    IR_TRACK_MIN = 204, // room for 144 bytes, clock drift and the closing gap
     IR_PERIOD_MIN = 225,
     IR_PERIOD_MAX = 468,
     IR_STAMP = 4095,
     IR_GAP = 400 * 240, // µs to cycles at 240 MHz
     IR_HEAD = 512,      // retain weak leading characters before the first deep dip
-    IR_ADVANCE = 56,
-    IR_RETARD = 76,
+    IR_ADVANCE = 128,  // signed step displacement in the diagnostic record
+    IR_RETARD = 127,
     IR_EARLY = 0xcccc, // any of four successive counts greater than three
     IR_TRIGGER = 2,
 };
@@ -29,6 +30,7 @@ typedef struct {
 typedef struct {
     Exposure gate;
     unsigned period, quiet, spread;
+    int min_after, max_after;
 } Receiver;
 
 // High counts from the quiet check we make before sending.
@@ -42,12 +44,6 @@ typedef struct {
 static inline int ir_direction(Exposure gate)
 {
     return gate.start == DOWN && gate.finish == UP ? -1 : 1;
-}
-
-// LOOP needs a positive delay, so short initial delays limit advance.
-static inline int ir_earliest(Exposure gate)
-{
-    return gate.after > IR_ADVANCE ? gate.after - IR_ADVANCE : 1;
 }
 
 // The sampler returns a count in the top four bits and the low twelve

@@ -107,6 +107,14 @@ up the same charge. There we favor a short final pull and spend more of
 the pulse integrating. [Change the lamp](qualify/sensitivity.c) across
 a simulated transmission, then repeat at each bus phase.
 
+The rising edge also offers an escape when the weakest downward
+pulse we can issue has already taken the count below four. Fall
+through the lower trip, coast with both pulls off and read the return
+under the pull-up. Give the slower schedule 55 more cycles of coasting.
+A dim source gets another 229 ns to affect the measurement and we
+still fit about five banks per bit. This helped two low-light cases
+where a strong pull-down and two cycles per read had hidden the probe.
+
 ### Choose which five
 
 Two Sticks can both report five quiet highs and have quite different
@@ -197,6 +205,24 @@ move only the last delay. Four consecutive counts below four call for
 one step toward more highs. A seven or eight calls for a step toward
 fewer. The asymmetry comes from the sensor. A flash can take highs
 away, so a low count deserves patience. It cannot add one.
+
+**How far can we move?** A 396-cycle bank on one assembly under
+a moving shadow had to advance about 76 cycles by the time the
+partner appeared 51 ms later. A fixed 56-step allowance left the
+input low despite ample signal at 155 µW/cm². At 240 MHz we can
+advance 76 ticks and still take a bank every 1.33 µs.
+
+Use the slope of the measured delay cost to convert the available
+time on either side into steps. Limit the last delay to at least
+one instruction and the change to the signed byte recorded with
+each listen. Aim initially between 225 and 468 cycles. Tracking
+can shorten that to 204. Even allowing a bus clock of rounding we
+have $(16384-512) × 201 / 240 = 13292.8$ µs after detection.
+A continuous 144-byte reply at the slow end of the clock range
+takes 12,750 µs and needs 400 µs of silence. In
+[the shadow experiment](qualify/sensitivity.c), change 8–18 µA of
+background by ±3 µA after calibration. All 22 complete replies fit,
+including a 114-cycle move in the other direction.
 
 A valley two counts deep relative to readings three banks either side
 keeps the sampler listening another 400 µs. Protect 512 earlier banks

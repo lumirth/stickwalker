@@ -158,7 +158,7 @@ void ir_report_listen(uint64_t start, uint64_t stop, const uint8_t *wire, int co
     Exposure e = rx->gate;
     unsigned pulls = e.start + 3 * e.middle + 9 * e.finish;
     unsigned stride = e.stride == 5 ? 0 : e.stride;
-    bool limit = (int)after == ir_earliest(e) || (int)after == e.after + IR_RETARD;
+    bool limit = (int)after == rx->min_after || (int)after == rx->max_after;
     append(start, stop, wire, count > 0 ? count : 0, kind, rx->period,
            pulls | (stride << 5) | (limit << 7), after - e.after);
     if (parked())

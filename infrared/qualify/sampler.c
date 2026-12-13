@@ -90,8 +90,6 @@ int listen_radio(Sampler *s, const Receiver *r, unsigned wait_us, uint8_t wire[P
     uint64_t deadline = s->tick + 240ull * wait_us;
     Exposure gate = r->gate;
     int direction = ir_direction(gate);
-    int limit = gate.after + IR_RETARD;
-    int floor = ir_earliest(gate);
     unsigned history = 0xffff;
     for (;;) {
         unsigned word = measure(s, gate, !i);
@@ -101,10 +99,10 @@ int listen_radio(Sampler *s, const Receiver *r, unsigned wait_us, uint8_t wire[P
             gate.after -= direction;
         if (i >= 3 && q >= 7)
             gate.after += direction;
-        if (gate.after > limit)
-            gate.after = limit;
-        if (gate.after < floor)
-            gate.after = floor;
+        if (gate.after > r->max_after)
+            gate.after = r->max_after;
+        if (gate.after < r->min_after)
+            gate.after = r->min_after;
         s->ring[i & (IR_RING - 1)] = word;
         unsigned valley = (s->ring[(i - 3) & (IR_RING - 1)] >> 12) + IR_TRIGGER;
         if (i >= 6 && q >= valley && (s->ring[(i - 6) & (IR_RING - 1)] >> 12) >= valley) {
