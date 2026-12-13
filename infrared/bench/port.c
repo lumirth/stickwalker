@@ -47,7 +47,8 @@ Fixture fixture(void) {
                      .response = .5,
                      .edge_us = .10,
                      .echo = 4,
-                     .period = 4000,
+                     .period = CARD_POLL_US,
+                     .byte_work = CARD_WORK_US,
                      .seed = 0x5317eac3,
                      .light = {.trip_mv = 1, .seed = 0x45557a91}};
 }
@@ -102,12 +103,7 @@ static void setup_remote(Port *p, const Fixture *f, unsigned mode, unsigned stic
         if (mode == DS_UPDATE) {
             p->job.course[0] = 133;
         }
-        p->cartridge = (Cartridge){.period = f->period,
-                                   .pause = 1000,
-                                   .spi_byte = 4,
-                                   .processing = 80,
-                                   .write_gap = 100,
-                                   .game = {.job = &p->job, .token = 0x576ffed1}};
+        p->cartridge = game_card(&p->job, f->period, f->byte_work);
         p->remote->cart = &p->cartridge;
         p->remote->next = f->launch + p->cartridge.period;
     } else {

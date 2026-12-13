@@ -154,7 +154,19 @@ busy checks.
 reads that many bytes with XOR removal. The zero path performs a dummy
 read. [Command 2][write] writes the already masked range. Neither tells
 the game when the last optical pulse leaves the cartridge.
-The [controller evidence](hardware/peers.md#a-byte-we-can-follow-on-both-sides)
+Both routines write `A042` to `040001A0`, then `A002` for the last byte.
+Bit 6 holds the select line between transfers. The [low two bits](https://mgba-emu.github.io/gbatek/#40001a0h---nds7nds9---auxspicnt---gamecard-rom-and-spi-control-rw)
+select the nominal 1 MHz clock. Budget 8 µs per byte for the bus. A
+zero wait still calls `OS_GetTick` twice, multiplies, divides and checks
+SPI busy. We allow 4 µs per byte for software, about 270 ARM9 clocks.
+The [field study](../infrared/qualify/field.c) varies this from 2 to 8 µs.
+
+A one-byte probe costs three bytes to read. The response takes nine to
+write. There are two dummy waits on the read and one on the write.
+With 80 µs for dispatch the first reply therefore starts about
+`12 × (8 + 4) + 3 × 52 + 80 = 380 µs` after a poll finds the probe.
+An empty poll takes `3 × 12 + 2 × 52 + 80 = 220 µs` in addition to
+the worker's 4 ms sleep. The [controller evidence](hardware/peers.md#a-byte-we-can-follow-on-both-sides)
 favors whole packets on reads. The delay between two writes on air
 remains a separate question.
 
@@ -251,15 +263,15 @@ meeting shifts a record into the returned history.
 
 | Operation | Page writes | Read requests | Last transmission | End of local work |
 | --- | ---: | ---: | ---: | ---: |
-| First send, plain | 368 | 0 | 6.302 s | 7.668 s |
-| First send, packed | 368 | 0 | 5.050 s | 6.416 s |
-| Collect | 0 | 70 | 1.251 s | 1.370 s |
-| Return | 0 | 85 | 1.504 s | 2.252 s |
-| Next send, plain | 87 | 41 | 2.232 s | 3.680 s |
-| Next send, packed | 87 | 41 | 1.954 s | 3.403 s |
+| First send, plain | 368 | 0 | 6.936 s | 8.303 s |
+| First send, packed | 368 | 0 | 5.533 s | 6.899 s |
+| Collect | 0 | 70 | 1.376 s | 1.495 s |
+| Return | 0 | 85 | 1.655 s | 2.403 s |
+| Next send, plain | 87 | 41 | 2.455 s | 3.903 s |
+| Next send, packed | 87 | 41 | 2.146 s | 3.594 s |
 
 These times follow the [synthetic payloads](../infrared/bench/console_data.c)
-at 5 cm, 4 ms polls plus 4 µs per SPI byte and 80 µs processing, a 1 ms
+at 5 cm with the [card timing](../infrared/bench/session.c) above, a 1 ms
 range pause, 100 µs between queued writes and 5 ms EEPROM programming.
 164 pages compress in the packed first send. The walker's elapsed time
 includes the page copies, mirrors and history updates after communication.

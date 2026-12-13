@@ -79,6 +79,30 @@ static void buffering(Part walker, Part cart, double cart_rxd) {
            partial.lengths[4] == 46 && partial.lengths[5] == 15);
 }
 
+// One packet ends, a second arrives before the worker wakes and
+// a third arrives during the reply's SPI block. Follow the first
+// all the way to light, then show that the store becomes available.
+static void fragments(void) {
+    Cartridge card = game_card(NULL, 4000, 4);
+    Endpoint *peer = station(koi6713bt, 0), *source = station(koi6002ae, 0);
+    peer->cart = &card;
+    peer->next = card.period;
+    unsigned at[] = {1000, 2300, 4250, 5900};
+    uint8_t bytes[] = {0x56, 0xee, 0x11, 0x56};
+    for (unsigned i = 0; i < sizeof(bytes); ++i)
+        transmit(&source->output, (Path){5, 1}, source->part.tx, at[i], bytes + i, 1);
+    simulate(peer, source, 9000);
+    assert(card.observed == 4 && !memcmp(card.stream, bytes, 4));
+    assert(card.lengths[0] == 1 && card.dropped == 2 && card.lengths[1] == 1 &&
+           "Keep a completed IR packet intact until the DS drains that range");
+    // Read three bytes, run the worker, write nine. Three dummy waits.
+    assert(peer->tx_start == 4000 + 12 * (8 + 4) + 3 * 52 + 80 &&
+           "Charge 1 MHz SPI, byte service and the separate 50 us waits");
+    assert(peer->last_command == 0xfa && card.game.state == PENDING);
+    free(peer);
+    free(source);
+}
+
 static bool discovery(double delay, Part first, double placement, const Light *extra,
                       double until) {
     Walker a, b;
@@ -310,6 +334,7 @@ static void kodenshi(void) {
 
 void check_physical(void) {
     kodenshi();
+    fragments();
     interference();
     substitution(koi6713bt, true);
     substitution(koi6002ae, false);

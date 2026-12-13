@@ -12,16 +12,19 @@ typedef struct {
 
 // All endpoint times except the walker's native counters are in µs.
 typedef struct {
-    double period, pause, spi_byte, processing, write_gap;
+    double period, pause, spi_byte, dummy, processing, write_gap;
     bool partial; // Counterfactual: expose a prefix at every poll
     Hgss game;
     uint8_t fifo[0xb8];
     unsigned used;
-    double last;
+    double last, busy_until;
     // Observer only. Compare the prefix before any SPI packet grouping.
-    unsigned polls, lengths[16], observed;
+    unsigned polls, lengths[16], observed, dropped;
     uint8_t stream[184];
 } Cartridge;
+
+enum { CARD_POLL_US = 4000, CARD_WORK_US = 4 };
+Cartridge game_card(HgssJob *job, double period, double byte_work);
 
 // Optional write-only observer of the programmed bursts on one endpoint.
 typedef struct {

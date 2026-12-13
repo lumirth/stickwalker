@@ -35,6 +35,9 @@ Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv) 
     f.compressed = draw_unit(i, 53) < .5;
     f.lumped = lumped;
     f.launch = 24000;
+    // The library times even a zero wait and checks the busy bit.
+    // Vary the software alongside the radio clocks on each DS.
+    f.byte_work = 2 + 6 * draw_unit(i, 233);
     f.seed ^= i * 0x9e3779b9u;
     f.path = draw_position(i, fringe);
     Trial *t = &f.path;
@@ -73,7 +76,7 @@ void trips(unsigned first, unsigned count, const char *cost, double noise_mv, bo
         Fixture f = draw(i, draw_unit(i, 173) < .5, false, lumped, noise_mv);
         // Keep one board, peer pair and console throughout the trip.
         // Poll phase, dispatch and flash service vary across pairs.
-        f.period = 4000 + 1500 * draw_unit(i, 179);
+        f.period += 1500 * draw_unit(i, 179);
         s.dispatch_us = 400 + 1400 * draw_unit(i, 181);
         s.program_us = 800 + 4200 * draw_unit(i, 191);
         itinerary(&f, i, s);

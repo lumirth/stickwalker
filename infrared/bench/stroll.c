@@ -10,12 +10,7 @@ static void exchange(Walker *w, HgssJob *job, DsMode mode, unsigned expect) {
     w->now = 0;
     w->storage = (Storage){.serial = true, .program = (u32)(5000 * GRID_PER_US)};
     job->mode = mode;
-    Cartridge c = {.period = 4000,
-                   .pause = 1000,
-                   .spi_byte = 4,
-                   .processing = 80,
-                   .write_gap = 100,
-                   .game = {.job = job, .token = 0x576ffed1}};
+    Cartridge c = game_card(job, CARD_POLL_US, CARD_WORK_US);
     Endpoint *left = station(koi6002ae, 0), *right = station(koi6713bt, 0);
     left->walker = w;
     right->cart = &c;

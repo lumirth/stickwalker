@@ -16,6 +16,7 @@ typedef struct {
     double echo;      // Irradiance on this G5 per mW/sr of our own light
     double launch;    // first probe in the shared wall clock (zero for the live firmware)
     double period;    // Console poll interval in µs
+    double byte_work; // CPU work between SPI transfers in µs
     uint32_t seed;
     bool compressed, older, right, lumped;
 } Fixture;

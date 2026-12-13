@@ -120,6 +120,20 @@ static void run_walker(Endpoint *e) {
     e->next = w->done ? INFINITY : wall(e, e->tick);
 }
 
+// The newer controller answers AA. HGSS drops the per-byte waits,
+// keeps the dummy waits and uses AUXSPICNT A042/A002 (1 MHz).
+// Price the instructions between transfers separately from the bus.
+Cartridge game_card(HgssJob *job, double period, double byte_work) {
+    assert(period >= CARD_POLL_US && byte_work >= 0);
+    return (Cartridge){.period = period,
+                       .pause = 1000,
+                       .spi_byte = 8 + byte_work,
+                       .dummy = 52, // 50 µs needs 27 OS ticks
+                       .processing = 80,
+                       .write_gap = 100,
+                       .game = {.job = job, .token = 0x576ffed1}};
+}
+
 static void poll_cart(Endpoint *e, double now) {
     Cartridge *c = e->cart;
     Hgss *ds = &c->game;
@@ -129,10 +143,17 @@ static void poll_cart(Endpoint *e, double now) {
     c->polls++;
     if (n)
         c->used = 0;
-    double at = now + (2 + (n ? n : 1)) * c->spi_byte + c->processing;
+    // Read command, count and n bytes (one dummy byte when empty).
+    // Two fixed waits, after command and count. Polling for an empty
+    // range can coexist with the next byte arriving over infrared.
+    double at = now + (2 + (n ? n : 1)) * c->spi_byte + 2 * c->dummy;
+    if (n)
+        c->busy_until = at;
+    at += c->processing;
     read_range(ds, (uint64_t)(at * 33514 / 64000), n, c->fifo);
     for (unsigned i = 0; i < ds->writes; i++) {
-        at += (1 + ds->size[i]) * c->spi_byte;
+        at += (1 + ds->size[i]) * c->spi_byte + c->dummy;
+        c->busy_until = at;
         double start = i ? fmax(at, e->tx_end + c->write_gap) : at;
         schedule(e, start, ds->wire[i], ds->size[i], i != 0);
     }
@@ -145,16 +166,21 @@ static void service(Endpoint *e, double now) {
     if (e->cart) {
         Cartridge *c = e->cart;
         if (s->full && c->game.state <= LINKED) {
-            assert(c->used < sizeof(c->fifo) && "Cartridge receive capacity exceeded");
-            assert((!c->used || now - c->last < c->pause || c->partial) &&
-                   "Two complete ranges before a poll require a queue policy");
-            if (e->traffic)
-                observe_bytes(&e->traffic->received, &s->data, 1);
-            c->fifo[c->used++] = s->data;
             if (c->observed < sizeof(c->stream))
                 c->stream[c->observed++] = s->data;
-            c->last = now;
-            e->received++;
+            // One packet store. Once a pause closes a range, expose
+            // those bytes unchanged until the DS drains them. A broken
+            // beam can deliver another fragment before that poll.
+            bool ready = !c->partial && c->used && now - c->last >= c->pause;
+            if (ready || now < c->busy_until || c->used == sizeof(c->fifo)) {
+                c->dropped++;
+            } else {
+                if (e->traffic)
+                    observe_bytes(&e->traffic->received, &s->data, 1);
+                c->fifo[c->used++] = s->data;
+                c->last = now;
+                e->received++;
+            }
         }
         read_data(s);
         if (now == e->next)

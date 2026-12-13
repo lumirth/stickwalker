@@ -155,9 +155,21 @@ the request at 8 ms.
 | Publish after 150 µs of silence | 0 | 0 | 0 | 112 | Recognizes registration |
 | Publish every prefix | 5 | 46 | 46 | 15 | Four checksum errors |
 
-Charging 8 µs per SPI byte also works with buffering. Read boundaries
-matter as much as the wire. In the other direction a **write** boundary
-can disappear between the cartridge and the walker's packet timer.
+This comparison isolates publication by leaving SPI costs at zero.
+Charging 8 µs per byte also works with buffering. For full exchanges,
+[price both the bus and library](../docs/protocol.md#the-ds-game-and-the-cartridge).
+
+At the edge of reception a lamp can break one packet into two. What
+happens when a second fragment arrives before the worker drains the
+first? Use one [184-byte packet store](../docs/hardware/peers.md#a-byte-we-can-follow-on-both-sides).
+Once closed, that range stays intact until the DS takes it. Count later
+arrivals during that interval or the SPI block as drops. This choice
+matters most when a short first fragment passes the game's filter.
+Once a linked worker has rejected a checksum, even a queue of later
+intact packets would leave the error latched.
+
+In the other direction a **write** boundary can disappear between
+the cartridge and the walker's packet timer.
 
 For the [36 and F4 writes](../docs/protocol.md#what-the-game-asks-the-walker-to-save),
 let $r$ be the phase of the last 36 byte read in walker simulation units.
