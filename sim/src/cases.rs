@@ -7,6 +7,8 @@ pub const ALL: &[(&str, fn())] = &[
     ("reset", reset),
     ("journey", journey),
     ("lead", lead),
+    ("weak", weak),
+    ("bright", bright),
     ("twins", twins),
     ("simultaneous", simultaneous),
     ("walk", walk),
@@ -341,10 +343,64 @@ fn interrupted() {
     save::same_game(&before, &stick.export());
 }
 
+// Replace one component at a time in the wider native studies. These two
+// placements exercise the complete CPU, RMT and G5 circuit together.
+fn weak() {
+    guest(
+        "weak",
+        k150::Unit {
+            pull_ohm: 38_000,
+            falling: 0.43,
+            rising: 0.55,
+            leakage_na: -15,
+            ..Default::default()
+        },
+        optical::Scene {
+            wiring_pf: 2.,
+            drive: 0.25, // 0.9 mW/sr
+            older: true,
+            width: -1,
+            stagger: 31_000.,
+            yaw: 7.,
+            dc: 60.,
+            ripple: 0.09,
+            filtered: true,
+            drift: -0.0087,
+            sensitivity: 0.032,
+            ..Default::default()
+        },
+    );
+}
+
+fn bright() {
+    guest(
+        "bright",
+        k150::Unit {
+            pull_ohm: 55_000,
+            falling: 0.57,
+            rising: 0.63,
+            ..Default::default()
+        },
+        optical::Scene {
+            wiring_pf: 0.5,
+            dc: 490.,
+            sensitivity: 0.057,
+            noise: 2.,
+            width: 1,
+            drift: 0.0087,
+            ..Default::default()
+        },
+    );
+}
+
 fn visitor(name: &str, scene: optical::Scene) {
+    guest(name, Default::default(), scene);
+}
+
+fn guest(name: &str, unit: k150::Unit, scene: optical::Scene) {
     let mut image = empty_flash();
     image[WALKER..WALKER + wire::SAVE_SIZE].copy_from_slice(&save::walking(19));
-    let mut stick = Device::boot(&image, true);
+    let mut stick = Device::assembly(&image, true, false, 1, unit);
     finish(&mut stick, MEET, name, scene);
 }
 

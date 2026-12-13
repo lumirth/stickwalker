@@ -23,10 +23,6 @@ struct Port {
     uint8_t cover;
 };
 
-void port_cover_reply(Port *port, uint8_t command) {
-    port->cover = command;
-}
-
 static void illuminate_pad(void *pin, Span span) {
     Port *p = pin;
     if (p->cover && p->remote->last_command == p->cover)
@@ -58,29 +54,37 @@ Fixture fixture(void) {
 static Fixture mounted(const Setup *in) {
     Fixture x = fixture();
     Board *b = &x.board;
-    b->diode.fixed_pf = in->pf;
+    b->diode.fixed_pf = in->pf + in->scene.wiring_pf;
     b->diode.supply = in->supply;
-    b->diode.sensitivity = in->sensitivity;
+    b->diode.sensitivity = in->scene.sensitivity;
     b->pull_kohm = b->pull_up_kohm = in->pull;
     b->threshold = in->supply * in->falling;
     b->physics.hysteresis = (in->rising - in->falling) * in->supply;
     b->background = -in->leakage;
-    x.light.trip_mv = in->noise;
-    x.light.ripple_ua = in->ripple;
-    x.light.hz = in->hz;
+    x.light.trip_mv = in->scene.noise;
+    x.path.lamp.peak = in->scene.ripple / b->diode.sensitivity;
+    x.path.lamp.hz = in->scene.hz;
     x.path.mount = trimmed;
-    x.path.cm = in->cm;
-    x.path.yaw = in->yaw;
-    x.path.throughput = in->loss;
-    x.path.dc = in->dc;
-    x.path.stagger = in->stagger;
+    x.path.cm = in->scene.cm;
+    x.path.yaw = in->scene.yaw;
+    x.path.throughput = in->scene.loss;
+    x.path.dc = in->scene.dc;
+    x.path.stagger = in->scene.stagger;
     x.path.program_us = 5000;
     return x;
 }
 
 Port *port_k150(const Setup *in, unsigned mode) {
     Fixture x = mounted(in);
-    return port_new(&x, mode);
+    x.path.drive[1] = in->scene.drive;
+    x.path.drift = in->scene.drift;
+    x.path.width_limit = in->scene.width;
+    x.path.latency[1] = 0;
+    x.path.filtered = in->scene.filtered;
+    x.older = in->scene.older;
+    Port *p = port_new(&x, mode);
+    p->cover = in->scene.cover;
+    return p;
 }
 
 static void setup_remote(Port *p, const Fixture *f, unsigned mode, unsigned sticks) {

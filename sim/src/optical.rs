@@ -29,29 +29,28 @@ struct Setup {
     rising: f64,
     supply: f64,
     leakage: f64,
-    sensitivity: f64,
-    dc: f64,
-    ripple: f64,
-    hz: f64,
-    noise: f64,
-    cm: f64,
-    loss: f64,
-    yaw: f64,
-    stagger: f64,
+    scene: Scene,
 }
 
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Scene {
-    pub cm: f64,
-    pub loss: f64,
-    pub yaw: f64,
-    pub dc: f64,
-    pub ripple: f64,
+    pub cm: f64,     // distance from the tip of the fitted diode
+    pub loss: f64,   // additional path transmission in both directions
+    pub yaw: f64,    // degrees
+    pub dc: f64,     // µW/cm² of in-band light
+    pub ripple: f64, // lamp amplitude in µA at G5
     pub hz: f64,
-    pub noise: f64,
-    pub sensitivity: f64,
-    pub stagger: f64,
+    pub noise: f64,       // ±mV per recharge
+    pub sensitivity: f64, // µA per µW/cm²
+    pub stagger: f64,     // µs from powering the local radio until the peer starts
+    pub wiring_pf: f64,   // beyond the pad and junction
+    pub drive: f64,       // original emitter output relative to the low-power reference
+    pub drift: f64,       // fractional offset of the peer's serial clock, opposite on the Stick
     pub cover: u8,
+    pub width: i8, // -1, 0, +1 for short, typical and long pulses
+    pub older: bool,
+    pub filtered: bool,
 }
 
 impl Default for Scene {
@@ -66,7 +65,13 @@ impl Default for Scene {
             noise: 1.,
             sensitivity: 0.055,
             stagger: 0.,
+            wiring_pf: 1.5,
+            drive: 1.,
+            drift: 0.,
             cover: 0,
+            width: 0,
+            older: false,
+            filtered: false,
         }
     }
 }
@@ -80,22 +85,13 @@ impl Scene {
             rising: unit.rising,
             supply: f64::from(unit.l2_mv) / 1000.,
             leakage: f64::from(unit.leakage_na) / 1000.,
-            sensitivity: self.sensitivity,
-            dc: self.dc,
-            ripple: self.ripple,
-            hz: self.hz,
-            noise: self.noise,
-            cm: self.cm,
-            loss: self.loss,
-            yaw: self.yaw,
-            stagger: self.stagger,
+            scene: self,
         }
     }
 }
 
 unsafe extern "C" {
     fn port_k150(setup: &Setup, mode: u32) -> *mut c_void;
-    fn port_cover_reply(port: *mut c_void, command: u8);
     fn port_verify_visitor(port: *mut c_void, before: *const u8) -> *const std::ffi::c_char;
     fn port_verify(
         port: *mut c_void,
@@ -597,7 +593,6 @@ impl Device {
         }
         let unit = self.board.borrow().unit();
         let world = Rc::new(World(unsafe { port_k150(&scene.setup(unit), mode) }));
-        unsafe { port_cover_reply(world.0, scene.cover) };
         let score = self.attach(world.clone(), None, 0);
         let m = &mut self.machine;
         let prev = m.max_cycles;

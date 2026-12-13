@@ -29,13 +29,16 @@ double port_finished(const Port *);
 // Cross-language setup for the physical unit, including the installed diode.
 typedef struct {
     double pf, pull, falling, rising, supply, leakage;
-    double sensitivity, dc, ripple, hz, noise, cm, loss, yaw, stagger;
+    struct {
+        double cm, loss, yaw, dc, ripple, hz, noise, sensitivity, stagger, wiring_pf, drive, drift;
+        uint8_t cover;
+        int8_t width;
+        bool older, filtered;
+    } scene;
 } Setup;
 Port *port_k150(const Setup *, unsigned mode);
 Port *port_twin(const Setup *, bool right);
 const Span *port_emission(const Port *, unsigned *count);
-// Close the optical path to the Stick for an entire reply, including its lead-in.
-void port_cover_reply(Port *port, uint8_t command);
 const char *port_verify_visitor(const Port *port, const uint8_t *before);
 void port_illuminate(Port *target, const Span *pulses, unsigned count);
 void port_free(Port *p);
