@@ -368,7 +368,44 @@ static void check_lamp(void) {
             }
 }
 
+// A 120 Hz lamp dims while the cartridge is replying. The 230 µW/cm²
+// background alone can time a crossing here. Leave room for that
+// crossing to move later during a full packet.
+static void check_fading(void) {
+    Part source = koi6713bt;
+    pulse_limit(&source, -1);
+    source.tx.intensity = .025 * 36;
+    source.tx.baud *= .993;
+    uint8_t bytes[136];
+    payload(bytes, 133);
+    for (unsigned phase = 0; phase < 3; ++phase)
+        for (unsigned j = 0; j < 8; ++j) {
+            Source d = {.pad.board = specimen(0)};
+            Board *b = &d.pad.board;
+            b->diode.fixed_pf = 2.35;
+            b->diode.sensitivity = .040;
+            b->threshold = 1.35;
+            b->physics.hysteresis = .2;
+            b->pull_kohm = 33;
+            b->pull_up_kohm = 39;
+            b->background = 230 * b->diode.sensitivity;
+            d.pad.environment = (Disturbance){.ripple_ua = .05 * b->background,
+                                              .hz = 120,
+                                              .phase = j * .785398,
+                                              .trip_mv = 2,
+                                              .seed = 0x3a924fc1 + 8 * phase + j};
+            Sampler s = setup(&d, HEAVY);
+            s.phase = phase;
+            Receiver rx;
+            assert(ir_aim(&rx, ask, &s));
+            TrainScore v = send_train(&s, &rx, source.tx, 24000, bytes, sizeof(bytes));
+            assert(v.correct && "Keep the crossing within reach as the lamp dims");
+        }
+}
+
 void check_radio(void) {
+    check_fading();
+
     check_dark();
     check_lamp();
     check_spacing();

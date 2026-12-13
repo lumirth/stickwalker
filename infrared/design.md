@@ -102,6 +102,17 @@ absorb it by asking the same question 200 ns earlier. We favor that
 much room on an open slope, 48 one-cycle delays or 24 two-cycle delays.
 Count the steps up to the fourth read. If we have five highs with
 five instructions between reads, the fifth buys five steps of travel.
+
+When the light dims we want the same reserve in the other direction.
+A crossing that slips past the last read can still come back into
+view on a flash. A crossing before the first read is blind. So charge
+for each missing step on the early side and each missing **count** on
+the late side. That distinction lets us keep a gentle slope with
+widely spaced reads. At 9.2 µA with 5% modulation at 120 Hz the
+[full-packet exercise](qualify/sensitivity.c) runs eight lamp phases
+against all three bus phases. A setting that uses up its delay at
+calibration can lose data halfway through the packet.
+
 When driving the last fall with a 35 µA pull it takes only 23 ns to make
 up the same charge. There we favor a short final pull and spend more of
 the pulse integrating. [Change the lamp](qualify/sensitivity.c) across
@@ -110,8 +121,8 @@ a simulated transmission, then repeat at each bus phase.
 The rising edge also offers an escape when the weakest downward
 pulse we can issue has already taken the count below four. Fall
 through the lower trip, coast with both pulls off and read the return
-under the pull-up. Give the slower schedule 55 more cycles of coasting.
-A dim source gets another 229 ns to affect the measurement and we
+under the pull-up. Give the slower schedule 59 more cycles of coasting.
+A dim source gets another 246 ns to affect the measurement and we
 still fit about five banks per bit. This helped two low-light cases
 where a strong pull-down and two cycles per read had hidden the probe.
 
@@ -141,13 +152,15 @@ three cycles, worth *one and a half* reads. Try the two examples.
 
 A loss of two identifies the sensitive half. Move the final read
 time in whole steps to center that setting on five. Prefer the
-closest such change and insist on eight fresh, identical quiet counts
-before switching. A landing right on the boundary can let ordinary
-jitter look like light. [Try the dark assembly](qualify/sensitivity.c)
-at 22 µW/cm² with twelve launch times across three clock rates.
-All twelve trains arrive intact there. With the same starts at
-20 µW/cm² we get ten. This is a useful place to watch the transition
-from sufficient margin to phase-dependent reception.
+closest such change that holds five across 48 fresh, individual
+readings. If only the other half holds steady, take it. The paired
+maximum used for the search can conceal the very dips we need to
+detect. At a boundary where a dip occurs independently one time in
+ten, eight readings miss it 43% of the time, 48 miss it 0.64% of
+the time. The trial itself needs no estimate of that probability.
+[Try the dark assembly](qualify/sensitivity.c) at 22 µW/cm² with
+twelve launch times across three clock rates. All twelve 136-byte
+trains arrive intact.
 
 On the rising return we use the same measured preference for a large
 change. The two slopes then involve different pulls, so the half-read

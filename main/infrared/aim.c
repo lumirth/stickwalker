@@ -18,7 +18,7 @@ Diode diode_state(const DiodeReading *r)
 enum {
     TARGET = 5,      // retain headroom for an earlier crossing
     NOMINAL = 309,   // ~1.29 us per bank
-    LONG_BANK = 408, // five banks per bit at the fast end of the clock allowance
+    LONG_BANK = 384, // 1.60 µs, just over five banks per bit
     DELAY_TEST = 72, // additional loop iterations in the timing probe
     PULL_ONLY = 7,
     NO_SOLUTION = 100
@@ -133,7 +133,14 @@ static void consider(Search *s, Exposure e, Reading r)
         // highs. On a widely spaced bank one more high buys five steps.
         int time = advance(s, r.period);
         int room = (e.after < time ? e.after : time) + (r.mean - 4) * e.stride;
+        // Dimming moves the crossing later. At the long-period
+        // limit a delay step costs at most 1/stride of a high.
+        // Even a full bank of highs can still detect light. On
+        // the early side a bank of lows is blind.
+        int later = (IR_PERIOD_MAX - r.period) * DELAY_TEST / s->price +
+                    (6 - r.mean) * e.stride;
         if (room < reserve) cost += reserve - room;
+        if (later < reserve) cost += (reserve - later) / e.stride;
         if (e.stride > 1) cost += 2;
         if (e.start != UP && e.stride < s->min_stride) return;
     }
@@ -226,8 +233,8 @@ static void balance(Search *s, Exposure base)
 static void rising(Search *s)
 {
     // The final upward pull adds time beyond n. On a two-cycle
-    // schedule allow another 55 cycles of integration on OPEN.
-    int n = loops(s, coarse(s) ? 380 : 325);
+    // schedule allow another 59 cycles of integration on OPEN.
+    int n = loops(s, coarse(s) ? LONG_BANK : 325);
     Exposure e = {DOWN, OPEN, UP, 1, n, 1, 1};
     int lo = 1, hi = n;
     while (lo < hi) {
@@ -246,6 +253,20 @@ static void rising(Search *s)
     center(s, e, ask(s, e));
 }
 
+// A paired maximum hides low excursions. Insist on 48 individual
+// readings here. A landing that dips once in ten banks slips through
+// eight independent observations 43% of the time, through 48 only 0.6%.
+static bool steady(Search *s, Exposure e)
+{
+    for (int i = 0; i < 6; ++i) {
+        uint16_t w[IR_CAL];
+        s->probe(s->ctx, e, w);
+        for (unsigned j = 2; j < IR_CAL; ++j)
+            if ((w[j] >> 12) != TARGET) return false;
+    }
+    return true;
+}
+
 // On the two-cycle schedule a bus clock lasts one and a half
 // reads. Move one delay step from OPEN to DOWN. When that costs
 // two highs instead of one, the earlier setting offers a sensitive
@@ -256,7 +277,7 @@ static void trim(Search *s)
     Exposure e = s->best.gate;
     if (!coarse(s) || e.start != DOWN || e.middle != OPEN || e.finish == OPEN) return;
     Reading current = {0};
-    int nearest = 4;
+    int best = 8;
     for (int d = -3; d <= 3; ++d) {
         Exposure next = e;
         next.before += d;
@@ -264,9 +285,12 @@ static void trim(Search *s)
         if (next.before < 1 || next.during < 1) continue;
         Reading previous = current;
         current = ask(s, next);
-        if (previous.low != previous.high || previous.mean > 7 || current.mean < 1 ||
-            previous.mean - current.mean < 2 || distance(d - 1) >= nearest) continue;
-
+        int drop = previous.mean - current.mean;
+        // Prefer a two-count step, then the closest candidate.
+        // Keep the other half of the bus clock if it alone is quiet.
+        int cost = distance(d - 1) + (drop < 2 ? 4 : 0);
+        if (drop < 1 || previous.low != previous.high || previous.mean > 7 ||
+            cost >= best) continue;
         --next.before;
         ++next.during;
         next.after += (previous.mean - TARGET) * ir_direction(next);
@@ -274,17 +298,9 @@ static void trim(Search *s)
         Reading check = ask(s, next);
         if (check.low != TARGET || check.high != TARGET ||
             check.period < IR_PERIOD_MIN || check.period > IR_PERIOD_MAX) continue;
-
-        // A crossing too close to the boundary can alternate between
-        // counts even when every paired maximum agrees. Confirm with
-        // eight fresh individual readings before moving the boundary.
-        uint16_t w[IR_CAL];
-        s->probe(s->ctx, next, w);
-        int i = 2;
-        while (i < IR_CAL && (w[i] >> 12) == TARGET) ++i;
-        if (i == IR_CAL) {
+        if (steady(s, next)) {
             s->best = (Receiver){next, check.period, TARGET, 0, 0, 0};
-            nearest = distance(d - 1);
+            best = cost;
         }
     }
 }
@@ -346,15 +362,17 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
         // signal. If the landing is too flat add a short final pull.
         if (s.min_stride != PULL_ONLY) balance(&s, (Exposure){DOWN, OPEN, OPEN, 1, 1, n - 2, 1});
         if (coarse(&s)) {
-            n = loops(&s, 380);
+            n = loops(&s, LONG_BANK);
             if (s.min_stride != PULL_ONLY && s.cost > 2)
                 balance(&s, (Exposure){DOWN, OPEN, OPEN, 1, 1, n - 2, 1});
         }
         int tail = finish_time(&s);
         if (s.cost > 4) balance(&s, (Exposure){DOWN, OPEN, DOWN, 1, n - tail - 1, tail, 1});
         if (s.cost >= 10) {
-            n = loops(&s, coarse(&s) ? LONG_BANK : 365);
-            balance(&s, (Exposure){DOWN, OPEN, DOWN, 1, n - tail - 1, tail, 1});
+            if (!coarse(&s)) {
+                n = loops(&s, 365);
+                balance(&s, (Exposure){DOWN, OPEN, DOWN, 1, n - tail - 1, tail, 1});
+            }
             rising(&s);
         }
         // A late pull attenuates all the integrated signal. Reserve
