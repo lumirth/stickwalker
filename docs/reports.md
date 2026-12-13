@@ -34,6 +34,17 @@ checksum errors and transmitter faults.
 
 ## Read the instrument
 
+A **G5 stayed low during recharge** report points to touching leads or
+a reversed diode. Before calibration the Stick charges G5 with its
+lowest drive strength and checks it after 1 and 5 µs. A correctly seated
+diode charges in tens of nanoseconds. Even a steady 490 µW/cm² yields
+about 29 µA at 60 µA per mW/cm². That can compete with a pull-up but
+leaves ample room under the roughly 5 mA drive. A reversed diode
+conducts forward, holding the pin near ground. If both checks read low
+the Stick stops driving and shows the wiring guide. An empty socket
+can still charge. Use **Stick Settings → Diode guide** to check the
+[orientation](hardware/infrared.md#aim-the-optics).
+
 The plot shows the last listen, numbered to match the conversation.
 Each step counts how many of eight reads returned high. Under light the
 count falls on either slope. The orange line marks when the trigger

@@ -1,6 +1,7 @@
 #include "receive.h"
-#include "report.h"
 #include "esp_timer.h"
+#include "esp_rom_sys.h"
+#include "hal/dedic_gpio_cpu_ll.h"
 #include <string.h>
 
 #include "driver/dedic_gpio.h"
@@ -39,13 +40,15 @@ static unsigned measure(Gates *g, Exposure e)
     return ir_measure(g);
 }
 
+// Select GPIO, input enabled and drive strength zero (about 5 mA).
+enum { G5 = 1 << 5, PIN = (FUNC_GPIO5_GPIO5 << MCU_SEL_S) | FUN_IE };
 static uint16_t records[IR_RING];
 static dedic_gpio_bundle_handle_t input;
 static Receiver radio;
 
 static Gates instructions(Exposure e)
 {
-    const unsigned loads[] = {0x1200, 0x1200 | FUN_PD, 0x1200 | FUN_PU};
+    const unsigned loads[] = {PIN, PIN | FUN_PD, PIN | FUN_PU};
     return (Gates){
         .gpio = DR_REG_GPIO_BASE,
         .mux = IO_MUX_GPIO5_REG,
@@ -79,7 +82,25 @@ static void probe(void *ctx, Exposure e, uint16_t words[IR_CAL])
     if (ctx) ir_report_probe(e, words);
 }
 
-bool receiver_open(void)
+// Bright light can overwhelm the pull-up. Try the same recharge as a
+// normal listen, with two checks a few pulse widths apart. A persistently
+// low pad (including a diode fitted backwards) should never enter the loop.
+static IRAM_ATTR __attribute__((noinline)) bool charges(void)
+{
+    unsigned level = portSET_INTERRUPT_MASK_FROM_ISR();
+    REG_WRITE(IO_MUX_GPIO5_REG, PIN);
+    REG_WRITE(GPIO_OUT_W1TS_REG, G5);
+    REG_WRITE(GPIO_ENABLE_W1TS_REG, G5);
+    esp_rom_delay_us(1);
+    unsigned high = dedic_gpio_cpu_ll_read_in();
+    esp_rom_delay_us(4);
+    high |= dedic_gpio_cpu_ll_read_in();
+    REG_WRITE(GPIO_ENABLE_W1TC_REG, G5);
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(level);
+    return (high & 1) != 0;
+}
+
+IrFault receiver_open(void)
 {
     const int pin = GPIO_NUM_5;
     const dedic_gpio_bundle_config_t cfg = {.gpio_array = &pin, .array_size = 1, .flags.in_en = 1};
@@ -87,16 +108,13 @@ bool receiver_open(void)
     if (gpio_reset_pin(pin) != ESP_OK || gpio_set_direction(pin, GPIO_MODE_INPUT) != ESP_OK ||
         dedic_gpio_new_bundle(&cfg, &input) != ESP_OK ||
         dedic_gpio_get_in_mask(input, &mask) != ESP_OK || mask != 1) {
-        ir_report_fault(IR_INPUT);
-        return false;
+        return IR_INPUT;
     }
     REG_WRITE(GPIO_PIN5_REG, 0); // bypass both synchronizers, push-pull on drive
-    if (!ir_aim(&radio, probe, &radio)) {
-        ir_report_fault(IR_AIM);
-        return false;
-    }
+    if (!charges()) return IR_CLAMPED;
+    if (!ir_aim(&radio, probe, &radio)) return IR_AIM;
     ir_report_aim(&radio);
-    return true;
+    return IR_READY;
 }
 
 void receiver_prepare(void)

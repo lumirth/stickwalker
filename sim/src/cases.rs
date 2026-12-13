@@ -2,6 +2,7 @@ use super::*;
 pub const ALL: &[(&str, fn())] = &[
     ("blank", blank),
     ("connect", connect),
+    ("wiring", wiring),
     ("pair", pair),
     ("journey", journey),
     ("lead", lead),
@@ -52,6 +53,72 @@ fn connect_label(stick: &Device, name: &str, [ink, paper]: [u16; 2]) {
     assert_eq!(row[87], paper, "{name}: background before Connect");
     assert_eq!(row[88..104], [ink; 16], "{name}: missing Connect label");
     assert_eq!(row[104], paper, "{name}: background after Connect");
+}
+
+// Assert the orientation on the actual LCD under either palette.
+// Looking straight into the socket with the screen up, the marked
+// holes should be at the emitter end, both above and below.
+fn diode_guide(stick: &Device, name: &str) {
+    let frame = stick.screen(name);
+    let pixel = |x: usize, y: usize| frame[240 * y + x];
+    let paper = pixel(0, 20);
+    let ink = pixel(0, 0);
+    assert_ne!(ink, paper);
+    for y in [68, 79] {
+        assert_eq!(pixel(120, y), ink, "Draw a lead to the socket");
+        assert_ne!(pixel(137, y), paper, "Highlight the G5 and GND column");
+        for column in 1..8 {
+            assert_eq!(
+                pixel(137 + column * 11, y),
+                paper,
+                "Leave the other columns open"
+            );
+        }
+    }
+    // A flat at the top and a lip on the lower edge.
+    assert_eq!(pixel(58, 50), paper);
+    assert_eq!(pixel(58, 74), ink);
+}
+
+fn wiring() {
+    let mut stick = Device::paired();
+    let before = stick.export();
+    let home = course(&stick, "wired-home");
+    stick.press(FRONT);
+    let bus = &mut stick.machine.bus;
+    bus.schedule_gpio(bus.cycles, 5, Some(false)).unwrap();
+    stick.press(FRONT);
+    let status = stick.status(0);
+    let report = &status[267..];
+    assert_eq!(&report[..5], b"SWIR\x01");
+    assert_eq!(report[7], 9, "Check for a clamp during recharge");
+    assert_eq!(
+        &report[24..32],
+        &[0; 8],
+        "Leave the radio off while G5 is held low"
+    );
+    diode_guide(&stick, "clamped");
+    stick.press(FRONT);
+    assert_eq!(course(&stick, "dismiss"), home);
+    save::same_game(&before, &stick.export());
+    let bus = &mut stick.machine.bus;
+    bus.schedule_gpio(bus.cycles, 5, None).unwrap();
+    stick.press(FRONT);
+    // Even intense steady daylight can overwhelm the pull-up. The
+    // active drive should bring this correctly connected pad high.
+    stick.exchange_light(
+        SEND,
+        4,
+        optical::Scene {
+            dc: 490.,
+            sensitivity: 0.060,
+            ripple: 0.6,
+            ..Default::default()
+        },
+    );
+    let frame = stick.screen("retry");
+    assert_eq!(frame[67 * 240 + 24], home[0], "Draw the cartridge refusal");
+    stick.report("retry", 3, false);
 }
 
 fn connect() {
@@ -156,6 +223,10 @@ fn settings() {
     stick.press(FRONT);
     assert_eq!(stick.status(0)[74], 1);
     stick.press(SIDE);
+    stick.press(SIDE);
+    stick.press(FRONT);
+    diode_guide(&stick, "diode-guide");
+    stick.press(FRONT);
     stick.press(SIDE);
     stick.press(FRONT);
     let changed = course(&stick, "changed");

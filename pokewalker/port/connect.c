@@ -480,6 +480,11 @@ static bool discover(Link *l)
   return false;
 }
 
+bool pw_showing_ir_result(void)
+{
+  return g_state.view == VIEW_IR_RESULT;
+}
+
 void IrBegin(void)
 {
   g_state.events.bits.irRequested = 0;

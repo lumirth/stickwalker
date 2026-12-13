@@ -141,6 +141,7 @@ const rows=turns.map(describe);
 const lastRx=rows.findLast(r=>!r.out && r.valid);
 const lastGood=rows.findLast(r=>r.valid && !r.ack && r.kind!=="failed");
 const why = () => {
+  if(s.fault===9) return "Check for touching leads or a reversed diode. Put the flat side toward the screen on G5, with the other leg on GND.";
   if(s.fault===5) return "G5 couldn’t hold a steady reading. Check that the flat edge faces the screen and both leads are seated.";
   if(s.fault && s.fault<=4) return "The Stick stopped while starting the infrared hardware.";
   if(s.flags&2) return "The Stick stored this exchange. Check the other screen for the partner’s result.";

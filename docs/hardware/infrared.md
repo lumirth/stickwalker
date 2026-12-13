@@ -124,7 +124,10 @@ Look straight into the connector with the screen uppermost. The column
 at the emitter end holds G5 above GND. The **flat** on the BPV10NF
 marks the cathode. Put it toward the screen (G5). The longer uncut
 lead is the anode and goes to GND. Trim the legs and seat the diode.
-See [Vishay p. 4 and the K150 shell](../../SOURCES.md#board).
+The label in the [K150 guide, pp. 1 and 12](../../SOURCES.md#board)
+shows the same pair as G5 and GND, Hat2 positions 2 and 1. Use the
+signal names to cross to the schematic, which numbers CN2 from the
+other end. See [Vishay p. 4 and the K150 shell](../../SOURCES.md#board).
 
 The shell is 24 mm wide. The 8-column header on 2.54 mm pitch puts
 the first column 8.89 mm from center. The emitter aperture runs

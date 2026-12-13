@@ -66,6 +66,7 @@ impl Summary {
                 6 => "Couldn’t start transmission",
                 7 => "Transmitter timed out",
                 8 => "Couldn’t save the exchange",
+                9 => "G5 stayed low during recharge",
                 _ => "Device error",
             };
         }

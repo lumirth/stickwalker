@@ -13,6 +13,7 @@ typedef enum {
     IR_QUEUE,
     IR_WAIT,
     IR_STORAGE,
+    IR_CLAMPED,
 } IrFault;
 
 void ir_report_begin(uint64_t now, unsigned mv, bool external);

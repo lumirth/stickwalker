@@ -7,6 +7,7 @@ bool ui_recovering(void);
 bool ui_asleep(void);
 void ui_restart(void);
 void ui_identify(void);
+void ui_check_diode(void);
 void ui_input(Switches switches, uint64_t now);
 uint64_t ui_render(uint64_t now);
 void ui_read_settings(ManagementSettings *out);

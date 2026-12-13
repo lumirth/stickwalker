@@ -7,6 +7,7 @@
 #include "board.h"
 #include "controls.h"
 #include "display.h"
+#include "ui.h"
 #include "pokewalker_host.h"
 
 #include "driver/rmt_tx.h"
@@ -82,7 +83,12 @@ bool pw_host_ir_start(void)
         return false;
     }
     enabled = true;
-    if (!receiver_open()) return false;
+    IrFault fault = receiver_open();
+    if (fault != IR_READY) {
+        ir_report_fault(fault);
+        if (fault == IR_CLAMPED) ui_check_diode();
+        return false;
+    }
     earliest = esp_timer_get_time() + 5000;
     released = false;
     return true;

@@ -10,10 +10,10 @@
 
 enum {
     SETTINGS_IDLE_US = 90000000,
-    SETTINGS_ROWS = 5,
+    SETTINGS_ROWS = 6,
 };
 
-typedef enum { VIEW_PLAY, VIEW_SETTINGS, VIEW_CONTROLS, VIEW_RECOVERY } View;
+typedef enum { VIEW_PLAY, VIEW_SETTINGS, VIEW_CONTROLS, VIEW_DIODE, VIEW_RECOVERY } View;
 
 static Settings settings;
 static const char *const sound_names[SOUND_MODES] = {"Piezo", "Piezo+", "Speaker"};
@@ -23,6 +23,7 @@ static struct {
     unsigned menu_row;
     unsigned control_row;
     bool redraw;
+    bool check_diode;
     uint64_t last_activity;
     uint64_t next_page;
 } ui = {.redraw = true};
@@ -91,8 +92,63 @@ static void row(unsigned index, unsigned selection, const char *label, const cha
     }
 }
 
+// Side of the BPV10NF, flat on top, and a head-on view of the
+// connector. The highlighted column sits beside the onboard emitter.
+static void diode(bool check)
+{
+    display_fill(0);
+    display_rect(0, 0, SCREEN_W, 16, 3);
+    display_text(9, 4, check ? "Check diode wiring" : "BPV10NF diode guide", 0);
+    display_text(9, 23, "Screen up. Use the leftmost pair.", 3);
+
+    display_rect(18, 51, 43, 22, 3);
+    display_rect(15, 54, 3, 16, 3);
+    display_rect(13, 57, 2, 10, 3);
+    display_rect(56, 73, 5, 3, 3);
+    display_rect(20, 53, 17, 2, 1);
+    display_rect(24, 60, 2, 4, 0);
+    display_rect(41, 60, 2, 4, 0);
+    display_rect(30, 64, 2, 2, 0);
+    display_rect(35, 64, 2, 2, 0);
+    display_rect(32, 66, 3, 2, 0);
+    display_rect(58, 38, 2, 10, 3);
+    for (int i = 0; i < 4; ++i) display_rect(55 + i, 43 + i, 8 - 2 * i, 2, 3);
+    display_text(79, 51, "G5", 3);
+    display_text(76, 68, "GND", 3);
+
+    display_rect(123, 39, 106, 52, 3);
+    display_rect(125, 41, 102, 48, 1);
+    display_rect(125, 49, 102, 2, 3);
+    display_rect(142, 54, 9, 5, 3);
+    display_rect(145, 55, 3, 3, 0);
+    display_rect(130, 62, 92, 23, 3);
+    for (int j = 0; j < 2; ++j) {
+        for (int i = 0; i < 8; ++i)
+            display_rect(134 + i * 11, 65 + j * 11, 7, 6, 0);
+        int y = 55 + j * 16;
+        display_rect(61, y, 12, 2, 3);
+        display_rect(97, y, 11, 2, 3);
+        display_rect(108, y, 2, 14 - j * 5, 3);
+        display_rect(110, 67 + j * 11, 24, 2, 3);
+        display_rect(136, 66 + j * 11, 3, 4, 2);
+    }
+    display_text(9, 100, "Flat edge to G5. Other leg to GND.", 3);
+    display_text(9, 116, check ? "Separate the legs and try again." :
+                               "Aim the diode from about 5 cm away.", 3);
+}
+
+static void show_game(void)
+{
+    if (ui.check_diode) diode(true);
+    else display_game(game_frame);
+}
+
 static void draw_page(void)
 {
+    if (ui.view == VIEW_DIODE) {
+        diode(false);
+        return;
+    }
     display_fill(0);
     if (ui.view == VIEW_RECOVERY) {
         display_text(9, 10, "Stickwalker", 3);
@@ -117,7 +173,8 @@ static void draw_page(void)
         row(1, ui.menu_row, "Orientation", settings.reverse ? "Right side down" : "Left side down", false);
         row(2, ui.menu_row, "Palette", palette_names[settings.palette], false);
         row(3, ui.menu_row, "Sound", sound_names[settings.sound], false);
-        row(4, ui.menu_row, "Back to game", NULL, false);
+        row(4, ui.menu_row, "Diode guide", NULL, true);
+        row(5, ui.menu_row, "Back to game", NULL, false);
     }
     char battery[24];
     battery_text(battery);
@@ -137,7 +194,7 @@ static void close_settings(bool timed_out)
     pw_save_changes();
     enter_view(VIEW_PLAY);
     style();
-    display_game(game_frame);
+    show_game();
     if (timed_out) {
         pw_sleep_screen();
     } else {
@@ -162,7 +219,9 @@ static void depleted_shutdown(void)
 
 static void menu_action(uint8_t action)
 {
-    if (ui.view == VIEW_CONTROLS) {
+    if (ui.view == VIEW_DIODE) {
+        enter_view(VIEW_SETTINGS);
+    } else if (ui.view == VIEW_CONTROLS) {
         if (action == LEFT) {
             ui.control_row = (ui.control_row + 5) % 6;
         } else if (action == RIGHT) {
@@ -206,6 +265,9 @@ static void menu_action(uint8_t action)
             if (pw_sound_enabled()) audio_preview();
             break;
         case 4:
+            enter_view(VIEW_DIODE);
+            break;
+        case 5:
             close_settings(false);
             break;
         }
@@ -219,12 +281,19 @@ uint8_t pw_host_buttons(void)
     return ui.view == VIEW_PLAY ? button_levels : 0;
 }
 
+void ui_check_diode(void)
+{
+    ui.check_diode = true;
+}
+
 void pw_host_present(const uint8_t pixels[PW_SCREEN_PIXELS])
 {
     memcpy(game_frame, pixels, sizeof(game_frame));
-    if (ui.view == VIEW_PLAY) {
-        display_game(game_frame);
+    if (ui.check_diode && !pw_showing_ir_result()) {
+        ui.check_diode = false;
+        if (ui.view == VIEW_PLAY) display_fill(0);
     }
+    if (ui.view == VIEW_PLAY) show_game();
 }
 
 void pw_host_display_sleep(bool asleep)
@@ -326,6 +395,7 @@ void ui_init(bool nvs_ready)
 
 void ui_restart(void)
 {
+    ui.check_diode = false;
     screen_asleep = false;
     board_motion(MOTION_LIVE);
     enter_view(VIEW_PLAY);
@@ -364,7 +434,7 @@ void ui_input(Switches switches, uint64_t now)
             menu_action(button_levels);
         }
     }
-    if (ui.view == VIEW_SETTINGS || ui.view == VIEW_CONTROLS) pw_keep_awake();
+    if (ui.view != VIEW_PLAY) pw_keep_awake();
 }
 
 uint64_t ui_render(uint64_t now)
