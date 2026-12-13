@@ -2,6 +2,7 @@
 //! changes to the attached circuit and sees only its digital level in return.
 //! The emitting edge source is the S3's RMT FIFO with the board gate applied.
 use super::{Device, FRONT, MS};
+mod socket;
 use emu_core::Bus;
 use esp32s3::{
     board::k150,
@@ -9,6 +10,7 @@ use esp32s3::{
     Stop, S3,
 };
 use esp_soc::{pins::ChipPins, Ctx, Observer, Soc, SocBus as _, Wants};
+pub use socket::{socket, Contact, Socket};
 use std::{
     cell::RefCell,
     ffi::c_void,
@@ -30,6 +32,7 @@ struct Setup {
     supply: f64,
     leakage: f64,
     scene: Scene,
+    bare: bool,
 }
 
 #[repr(C)]
@@ -86,6 +89,7 @@ impl Scene {
             supply: f64::from(unit.l2_mv) / 1000.,
             leakage: f64::from(unit.leakage_na) / 1000.,
             scene: self,
+            bare: false,
         }
     }
 }
@@ -822,7 +826,8 @@ impl Device {
             stagger: 5_000_000.,
             ..Default::default()
         };
-        let input = scene.setup(self.board.borrow().unit());
+        let mut input = scene.setup(self.board.borrow().unit());
+        input.bare = matches!(self.socket.get(), Contact::Empty);
         let world = Rc::new(World(unsafe { port_k150(&input, 0) }));
         let score = self.attach(world, None, 0);
         let m = &mut self.machine;
@@ -857,6 +862,7 @@ impl Device {
         self.exchange_light(mode, result, Scene::default())
     }
     pub fn exchange_light(&mut self, mode: u32, result: u32, scene: Scene) -> Outcome {
+        self.socket.set(Contact::Fitted(scene));
         let before = self.open_radio();
         let m = &mut self.machine;
         if result == 0 {
@@ -952,6 +958,7 @@ impl Device {
         offset: u64,
         right: bool,
     ) -> Radiation {
+        self.socket.set(Contact::Fitted(scene));
         let before = self.open_radio();
         let input = scene.setup(self.board.borrow().unit());
         let world = Rc::new(World(unsafe { port_twin(&input, right) }));

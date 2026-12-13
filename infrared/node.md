@@ -54,6 +54,89 @@ Stick pair. Use 45 kΩ for the weak pull-up in each case, then
 These examples span physical axes. The counts in a sweep describe
 its grid, with no population weights attached.
 
+## Finding the diode
+
+The player can diagnose an installation before the first flash. G4 and
+G6 follow G5 from adjacent PICO-1 pins through the board connectors to
+[the same header](../docs/hardware/sticks3.md). On a Stick with only a
+BPV10NF those two contacts are empty. They give us something more
+valuable than an estimated pad capacitance. They tell us what *this*
+Stick looks like with an empty socket.
+
+Reverse a weak pull after letting it settle for 4 µs. With constant
+capacitance, equal pulls, no illumination and one threshold at $x$ of
+the supply, the sum of falling and rising times is
+
+$$
+S=RC \log \frac{1}{x(1-x)}.
+$$
+
+The first derivative with respect to $x$ vanishes at half supply.
+Moving from 50% to 40% changes the sum by only 2.9%. Adding 5 pF
+to a 45 kΩ pad adds about **312 ns**. Each side of that sum carries
+useful information even when we know very little about the individual
+resistors. Use both. Measure each contact the same way so most of
+the write-to-read delay also cancels.
+
+In light the upper equilibrium moves down by $I R_{up}$. The pin
+can start a fall so close to the threshold that the diode appears
+small. Open both pulls after charging. Even 50 nA of pad leakage
+removes only 0.6 pC in 12 µs. Dropping a bare 2 pF pad by 0.75 V
+takes 1.5 pC. A 2 µA photocurrent removes **24 pC** in that same
+time. The light that spoiled the first measurement can answer the
+question directly.
+
+[The firmware](../main/infrared/diode.c) takes one of three paths.
+
+1. If the weak pull-up fails, try the lowest active drive. Sustained
+   low means a forward-biased diode or touching leads. A successful
+   active charge means the background overcame the weak pull.
+2. If a weak charge drains during the open interval, the diode is present.
+3. Otherwise compare the sum of the two crossings with the mean $E$
+   on G4 and G6. Require an excess of $100$ ns $+ E/5$ to infer a
+   seated diode. The fixed term allows about 1.6 pF of difference at
+   nominal pull. The second term allows proportional variation in the
+   switches and thresholds. Both terms are engineering allowances.
+
+Only a clamp confirmed during Connect prevents driving the receiver.
+The inspection runs between conversations, with the neighboring pins
+always inputs. Its result selects an icon. It supplies no prior to the
+[optical calibration](../main/infrared/aim.c).
+
+### How alike do the contacts need to be?
+
+[Integrate each crossing](qualify/socket.c) as $\int C(V)/I(V)\,dV$.
+Vary fixed capacitance from 2 to 6 pF, the two pulls independently from
+32 to 58 kΩ, supply from 3.1 to 3.5 V, junction scale by ±15%, and
+threshold, hysteresis, leakage and curve shape with the assembly.
+Now vary the three contacts *within* the same unit. As a scale for
+board layout, a 50 Ω line with propagation speed 170 mm/ns has about
+0.12 pF/mm from $C'=1/(Z_0 v)$. A 3 mm difference is worth about
+0.35 pF. We can double and triple that mismatch together with the
+electrical differences and see where the distinction breaks down.
+
+```sh
+infrared/run socket --first 52088100 --count 65536
+```
+
+Each row uses both three- and six-cycle read spacing. Each fitted
+assembly sees 0, 0.75, 3, 12, 22, 30 and 45 µA. Counts describe
+those comparisons. The first column gives the deviations allowed
+on each contact from the unit's common values.
+
+| Contact spread in pF, pull, falling threshold | Empty recognized / 131,072 | False warnings / 917,504 | False warnings if we skip the open interval |
+| --- | ---: | ---: | ---: |
+| ±0.375, ±5%, ±35 mV | 131,072 | 0 | 343 |
+| ±0.750, ±10%, ±70 mV | 130,987 | 0 | 918 |
+| ±1.125, ±15%, ±105 mV | 128,928 | 126 | 2,759 |
+
+At the first spread the longest excess for a bare contact was
+21 cycles. The shortest for a diode that held its charge was 48.
+At the second spread those extremes overlap at 42 and 39 cycles.
+This is a good reason to let a player try Connect even when the
+measurement looks like an empty socket. [Simulated play](../sim/README.md)
+checks the assembled measurement loop, palette and orientation.
+
 ## A difference that survives a change of diode model
 
 Start two identical nodes at 3.3 V. Float one through an isolated light

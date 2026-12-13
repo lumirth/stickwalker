@@ -64,6 +64,11 @@ static Fixture mounted(const Setup *in) {
     x.light.trip_mv = in->scene.noise;
     x.path.lamp.peak = in->scene.ripple / b->diode.sensitivity;
     x.path.lamp.hz = in->scene.hz;
+    if (in->bare) {
+        b->diode.sensitivity = 0;
+        b->diode.junction_scale = 0;
+        b->background = 0;
+    }
     x.path.mount = trimmed;
     x.path.cm = in->scene.cm;
     x.path.yaw = in->scene.yaw;
@@ -72,6 +77,15 @@ static Fixture mounted(const Setup *in) {
     x.path.stagger = in->scene.stagger;
     x.path.program_us = 5000;
     return x;
+}
+
+double port_bias(const Setup *in, double volts, unsigned load, double us) {
+    Board b = mounted(in).board;
+    b.background += in->scene.dc * b.diode.sensitivity;
+    ReferenceNode node = {.volts = volts};
+    static const Light quiet;
+    propagate(&node, b, &quiet, pad_load(b, load), us);
+    return node.volts;
 }
 
 Port *port_k150(const Setup *in, unsigned mode) {

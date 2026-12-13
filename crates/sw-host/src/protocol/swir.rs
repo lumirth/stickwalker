@@ -1,7 +1,7 @@
 //! SWIR v1, shared between Desktop and the compiled firmware observer.
 use anyhow::{Context, Result, ensure};
 
-pub const MAX_BYTES: usize = 88 + 192 * 30 + 65536 + 16384 * 2;
+pub const MAX_BYTES: usize = 88 + 16 + 192 * 30 + 65536 + 16384 * 2;
 pub const SHORT: &str = "The Connect report is incomplete. Export it again from Diagnostics.";
 
 pub fn u16le(b: &[u8]) -> u16 {
@@ -29,6 +29,7 @@ pub struct Event<'a> {
 
 pub struct Record<'a> {
     pub header: &'a [u8; 88],
+    pub socket: Option<&'a [u8; 16]>,
     pub queries: &'a [[u8; 30]],
     pub events: Vec<Event<'a>>,
     pub samples: &'a [[u8; 2]],
@@ -40,6 +41,13 @@ pub fn parse(data: &[u8]) -> Result<Record<'_>> {
         &h[..5] == b"SWIR\x01" && data.len() == u32le(&h[16..]) as usize && data.len() <= MAX_BYTES,
         "{SHORT}"
     );
+    let (socket, body) = if h[5] & 64 != 0 {
+        let (value, rest) = body.split_first_chunk::<16>().context(SHORT)?;
+        ensure!((1..=3).contains(&value[12]) && value[13] <= 3, "{SHORT}");
+        (Some(value), rest)
+    } else {
+        (None, body)
+    };
     let nq = u16le(&h[32..]) as usize;
     let bytes = u32le(&h[44..]) as usize;
     ensure!(nq <= 192 && bytes <= 65536, "{SHORT}");
@@ -107,6 +115,7 @@ pub fn parse(data: &[u8]) -> Result<Record<'_>> {
     }
     Ok(Record {
         header: h,
+        socket,
         queries: queries.as_chunks().0,
         events,
         samples: samples.as_chunks().0,

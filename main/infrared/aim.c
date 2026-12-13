@@ -2,6 +2,18 @@
 // file chooses the loads and delays. The same sampler answers each query
 // and acquires the reply. See infrared/design.md for the tradeoffs.
 #include "radio.h"
+#include "diode.h"
+
+// Two unoccupied contacts on the same socket give the local RC scale.
+// Allow 100 ns for capacitive mismatch and a fifth of the empty swing
+// for pulls and thresholds. This hint never gates a conversation.
+Diode diode_state(const DiodeReading *r)
+{
+    if (r->bias == DIODE_CLAMPED) return DIODE_REVERSED;
+    if (r->bias != DIODE_HELD) return DIODE_READY;
+    unsigned empty = (swing(r->g4) + swing(r->g6)) / 2;
+    return swing(r->g5) < empty + 24 + empty / 5 ? DIODE_MISSING : DIODE_READY;
+}
 
 enum {
     TARGET = 5,      // retain headroom for an earlier crossing

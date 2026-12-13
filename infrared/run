@@ -22,6 +22,7 @@ PEERS = (
     "peers",
     "aiming",
     "sights",
+    "socket",
     *GAME,
     "radio",
     "phase",
@@ -47,7 +48,7 @@ STUDIES = (
     "shape",
 )
 LX7 = ("compiled", "assembly", "placement", "ambient", "turn")
-CHECK = ("optics", "sampling", "peers", "game")
+CHECK = ("optics", "sampling", "peers", "socket", "game")
 
 
 def options(sanitize):
@@ -227,7 +228,7 @@ def main():
                 if study in GAME:
                     players(binary.parent, key[1], pair=study in PAIRS)
                 params = [] if study == suite else ["--" + study]
-                if study == "sights":
+                if study in ("sights", "socket"):
                     params += [str(args.first), str(args.count)]
                 if study in ("diversity", *PLACES):
                     params += [

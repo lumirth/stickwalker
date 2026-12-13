@@ -1,5 +1,6 @@
 #pragma once
 #include "radio.h"
+#include "diode.h"
 
 // The foreground owns both the recorder and the USB service. The last
 // completed attempt stays available in RAM until the next one or reboot.
@@ -16,6 +17,7 @@ typedef enum {
     IR_CLAMPED,
 } IrFault;
 
+void ir_report_diode(uint64_t now, DiodeReading reading);
 void ir_report_begin(uint64_t now, unsigned mv, bool external);
 void ir_report_fault(IrFault fault);
 void ir_report_probe(Exposure gate, const uint16_t words[IR_CAL]);

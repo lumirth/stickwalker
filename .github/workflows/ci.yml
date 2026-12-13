@@ -25,7 +25,7 @@ jobs:
         timeout-minutes: 30
         run: |
           sim/run --firmware dist/firmware/*.swfw --jobs 2 \
-            blank connect weak shade interrupted receipt cancel wiring \
+            blank connect weak shade interrupted receipt cancel wiring socket \
             settings motion usb journal recovery power-cut sleep
       - name: Check the application harness
         run: |

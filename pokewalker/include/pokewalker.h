@@ -24,6 +24,7 @@ void pw_init(void);
 uint64_t pw_tick(void);
 bool pw_save(void);
 bool pw_save_changes(void);
+bool pw_connect_prompt(void);
 bool pw_showing_ir_result(void);
 bool pw_sound_enabled(void);
 bool pw_sound_playing(void);

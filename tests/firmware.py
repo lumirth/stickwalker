@@ -72,6 +72,7 @@ with TemporaryDirectory(prefix='stick-firmware-') as temporary:
     subprocess.run([reader(), 'report', headers / 'backoff.swir', backoff], check=True)
     replayed = subprocess.run([*replay, backoff], text=True, capture_output=True, check=True)
     print(replayed.stdout, end='')
+    assert 'Socket reproduced Ready from 132 ms before Connect.' in replayed.stdout
     assert 'Turn 2 reproduced from 16384 samples. Reader returned invalid.' in replayed.stdout
     assert 'Reader reproduced 136 reported bytes.' in replayed.stdout, (
         'Replay must compare against the reported reader result, without claiming what the peer sent.'
@@ -84,9 +85,12 @@ with TemporaryDirectory(prefix='stick-firmware-') as temporary:
     )
     html = report.read_text()
     data = html.split('<script type="application/json" id="swir">')[1].split('</script>')[0]
-    for change, reason in [('gate', 'Calibration diverged'), ('wire', 'Reader disagrees')]:
+    for change, reason in [('socket', 'Socket diagnosis diverged'), ('gate', 'Calibration diverged'),
+                           ('wire', 'Reader disagrees')]:
         changed = json.loads(data)
-        if change == 'gate':
+        if change == 'socket':
+            changed['socket']['cycles'][1] = changed['socket']['cycles'][0]
+        elif change == 'gate':
             changed['calibration'][0]['gate'][3] += 1
         else:
             changed['turns'][changed['listen'] - 1]['wire'][4] ^= 1

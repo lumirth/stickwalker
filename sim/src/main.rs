@@ -65,6 +65,7 @@ fn execution_costs() {
 struct Device {
     machine: Machine,
     board: k150::Shared,
+    socket: optical::Socket,
     time: Timeline,
     service: Option<esp32s3::service::Profile>,
     seq: u16,
@@ -140,6 +141,7 @@ impl Device {
         }
         machine.boot_rom();
         let mut device = Self {
+            socket: optical::socket(&mut machine, unit),
             machine,
             board,
             time,

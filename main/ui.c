@@ -1,6 +1,7 @@
 #include "ui.h"
 #include "audio.h"
 #include "controls.h"
+#include "infrared/diode.h"
 #include "display.h"
 #include "esp_mac.h"
 #include "settings.h"
@@ -24,6 +25,8 @@ static struct {
     unsigned control_row;
     bool redraw;
     bool save_failed;
+    Diode diode;
+    uint64_t probe_at;
     uint64_t last_activity;
     uint64_t next_page;
 } ui = {.redraw = true};
@@ -46,6 +49,8 @@ static void enter_view(View view)
     button_levels = 0;
     controls_wait_release();
     ui.view = view;
+    ui.diode = DIODE_OFF;
+    ui.probe_at = 0;
     ui.last_activity = pw_host_now_us();
     ui.redraw = true;
     display_fill(0);
@@ -92,13 +97,63 @@ static void row(unsigned index, unsigned selection, const char *label, const cha
     }
 }
 
+// Original 16 × 16 artwork, bit 15 on the left.
+static const uint16_t icons[][16] = {
+    [DIODE_MISSING] = {
+        0x0000, 0x0078, 0x0084, 0x0102, 0x0102, 0x0102, 0x0102, 0x01fe,
+        0x0048, 0x0048, 0x4448, 0x2848, 0x1048, 0x2848, 0x4400, 0x0000,
+    },
+    [DIODE_REVERSED] = {
+        0x0000, 0x0078, 0x00fc, 0x01f6, 0x01f6, 0x01fe, 0x01fe, 0x01fe,
+        0x0048, 0x2048, 0x7c48, 0x2048, 0x0048, 0x0848, 0x7c00, 0x0800,
+    },
+    [DIODE_READY] = {
+        0x0000, 0x0078, 0x00fc, 0x01f6, 0x01f6, 0x01fe, 0x01fe, 0x01fe,
+        0x0048, 0x0048, 0x0048, 0x0048, 0x0048, 0x0048, 0x0000, 0x0000,
+    },
+};
+
+static void icon(int x, int y, Diode state, unsigned ink, unsigned paper)
+{
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i)
+            display_rect(x + i, y + j, 1, 1, icons[state][j] & (0x8000 >> i) ? ink : paper);
+}
+
+// Only the foreground outside a conversation can borrow the socket.
+// Draw in the unused 24-pixel margin nearest G5, even after rotation.
+static uint64_t check_diode(uint64_t now)
+{
+    bool guide = ui.view == VIEW_DIODE;
+    bool show = !screen_asleep && (guide || (ui.view == VIEW_PLAY && !ui.save_failed &&
+                                             pw_connect_prompt()));
+    if (show && ui.probe_at > now) return ui.probe_at;
+    if (!show && !ui.probe_at) return UINT64_MAX;
+    Diode next = show ? diode_check(now) : DIODE_OFF;
+    if (guide) {
+        if (next != ui.diode) ui.redraw = true;
+    } else if (ui.view == VIEW_PLAY && !ui.save_failed &&
+               (next != ui.diode || ui.redraw)) {
+        ui.redraw = false;
+        bool problem = next == DIODE_MISSING || next == DIODE_REVERSED;
+        icon(4, 4, problem && !settings.reverse ? next : DIODE_OFF, 3, 0);
+        icon(SCREEN_W - 20, SCREEN_H - 20, problem && settings.reverse ? next : DIODE_OFF, 3, 0);
+    }
+    ui.diode = next;
+    ui.probe_at = show ? now + 250000 : 0;
+    return show ? ui.probe_at : UINT64_MAX;
+}
+
 // Side of the BPV10NF, flat on top, and a head-on view of the
 // connector. The highlighted column sits beside the onboard emitter.
 static void diode(void)
 {
     display_fill(0);
     display_rect(0, 0, SCREEN_W, 16, 3);
-    display_text(9, 4, "BPV10NF diode guide", 0);
+    static const char *const advice[] = {"", "Insert diode", "Check legs", "Ready"};
+    display_text(9, 4, "BPV10NF", 0);
+    icon(130, 0, ui.diode, 0, 3);
+    display_text(152, 4, advice[ui.diode], 0);
     display_text(9, 23, "Screen up. Use the leftmost pair.", 3);
 
     display_rect(18, 51, 43, 22, 3);
@@ -133,7 +188,8 @@ static void diode(void)
         display_rect(136, 66 + j * 11, 3, 4, 2);
     }
     display_text(9, 100, "Flat edge to G5. Other leg to GND.", 3);
-    display_text(9, 116, "Aim between diode and LED at 5 cm.", 3);
+    display_text(9, 116, ui.diode == DIODE_REVERSED ? "Separate the legs or turn it over." :
+                                                   "Aim between diode and LED at 5 cm.", 3);
 }
 
 static void show_game(void)
@@ -446,14 +502,14 @@ void ui_input(Switches switches, uint64_t now)
 
 uint64_t ui_render(uint64_t now)
 {
-    uint64_t deadline = UINT64_MAX;
+    uint64_t deadline = check_diode(now);
     if (ui.view != VIEW_PLAY) {
         if (ui.redraw || now >= ui.next_page) {
             draw_page();
             ui.next_page = now + 1000000;
             ui.redraw = false;
         }
-        deadline = ui.next_page;
+        if (ui.next_page < deadline) deadline = ui.next_page;
     }
     if (!screen_asleep) {
         uint64_t display = display_tick();

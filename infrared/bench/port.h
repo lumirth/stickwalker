@@ -38,7 +38,11 @@ typedef struct {
         int8_t width;
         bool older, filtered;
     } scene;
+    bool bare;
 } Setup;
+// One quiet interval on a socket contact. A bare contact still has
+// pad, trace and connector capacitance.
+double port_bias(const Setup *, double volts, unsigned load, double us);
 Port *port_k150(const Setup *, unsigned mode);
 Port *port_twin(const Setup *, bool right);
 const Span *port_emission(const Port *, unsigned *count);

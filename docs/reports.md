@@ -36,6 +36,14 @@ includes failed sends.
 
 ## Read the instrument
 
+Expand **Diode** to see what the three contacts did just before
+Connect. The numbers are falling and rising times in 240 MHz cycles.
+**Empty** means G5 held a charge but moved as quickly as the two
+neighboring pins. **Ready** can come from a slower swing, a discharge
+under light, or a successful active recharge in strong light. The
+[inspection](../infrared/node.md#finding-the-diode) stays in the report
+even if you unplug the diode while looking at the result screen.
+
 A **G5 stayed low during recharge** report points to touching leads or
 a reversed diode. Before calibration the Stick charges G5 with its
 lowest drive strength and checks it after 1 and 5 µs. A correctly seated
@@ -92,7 +100,9 @@ on macOS or Linux, run from the repository root.
 python3 tools/replay.py "Connect report.html"
 ```
 
-The tool reads the embedded JSON without running the viewer. It compiles
+The tool reads the embedded JSON without running the viewer. It
+repeats the socket decision when the report includes that inspection.
+For the optical exchange it compiles
 the firmware's [calibration](../main/infrared/aim.c) and [reader](../main/infrared/read.c),
 checks each requested gate against the recorded question, returns the ten
 measured words and compares the chosen setting. It then gives the reader
@@ -123,8 +133,11 @@ truncation.
 STATUS appends the first 32 bytes of SWIR v1 to the diagnostics record.
 Byte 5 carries the power source (bit 0 for USB), local publication (bit 1),
 a full query or turn log (bits 2 and 3), a partner that may have saved
-while this Stick kept its previous save (bit 4), and the presence of
-two instrument bytes after each 12-byte turn heading (bit 5). Each
+while this Stick kept its previous save (bit 4), two instrument bytes
+after each 12-byte turn heading (bit 5) and a recent socket inspection
+(bit 6). When present, the inspection follows the 88-byte header. It
+contains three pairs of 16-bit counts, one byte each for the diagnosis
+and charge test, and the age in milliseconds as a 16-bit integer. Each
 send records the high-count range and check result. Each listen records
 the three pulls, stride and signed delay shift. The 368 pages and their
 replies take 63,296 bytes including those headings. Bytes 6 and 7 of

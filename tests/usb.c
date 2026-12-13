@@ -54,6 +54,8 @@ static void check_report(void)
     uint8_t page[12] = {0};
     memcpy(page, &start, sizeof(start));
     assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID);
+    DiodeReading seated = {{23, 20}, {76, 62}, {26, 21}, DIODE_READY};
+    ir_report_diode(start - 132000, seated);
     ir_report_begin(start, 3900, true);
     assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID);
     static uint16_t ring[IR_RING];
@@ -85,12 +87,13 @@ static void check_report(void)
         ir_report_send(at + 15000, at + 15800, wire, 8, 35, IR_READY, (IrCheck){4, 6, IR_CENTERED});
     }
     ir_report_end(start + 6000000, 0, PW_IR_SAVED, 60000, 12000);
+    ir_report_diode(start + 6400000, (DiodeReading){.state = DIODE_MISSING});
     assert(management_request(MANAGE_STATUS, NULL, 0, reply, &length) == MANAGE_OK);
     assert(length == sizeof(ManagementStatus) + 32); // no reset history in this fixture
     uint8_t summary[32];
     memcpy(summary, reply + sizeof(ManagementStatus), sizeof(summary));
-    assert(!memcmp(summary, "SWIR\1", 5) && summary[5] == (32 | 3) && !summary[6] && !summary[7]);
-    static uint8_t bytes[88 + 3 * 30 + 368 * 172 + sizeof(ring)];
+    assert(!memcmp(summary, "SWIR\1", 5) && summary[5] == (64 | 32 | 3) && !summary[6] && !summary[7]);
+    static uint8_t bytes[88 + 16 + 3 * 30 + 368 * 172 + sizeof(ring)];
     uint32_t size;
     memcpy(&size, summary + 16, 4);
     assert(size == sizeof(bytes));
@@ -101,6 +104,8 @@ static void check_report(void)
         memcpy(bytes + at, reply, length);
     }
     assert(!memcmp(summary, bytes, sizeof(summary)));
+    assert(!memcmp(bytes + 88, &seated, sizeof(seated)) && bytes[102] == 132 &&
+           "Keep the inspection from before Connect, even after the diode comes out");
     assert(!memcmp(bytes + size - sizeof(ring), ring, sizeof(ring)));
     FILE *out = fopen("report.swir", "wb");
     assert(out && fwrite(bytes, 1, size, out) == size && !fclose(out));
@@ -113,7 +118,8 @@ static void check_report(void)
     assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID &&
            "Open Diagnostics again after another exchange replaces the selected report");
     assert(management_request(MANAGE_REPORT, page, 8, reply, &length) == MANAGE_INVALID);
-    assert(ir_report_read(start + 8000000, 0, reply, sizeof(reply)) == 88);
+    assert(ir_report_read(start + 8000000, 0, reply, sizeof(reply)) == 88 &&
+           "Leave out stale socket observations");
     assert(reply[7] == IR_CLOCK);
     ir_report_begin(start + 9000000, 3910, false);
     ir_report_end(start + 9100000, 2, PW_IR_CHECK_PARTNER, 0, 0);

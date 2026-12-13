@@ -104,10 +104,11 @@ words tell us which result the game chose.
 | `interrupted` | Block the last walker confirmation. Check the original's reward, the Stick's unchanged save and the game's connection error. |
 | `collection` | Block the Game Card’s gift commit, deliver the following close, and check its receipt of the inventory, Watts and visitor records against the unchanged Stick, the game's result and the exported report. |
 | `receipt` | Replay every actual flash write. A gift and the rest of the visit must appear together, before the final optical receipt. Boot on both sides of publication. |
-| `wiring` | Clamp G5 during recharge, verify the original connection error, correct the wiring and meet under bright light. |
+| `socket` | Remove, reverse and refit the diode on the Connect menu. Flip the screen and change the palette. The warnings should face the player and stay next to the physical socket. Try darkness and light strong enough to defeat the pull-up. |
+| `wiring` | Clamp G5 during recharge, read the original connection error, remove the diode, then download the pre-attempt inspection. Correct the wiring and try again under bright light. |
 | `blank` | Boot erased storage, see the unpaired screen, cancel a transfer, export and reboot. Check the signature, mirrors and unpaired state. |
 | `cancel` | Send complete 40 ms Side and Front taps inside the masked listen, check the unchanged save and try again. |
-| `silent` | Let all twenty probes go unanswered. Check the USB report, game's no-partner message and return to play. |
+| `silent`, `empty` | Let all twenty probes go unanswered, with a seated diode and with a bare contact. Check the report, the game’s no-partner message and the return to play. |
 | `connect` | Open the paired menu with Front. Read the Connect label, press again, read the two lines of the refusal, dismiss it, see the original course, reopen the menu and compare the save. |
 | `settings` | Hold Power, navigate with Side and Front, change the palette and restart. Read back the setting and check the changed pixels. Send a palette-only update with invalid mapping bytes and confirm the controls survive. |
 | `motion` | Hold still, then apply a 2 Hz vertical acceleration. Check that the in-game step counter advances only with motion and survives a restart. |

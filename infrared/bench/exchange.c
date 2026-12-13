@@ -372,6 +372,10 @@ int main(int argc, char **argv) {
         diversity(atoi(argv[2]),atoi(argv[3]),argv[4],atof(argv[5]),atoi(argv[6]));
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "--socket")) {
+        sockets(atoi(argv[2]), atoi(argv[3]));
+        return 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "--sights")) {
         sights(atoi(argv[2]), atoi(argv[3]));
         return 0;

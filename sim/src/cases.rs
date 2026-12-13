@@ -3,8 +3,10 @@ pub const ALL: &[(&str, fn())] = &[
     ("blank", blank),
     ("connect", connect),
     ("cancel", cancel),
-    ("silent", silent),
+    ("silent", || silent(false)),
+    ("empty", || silent(true)),
     ("wiring", wiring),
+    ("socket", socket),
     ("pair", pair),
     ("reset", reset),
     ("journey", journey),
@@ -50,13 +52,20 @@ fn blank() {
 fn course(stick: &Device, name: &str) -> [u16; 2] {
     let frame = stick.screen(name);
     let paper = frame[0];
-    for run in frame.chunks_exact(240).flat_map(|line| line.windows(32)) {
+    for run in frame
+        .as_chunks::<240>()
+        .0
+        .iter()
+        .flat_map(|line| line.windows(32))
+    {
         let ink = run[0];
         if ink != paper
             && run
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
-                .all(|(i, g)| g == [[ink, paper][i % 2]; 4])
+                .all(|(i, g)| *g == [[ink, paper][i % 2]; 4])
         {
             return [ink, paper];
         }
@@ -64,13 +73,95 @@ fn course(stick: &Device, name: &str) -> [u16; 2] {
     panic!("{name}: return to the player's course");
 }
 
+// The LCD is photographed in fixed glass coordinates. Compare silhouettes
+// after rotating back into the player's view. The 192-pixel game area must
+// keep its menu label. Nothing should appear beside the wrong connector.
+fn alert(stick: &Device, name: &str, palette: [u16; 2], flipped: bool) -> Vec<(usize, usize)> {
+    let mut frame = stick.screen(name);
+    let [ink, paper] = palette;
+    let mut points = Vec::new();
+    for (i, &shade) in frame.iter().enumerate() {
+        let (x, y) = (i % 240, i / 240);
+        if (24..216).contains(&x) || shade == paper {
+            continue;
+        }
+        assert!(
+            x < 24 && y < 68,
+            "{name}: keep the alert beside G5 on the glass"
+        );
+        assert_eq!(shade, ink, "{name}: use the selected palette");
+        points.push(if flipped { (239 - x, 134 - y) } else { (x, y) });
+    }
+    if flipped {
+        frame.reverse();
+    }
+    language::expect(&frame, palette, language::MENU);
+    if let Some(left) = points.iter().map(|p| p.0).min() {
+        let top = points.iter().map(|p| p.1).min().unwrap();
+        for (x, y) in &mut points {
+            *x -= left;
+            *y -= top;
+        }
+        points.sort_unstable();
+    }
+    points
+}
+
+fn socket() {
+    use optical::Contact::*;
+    let mut stick = Device::paired();
+    let colors = course(&stick, "home");
+    stick.press(FRONT);
+    assert!(alert(&stick, "ready", colors, false).is_empty());
+    stick.socket.set(Empty);
+    stick.run(350);
+    let missing = alert(&stick, "missing", colors, false);
+    assert!(
+        !missing.is_empty(),
+        "Show an empty socket without having to start Connect"
+    );
+    stick.socket.set(Reversed);
+    stick.run(350);
+    let reversed = alert(&stick, "reversed", colors, false);
+    assert!(
+        !reversed.is_empty() && reversed != missing,
+        "Distinguish a clamp from an empty socket"
+    );
+
+    let mut settings = stick.status(0)[74..225].to_vec();
+    settings[1] = 1;
+    let [ink, paper] = [0x40acu16, 0xff99u16];
+    settings[7..9].copy_from_slice(&paper.to_le_bytes());
+    settings[13..15].copy_from_slice(&ink.to_le_bytes());
+    stick.request(wire::SETTINGS, &settings);
+    stick.run(400);
+    assert_eq!(alert(&stick, "flipped", [ink, paper], true), reversed);
+    stick.socket.set(Empty);
+    stick.run(350);
+    assert_eq!(alert(&stick, "unplugged", [ink, paper], true), missing);
+    stick.socket.set(Fitted(optical::Scene {
+        dc: 0.,
+        ..Default::default()
+    }));
+    stick.run(350);
+    assert!(alert(&stick, "dark", [ink, paper], true).is_empty());
+    // 48 µA puts the weak equilibrium at 1.14 V, below the input
+    // threshold. A short stays low under active drive too.
+    stick.socket.set(Fitted(optical::Scene {
+        dc: 800.,
+        sensitivity: 0.060,
+        ..Default::default()
+    }));
+    stick.run(350);
+    assert!(alert(&stick, "active", [ink, paper], true).is_empty());
+}
+
 fn wiring() {
     let mut stick = Device::paired();
     let before = stick.export();
     let home = course(&stick, "wired-home");
+    stick.socket.set(optical::Contact::Reversed);
     stick.press(FRONT);
-    let bus = &mut stick.machine.bus;
-    bus.schedule_gpio(bus.cycles, 5, Some(false)).unwrap();
     stick.press(FRONT);
     let status = stick.status(0);
     let report = &status[267..];
@@ -82,14 +173,31 @@ fn wiring() {
         "Leave the radio off while G5 is held low"
     );
     language::expect(&stick.screen("clamped"), home, language::ERROR);
+    stick.socket.set(optical::Contact::Empty);
+    stick.run(350);
+    let bytes = stick.fetch_report("clamped");
+    let snapshot = swir::parse(&bytes)
+        .unwrap()
+        .socket
+        .expect("Inspect G5 before Connect");
+    assert_eq!(
+        &snapshot[12..14],
+        &[2, 3],
+        "Keep the pre-link clamp after unplugging"
+    );
     stick.press(FRONT);
     assert_eq!(course(&stick, "dismiss"), home);
     save::same_game(&before, &stick.export());
-    let bus = &mut stick.machine.bus;
-    bus.schedule_gpio(bus.cycles, 5, None).unwrap();
+    stick.socket.set(optical::Contact::Fitted(optical::Scene {
+        dc: 490.,
+        sensitivity: 0.060,
+        ..Default::default()
+    }));
     stick.press(FRONT);
-    // Even intense steady daylight can overwhelm the pull-up. The
-    // active drive should bring this correctly connected pad high.
+    assert!(
+        alert(&stick, "bright", home, false).is_empty(),
+        "Distinguish daylight from a short"
+    );
     stick.exchange_light(
         SEND,
         4,
@@ -127,15 +235,19 @@ fn cancel() {
     save::same_game(&before, &stick.export());
 }
 
-fn silent() {
+fn silent(empty: bool) {
     let mut stick = Device::paired();
+    if empty {
+        stick.socket.set(optical::Contact::Empty);
+    }
     let home = course(&stick, "silent-home");
     let before = stick.export();
     stick.press(FRONT);
     stick.discover_alone(None);
-    stick.report("silent", 1, false).verify_silence(20);
+    let name = if empty { "empty" } else { "silent" };
+    stick.report(name, 1, false).verify_silence(20);
     save::same_game(&before, &stick.retained());
-    let frame = stick.screen("silent");
+    let frame = stick.screen(name);
     language::expect(&frame, home, language::ALONE);
     stick.press(FRONT);
     assert_eq!(course(&stick, "after-silence"), home);

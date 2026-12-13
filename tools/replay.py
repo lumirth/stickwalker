@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay a Desktop Connect report using this checkout's calibration and reader."""
+"""Replay a Desktop Connect report using this checkout's socket check, calibration and reader."""
 
 import argparse
 import ctypes as c
@@ -13,6 +13,10 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 START = '<script type="application/json" id="swir">'
 RING = 16384
+
+
+class DiodeReading(c.Structure):
+    _fields_ = [("cycles", c.c_uint16 * 6), ("state", c.c_uint8), ("bias", c.c_uint8)]
 
 
 class Exposure(c.Structure):
@@ -47,6 +51,7 @@ def reader(folder):
         cwd=ROOT, check=True,
     )
     radio = c.CDLL(str(lib))
+    radio.diode_state.argtypes = [c.POINTER(DiodeReading)]
     radio.ir_aim.argtypes = [c.POINTER(Receiver), Probe, c.c_void_p]
     radio.ir_aim.restype = c.c_bool
     radio.ir_decode.argtypes = [c.POINTER(Receiver), c.POINTER(c.c_uint16), c.c_uint, c.c_uint,
@@ -65,6 +70,20 @@ def words(samples, count):
         type(x) is int and 0 <= x < 0x9000 for x in samples
     ), "Expected ten calibration samples or a complete receive window of 0–8 highs.")
     return (c.c_uint16 * count)(*samples)
+
+
+def socket(radio, data):
+    responses = ["held", "discharged", "active", "clamped"]
+    check(data and data["bias"] in responses, "Missing pre-Connect socket inspection.")
+    times = data["cycles"]
+    check(len(times) == 3 and all(len(edge) == 2 for edge in times),
+          "Expected a falling and rising time from each of G4, G5 and G6.")
+    cycles = [x for pair in times for x in pair]
+    check(all(type(x) is int and 0 <= x <= 65535 for x in cycles), "Invalid socket reading.")
+    reading = DiodeReading((c.c_uint16 * 6)(*cycles), 0, responses.index(data["bias"]))
+    result = ("Off", "Empty", "Clamped", "Ready")[radio.diode_state(c.byref(reading))]
+    check(data["state"] == result, "Socket diagnosis diverged. Try the reported build.")
+    print(f"  Socket reproduced {result} from {data['before_ms']} ms before Connect.")
 
 
 def aim(radio, report):
@@ -125,6 +144,8 @@ def replay(radio, path):
     check(report["format"] == 1, "Use the replay tool matching this report version.")
     print(f"{path} · {report['firmware']} ({report['build']}) · {report['outcome']}")
     flags = report["summary"]["flags"]
+    if flags & 64:
+        socket(radio, report.get("socket"))
     if flags & 4:
         print("  Calibration log full. Skipping the search.")
     else:

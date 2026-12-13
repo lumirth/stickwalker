@@ -39,6 +39,8 @@ pre{margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 canvas{display:block;touch-action:pan-y;margin:16px 0 4px;width:100%;height:175px;cursor:crosshair}
 #pan{width:100%;margin:8px 0 4px}
 #queries{margin-top:12px}
+#socket table{max-width:420px}
+#socket table :is(th,td):not(:first-child){text-align:right}
 table{border-collapse:collapse;width:100%;white-space:nowrap}
 th,td{padding:6px 12px 6px 0;border-bottom:1px solid var(--rule);text-align:left}
 th{position:sticky;top:0;background:var(--paper);font-size:13px}
@@ -90,6 +92,16 @@ footer div{min-width:0}
 <input type="range" aria-label="Pan through readings" id="pan" min="0" value="0">
 <div class="line"><code id="cursor"></code><span class="muted" id="axis"></span></div>
 </section>
+<details id="socket" hidden>
+<summary id="fitting"></summary>
+<p id="bias"></p>
+<table aria-label="Socket response in 240 MHz cycles">
+<thead><tr><th scope="col">Cycles</th><th scope="col">G4</th><th scope="col">G5</th><th scope="col">G6</th></tr></thead>
+<tbody id="swings"></tbody>
+</table>
+<p class="muted">Cycles at 240 MHz spent waiting for each edge, up to the end of the check.
+A seated diode adds charge to G5. Compare it with the empty contacts on either side.</p>
+</details>
 <details id="aim" hidden>
 <summary>Calibration</summary>
 <p id="chosen"></p>
@@ -153,12 +165,30 @@ const why = () => {
   if(s.fault && s.fault<=4) return "The Stick stopped while starting the infrared hardware.";
   if(s.flags&2) return "The Stick stored this exchange. Check the other screen for the partner’s result.";
   if(s.result===0 && !s.fault) return "The player stopped this exchange. The Stick kept the previous save.";
+  if(data.socket?.state==="Empty" && !lastRx && !s.fault) return "G5 looked empty just before Connect. Reseat both legs of the BPV10NF in the two holes closest to the emitter. Check Diode guide in Stick Settings.";
   if(!s.fault && retained?.limit && !retained.valid) return "The G5 timing adjustment reached its limit on turn "+data.listen+". Hold both devices still, away from moving shadows or direct sunlight, and try again.";
   if(!lastRx && !s.fault) return (s.received+s.invalid ? "The Stick saw activity but couldn’t verify a reply. " : "The Stick heard no reply. ")
       + "Check that the flat edge faces the screen. Aim the gap beside the diode at the other window, about 5 cm away.";
   if(lastGood) return "Last intact command · " + lastGood.name + " (" + hex(lastGood.cmd) + "), " + (lastGood.out?"sent":"received") + " at " + ms(lastGood.at_us) + " ms.";
   return "The Stick kept the previous save.";
 };
+if(data.socket) {
+  const {state,before_ms,bias,cycles}=data.socket;
+  const detail={
+    held:"G5 held its charge for 12 µs.",
+    discharged:"G5 discharged in the light within 12 µs.",
+    active:"G5 needed active drive to charge.",
+    clamped:"G5 stayed low under active drive."
+  };
+  text("fitting","Diode · "+state);
+  text("bias",detail[bias]+" Checked "+before_ms+" ms before Connect.");
+  for(const [i,label] of ["Fall","Rise"].entries()){
+    const row=$("swings").insertRow(), head=document.createElement("th");
+    head.scope="row"; head.textContent=label; row.append(head);
+    for(const pair of cycles) row.insertCell().textContent=pair[i];
+  }
+  $("socket").hidden=false;
+}
 text("outcome",data.outcome);
 text("story",why());
 text("time","Connect report  /  "+ms(s.duration_us)+" ms");

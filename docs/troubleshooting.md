@@ -15,6 +15,13 @@ side of the BPV10NF goes to G5 in the upper left corner. The other
 lead goes into GND directly below. Trim the leads so the lens sits
 close to the socket. Leave a gap between the leads.
 
+Watch the little diode in the margin beside the socket when Connect
+is selected. An **×** means the Stick sees an empty contact. Push
+both legs in. **Arrows** mean the contact stays low. Separate the
+legs first, then check which way the diode faces. The guide shows
+**Ready** when the connection looks good. The game leaves that
+margin clear. The warning follows the socket when you flip the screen.
+
 ![The two marked holes at the emitter end of the socket](../crates/sw-desktop/assets/diode.svg)
 
 **Connection error.** Check the walk and gifts on both devices before

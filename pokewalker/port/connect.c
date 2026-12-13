@@ -7,6 +7,7 @@
 #include "project.h"
 #include "application/pw_eeprom_m95512.h"
 #include "application/pw_friend.h"
+#include "application/pw_pictogram_menu.h"
 #include "application/pw_nt7508.h"
 #include "startup/h8_resetprg.h"
 #include "support/ir.h"
@@ -498,6 +499,20 @@ static bool discover(Link *l)
   }
   l->result = heard ? IR_RESULT_CONNECTION_ERROR : IR_RESULT_NO_RESPONSE;
   return false;
+}
+
+bool pw_connect_prompt(void)
+{
+  switch (g_state.view) {
+  case VIEW_HOME:
+    return !g_state.flags.bits.registered;
+  case VIEW_MAIN_MENU:
+    return g_state.menuSelection == MENU_CONNECT;
+  case VIEW_IR_RESULT:
+    return g_state.irResult == IR_RESULT_NO_RESPONSE || g_state.irResult == IR_RESULT_CONNECTION_ERROR;
+  default:
+    return false;
+  }
 }
 
 bool pw_showing_ir_result(void)

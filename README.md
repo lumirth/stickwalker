@@ -18,6 +18,8 @@ Use **Connect** with a HeartGold or SoulSilver Game Card, an original Pokéwalke
 
 Face the gap between the diode and the little onboard LED toward the other infrared window. Start about **5 cm** apart and hold still until both screens have finished. With two Sticks, line up the gaps.
 
+A little **×** beside the socket means the diode looks missing. **Arrows** mean to check for touching legs or a reversed diode. **Stick Settings → Diode guide** shows the wiring and checks it as you work.
+
 - **First walk.** On the DS, choose **Connect to Pokéwalker → Go for a Stroll** and follow the prompts. Aim at the Game Card itself. When the DS is ready, press Center on the unpaired Stick. Center is the Front button by default.
 - **Back at the DS.** Choose **Receive a gift** or **Return from a Stroll** on the DS. On the Stick, press Center to open the menu, then select **Connect**. Use the same menu for the next stroll.
 - **Meet a friend.** Both players select **Connect** at about the same time. The game remembers who you’ve already met.

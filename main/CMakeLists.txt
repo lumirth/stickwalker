@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "main.c" "controls.c" "settings.c" "ui.c" "diagnostics.c" "save.c"
          "usb/transport.c" "usb/commands.c"
-         "infrared/link.c" "infrared/transmit.c" "infrared/receive.c"
+         "infrared/link.c" "infrared/diode.c" "infrared/transmit.c" "infrared/receive.c"
          "infrared/report.c" "infrared/measure.S" "infrared/aim.c" "infrared/read.c"
          "board/board.c" "board/display.c" "board/audio.c"
     PRIV_INCLUDE_DIRS "." "board" "usb"

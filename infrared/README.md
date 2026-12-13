@@ -17,6 +17,7 @@ to keep listening before committing to a byte.
 | Where should a player be able to aim? | [The reach of a pair](standard.md) |
 | When will the other device answer? | [The clocks inside a conversation](peers.md) |
 | What physical state carries information? | [The charge on G5](node.md) |
+| Can the player tell when the diode is in backwards? | [Finding the diode](node.md#finding-the-diode) |
 | When does the background help? | [Illumination and quiet references](illumination.md) |
 | Can two calibrated Sticks disagree on every flash? | [Where to spend a read](measurement.md) |
 | What can the gaps in our own light reveal? | [Turnaround](turnaround.md) |

@@ -129,6 +129,7 @@ struct Report<'a> {
     millivolts: u16,
     heap_free: u32,
     stack_free: u32,
+    socket: Option<Socket>,
     calibration: Vec<Query>,
     initial: Setting,
     turns: Vec<Turn<'a>>,
@@ -138,6 +139,14 @@ struct Report<'a> {
     first: u32,
     end: u32,
     ring: Vec<u16>,
+}
+
+#[derive(Serialize)]
+struct Socket {
+    state: &'static str,
+    before_ms: u16,
+    bias: &'static str,
+    cycles: [[u16; 2]; 3],
 }
 
 #[derive(Serialize)]
@@ -251,6 +260,14 @@ fn parse<'a>(data: &'a [u8], firmware: &'a str, build: &'a str) -> Result<Report
         millivolts: u16le(&h[34..]),
         heap_free: u32le(&h[36..]),
         stack_free: u32le(&h[40..]),
+        socket: record.socket.map(|b| Socket {
+            state: ["Empty", "Clamped", "Ready"][usize::from(b[12] - 1)],
+            bias: ["held", "discharged", "active", "clamped"][usize::from(b[13])],
+            before_ms: u16le(&b[14..]),
+            cycles: std::array::from_fn(|pin| {
+                std::array::from_fn(|edge| u16le(&b[pin * 4 + edge * 2..]))
+            }),
+        }),
         calibration,
         initial: setting(&h[48..]),
         turns,
@@ -286,6 +303,27 @@ mod tests {
         b[8..16].copy_from_slice(&0x102030405060708u64.to_le_bytes());
         b[16..20].copy_from_slice(&88u32.to_le_bytes());
         b
+    }
+
+    #[test]
+    fn read_socket_before_calibration() {
+        let mut data = report().to_vec();
+        assert!(parse(&data, "", "").unwrap().socket.is_none());
+        data[5] |= 64;
+        assert!(swir::parse(&data).is_err());
+        data[16] += 16;
+        data.extend(
+            [15u16, 22, 49, 63, 19, 23, 3, 177]
+                .map(u16::to_le_bytes)
+                .concat(),
+        );
+        let socket = parse(&data, "", "").unwrap().socket.unwrap();
+        assert_eq!(socket.state, "Ready");
+        assert_eq!(socket.bias, "held");
+        assert_eq!(socket.before_ms, 177);
+        assert_eq!(socket.cycles, [[15, 22], [49, 63], [19, 23]]);
+        data[100] = 4;
+        assert!(swir::parse(&data).is_err());
     }
 
     #[test]

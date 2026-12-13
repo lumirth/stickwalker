@@ -2,8 +2,8 @@
 #include <string.h>
 
 // Little-endian SWIR v1. The first 32 bytes appear in STATUS. The export
-// concatenates the header, calibration, length-prefixed turns and one
-// receive window in physical order. USB pages can start inside any of the four.
+// concatenates the header, optional socket reading, calibration, turns
+// and one receive window. USB pages can start inside any of these.
 enum {
     EXTERNAL = 1,
     SAVED = 2,
@@ -11,6 +11,7 @@ enum {
     TURN_LIMIT = 8,
     CHECK_PARTNER = 16,
     TRACKING = 32,
+    SOCKET = 64,
     TX = 1,
     RX,
     IDLE,
@@ -59,6 +60,13 @@ _Static_assert(sizeof(Header) == 88 && offsetof(Header, queries) == 32 && sizeof
 
 static Header h = {.magic = "SWIR", .version = 1};
 static Query calibration[192];
+static uint64_t observed;
+static DiodeReading live;
+static struct {
+    DiodeReading reading;
+    uint16_t age_ms;
+} socket_info;
+_Static_assert(sizeof(socket_info) == 16, "Keep the socket fields in sync with sw-host");
 // 368 full page turns with headings take 63,296 bytes. The rest holds
 // discovery, status, ping and confirmation even for an uncompressed stroll.
 static uint8_t turns[65536];
@@ -82,10 +90,26 @@ void ir_report_resume_discovery(void) {
     samples = turns + RESERVE;
 }
 
+void ir_report_diode(uint64_t now, DiodeReading reading) {
+    observed = now;
+    live = reading;
+}
+
 void ir_report_begin(uint64_t now, unsigned mv, bool external) {
     h = (Header){.magic = "SWIR", .version = 1, .start = now, .mv = mv,
                  .flags = TRACKING | (external ? EXTERNAL : 0)};
+    // Freeze the last inspection before the attempt. Removing or reseating
+    // the diode on a result screen must never change the exported report.
+    if (live.state && now - observed < 1000000) {
+        socket_info.reading = live;
+        socket_info.age_ms = (now - observed) / 1000;
+        h.flags |= SOCKET;
+    }
     samples = NULL;
+}
+
+static unsigned socket_bytes(void) {
+    return h.flags & SOCKET ? sizeof(socket_info) : 0;
 }
 
 void ir_report_fault(IrFault fault) {
@@ -180,7 +204,7 @@ void ir_report_end(uint64_t now, uint8_t result, PwIrOutcome outcome, unsigned h
     h.elapsed = now - h.start;
     h.heap = heap;
     h.stack = stack;
-    h.size = sizeof(h) + h.queries * sizeof(Query) + h.bytes + ring_bytes();
+    h.size = sizeof(h) + socket_bytes() + h.queries * sizeof(Query) + h.bytes + ring_bytes();
 }
 
 unsigned ir_report_status(uint8_t *out) {
@@ -196,6 +220,7 @@ unsigned ir_report_read(uint64_t start, uint32_t offset, uint8_t *out, unsigned 
         unsigned n;
     } parts[] = {
         {&h, sizeof(h)},
+        {&socket_info, socket_bytes()},
         {calibration, h.queries * sizeof(Query)},
         {turns, h.bytes},
         {samples, ring_bytes()},
