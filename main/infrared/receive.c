@@ -171,7 +171,7 @@ int receiver_read(uint8_t *wire, unsigned timeout_us)
     g.count = UINT32_MAX;
     g.wait = timeout_us * 240;
     g.spread = IR_TRIGGER - 1;
-    g.min_after = g.after > IR_ADVANCE ? g.after - IR_ADVANCE : 1;
+    g.min_after = ir_earliest(radio.gate);
     g.max_after = g.after + IR_RETARD;
     int64_t start = esp_timer_get_time();
     unsigned level = portSET_INTERRUPT_MASK_FROM_ISR();

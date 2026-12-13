@@ -166,6 +166,7 @@ enum Instrument {
         pulls: [u8; 3],
         stride: u8,
         shift: i8,
+        limit: bool,
     },
 }
 
@@ -232,9 +233,10 @@ fn parse<'a>(data: &'a [u8], firmware: &'a str, build: &'a str) -> Result<Report
                     action: ["centered", "retuned", "kept"][b as usize],
                 },
                 _ => Instrument::Listen {
-                    pulls: [a % 3, a / 3 % 3, a / 9 % 3],
-                    stride: a / 27,
+                    pulls: [(a & 31) % 3, (a & 31) / 3 % 3, (a & 31) / 9],
+                    stride: [5, 1, 2, 3][usize::from(a >> 5 & 3)],
                     shift: b as i8,
+                    limit: a & 128 != 0,
                 },
             }),
             wire: event.wire,

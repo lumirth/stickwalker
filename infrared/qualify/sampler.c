@@ -91,7 +91,7 @@ int listen_radio(Sampler *s, const Receiver *r, unsigned wait_us, uint8_t wire[P
     Exposure gate = r->gate;
     int direction = ir_direction(gate);
     int limit = gate.after + IR_RETARD;
-    int floor = gate.after > IR_ADVANCE ? gate.after - IR_ADVANCE : 1;
+    int floor = ir_earliest(gate);
     unsigned history = 0xffff;
     for (;;) {
         unsigned word = measure(s, gate, !i);

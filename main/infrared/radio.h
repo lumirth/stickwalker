@@ -44,6 +44,12 @@ static inline int ir_direction(Exposure gate)
     return gate.start == DOWN && gate.finish == UP ? -1 : 1;
 }
 
+// LOOP needs a positive delay, so short initial delays limit advance.
+static inline int ir_earliest(Exposure gate)
+{
+    return gate.after > IR_ADVANCE ? gate.after - IR_ADVANCE : 1;
+}
+
 // The sampler returns a count in the top four bits and the low twelve
 // bits of elapsed CCOUNT. Arm and read use the same hot loop.
 typedef void (*Probe)(void *, Exposure, uint16_t words[IR_CAL]);

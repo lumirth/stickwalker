@@ -134,7 +134,8 @@ static void check_report(void)
         ir_report_send(when + 16000, when + 16100, wire, 1, 5, IR_READY,
                        (IrCheck){0, 2, IR_RETUNED});
         memset(ring, 0, sizeof(ring));
-        ir_report_listen(when + 16110, when + 116110, NULL, 0, &aim, 105, INT32_MAX, 76000, ring);
+        Receiver short_gate = {{DOWN, OPEN, UP, 14, 71, 3, 5}, 315, 5, 0};
+        ir_report_listen(when + 16110, when + 116110, NULL, 0, &short_gate, 1, INT32_MAX, 76000, ring);
         ir_report_resume_discovery();
         ir_report_send(when + 117000, when + 117100, wire, 1, 5, IR_READY,
                        (IrCheck){7, 8, IR_KEPT});

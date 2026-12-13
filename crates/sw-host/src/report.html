@@ -136,12 +136,14 @@ function describe(t,i) {
   const valid=ack || joint || intact(p);
   const name=({idle:"Quiet", invalid:"Unreadable", failed:"Send failed"})[t.kind]
       || (names[cmd] ?? "Other command") + (joint?" + close":"");
+  const limit=t.instrument?.limit;
   const action=t.instrument?.action, tuning=action==="retuned" || action==="kept";
-  return {...t,i,p,cmd,out,valid,name,ack,joint,tuning,issue:!valid||t.kind==="failed"||action==="kept"};
+  return {...t,i,p,cmd,out,valid,name,ack,joint,tuning,limit,issue:!valid||t.kind==="failed"||action==="kept"};
 }
 const rows=turns.map(describe);
 const lastRx=rows.findLast(r=>!r.out && r.valid);
 const lastGood=rows.findLast(r=>r.valid && !r.ack && r.kind!=="failed");
+const retained=rows[data.listen-1];
 const why = () => {
   if(s.flags&16) return "The Stick kept its previous save. The other device may have saved. Check both screens before starting another transfer.";
   if(s.flags&2 && s.fault) return "The Stick stored this exchange but couldn’t finish its final reply. Check the other device before starting another transfer.";
@@ -151,6 +153,7 @@ const why = () => {
   if(s.fault && s.fault<=4) return "The Stick stopped while starting the infrared hardware.";
   if(s.flags&2) return "The Stick stored this exchange. Check the other screen for the partner’s result.";
   if(s.result===0 && !s.fault) return "The player stopped this exchange. The Stick kept the previous save.";
+  if(!s.fault && retained?.limit && !retained.valid) return "The G5 timing adjustment reached its limit on turn "+data.listen+". Hold both devices still, with steady light on the diode, and try again.";
   if(!lastRx && !s.fault) return (s.received+s.invalid ? "The Stick saw activity but couldn’t verify a reply. " : "The Stick heard no reply. ")
       + "Check that the flat edge faces the screen. Aim the gap beside the diode at the other window, about 5 cm away.";
   if(lastGood) return "Last intact command · " + lastGood.name + " (" + hex(lastGood.cmd) + "), " + (lastGood.out?"sent":"received") + " at " + ms(lastGood.at_us) + " ms.";
@@ -166,7 +169,7 @@ text("totals",s.sent+" sends · "+s.received+" bursts read · "+s.idle+" quiet �
 $("limited").hidden=!(s.flags&12);
 text("build","Firmware "+data.firmware+" · "+data.build);
 text("resources", (s.flags&1?"USB":"Battery")+" · "+data.millivolts+" mV · Minimum free "+fmt(data.heap_free)+" B heap, "+fmt(data.stack_free)+" B stack");
-let selected=rows[data.listen-1]?.issue ? data.listen-1 : rows.length-1, showWire=false, list=rows;
+let selected=retained?.issue ? data.listen-1 : rows.length-1, showWire=false, list=rows;
 function pull(gate) {
   return gate.slice(0,3).map(i=>["open","down","up"][i]).join(" → ");
 }
@@ -178,7 +181,8 @@ function instrument(r) {
     const result={centered:"centered",retuned:"recalibrated",kept:"no stable replacement, kept previous setting"};
     return "G5 before send · "+range+"/8 high · "+result[a.action];
   }
-  return "G5 · "+pull(a.pulls)+" · stride "+a.stride+" · final delay shift "+(a.shift>0?"+":"")+a.shift;
+  const edge=r.limit?" (tracking limit)":"";
+  return "G5 · "+pull(a.pulls)+" · stride "+a.stride+" · final delay shift "+(a.shift>0?"+":"")+a.shift+edge;
 }
 function select(i,focus=false) {
   selected=i;

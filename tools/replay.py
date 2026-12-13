@@ -107,7 +107,7 @@ def listen(radio, report):
     check(turn["kind"] == kind and wire[:max(0, n)] == turn["wire"],
           f"Reader disagrees with turn {index + 1}. Check the reported build and sample window.")
     print(f"  Turn {index + 1} reproduced from {len(ring)} samples.",
-          f"{n} bytes matched on the wire." if n > 0 else f"Reader returned {kind}.")
+          f"Reader reproduced {n} reported bytes." if n > 0 else f"Reader returned {kind}.")
 
 
 def replay(radio, path):

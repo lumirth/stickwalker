@@ -68,9 +68,10 @@ failed search keeps the last usable setting.
 
 The **final delay shift** on an incoming row measures tracking during
 that listen, in loop iterations relative to its opening setting. A
-negative shift moves the reads earlier. Repeated shifts toward the
-advance or delay limit (56 earlier or 76 later) suggest the light is
-changing within turns. The detailed [measurement design](../infrared/design.md)
+negative shift moves the reads earlier. The loop can move up to 56
+iterations earlier and 76 later. It must leave at least one iteration.
+Look for **tracking limit** on successive listens when the background
+changes quickly. The detailed [measurement design](../infrared/design.md)
 explains how to distinguish those shifts from individual flashes.
 
 Expand **Calibration** to see every question from the opening search.
@@ -94,7 +95,9 @@ the firmware's [calibration](../main/infrared/aim.c) and [reader](../main/infrar
 checks each requested gate against the recorded question, returns the ten
 measured words and compares the chosen setting. It then gives the reader
 the physical ring, absolute trigger and end indices and the setting used
-for that listen. A mismatch names the first different decision. A later
+for that listen. Reproducing a bad checksum is useful. It tells us how
+the Stick arrived at those bytes even when the peer sent something else.
+A mismatch names the first different decision. A later
 firmware version can make different choices even with the same input.
 
 For a reproducible software example, use the simulated board.

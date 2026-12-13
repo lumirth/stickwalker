@@ -79,7 +79,7 @@ pub fn parse(data: &[u8]) -> Result<Record<'_>> {
             if bucket == 0 {
                 ensure!(a & 15 <= a >> 4 && a >> 4 <= 8 && b <= 2, "{SHORT}");
             } else {
-                ensure!(matches!(a / 27, 1 | 2 | 3 | 5), "{SHORT}");
+                ensure!(a & 31 < 27, "{SHORT}");
             }
         }
         counts[bucket] += 1;

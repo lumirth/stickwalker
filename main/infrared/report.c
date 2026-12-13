@@ -151,12 +151,16 @@ void ir_report_listen(uint64_t start, uint64_t stop, const uint8_t *wire, int co
     h.invalid += kind == INVALID;
     if (kind != IDLE)
         samples = NULL;
-    // Three ternary pull choices and the read spacing fit in a byte.
-    _Static_assert(27 * (5 + 1) <= 256 && IR_ADVANCE <= 128 && IR_RETARD <= 127,
+    // Five bits for the three pulls in base three, two for stride
+    // (zero means five), one for a landing at either end of travel.
+    _Static_assert(IR_ADVANCE <= 128 && IR_RETARD <= 127,
                    "Update SWIR and sw-host when extending the tracking range");
     Exposure e = rx->gate;
-    unsigned pulls = e.start + 3 * e.middle + 9 * e.finish + 27 * e.stride;
-    append(start, stop, wire, count > 0 ? count : 0, kind, rx->period, pulls, after - e.after);
+    unsigned pulls = e.start + 3 * e.middle + 9 * e.finish;
+    unsigned stride = e.stride == 5 ? 0 : e.stride;
+    bool limit = (int)after == ir_earliest(e) || (int)after == e.after + IR_RETARD;
+    append(start, stop, wire, count > 0 ? count : 0, kind, rx->period,
+           pulls | (stride << 5) | (limit << 7), after - e.after);
     if (parked())
         return;
     h.listen = h.tx + h.rx + h.idle + h.invalid;
