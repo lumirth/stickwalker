@@ -6,11 +6,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from native import native
 from tempfile import TemporaryDirectory
 
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
-PEERS = ("peers", "game", "standard", "turns", "conversation", "envelope", "life", "frontier")
+PEERS = ("peers", "game", "radio", "phase", "standard", "turns", "conversation", "envelope", "life", "frontier")
 STUDIES = (
     "sampling",
     "sweep",
@@ -27,69 +28,6 @@ LX7 = ("compiled", "assembly", "placement", "ambient", "turn")
 CHECK = ("optics", "sampling", "peers", "game")
 
 
-def native(tree, options):
-    """Only the original foreground needs the verified pw tree and host ABI."""
-    sys.path.insert(0, str(ROOT / "pokewalker"))
-    import port
-
-    files = port.apply(port.verify(), port.files(port.PATCHES))
-    ir = Path("src/support/ir.c")
-    patch = LAB / "peers/ir.c.patch"
-    files.update(
-        port.apply(
-            {ir: (port.UPSTREAM / ir).read_bytes()},
-            {Path(str(ir) + ".patch"): patch.read_bytes()},
-        )
-    )
-    port.prepare(tree, files)
-    flags = [
-        "-fno-strict-aliasing",
-        "-fwrapv",
-        "-Wno-pointer-to-int-cast",
-        "-Wno-int-to-pointer-cast",
-        "-Wno-unknown-pragmas",
-        "-ffunction-sections",
-        "-fdata-sections",
-        "-I",
-        ROOT / "pokewalker/include",
-        "-I",
-        ROOT / "pokewalker/port/include",
-        "-I",
-        tree / "include",
-        "-I",
-        ROOT / "pokewalker/port",
-        "-I",
-        tree,
-    ]
-    sources = [
-        ROOT / "pokewalker/port/drivers/pw_eeprom_m95512_io.c",
-        ROOT / "pokewalker/port/drivers/boot.c",
-        tree / "src/startup/h8_resetprg.c",
-        tree / "src/globals.c",
-        tree / "src/application/pw_friend.c",
-        tree / "src/application/pw_diary.c",
-        tree / "src/support/lib_common.c",
-        tree / "src/support/lib_clear.c",
-    ]
-    # Only game translation units use the H8 layout. In particular, passing
-    # a double array from a packed host struct violates its alignment.
-    subprocess.run(
-        [
-            os.environ.get("CC", "cc"),
-            "-std=c11",
-            *options,
-            *flags,
-            "-fpack-struct=2",
-            "-c",
-            *sources,
-        ],
-        cwd=tree,
-        check=True,
-    )
-    link = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
-    return [*flags, link, *(tree / f.with_suffix(".o").name for f in sources)]
-
-
 def compile_lab(tree, suite, sanitize):
     binary = tree / suite
     flags = (
@@ -101,7 +39,7 @@ def compile_lab(tree, suite, sanitize):
     groups = ["physics", "peers"]
     if suite == "peers":
         flags.extend(native(tree, flags))
-        groups += ["bench", "reader", "instrument"]
+        groups += ["bench", "reader", "instrument", "qualify"]
     else:
         flags += ["-Wall", "-Wextra", "-Werror", "-Wpedantic"]
         groups += ["checks"] if suite == "optics" else ["reader", "studies"]
@@ -111,6 +49,8 @@ def compile_lab(tree, suite, sanitize):
         for f in sorted((LAB / g).glob("*.c"))
         if suite == "peers" or f.name not in ("walker.c", "storage.c")
     ]
+    if suite == "peers":
+        sources += [ROOT / "main/infrared" / f for f in ("aim.c", "read.c", "transmit.c")]
     subprocess.run(
         [
             os.environ.get("CC", "cc"),

@@ -41,6 +41,7 @@ def main():
     parser.add_argument("--esp32sim", type=Path, metavar="DIR", help="use a local esp32sim checkout")
     parser.add_argument("--fine", action="store_true", help="one instruction and one sleeping RTC tick at a time")
     parser.add_argument("--double-cost", action="store_true", help="charge two cycles per instruction")
+    parser.add_argument("--service", action="store_true", help="price branches, cache misses, MMIO and DMA service")
     parser.add_argument("--slow-flash", action="store_true", help="use the K150 slow flash profile")
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
@@ -70,6 +71,8 @@ def main():
     os.environ["STICK_SIM_CAP"] = "1" if args.fine else "64"
     os.environ["STICK_SIM_CPI"] = "2" if args.double_cost else "1"
     os.environ["STICK_SIM_FLASH"] = "slow" if args.slow_flash else "typical"
+    if args.service:
+        os.environ["STICK_SIM_SERVICE"] = "1"
     os.chdir(ROOT / "sim")
     os.execvp("cargo", ["cargo", "run", "--release", *options, "--", *args.cases])
 

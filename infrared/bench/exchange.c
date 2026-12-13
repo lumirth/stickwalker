@@ -327,6 +327,7 @@ static void check_wrong_token(void) {
     assert(w.done && w.state.irResult == IR_RESULT_CONNECTION_ERROR);
 }
 
+#include "sampler.h"
 void check_game(void);
 void check_physical(void);
 void turns(void);
@@ -338,6 +339,10 @@ void envelope(void);
 void standard(bool expanded);
 
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "--radio") || !strcmp(argv[1], "--phase"))) {
+        sensitivity(!strcmp(argv[1], "--phase"));
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--game")) {
         check_game();
         return 0;

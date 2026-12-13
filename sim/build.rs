@@ -1,8 +1,21 @@
-#[cfg(not(feature = "g5"))]
-fn main() {}
+fn main() {
+    let out = std::env::var_os("OUT_DIR").unwrap();
+    println!("cargo:rerun-if-changed=../infrared");
+    println!("cargo:rerun-if-changed=../pokewalker");
+    assert!(std::process::Command::new("python3")
+        .arg("../infrared/native.py")
+        .arg(&out)
+        .status()
+        .unwrap()
+        .success());
+    println!("cargo:rustc-link-search=native={}", out.to_string_lossy());
+    println!("cargo:rustc-link-lib=static=optical");
+    #[cfg(feature = "g5")]
+    assemble();
+}
 
 #[cfg(feature = "g5")]
-fn main() {
+fn assemble() {
     use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
     println!("cargo:rerun-if-env-changed=IDF_TOOLS_PATH");
     println!("cargo:rerun-if-changed=../infrared/lx7/sample.S");

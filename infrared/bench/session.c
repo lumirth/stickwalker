@@ -191,12 +191,16 @@ static double boundary_at(Endpoint *e, double now) {
 }
 
 static void expose(Endpoint *e, Endpoint *other, double now, double end) {
-    if (now < e->start || (!e->walker && !e->cart) || (e->walker && e->walker->done))
+    if (now < e->start || (!e->walker && !e->cart && !e->illuminate_pin) || (e->walker && e->walker->done))
         return;
     Span input = incident(&other->signal, &e->interference, now, end);
     if (e->half_period && ((unsigned)(now / e->half_period) & 1)) {
         input.from += e->modulation;
         input.to += e->modulation;
+    }
+    if (e->illuminate_pin) {
+        e->illuminate_pin(e->pin, input);
+        return;
     }
     Recovery rx = now >= e->tx_start ? e->rx : (Recovery){0};
     if (e->scope) {
@@ -225,7 +229,11 @@ static bool finished(const Endpoint *e) {
 }
 
 void simulate(Endpoint *a, Endpoint *b, double until) {
-    double now = 0;
+    advance_pair(a, b, 0, until);
+}
+
+void advance_pair(Endpoint *a, Endpoint *b, double now, double until) {
+    assert(until >= now);
     for (;;) {
         service(a, now);
         service(b, now);

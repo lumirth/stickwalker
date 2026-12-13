@@ -2,6 +2,8 @@ use super::*;
 pub const ALL: &[(&str, fn())] = &[
     ("blank", blank),
     ("connect", connect),
+    ("pair", pair),
+    ("walk", walk),
     ("settings", settings),
     ("usb", usb),
     ("journal", journal),
@@ -18,7 +20,7 @@ fn blank() {
     assert!(home.iter().any(|p| *p != home[0]));
     let before = stick.export();
     assert!(!save::registered(&before));
-    stick.press(FRONT);
+    stick.infrared(0x32, 0);
     save::same_game(&before, &stick.export());
     stick.status(0);
     let mut reboot = Device::boot(&stick.machine.bus.flash, true);
@@ -54,11 +56,45 @@ fn connect() {
     save::same_game(&save::paired(12345), &before);
     stick.press(FRONT);
     connect_label(&stick, "connect", home);
+    stick.infrared(0x32, 4);
+    let frame = stick.screen("refused");
+    // Two-line refusal frame. A timeout would draw the upper rule at y=48.
+    assert_eq!(frame[67 * 240 + 24], home[0]);
     stick.press(FRONT);
     assert_eq!(course(&stick, "resumed"), home);
     stick.press(FRONT);
     connect_label(&stick, "reopened", home);
     save::same_game(&before, &stick.export());
+}
+
+fn pair() {
+    let mut stick = Device::boot(&empty_flash(), true);
+    let before = stick.export();
+    assert!(!save::registered(&before));
+    stick.infrared(0x32, 15);
+    stick.screen("paired");
+    let after = stick.export();
+    assert!(save::registered(&after));
+    assert_eq!(after[0xed + 91] & 3, 3);
+    assert_eq!(after[0x8f00], 25);
+    assert_eq!(&after[0xed + 16..0xed + 56], &after[0xcc08..0xcc30]);
+    let mut reboot = Device::boot(&stick.machine.bus.flash, true);
+    save::same_game(&after, &reboot.export());
+}
+
+fn walk() {
+    let mut image = empty_flash();
+    image[WALKER..WALKER + wire::SAVE_SIZE].copy_from_slice(&save::walking(19));
+    let mut stick = Device::boot(&image, true);
+    stick.press(FRONT);
+    stick.infrared(0, 15);
+    stick.screen("walk");
+    let after = stick.export();
+    assert_eq!(&after[0xde24 + 8..0xde24 + 48], &[44; 40]);
+    assert_eq!(&after[0xf6c0..0xf6c6], &[0, 0, 0, 101, 0, 11]);
+    assert_eq!(after[0xce80 + 72], 109);
+    let mut reboot = Device::boot(&stick.machine.bus.flash, true);
+    save::same_game(&after, &reboot.export());
 }
 
 fn settings() {

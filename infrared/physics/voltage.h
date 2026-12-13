@@ -25,3 +25,7 @@ void evolve(ReferenceNode *s, Board b, const Light *l, Load load, double end);
 double capacitance(Board b, double volts);
 void linear(ReferenceNode *, Board, const Light *, Load, double end);
 Board specimen(int unit);
+
+// G5 stimulus. Bits 0 and 1 select FUN_PD and FUN_PU, bit 2 enables
+// a high push-pull output. Pulls remain connected through recharge.
+Load pad_load(Board b, unsigned pin);

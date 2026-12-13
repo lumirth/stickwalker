@@ -61,6 +61,21 @@ pub fn paired(id: u32) -> Vec<u8> {
     verify(&e);
     e
 }
+pub fn walking(id: u8) -> Vec<u8> {
+    let mut e = paired(12345);
+    e[STATUS + 16..STATUS + 56].fill(id);
+    e[STATUS + 91] = 3;
+    e[STATUS + 92] = 1;
+    mirror(&mut e, STATUS, 104);
+    e[0x8f00] = 25;
+    for i in 0..10 {
+        e[0x8f00 + 140 + 2 * i] = 100 + i as u8;
+        e[0x8f00 + 180 + i] = 100;
+    }
+    e[0xcc00..0xce24].fill(id + 10);
+    e[0xcc08..0xcc30].fill(id);
+    e
+}
 // pw_rtc.c increments pokemonMinutes even when the Pokémon slot is empty.
 // These trials start at midnight and finish before the first hour.
 pub fn after_minute(id: u32) -> Vec<u8> {

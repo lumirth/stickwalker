@@ -33,6 +33,8 @@ typedef struct {
 typedef struct {
     Sends *observer;
     Scope *scope;
+    void (*illuminate_pin)(void *, Span);
+    void *pin;
     double delivery, alternate;
     // Observer ledger only. Timestamps and intended data never enter G5.
     struct {
@@ -68,5 +70,6 @@ typedef struct {
 } Endpoint;
 
 Endpoint *station(Part part, double start);
+void advance_pair(Endpoint *a, Endpoint *b, double now, double until);
 void simulate(Endpoint *a, Endpoint *b, double until);
 void audit_publication(Endpoint *, Endpoint *, double end);

@@ -31,3 +31,13 @@ Board specimen(int unit) {
     b.physics.hysteresis = .58 * 3.3 - b.threshold;
     return b;
 }
+
+Load pad_load(Board b, unsigned pin) {
+    Load l = (pin & 4) ? drive_high(b.background, b.diode.supply, b.drive_conductance)
+                       : (Load){.background = b.background};
+    double upper = (pin & 2 ? 1000 / b.pull_up_kohm : 0) + l.conductance;
+    double lower = pin & 1 ? 1000 / b.pull_kohm : 0;
+    l.conductance = upper + lower;
+    if (l.conductance) l.bias = b.diode.supply * (upper / l.conductance);
+    return l;
+}

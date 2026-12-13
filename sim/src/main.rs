@@ -1,4 +1,5 @@
 mod cases;
+mod optical;
 mod save;
 use save::WALKER;
 #[path = "../../crates/sw-host/src/protocol/wire.rs"]
@@ -54,7 +55,15 @@ impl Device {
         machine.console.mask = 3;
         machine.dbg.stop_on_unimplemented = true;
         machine.write_flash(0, image).unwrap();
-        let mut time = Timeline::batched(&mut machine, cpi, cap).unwrap();
+        let mut time = if env::var_os("STICK_SIM_SERVICE").is_some() {
+            let mut profile = esp32s3::service::Profile::payload_only();
+            profile.issue = cpi;
+            profile.memory.mmio.latency = 8;
+            esp32s3::service::attach(&mut machine, profile).unwrap();
+            Timeline::default()
+        } else {
+            Timeline::batched(&mut machine, cpi, cap).unwrap()
+        };
         time.single_tick = cap == 1;
         machine.boot_rom();
         let mut device = Self {
