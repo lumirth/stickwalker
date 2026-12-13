@@ -4,13 +4,20 @@ A walker sends a zero with a flash and a one with darkness. Our detector
 is a bare photodiode plugged into a digital pin. What would let us say
 with confidence that a slot was dark?
 
-At 5 cm a 3.6 mW/sr walker puts 144 µW/cm² on axis. A 1.7 µs flash
-can remove 13.46 pC. Sixteen times less light still advances a charged
-node by a useful fraction of a microsecond under the right load.
-We get to choose that load, the instant to read the pin and how long
-to keep listening before committing to a byte.
+At 5 cm a 3.6 mW/sr walker puts 144 µW/cm² on axis. On a diode producing
+55 nA per µW/cm², a 1.7 µs flash can remove 13.46 pC. Lose fifteen
+sixteenths of the light and we still have 0.84 pC. On 10 pF that's
+84 mV. With a 4 µA discharge it's 210 ns. The ESP32-S3 has time to
+execute **50 clock cycles** in that difference alone.
 
-## Read the book
+We can choose the load, the instant to read the pin and how long to
+keep listening before committing to a byte. The other player decides
+when we need an answer.
+
+## The engineering
+
+Start with [Listening with one pin](design.md) for the receiver we build.
+Follow a question back to the physics or forward into a game.
 
 | Question | Chapter |
 | --- | --- |
@@ -24,98 +31,102 @@ to keep listening before committing to a byte.
 | When is a missing flash evidence? | [Inference and margin](inference.md) |
 | How else could we ask? | [Alternative instruments and readers](alternatives.md) |
 | What survives instruction timing and storage? | [The compiled sampler](g5.md) |
-| Does it work together and in time? | [A continuous conversation](conversation.md) |
-| What would we build? | [Engineering judgment](design.md) |
+| What does a whole conversation teach a desktop reader? | [A continuous conversation](conversation.md) |
+| Does the running game match the originals? | [Qualification](qualification.md) |
 
-For the underlying evidence see [parts and wiring](../docs/hardware/infrared.md),
-[identifying the peers](../docs/hardware/peers.md), [the games](../docs/protocol.md)
-and the [source archive](../SOURCES.md). [TASKS](../TASKS.md) describes
-the work between an experiment and a player using Connect.
+See [parts and wiring](../docs/hardware/infrared.md),
+[identifying the peers](../docs/hardware/peers.md),
+[the games](../docs/protocol.md) and [the source archive](../SOURCES.md)
+for the evidence behind the models.
 
-## A different instrument on every run
+## Follow one exchange
 
-`infrared/run field --first 61001 --count 120 --noise-mv 2` plays
-the actual game against a cartridge or original walker. Read one CSV
-row as two exchanges in the same surroundings. First give the player
-an original and score both ends, then give them a Stick. `g5` and
-`partner` are the peak irradiances reaching the two receivers after
-substitution, in µW/cm². `wrong` counts raw reader publications that
-disagree with the sender, before the game checks the packet.
-
-Change `--timing` to `posted`, `long` or `busy` to reprice the same
-operations. Use `--lumped` for the fast constant-capacitance comparison.
-Use `fringe` in place of `field` to reduce the original's drive,
-widen the beam search and explore weaker Stick transmitters. Pick an
-index with `--first N --count 1` to reproduce that pair. [The placements](qualify/field.c)
-and [assembly coordinates](qualify/assembly.c) are deterministic. Their
-relative frequencies describe coverage of the chosen space.
-
-## Run the lab
-
-From the repository root, use Python 3, Git and a C11 compiler with
-address and undefined-behavior sanitizers. The compiled studies also
-use Cargo and the [Xtensa toolchain](../docs/building.md#firmware).
-The cached PDFs and spectra are needed only to reproduce the source
-extractions. [Check the DS worker on ARM](../docs/protocol.md#checking-the-cartridge-on-arm)
-using the two pinned source files. No game ROM, save or device is needed.
+Run these from the repository root with Python 3, Git and a C11 compiler
+with address and undefined-behavior sanitizers. The lab builds in a
+temporary directory. Study names go to stderr. Give several names to
+share a build, or add `--sanitize` to instrument a longer C study.
 
 ```sh
 infrared/run
-infrared/run standard > /tmp/peers.csv
-infrared/run conversation envelope
-infrared/run compiled
+infrared/run field --first 61001 --count 12 --noise-mv 2 > /tmp/pairs.csv
+infrared/run route
 ```
 
-Pass multiple names to share a build. The runner creates a temporary
-tree and reports the study name on stderr. The default `check` runs
-`optics`, `sampling` and `peers` under sanitizers. Longer studies use
-optimized builds. Add `--sanitize` to instrument a longer C study.
+The first command checks the observer, circuits, sampling, peers, socket
+and game. In the second, read a CSV row as two attempts in the same
+surroundings. First give the player an original device and score both
+ends. Then give them a Stick. `g5` and `partner` are the peak irradiances
+reaching the two receivers after substitution in µW/cm². `wrong` counts
+raw reader publications that disagree with the sender, before the game
+checks the packet. A walker visit should finish with records on both
+devices. A second registration should end in a refusal.
 
-| Study | Use it to |
-| --- | --- |
-| `standard`, `turns` | Generate original-pair CSV or inspect every change of speaker, bus cost and residual |
-| `conversation`, `life` | Substitute the fast circuit across placements or integrate the curved circuit through selected full sessions |
-| `envelope`, `frontier` | Bracket required output and sweep launch phase, or separate erasure, refusal and voltage reserve |
-| `compiled`, `assembly` | Collect real guest words for the train reader or exercise packing, APB timing, contention and controls |
-| `placement`, `ambient`, `turn` | Run longer compiled studies of reset, background and our own send |
-| `headroom`, `edges`, `joint` | Investigate charge bounds, hidden slots and visibility during acquisition |
-| `cadence`, `map` | Explore phase arithmetic or export split counts by phase and unit |
-| `feedback`, `oscillator`, `shape` | Choose the next load from evidence, let crossings set the clock or move the pull |
-| `sweep` | Run the wider desktop sampler comparisons including many of the isolated studies |
+The last command starts with an empty game. Follow the save through
+pairing and sending, a visit, gift collection, return and the next walk.
+To see the same sequence with real instruction and bus costs,
+[boot the packaged firmware](../sim/README.md) with `sim/run journey`.
+Use the [ARM comparison](../docs/protocol.md#checking-the-cartridge-on-arm)
+to check the Game Card worker against the two pinned source files.
+The lab supplies its own game data. The PDFs and spectra are needed
+only for source extraction.
 
 ## Build a different receiver
 
-Follow one flash across the boundaries. Times in the circuit are µs,
-current µA, charge pC, conductance µS, capacitance pF and voltage V.
-The reader uses CPU cycles. The walker has a separate integer time grid.
+Keep the time and information boundaries. The circuit uses µs, µA, pC,
+µS, pF and volts. The Stick counts CPU cycles. The walker has its own
+integer time grid. A stronger decoder can spend more time, learn a
+clock from the light or exploit a guaranteed quiet interval. It still
+has to answer the other device on time.
 
-- [Physics](physics/light.h) turns a sender and a path into timed
-  irradiance. Substitute a different law in [voltage](physics/voltage.h)
-  or add an independent calculation. Check simple limits in
-  [isolation](checks/circuit.c) before looking at any decoder.
-- [Peers](peers/peer.h) turn light into RXD and serial events. The
-  [walker](peers/walker.c) uses verified game code. The [cartridge](peers/hgss.c)
-  implements one branch. Give a new peer its own clock and decisions.
-- [Instrument](instrument/bank.c) applies a schedule to the node.
-  [Placement](instrument/placement.c) chooses settings from answers.
-  The [bench adapter](bench/instrument.c) joins these to live illumination.
-  For an event-driven instrument schedule its own next event in
-  [the session](bench/session.c). A bank of reads is only one possible interface.
-- [Reader](reader/listen.h) gets counts, their timing and breaks. Feed
-  the same words to competing readers. Test inference independently
-  with [constructed records](bench/listener.c). Keep [sender truth](bench/observer.c)
-  on the scoring side. A new receiver should get no hints about the
-  peer's bytes, chosen gain, phase or the end of a packet.
-- [Studies](studies/) isolate mechanisms with extra freedoms. The
-  [sampling comparison](studies/sampling.h) gives its controller an
-  ideal reset and a timer. These choices belong to that trial. [LX7](lx7/)
-  replaces an assumed schedule with assembled instructions executing on
-  the independently tested [simulator](../sim/README.md). [Bench](bench/pair.c)
-  compares two live endpoints and the final game state.
+1. [Physics](physics/light.h) turns a sender and a path into timed
+   irradiance. Change the [circuit law](physics/voltage.h) here. Test
+   limiting cases in [isolation](checks/circuit.c).
+2. [Peers](peers/peer.h) turn light into RXD and serial events. The
+   [walker](peers/walker.c) runs verified game code. The [cartridge](peers/hgss.c)
+   has its own controller and console timing. [The port](bench/port.c)
+   lets the participant act on a pin and emit light while the peer runs.
+3. [The production game](../pokewalker/port/connect.c) asks to send and
+   listen. The [native adapter](qualify/play.c) connects it to the
+   [firmware](../main/infrared/) and [timed sampler](qualify/sampler.c).
+   Try a new decoder against those same observations. To change what the
+   Stick observes, replace the acquisition behind the send and listen
+   calls. A bank of reads is one possible interface.
+4. [Score both participants](qualify/play.c) from their independent
+   game images, transfers and timing. Keep sender bytes, signal
+   strength, electrical settings of the specimen and the end of
+   a packet on the scoring side. [Two Sticks](qualify/visit.c) run
+   separate games in the same room.
+5. The [desktop instrument](instrument/bank.c), [reader](reader/listen.h)
+   and [session](bench/session.c) give an idea more freedom. Try it with
+   a perfect timer, unlimited lookahead or an event-driven schedule.
+   Use [constructed records](bench/listener.c) to separate effects in
+   the reader from effects at the pin. [LX7](lx7/) replaces an assumed
+   schedule with assembled instructions executing on the simulated chip.
 
-A good investigation changes one cause while keeping its consequences
-together. Move a device and recompute the rays, shadow and return.
-Change an instruction and let subsequent actions move. To isolate what
-the reader lost, freeze the acquisition and vary only the interpretation.
-Try that on a success too. The [same byte at a new phase](conversation.md#what-one-success-can-hide)
+Hold the **cause** still. For a new reader keep the measurements and
+change the interpretation. For a new sampler let subsequent actions move
+in time. Move a player and recompute both rays, shadow and return. Try
+that on a success too. The [same byte at a new phase](conversation.md#what-one-success-can-hide)
 can teach more than a much harder test.
+
+## Choose a question
+
+For the complete comparison use `infrared/run qualify --full`. To
+revisit one [assembly](qualify/assembly.c) and [placement](qualify/field.c)
+pass `--first N --count 1` to a field study. Vary `--timing` or use
+`--lumped` to compare constant capacitance. `--noise-mv 2` applies
+a new threshold displacement up to 2 mV each recharge. The compiled
+studies use Cargo and the [Xtensa toolchain](../docs/building.md#firmware).
+
+| Studies under `infrared/run` | Question |
+| --- | --- |
+| `standard`, `turns` | Which originals can talk? Where does each speaker spend the time? |
+| `match`, `twins`, `cards` | What changes after substitution at the reference positions? |
+| `field`, `trips`, `visits` | What happens when both instruments, timing and room vary together? |
+| `distance`, `bearing`, `dome`, `tilt`, `fringe` | How do reach and aiming interact with the protruding diode? |
+| `weak`, `glare`, `shade` | What if a walker emits much less, a bright lamp flickers or a shadow moves? |
+| `diversity`, `socket` | How far can the components vary while preserving a packet or the diagnosis? |
+| `conversation`, `life`, `envelope`, `frontier` | Where does inference lose information retained in the circuit? |
+| `compiled`, `assembly`, `placement`, `ambient`, `turn` | What can the S3 do in a flash, between flashes and after sending? |
+| `headroom`, `edges`, `joint` | How much charge, visibility or confidence does a reading buy? |
+| `cadence`, `map`, `feedback`, `oscillator`, `shape`, `sweep` | Could changing the schedule or the load give a better measurement? |

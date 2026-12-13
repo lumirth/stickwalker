@@ -171,6 +171,10 @@ def validate(trial, first, rows):
             f"Expected {len(expected)} complete rows for {trial.name}, got {len(rows)}. Check the bench output."
         )
     for r, ref in zip(rows, expected):
+        if "price" in r and r["price"] != trial.clock:
+            raise ValueError(
+                f"Expected {trial.clock}, got {r['price']}. Run {trial.label()} at the requested timing."
+            )
         for field, x in zip(fields, ref):
             v = int(float(r["stagger"]) > 0) if field == "later" else type(x)(r[field])
             if v != x:
@@ -180,8 +184,8 @@ def validate(trial, first, rows):
 
 
 def gaps(profile, values):
-    """Ranges with a working control and a Stick success on either side."""
-    for loss in re.finditer(r"(?<=[=+])-+(?=[=+])", profile):
+    """Stick successes bracket a miss, even beyond the original's reach."""
+    for loss in re.finditer(r"(?<=[=+])[-.]+(?=[=+])", profile):
         a, b = loss.span()
         yield f"{values[a]:g}" if b == a + 1 else f"{values[a]:g}…{values[b - 1]:g}"
 

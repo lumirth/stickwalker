@@ -180,7 +180,7 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
                 losses += missed(i, cost, f, job == 2 ? DS_SEND : 0);
                 trials++;
             }
-        } else if (study == WEAK) {
+        } else if (study == WEAK || study == GLARE) {
             // Dim only the other walker's emitter. Keep even the orientation,
             // grip, start order and electrical perturbations for each comparison.
             Fixture f = draw(i, draw_unit(i, DRAW_ROLE) < .5, false, lumped, noise_mv);
@@ -188,6 +188,16 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
             f.path.drive[f.right] = 1.;
             f.intensity = fixture().intensity;
             f.response = fixture().response;
+            // Isolate the combined cost of a quarter-power walker
+            // and a bright flickering lamp at the reference distance.
+            if (study == GLARE) {
+                f.path.dc = 490;
+                f.path.lamp.peak = .05 * f.path.dc;
+                f.path.drive[!f.right] = .25;
+                losses += missed(i, cost, f, 0);
+                trials++;
+                continue;
+            }
             for (unsigned j = 1; j <= 4; j++) {
                 f.path.drive[!f.right] = 1. / (1u << j);
                 losses += missed(i, cost, f, 0);

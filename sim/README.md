@@ -138,7 +138,7 @@ The [host](../infrared/g5.md) checks timing and reads the words. This
 experiment needs neither the game nor the ROM.
 
 Use `infrared/run assembly placement ambient turn` for the extended
-controls. The [lab guide](../infrared/README.md#run-the-lab) covers
+controls. The [lab guide](../infrared/README.md#choose-a-question) covers
 the experiments and the separate live peer comparisons.
 
 ## Working on esp32sim

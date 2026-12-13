@@ -101,8 +101,13 @@ class Score(unittest.TestCase):
             return list(gaps(profile, range(len(profile))))
 
         self.assertEqual(find("--==--=+-+--"), ["4…5", "8"])
-        self.assertEqual(find("++-.-==..."), [])
+        self.assertEqual(find("++-.-==..."), ["2…4"])
+        self.assertEqual(find("===+++.+.."), ["6"])
         self.assertEqual(find("..=--"), [])
+
+    def test_cost_is_part_of_the_comparison(self):
+        with self.assertRaisesRegex(ValueError, "Run field-heavy"):
+            assess(Trial("field", clock="heavy"), 601, [MEETING | {"price": "grid"}])
 
     def test_saves_beyond_first_attempt(self):
         rows = [

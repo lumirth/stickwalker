@@ -345,7 +345,7 @@ void standard(bool expanded);
 
 int main(int argc, char **argv) {
     static const char *const studies[] = {
-        [FIELD] = "--field", [FRINGE] = "--fringe", [WEAK] = "--weak",
+        [FIELD] = "--field", [FRINGE] = "--fringe", [WEAK] = "--weak", [GLARE] = "--glare",
         [DISTANCE] = "--distance", [BEARING] = "--bearing",
         [DOME] = "--dome", [TILT] = "--tilt", [SHADE] = "--shade"};
     for (unsigned i = 0; i < sizeof(studies) / sizeof(*studies); ++i) {
