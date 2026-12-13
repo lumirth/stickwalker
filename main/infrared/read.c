@@ -46,7 +46,9 @@ static unsigned highs(const uint16_t *ring, unsigned i) { return ring[i & (IR_RI
 // The trigger compares readings three banks apart on either side of a
 // low. At the working cadence that is about half a slot. Even a split
 // flash usually leaves the higher reading quiet. Take the lowest such
-// reference over the train. A strong signal needs only local shoulders.
+// reference over the settled train. Tracking holds quiet in [4,6].
+// Allow the two shoulders to wander across that range. A depth of
+// five still leaves at least three counts of contrast.
 enum { FLANK = 8, LAG = 3 };
 
 static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end)
@@ -58,8 +60,8 @@ static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end)
             unsigned p = highs(ring, j - LAG);
             if (p < floor) floor = q > p ? q : p;
         }
-        if (j >= begin + FLANK && j + FLANK < end && highs(ring, j - FLANK) >= q + 4 &&
-            highs(ring, j + FLANK) >= q + 4)
+        if (j >= begin + FLANK && j + FLANK < end && highs(ring, j - FLANK) >= q + 5 &&
+            highs(ring, j + FLANK) >= q + 5)
             return 0;
     }
     return floor;
@@ -92,7 +94,8 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     const unsigned period = rx->period;
     if (period < IR_PERIOD_MIN || period > IR_PERIOD_MAX || end - i <= 2 * FLANK)
         return PW_IR_INVALID;
-    unsigned floor = quiet_floor(ring, i, end);
+    // The first flank may still be moving off a rail on entry.
+    unsigned floor = quiet_floor(ring, i + FLANK, end);
     unsigned early = leading_floor(ring, i + FLANK, first, floor);
     Train train = {.wire = wire, .tolerance = (3 * period + 1) / 2};
     int t = 0, begin = -1, last = 0;

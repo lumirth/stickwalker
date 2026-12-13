@@ -40,6 +40,28 @@ static void decode(unsigned period, double baud, unsigned start, unsigned count)
            "Reject a discontinuous clock in the read window");
 }
 
+// One train starts with four low readings while tracking settles.
+// The other has unusually high shoulders on its start. On both,
+// the second data bit is represented by a dip of just one count.
+static void settled(void) {
+    Receiver rx = {.period = 300};
+    for (unsigned q = 4; q <= 5; ++q) {
+        for (unsigned i = 0; i < 120; ++i)
+            put(i, rx.period, q);
+        if (q == 4) {
+            for (unsigned i = 1; i <= 4; ++i)
+                put(i, rx.period, 3);
+        } else {
+            put(57, rx.period, 6);
+            put(73, rx.period, 6);
+        }
+        put(65, rx.period, 2);
+        put(79, rx.period, q - 1);
+        assert(ir_decode(&rx, words, 68, 120, wire) == 1 && wire[0] == 0xfd &&
+               "Estimate quiet after settling and keep one-count data beside a deeper start");
+    }
+}
+
 static void shallow(void) {
     const unsigned start = IR_RING;
     const unsigned end = start + 100;
@@ -149,6 +171,7 @@ int main(void) {
         decode(period, 113250, 2 * IR_RING - 4, 136);
         decode(period, 117150, 4 * IR_RING + 15, 136);
     }
+    settled();
     shallow();
     prefix();
     puts("Read all bytes, drift, shallow contrasts, ring wrap and timing errors");

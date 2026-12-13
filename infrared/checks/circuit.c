@@ -240,7 +240,37 @@ static void whole_session_solver(void) {
     assert(worst < .00025 && "Reduce the voltage or RC step in propagate()");
 }
 
+// At the same steady current, release-to-trip time divided by time
+// per volt at the crossing equals Q_to_trip / C_at_trip. Sweep the
+// assembly coordinates with both C(V) laws. The result sets the scale
+// for measuring slope with a clock alone.
+static void free_discharge(void) {
+    double lo = INFINITY, hi = 0;
+    for (unsigned group = 0; group < 16; ++group) {
+        Board b = specimen(0);
+        b.physics.smooth_cap = group & 1;
+        b.diode.fixed_pf = group & 2 ? 6 : 2;
+        b.diode.junction_scale = group & 4 ? 1.15 : .85;
+        b.diode.supply = group & 8 ? 3.5 : 3.1;
+        for (int i = 0; i <= 74; ++i) {
+            double trip = b.diode.supply * (1.15 + .01 * i) / 3.3;
+            double dv = (b.diode.supply - trip) / 256;
+            double q = 0;
+            for (int step = 0; step < 256; ++step)
+                q += dv * capacitance(b, trip + (step + .5) * dv);
+            double scale = q / capacitance(b, trip);
+            lo = fmin(lo, scale);
+            hi = fmax(hi, scale);
+        }
+    }
+    printf("Free discharge Q/C at trip %.3f–%.3f V, %.2f–%.2f mV per 1/256 of the time\n", lo, hi,
+           lo * 1000 / 256, hi * 1000 / 256);
+    assert(lo >= 1.2 && hi <= 2.1 &&
+           "Recalculate spacing from free discharge across the new capacitance or trip range");
+}
+
 void check_circuit(void) {
+    free_discharge();
     whole_session_solver();
     recovery();
     sensitivity();

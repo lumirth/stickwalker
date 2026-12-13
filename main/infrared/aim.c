@@ -6,7 +6,9 @@
 enum {
     TARGET = 5,      // retain headroom for an earlier crossing
     NOMINAL = 309,   // ~1.29 us per bank
+    LONG_BANK = 408, // five banks per bit at the fast end of the clock allowance
     DELAY_TEST = 72, // additional loop iterations in the timing probe
+    PULL_ONLY = 7,
     NO_SOLUTION = 100
 };
 
@@ -17,6 +19,7 @@ typedef struct {
     // Time in cycles scaled by DELAY_TEST to retain the fractional estimate.
     int price, base;
     int cost;
+    int min_stride; // spacing on a free slope, or PULL_ONLY
 } Search;
 
 typedef struct {
@@ -29,7 +32,7 @@ static Reading ask(Search *s, Exposure gate)
     s->probe(s->ctx, gate, w);
     int sum = 0, lo = IR_READS, hi = 0;
     unsigned total = 0;
-    // Two sightings about half a bit apart. Keep the higher count.
+    // Two sightings four banks apart. Keep the higher count.
     // An isolated flash can only depress one of the two readings.
     for (int i = 2; i < IR_CAL; ++i) {
         total += (w[i] - w[i - 1]) & IR_STAMP;
@@ -47,17 +50,23 @@ static int distance(int d) { return d < 0 ? -d : d; }
 
 static bool coarse(const Search *s) { return s->price >= 3 * DELAY_TEST / 2; }
 
-// A long free discharge gives a useful lower bound on signal gain.
-// Spend part of that gain on spacing reads farther apart. The other
-// slopes have a controlled load and can be queried directly.
-static bool slow_fall(const Search *s, Exposure e)
+// At steady current, T_free = Q_to_trip / I. Voltage per count on
+// the final open slope is Q_to_trip / C_at_trip times stride / T_free.
+// The first ratio is about 1.2–2.1 V across the assembly study. Ask
+// which spacing gives us roughly 5 mV or more. Allow about 80 steps
+// from release through the two switches and the first few reads.
+static int spacing(Search *s)
 {
-    return e.start == OPEN && e.finish == OPEN && e.after > 210 && e.stride == 1 && !coarse(s);
+    for (int stride = 1; stride <= 5; stride += 2) {
+        Exposure e = {OPEN, OPEN, OPEN, 1, 1, 256 * stride - 80, 1};
+        if (ask(s, e).mean <= 3) return stride;
+    }
+    return PULL_ONLY;
 }
 
 // Reserve about 42 ns in which to advance a falling read. At
 // 35 µA this is 1.46 pC of adjustment, more than a 1 µA shift
-// over the full exposure. Spend the rest of the pull early.
+// over a nominal bank. Spend the rest of the pull early.
 static int finish_time(const Search *s)
 {
     return (10 * DELAY_TEST + s->price / 2) / s->price;
@@ -67,10 +76,11 @@ static void consider(Search *s, Exposure e, Reading r)
 {
     if (r.low < 3 || r.high > 7 || r.period < IR_PERIOD_MIN ||
         r.period > IR_PERIOD_MAX) return;
-    // Prefer quiet counts that repeat, then a bank near the middle
-    // of the optical pulse. A falling pull trades contrast for stability.
+    // A controlled final slope and expensive reads can spend most of a
+    // short flash on a single count. Integrate for more of the pulse.
     int cost = distance(TARGET - r.mean) * 4 + (r.high - r.low) * 5;
-    cost += distance(r.period - 312) / 30;
+    int target = coarse(s) && e.finish != OPEN ? LONG_BANK : 312;
+    cost += distance(r.period - target) / 30;
     if (ir_direction(e) < 0) {
         if (e.after < 5 || r.low < 4 || r.high > 6) return;
         // Lengthen both pulls equally. If the falling pull wins, the
@@ -91,33 +101,7 @@ static void consider(Search *s, Exposure e, Reading r)
         int reserve = coarse(s) ? 10 : 16;
         if (e.after < reserve) cost += 2 * (reserve - e.after);
         if (e.stride > 1) cost += 2;
-        // If a brief nudge already brings the falling edge into range,
-        // ambient supplies most of the discharge. Preserve fine spacing.
-        if (e.start == DOWN && e.before < 12 && e.stride > 1 && !coarse(s)) return;
-        if (slow_fall(s, e)) cost += 9;
-        if (e.start == DOWN) {
-            // Price one extra early pull in units of read spacing. Near
-            // the beginning of the final slope there may be too little
-            // delay left to do this. Take charge off for *less* time and
-            // read later instead. A clipped result in either direction
-            // tells us to try wider spacing or a controlled final slope.
-            // A change of three steps can move the crossing outside
-            // the aperture. Use the wider spacing to follow changes
-            // in the background when each step costs two cycles.
-            int allowance = coarse(s) ? 15 * e.stride : 4 + 2 * e.stride;
-            Exposure test = e;
-            if (e.after > allowance) {
-                test.before += 3;
-                test.after -= allowance;
-                if (ask(s, test).mean < 2) return;
-            } else {
-                if (e.before <= 3) return;
-                test.before -= 3;
-                test.after += allowance;
-                if (ask(s, test).mean > 7) return;
-            }
-            if (coarse(s)) cost += e.stride == 1 ? 5 : -1;
-        }
+        if (e.start != UP && e.stride < s->min_stride) return;
     }
     if (cost < s->cost) {
         s->best = (Receiver){e, r.period, r.mean, r.high - r.low};
@@ -148,7 +132,7 @@ static void center(Search *s, Exposure e, Reading r)
     // Center between the fifth and sixth reads. Widening the spacing
     // by two moves that midpoint by 4.5 × 2 delay steps.
     if (e.finish == OPEN && e.after >= 24 && s->cost > 2 &&
-        (e.start == DOWN || slow_fall(s, e))) {
+        (e.start == DOWN || s->min_stride > 1)) {
         e.stride = 3;
         e.after -= 9;
         r = ask(s, e);
@@ -195,7 +179,7 @@ static void balance(Search *s, Exposure base)
             // On a shallow landing, the nearest two pull durations
             // can put the crossing on opposite sides of all eight
             // reads. Give both a chance to land in a wider aperture.
-            if (s->cost >= 12 && e.start == DOWN && e.finish == OPEN && coarse(s)) {
+            if (s->cost > 4 && e.start == DOWN && e.finish == OPEN && coarse(s)) {
                 int delta = r.mean > TARGET ? 1 : -1;
                 e.before += delta;
                 e.after -= delta;
@@ -244,7 +228,12 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
     int n = loops(&s, NOMINAL);
     Exposure open = {OPEN, OPEN, OPEN, 1, 1, n - 2, 1};
     Reading r = ask(&s, open);
-    center(&s, open, r);
+    // If the free discharge already passed the reads, its slope is
+    // adequate. Otherwise find the shortest useful spacing. At one
+    // cycle per step even a three-step spacing can sometimes land
+    // on an entirely free discharge within the UART time budget.
+    s.min_stride = r.mean == IR_READS ? spacing(&s) : 1;
+    if (s.min_stride == 1 || (s.min_stride == 3 && !coarse(&s))) center(&s, open, r);
     if (s.cost > 2 && r.mean == 0) {
         // Ambient light alone discharges the pad too soon. Oppose it,
         // then let it finish the job. Try the shortest possible hold
@@ -277,17 +266,22 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
     } else if (s.cost > 2 && r.mean == IR_READS) {
         // In low light, take charge off early to preserve the whole
         // signal. If the landing is too flat add a short final pull.
-        balance(&s, (Exposure){DOWN, OPEN, OPEN, 1, 1, n - 2, 1});
-        if (coarse(&s) && s.cost > 2)
-            balance(&s, (Exposure){DOWN, OPEN, OPEN, 1, 1, loops(&s, 380) - 2, 1});
+        if (s.min_stride != PULL_ONLY) balance(&s, (Exposure){DOWN, OPEN, OPEN, 1, 1, n - 2, 1});
+        if (coarse(&s)) {
+            n = loops(&s, 380);
+            if (s.min_stride != PULL_ONLY && s.cost > 2)
+                balance(&s, (Exposure){DOWN, OPEN, OPEN, 1, 1, n - 2, 1});
+        }
         int tail = finish_time(&s);
         if (s.cost > 4) balance(&s, (Exposure){DOWN, OPEN, DOWN, 1, n - tail - 1, tail, 1});
         if (s.cost >= 10) {
-            n = loops(&s, 365);
+            n = loops(&s, coarse(&s) ? LONG_BANK : 365);
             balance(&s, (Exposure){DOWN, OPEN, DOWN, 1, n - tail - 1, tail, 1});
             rising(&s);
         }
-        if (s.cost >= 14) {
+        // A late pull attenuates all the integrated signal. Reserve
+        // it for a board with no stable crossing on the other slopes.
+        if (s.cost == NO_SOLUTION) {
             Exposure late = {OPEN, OPEN, DOWN, 1, n - tail - 1, tail, 1};
             center(&s, late, ask(&s, late));
         }
