@@ -65,7 +65,8 @@ static int finish_time(const Search *s)
 
 static void consider(Search *s, Exposure e, Reading r)
 {
-    if (r.low < 3 || r.high > 7 || r.period < 225 || r.period > 420) return;
+    if (r.low < 3 || r.high > 7 || r.period < IR_PERIOD_MIN ||
+        r.period > IR_PERIOD_MAX) return;
     // Prefer quiet counts that repeat, then a bank near the middle
     // of the optical pulse. A falling pull trades contrast for stability.
     int cost = distance(TARGET - r.mean) * 4 + (r.high - r.low) * 5;

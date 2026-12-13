@@ -7,6 +7,8 @@ enum {
     IR_RING = 16384,
     IR_CAL = 10,
     IR_READS = 8,
+    IR_PERIOD_MIN = 225,
+    IR_PERIOD_MAX = 420,
     IR_STAMP = 4095,
     IR_GAP = 400 * 240, // µs to cycles at 240 MHz
     IR_HEAD = 512,      // retain weak leading characters before the first deep dip

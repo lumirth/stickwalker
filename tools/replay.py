@@ -93,7 +93,7 @@ def listen(radio, report):
     if not report["listen"]:
         return
     state = report["last"]
-    check(240 <= state["period"] <= 420 and len(state["gate"]) == 7, "Invalid receiver setting.")
+    check(0 < state["period"] <= 0xFFFF and len(state["gate"]) == 7, "Invalid receiver setting.")
     rx = Receiver(Exposure(*state["gate"]), state["period"], state["quiet"], state["spread"])
     first, end = report["first"], report["end"]
     check(0 <= first <= 0x7FFFFFFF and 0 < end < 0x7FFFFFFF, "Invalid sample indices.")

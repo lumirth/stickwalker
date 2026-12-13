@@ -11,3 +11,6 @@ idf_component_register(
     WHOLE_ARCHIVE
     EMBED_FILES "board/bmi270_config.bin")
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra)
+# Process a full G5 ring inside the peer timeout. At -Os the compiler
+# emits two out-of-line calls per bank just to extract the high counts.
+set_source_files_properties("infrared/read.c" PROPERTIES COMPILE_OPTIONS "-O2")

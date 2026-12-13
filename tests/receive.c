@@ -55,8 +55,18 @@ static void shallow(void) {
     put(start + 8, 300, 4);
     assert(ir_decode(&rx, words, start, end, wire) == 1 && wire[0] == 0xfe);
     put(start + 46, 300, 4);
+    assert(ir_decode(&rx, words, start, end, wire) == PW_IR_INVALID &&
+           "Reject a shallow off-clock mark instead of erasing a plausible data flash");
+    put(start + 46, 300, 5);
+    put(start + 7, 300, 5);
+    put(start + 8, 300, 5);
+    put(start + 21, 300, 4);
+    assert(ir_decode(&rx, words, start, end, wire) == 1 && wire[0] == 0xfb &&
+           "Keep a shallow flash on a stable plateau");
+    put(start - 15, 300, 4);
+    put(start - 12, 300, 4);
     assert(ir_decode(&rx, words, start, end, wire) == 1 && wire[0] == 0xff &&
-           "A one-count dip is ambiguous in the presence of isolated noise");
+           "Recognize one-count variation even when no four consecutive readings are low");
     assert(ir_decode(&rx, words, INT32_MAX, end, wire) == 0);
     assert(ir_decode(&rx, words, start, start + IR_RING - IR_HEAD, wire) == PW_IR_INVALID);
 }
@@ -93,30 +103,49 @@ static void prefix(void) {
            "Recover a split mark when the tracking loop moves during a flash");
 }
 
-// Every point on a flat bottom is at most six samples from each
-// shoulder only in their intersection. A width of eleven leaves one
-// such point, a width of twelve leaves none. Check all count pairs
+// Every point on a flat bottom is at most eight samples from each
+// shoulder only in their intersection. A width of fifteen leaves one
+// such point, a width of sixteen leaves none. Check all count pairs
 // directly, including carries into neighboring lanes and through wrap.
 static void shoulders(void) {
     const unsigned start = IR_RING - 5;
     Receiver rx = {.period = 300};
     for (unsigned q = 0; q <= IR_READS; ++q)
         for (unsigned high = q; high <= IR_READS; ++high)
-            for (unsigned width = 1; width <= 13; ++width) {
+            for (unsigned width = 1; width <= 17; ++width) {
                 for (unsigned i = start - IR_HEAD; i < start + 64; ++i)
                     put(i, 300, i >= start && i < start + width ? q : high);
                 int got = ir_decode(&rx, words, start, start + 64, wire);
-                bool dip = (high >= q + 2 && width <= 11) || (high == q + 1 && width == 2);
+                bool dip = (high >= q + 2 && width <= 15) || (high == q + 1 && width <= 3);
                 assert((dip ? got == 1 && wire[0] == 0xff : got == PW_IR_INVALID) &&
-                       "Require a higher shoulder in each six-sample window");
+                       "Check the eight-lane shoulder test and the three-bank quiet estimate");
             }
 }
 
+static void drift(void) {
+    // Retard the reads by one two-cycle instruction per bank, then
+    // hold the new timing. The accumulated change can exceed 96.
+    const unsigned start = 100, length = 210;
+    unsigned stamp = 0;
+    Receiver rx = {.period = 300};
+    for (unsigned i = 0; i < length; ++i) {
+        stamp += 300 + (i < 60 ? i * 2 : 120);
+        unsigned q = i == start || i == start + 10 ? 1 : 5;
+        words[i] = (q << 12) | (stamp & IR_STAMP);
+    }
+    assert(ir_decode(&rx, words, start + 3, length, wire) == 1 && wire[0] == 0xfd &&
+           "Follow incremental tracking through the full adjustment range");
+    words[start + 5] += 110;
+    assert(ir_decode(&rx, words, start + 3, length, wire) == PW_IR_INVALID &&
+           "Reject a single stall even after settling at a new cadence");
+}
+
 int main(void) {
+    drift();
     shoulders();
     for (int i = 0; i < 256; ++i)
         decode(303, 115200, 12 * IR_RING - 100 + i, 1);
-    for (unsigned period = 240; period <= 420; period += 3) {
+    for (unsigned period = IR_PERIOD_MIN; period <= IR_PERIOD_MAX; period += 3) {
         decode(period, 113250, 2 * IR_RING - 4, 136);
         decode(period, 117150, 4 * IR_RING + 15, 136);
     }

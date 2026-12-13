@@ -1,4 +1,5 @@
 #include "radio.h"
+#include <stdlib.h>
 
 // Time relative to each 8N1 start bounds oscillator error to one
 // character, whether this is the first byte or number 136.
@@ -39,60 +40,86 @@ static bool mark(Train *train, int when)
 
 static unsigned highs(const uint16_t *ring, unsigned i) { return ring[i & (IR_RING - 1)] >> 12; }
 
+// The trigger compares readings three banks apart on either side of a
+// low. At the working cadence that is about half a slot. Even a split
+// flash usually leaves the higher reading quiet. Take the lowest such
+// reference over the train. A strong signal needs only local shoulders.
+enum { FLANK = 8, LAG = 3 };
+
+static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end)
+{
+    unsigned floor = IR_READS;
+    for (unsigned j = begin + LAG; j < end; ++j) {
+        unsigned q = highs(ring, j);
+        if (q < floor) {
+            unsigned p = highs(ring, j - LAG);
+            if (p < floor) floor = q > p ? q : p;
+        }
+        if (j >= begin + FLANK && j + FLANK < end && highs(ring, j - FLANK) >= q + 4 &&
+            highs(ring, j + FLANK) >= q + 4)
+            return 0;
+    }
+    return floor;
+}
+
+// Before the first trigger we can also recognize a level punctuated
+// exclusively by split flashes. A later change of background would
+// otherwise erase entire leading characters. Stop before the trigger's
+// own three samples on either side. The UART still checks every mark.
+static unsigned leading_floor(const uint16_t *ring, unsigned begin, unsigned first, unsigned floor)
+{
+    if (!floor || first <= begin + 2 * LAG) return floor;
+    unsigned high = highs(ring, begin);
+    if (high <= floor) return floor;
+    for (unsigned j = begin; j + 2 * LAG < first; ++j) {
+        unsigned q = highs(ring, j);
+        if (q == high) continue;
+        if (q + 1 != high || highs(ring, j + 1) != q || highs(ring, j + 2) != high) return floor;
+        j += 2;
+    }
+    return high;
+}
+
 int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, unsigned end,
               uint8_t wire[PW_IR_CAPACITY])
 {
     if (first >= end) return 0;
     if (end - first >= IR_RING - IR_HEAD) return PW_IR_INVALID;
     unsigned i = first > IR_HEAD ? first - IR_HEAD : 0;
-    const unsigned offset = 6;
-    if (end - i <= 2 * offset) return PW_IR_INVALID;
-    // A flash fits in fewer than four banks at the intended cadence.
-    // Where quiet repeats, even a one-count dip can therefore be light.
-    // The weakest four-bank maximum is the most conservative common
-    // reference. Deep excursions justify using just the local flanks.
-    unsigned floor = IR_READS;
-    for (unsigned j = i + 4; j + 1 < end; ++j) {
-        unsigned q = highs(ring, j);
-        if (q < floor && highs(ring, j - 1) < floor &&
-            highs(ring, j - 2) < floor && highs(ring, j - 3) < floor) {
-            floor = q;
-            for (unsigned k = 1; k <= 3; k++) {
-                unsigned v = highs(ring, j - k);
-                if (v > floor) floor = v;
-            }
-        }
-        if (j >= i + offset && j + offset < end && highs(ring, j - offset) >= q + 4 &&
-            highs(ring, j + offset) >= q + 4) {
-            floor = 0;
-            break;
-        }
-    }
-    Train train = {.wire = wire, .tolerance = (3 * rx->period + 1) / 2};
+    const unsigned period = rx->period;
+    if (period < IR_PERIOD_MIN || period > IR_PERIOD_MAX || end - i <= 2 * FLANK)
+        return PW_IR_INVALID;
+    unsigned floor = quiet_floor(ring, i, end);
+    unsigned early = leading_floor(ring, i + FLANK, first, floor);
+    Train train = {.wire = wire, .tolerance = (3 * period + 1) / 2};
     int t = 0, begin = -1, last = 0;
-    // Two sliding windows, one on each side of the candidate. Pack six
-    // counts into five-bit lanes. To test x >= q+2 add 14-q to x and
-    // look for bit four. Counts are 0..8 so carries stay inside a lane.
-    // The two unused high bits never contribute to the result.
-    const uint32_t ones = 0x02108421u;
+    // Eight counts per register. For q <= 6, x + (6 - q) has bit
+    // three set exactly when x >= q + 2. Even x = 8 gives at most
+    // fourteen, so no carry can cross a four-bit lane.
+    const uint32_t ones = 0x11111111u;
     uint32_t left = 0, right = 0;
-    for (unsigned d = 0; d < offset; ++d) {
-        left = (left << 5) | highs(ring, i + d);
-        right = (right << 5) | highs(ring, i + offset + d);
+    for (unsigned d = 0; d < FLANK; ++d) {
+        left = (left << 4) | highs(ring, i + d);
+        right = (right << 4) | highs(ring, i + FLANK + d);
     }
-    for (i += offset; i + offset < end; i++) {
-        right = (right << 5) | highs(ring, i + offset);
+    unsigned previous = (ring[(i + FLANK - 1) & (IR_RING - 1)] -
+                         ring[(i + FLANK - 2) & (IR_RING - 1)]) & IR_STAMP;
+    for (i += FLANK; i + FLANK < end; i++) {
+        right = (right << 4) | highs(ring, i + FLANK);
         unsigned dt = (ring[i & (IR_RING - 1)] - ring[(i - 1) & (IR_RING - 1)]) & IR_STAMP;
-        if (dt < rx->period / 2 || dt > rx->period + 96) return PW_IR_INVALID;
+        // Tracking changes the final delay one step at a time. A slow
+        // drift can accumulate much more than one discontinuity would.
+        if (dt < period / 2 || dt > period + 4 * IR_RETARD || abs((int)dt - (int)previous) > 96)
+            return PW_IR_INVALID;
+        previous = dt;
         t += dt;
         unsigned q = highs(ring, i);
-        uint32_t bias = (14 - q) * ones;
-        bool fall = (left + bias) & (ones << 4);
-        bool rise = (right + bias) & (ones << 4);
-        left = (left << 5) | q;
-        // In a train with drift, measure depth from both sides. A
-        // change in one direction alone supplies no local contrast.
-        if (q >= floor && (!fall || !rise)) continue;
+        uint32_t bias = (6 - q) * ones;
+        bool fall = (left + bias) & (ones << 3);
+        bool rise = (right + bias) & (ones << 3);
+        left = (left << 4) | q;
+        unsigned quiet = i + 2 * LAG < first ? early : floor;
+        if (q >= quiet && (q > 6 || !fall || !rise)) continue;
         if (begin >= 0 && t - last > 960) {
             if (!mark(&train, (begin + last) / 2)) return PW_IR_INVALID;
             begin = -1;
