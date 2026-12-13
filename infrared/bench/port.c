@@ -1,10 +1,11 @@
 #include "port.h"
-#include "pad.h"
+#include "outcome.h"
 #include "session.h"
 #include "stroll.h"
 #include <assert.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 struct Port {
     Endpoint *stick, *remote;
@@ -31,28 +32,64 @@ static void illuminate_pad(void *pin, Span span) {
     pad_until(&p->pad, &p->in, span.end);
 }
 
-Port *port_new(double pf, double pull, double falling, double rising, double current, unsigned mode,
-               double cm, double strength) {
+Fixture fixture(void) {
+    return (Fixture){.board = specimen(0),
+                     .path = facing,
+                     .intensity = 16,
+                     .response = .5,
+                     .echo = 4,
+                     .period = 4000,
+                     .seed = 0x5317eac3,
+                     .light = {.trip_mv = 1, .seed = 0x45557a91}};
+}
+
+Port *port_k150(const Setup *in, unsigned mode) {
+    Fixture x = fixture();
+    Board *b = &x.board;
+    b->diode.fixed_pf = in->pf;
+    b->diode.supply = in->supply;
+    b->diode.sensitivity = in->sensitivity;
+    b->pull_kohm = b->pull_up_kohm = in->pull;
+    b->threshold = in->supply * in->falling;
+    b->physics.hysteresis = (in->rising - in->falling) * in->supply;
+    b->background = -in->leakage;
+    x.light.trip_mv = in->noise;
+    x.light.ripple_ua = in->ripple;
+    x.light.hz = in->hz;
+    x.path.cm = in->cm;
+    x.path.yaw = in->yaw;
+    x.path.throughput = in->loss;
+    x.path.dc = in->dc;
+    x.path.stagger = in->stagger;
+    x.path.program_us = 5000;
+    return port_new(&x, mode);
+}
+
+Port *port_new(const Fixture *f, unsigned mode) {
     Port *p = calloc(1, sizeof(*p));
     assert(p);
-    p->pad.board = specimen(0);
-    p->pad.board.diode.fixed_pf = pf;
-    p->pad.board.pull_kohm = p->pad.board.pull_up_kohm = pull;
-    p->pad.board.threshold = 3.3 * falling;
-    p->pad.board.physics.hysteresis = (rising - falling) * 3.3;
-    p->pad.board.background = current;
+    Trial t = f->path;
+    p->pad.board = f->board;
+    p->pad.board.background += t.dc * f->board.diode.sensitivity;
+    p->pad.environment = f->light;
     p->stick = station(koi6002ae, 0);
     p->stick->pin = p;
     p->stick->illuminate_pin = illuminate_pad;
-    p->stick->part.tx.intensity = 8;
-    p->echo = .2;
-    p->remote = station(mode ? koi6713bt : koi6002ae, 0);
-    p->remote->part.tx.intensity *= strength;
-    p->remote->path = p->stick->path = (Path){cm, 1};
+    configure_endpoint(p->stick, t, 0, 1);
+    p->stick->part.tx.intensity = f->intensity * f->response * t.drive[0];
+    // Reflection is local to the emitter. The path to the other receiver
+    // can change with aim without altering the direct light on our diode.
+    double normalized = irradiance(p->stick->path, f->response);
+    p->echo = normalized ? f->echo / normalized : 0;
+    p->remote = station(mode ? koi6713bt : f->older ? koi6002a : koi6002ae, mode ? 0 : t.stagger);
     if (mode) {
-        console_data(&p->job, 0x5317eac3, true);
+        console_data(&p->job, f->seed, !f->plain);
         p->job.mode = mode;
-        p->cartridge = (Cartridge){.period = 4000,
+        if (mode == DS_UPDATE) {
+            p->job.course[0] = 133;
+            p->job.trainer[4] ^= 1;
+        }
+        p->cartridge = (Cartridge){.period = f->period,
                                    .pause = 1000,
                                    .spi_byte = 4,
                                    .processing = 80,
@@ -62,12 +99,14 @@ Port *port_new(double pf, double pull, double falling, double rising, double cur
         p->remote->next = p->cartridge.period;
     } else {
         provision(&p->original, 44, WALKER_SSU);
-        p->original.storage.program = 5000 * GRID_PER_US;
         p->original.image[0x8f00 + 140 + 16] = 108;
         p->original.state.dailySteps = 101;
         p->original.state.hourSteps = 11;
+        p->original.packet_delay = t.work;
         p->remote->walker = &p->original;
     }
+    configure_endpoint(p->remote, t, 1, 1);
+    p->remote->alternate = t.alternate;
     return p;
 }
 
@@ -124,4 +163,20 @@ unsigned port_sent(Port *p) {
 }
 unsigned port_received(Port *p) {
     return p->remote->received;
+}
+
+const char *port_verify(const Port *p, const uint8_t *before, const uint8_t *after) {
+    if (p->remote->cart)
+        return console_outcome(&p->job, before, after);
+    const uint8_t *original = p->original.image;
+    const char *problem = visitor_outcome(original, before);
+    if (problem)
+        return problem;
+    if (original[0xce80 + 72] != 108 || original[0xce80 + 0x8c + 132] != 9)
+        return "reward and diary on original";
+    if (memcmp(after + 0xf6c0, "\0\0\0\x65\0\x0b", 6))
+        return "visitor daily and hourly steps";
+    if (after[0xce80 + 72] != 109 || after[0xce80 + 76])
+        return "visitor gift exactly once";
+    return meeting_outcome(before, after, original);
 }

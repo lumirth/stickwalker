@@ -3,6 +3,7 @@
 #include "../../tests/game.h"
 #include "bytes.h"
 #include "hgss.h"
+#include "outcome.h"
 #include "pokewalker_host.h"
 #include "stroll.h"
 #include <assert.h>
@@ -218,7 +219,16 @@ static void enter(TrialGame *t) {
     assert(t->host.frames >= before + 2 && "Present both connection frames");
 }
 
+static void verify_result(const char *mismatch) {
+    if (mismatch) {
+        fprintf(stderr, "Wrong retained data: %s\n", mismatch);
+        abort();
+    }
+}
+
 static void operate(TrialGame *t, HgssJob *j, DsMode mode, unsigned result, unsigned view) {
+    uint8_t before[65536], after[65536];
+    t->game->copy(before);
     j->mode = mode;
     t->ds = (Hgss){.job = j, .token = 0x1f85d602 ^ (uint32_t)t->host.now};
     enter(t);
@@ -231,6 +241,11 @@ static void operate(TrialGame *t, HgssJob *j, DsMode mode, unsigned result, unsi
         abort();
     }
     assert(!t->ds.errors);
+    t->game->copy(after);
+    if (result == 15)
+        verify_result(console_outcome(j, before, after));
+    else
+        assert(!memcmp(before, after, sizeof(before)) && "Keep the original save on refusal");
     if (result == 15)
         printf("Game %02x %s %u us flash, longest reply %u us, %u TX bytes\n", mode,
                j->compressed ? "LZ" : "plain", t->host.program_us, t->max_turn, t->sent);
@@ -330,12 +345,17 @@ static void check_meeting(bool lead, bool lost) {
     assert(!memcmp(w.image + 0xde24, j.record, sizeof(j.record)));
     assert(w.image[0xce80 + 0x8c + 132] == 9); // Higher step total, even index.
     assert(w.image[0xce80 + 72] == 108);
+    verify_result(visitor_outcome(w.image, before));
     if (!lost)
         play_until_home(&t);
     t.game->boot();
     t.game->copy(after);
     if (!lost) {
-        assert(!memcmp(after + 0xde24, w.image + 0xcc00, 548));
+        verify_result(meeting_outcome(before, after, w.image));
+        after[0xf410] ^= 4;
+        assert(meeting_outcome(before, after, w.image) &&
+               "Detect wrong artwork with valid rewards");
+        after[0xf410] ^= 4;
         assert(!memcmp(after + 0xf6c0, "\0\0\0\x65\0\x0b", 6));
         assert(after[0xce80 + 72] == 109 && after[0xce80 + 76] == 0);
         assert(after[0xce80 + 0x8c + 136 + 132] == 10);

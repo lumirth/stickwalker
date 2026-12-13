@@ -82,7 +82,7 @@ def archive(folder):
     sources = [
         "physics/pad", "physics/node", "physics/light", "physics/linear", "physics/specimen", "physics/voltage",
         "peers/peer", "peers/serial", "peers/hgss", "peers/walker", "peers/storage",
-        "bench/console_data", "bench/session", "bench/observer", "bench/instrument", "bench/port",
+        "bench/console_data", "bench/outcome", "bench/session", "bench/observer", "bench/instrument", "bench/port", "bench/path",
         "instrument/bank", "instrument/placement", "reader/listen", "reader/clock_fit",
         "reader/stream", "reader/receive", "reader/headroom",
     ]

@@ -3,6 +3,8 @@ pub const ALL: &[(&str, fn())] = &[
     ("blank", blank),
     ("connect", connect),
     ("pair", pair),
+    ("journey", journey),
+    ("lead", lead),
     ("walk", walk),
     ("settings", settings),
     ("usb", usb),
@@ -67,34 +69,73 @@ fn connect() {
     save::same_game(&before, &stick.export());
 }
 
+const SEND: u32 = 0x32;
+const MEET: u32 = 0;
+const COLLECT: u32 = 0x60;
+const RETURN: u32 = 0x40;
+const UPDATE: u32 = 0x52;
+
+// Inspect a USB export, then power cycle the K150, including its flash
+// controller and boot ROM. Each new connection starts from that flash.
+fn finish(stick: &mut Device, mode: u32, screen: &str, scene: optical::Scene) -> Vec<u8> {
+    let before = stick.export();
+    if save::registered(&before) {
+        stick.press(FRONT);
+    }
+    let outcome = stick.exchange_light(mode, 15, scene);
+    stick.screen(screen);
+    let after = stick.export();
+    outcome.verify(&before, &after);
+    *stick = Device::boot(&stick.machine.bus.flash, true);
+    save::same_game(&after, &stick.export());
+    after
+}
+
 fn pair() {
     let mut stick = Device::boot(&empty_flash(), true);
-    let before = stick.export();
-    assert!(!save::registered(&before));
-    stick.infrared(0x32, 15);
-    stick.screen("paired");
-    let after = stick.export();
-    assert!(save::registered(&after));
-    assert_eq!(after[0xed + 91] & 3, 3);
+    let after = finish(&mut stick, SEND, "paired", Default::default());
     assert_eq!(after[0x8f00], 25);
-    assert_eq!(&after[0xed + 16..0xed + 56], &after[0xcc08..0xcc30]);
-    let mut reboot = Device::boot(&stick.machine.bus.flash, true);
-    save::same_game(&after, &reboot.export());
+}
+
+fn journey() {
+    let mut stick = Device::boot(&empty_flash(), true);
+    let mut step = |mode, name| finish(&mut stick, mode, name, Default::default());
+    let paired = step(SEND, "paired");
+    let met = step(MEET, "meeting");
+    assert_eq!(met[0xce80 + 72], 109);
+    assert_eq!(met[0xce80 + 0x8c + 136 + 132], 10);
+    let collected = step(COLLECT, "collected");
+    assert_eq!(collected[0xce80 + 72], 0);
+    let home = step(RETURN, "returned");
+    assert_eq!(home[0xed + 91] & 3, 1);
+    let new = step(UPDATE, "next");
+    assert_eq!(new[0x8f00], 133);
+    assert_eq!(save::trainer(&paired), save::trainer(&new));
+}
+
+fn lead() {
+    visitor(
+        "lead",
+        optical::Scene {
+            stagger: 30_000.,
+            cm: 10.,
+            dc: 105.,
+            ripple: 0.4,
+            sensitivity: 0.035,
+            ..Default::default()
+        },
+    );
 }
 
 fn walk() {
+    visitor("walk", Default::default());
+}
+
+fn visitor(name: &str, scene: optical::Scene) {
     let mut image = empty_flash();
     image[WALKER..WALKER + wire::SAVE_SIZE].copy_from_slice(&save::walking(19));
     let mut stick = Device::boot(&image, true);
-    stick.press(FRONT);
-    stick.infrared(0, 15);
-    stick.screen("walk");
-    let after = stick.export();
-    assert_eq!(&after[0xde24 + 8..0xde24 + 48], &[44; 40]);
-    assert_eq!(&after[0xf6c0..0xf6c6], &[0, 0, 0, 101, 0, 11]);
-    assert_eq!(after[0xce80 + 72], 109);
-    let mut reboot = Device::boot(&stick.machine.bus.flash, true);
-    save::same_game(&after, &reboot.export());
+    finish(&mut stick, MEET, name, scene);
 }
 
 fn settings() {

@@ -11,17 +11,85 @@ use esp32s3::{
 use esp_soc::{pins::ChipPins, Ctx, Observer, Soc, SocBus as _, Wants};
 use std::{cell::RefCell, ffi::c_void, rc::Rc};
 
+// Field order and units match bench/port.h. Unit owns the pin and
+// supply, this setup owns only the external component and the scene.
+#[repr(C)]
+struct Setup {
+    pf: f64,
+    pull: f64,
+    falling: f64,
+    rising: f64,
+    supply: f64,
+    leakage: f64,
+    sensitivity: f64,
+    dc: f64,
+    ripple: f64,
+    hz: f64,
+    noise: f64,
+    cm: f64,
+    loss: f64,
+    yaw: f64,
+    stagger: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Scene {
+    pub cm: f64,
+    pub loss: f64,
+    pub yaw: f64,
+    pub dc: f64,
+    pub ripple: f64,
+    pub hz: f64,
+    pub noise: f64,
+    pub sensitivity: f64,
+    pub stagger: f64,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            cm: 5.,
+            loss: 1.,
+            yaw: 0.,
+            dc: 6.,
+            ripple: 0.,
+            hz: 120.,
+            noise: 1.,
+            sensitivity: 0.055,
+            stagger: 0.,
+        }
+    }
+}
+
+impl Scene {
+    fn setup(self, unit: k150::Unit) -> Setup {
+        Setup {
+            pf: unit.pad_pf,
+            pull: f64::from(unit.pull_ohm) / 1000.,
+            falling: unit.falling,
+            rising: unit.rising,
+            supply: f64::from(unit.l2_mv) / 1000.,
+            leakage: f64::from(unit.leakage_na) / 1000.,
+            sensitivity: self.sensitivity,
+            dc: self.dc,
+            ripple: self.ripple,
+            hz: self.hz,
+            noise: self.noise,
+            cm: self.cm,
+            loss: self.loss,
+            yaw: self.yaw,
+            stagger: self.stagger,
+        }
+    }
+}
+
 unsafe extern "C" {
-    fn port_new(
-        pf: f64,
-        pull: f64,
-        falling: f64,
-        rising: f64,
-        current: f64,
-        mode: u32,
-        cm: f64,
-        strength: f64,
-    ) -> *mut c_void;
+    fn port_k150(setup: &Setup, mode: u32) -> *mut c_void;
+    fn port_verify(
+        port: *mut c_void,
+        before: *const u8,
+        after: *const u8,
+    ) -> *const std::ffi::c_char;
     fn port_free(port: *mut c_void);
     fn port_step(port: *mut c_void, ticks: u64, load: u32) -> bool;
     fn port_send(port: *mut c_void, ticks: u64, words: *const u32, count: u32);
@@ -31,6 +99,20 @@ unsafe extern "C" {
 }
 
 struct World(*mut c_void);
+
+pub struct Outcome(Rc<World>);
+impl Outcome {
+    pub fn verify(&self, before: &[u8], after: &[u8]) {
+        for image in [before, after] {
+            crate::save::verify(image);
+        }
+        let message = unsafe { port_verify(self.0 .0, before.as_ptr(), after.as_ptr()) };
+        if !message.is_null() {
+            let reason = unsafe { std::ffi::CStr::from_ptr(message) };
+            panic!("Wrong retained data: {reason:?}");
+        }
+    }
+}
 impl Drop for World {
     fn drop(&mut self) {
         unsafe { port_free(self.0) }
@@ -188,7 +270,10 @@ impl Observer<S3> for Link {
 }
 
 impl Device {
-    pub fn infrared(&mut self, mode: u32, result: u32) {
+    pub fn infrared(&mut self, mode: u32, result: u32) -> Outcome {
+        self.exchange_light(mode, result, Scene::default())
+    }
+    pub fn exchange_light(&mut self, mode: u32, result: u32, scene: Scene) -> Outcome {
         let m = &mut self.machine;
         m.bus
             .schedule_gpio(m.bus.cycles, FRONT, Some(false))
@@ -217,18 +302,7 @@ impl Device {
                 .unwrap();
         }
         let unit = self.board.borrow().unit();
-        let world = Rc::new(World(unsafe {
-            port_new(
-                unit.pad_pf,
-                f64::from(unit.pull_ohm) / 1000.,
-                unit.falling,
-                unit.rising,
-                0.3 - f64::from(unit.leakage_na) / 1000.,
-                mode,
-                5.,
-                1.,
-            )
-        }));
+        let world = Rc::new(World(unsafe { port_k150(&scene.setup(unit), mode) }));
         let score = Rc::new(RefCell::new(Score {
             min: u64::MAX,
             ..Default::default()
@@ -272,5 +346,6 @@ impl Device {
             );
         }
         self.run(330);
+        Outcome(world)
     }
 }

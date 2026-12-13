@@ -41,6 +41,7 @@ typedef struct {
 
 extern const Trial facing;
 extern const double diagnostic_mw_sr;
+void configure_endpoint(Endpoint *, Trial, unsigned side, unsigned sticks);
 Path optical_path(Trial, unsigned side, unsigned sticks);
 Result trial(bool report, const char *name, bool ds, Trial, Comparison *);
 Result run(bool report, const char *name, bool ds, Trial);
