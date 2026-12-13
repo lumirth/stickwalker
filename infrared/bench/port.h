@@ -30,6 +30,9 @@ typedef struct {
     double sensitivity, dc, ripple, hz, noise, cm, loss, yaw, stagger;
 } Setup;
 Port *port_k150(const Setup *, unsigned mode);
+Port *port_twin(const Setup *, bool right);
+const Span *port_emission(const Port *, unsigned *count);
+void port_illuminate(Port *target, const Span *pulses, unsigned count);
 void port_free(Port *p);
 bool port_step(Port *p, uint64_t ticks, unsigned pin);
 void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count);

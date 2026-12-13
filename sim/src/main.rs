@@ -25,6 +25,7 @@ struct Device {
     board: k150::Shared,
     time: Timeline,
     seq: u16,
+    serial: u8,
 }
 impl Device {
     fn paired() -> Self {
@@ -36,7 +37,26 @@ impl Device {
     }
 
     fn boot_monitor(image: &[u8], usb: bool, watch_flash: bool) -> Self {
-        let mut unit = k150::Unit::default();
+        Self::assembly(image, usb, watch_flash, 1, k150::Unit::default())
+    }
+
+    fn cold_start(&self) -> Self {
+        Self::assembly(
+            &self.machine.bus.flash,
+            true,
+            false,
+            self.serial,
+            self.board.borrow().unit(),
+        )
+    }
+
+    fn assembly(
+        image: &[u8],
+        usb: bool,
+        watch_flash: bool,
+        serial: u8,
+        mut unit: k150::Unit,
+    ) -> Self {
         if env::var("STICK_SIM_FLASH").as_deref() == Ok("slow") {
             unit.flash = esp32s3::bus::FlashTiming::SLOW;
         }
@@ -44,7 +64,7 @@ impl Device {
         let cpi = env::var("STICK_SIM_CPI").unwrap().parse().unwrap();
         let (mut machine, board) = k150::machine_with_unit(
             k150::Inputs {
-                mac: [2, 5, 0, 0, 0, 1],
+                mac: [2, 5, 0, 0, 0, serial],
                 vbus: usb,
                 serial_host: usb,
                 ..Default::default()
@@ -78,6 +98,7 @@ impl Device {
             board,
             time,
             seq: 0,
+            serial,
         };
         if usb {
             device.enumerate();
@@ -179,7 +200,7 @@ impl Device {
     fn status(&mut self, mode: u8) -> Vec<u8> {
         let out = self.request(wire::STATUS, &[]);
         assert!(out.len() >= 225);
-        assert_eq!(&out[64..70], &[2, 5, 0, 0, 0, 1]);
+        assert_eq!(&out[64..70], &[2, 5, 0, 0, 0, self.serial]);
         assert_eq!(out[70], mode);
         assert_eq!(u16::from_le_bytes([out[71], out[72]]), 3900);
         out

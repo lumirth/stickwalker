@@ -9,7 +9,15 @@ use esp32s3::{
     Stop, S3,
 };
 use esp_soc::{pins::ChipPins, Ctx, Observer, Soc, SocBus as _, Wants};
-use std::{cell::RefCell, ffi::c_void, rc::Rc};
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc,
+    },
+};
 
 // Field order and units match bench/port.h. Unit owns the pin and
 // supply, this setup owns only the external component and the scene.
@@ -91,6 +99,14 @@ unsafe extern "C" {
         after: *const u8,
     ) -> *const std::ffi::c_char;
     fn port_free(port: *mut c_void);
+    fn port_twin(setup: &Setup, right: bool) -> *mut c_void;
+    fn port_emission(port: *const c_void, n: &mut u32) -> *const Span;
+    fn port_illuminate(port: *mut c_void, light: *const Span, n: u32);
+    fn meeting_outcome(
+        before: *const u8,
+        after: *const u8,
+        visitor: *const u8,
+    ) -> *const std::ffi::c_char;
     fn port_step(port: *mut c_void, ticks: u64, load: u32) -> bool;
     fn port_send(port: *mut c_void, ticks: u64, words: *const u32, count: u32);
     fn port_result(port: *mut c_void) -> u32;
@@ -122,6 +138,7 @@ impl Drop for World {
 #[derive(Default)]
 struct Score {
     packets: u32,
+    first: u64,
     gates: u64,
     reads: u64,
     highs: u64,
@@ -130,13 +147,108 @@ struct Score {
     max: u64,
 }
 
+// The two machines share only incident light and a common time origin.
+// A horizon t promises that all light starting before t is in the queue.
+// The interval [t, t+dt) may still depend on a simultaneous launch at t.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Span {
+    start: f64,
+    end: f64,
+    from: f64,
+    to: f64,
+}
+
+pub struct OpticalPeer {
+    mine: Arc<AtomicU64>,
+    theirs: Arc<AtomicU64>,
+    sent: u64,
+    known: u64,
+    outgoing: mpsc::Sender<Vec<Span>>,
+    incoming: mpsc::Receiver<Vec<Span>>,
+}
+
+pub fn peers() -> [OpticalPeer; 2] {
+    let a = Arc::new(AtomicU64::new(0));
+    let b = Arc::new(AtomicU64::new(0));
+    let (tx1, rx1) = mpsc::channel();
+    let (tx2, rx2) = mpsc::channel();
+    [
+        OpticalPeer {
+            mine: a.clone(),
+            theirs: b.clone(),
+            sent: 0,
+            known: 0,
+            outgoing: tx1,
+            incoming: rx2,
+        },
+        OpticalPeer {
+            mine: b,
+            theirs: a,
+            sent: 0,
+            known: 0,
+            outgoing: tx2,
+            incoming: rx1,
+        },
+    ]
+}
+
+impl OpticalPeer {
+    fn publish(&mut self, tick: u64) {
+        self.sent = tick;
+        self.mine.store(tick, Ordering::Release);
+    }
+
+    fn synchronize(&mut self, world: &World, tick: u64) {
+        if tick <= self.known {
+            return;
+        }
+        self.publish(tick);
+        let mut spins = 0;
+        loop {
+            self.known = self.theirs.load(Ordering::Acquire);
+            if self.known >= tick {
+                break;
+            }
+            spins += 1;
+            if spins % 512 == 0 {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+        while let Ok(light) = self.incoming.try_recv() {
+            unsafe { port_illuminate(world.0, light.as_ptr(), light.len() as u32) }
+        }
+    }
+
+    fn radiate(&self, world: &World) {
+        let mut n = 0;
+        // The source owns the train until the next RMT activation.
+        let light = unsafe {
+            let start = port_emission(world.0, &mut n);
+            std::slice::from_raw_parts(start, n as usize).to_vec()
+        };
+        let _ = self.outgoing.send(light);
+    }
+}
+impl Drop for OpticalPeer {
+    fn drop(&mut self) {
+        self.publish(u64::MAX);
+    }
+}
+
 struct Link {
     board: k150::Shared,
     world: Rc<World>,
+    target: Option<OpticalPeer>,
     score: Rc<RefCell<Score>>,
     load: u32,
     tick: u64,
     ccount: u32,
+    origin: u64,
+    offset: u64,
+    frontier: u64,
     high: Option<bool>,
     running: bool,
     previous: u64,
@@ -160,6 +272,9 @@ impl Link {
             self.score.borrow_mut().gates += 1;
         }
         self.load = load;
+        if let Some(peer) = &mut self.target {
+            peer.synchronize(&self.world, self.tick);
+        }
         let high = unsafe { port_step(self.world.0, self.tick, load) };
         if read {
             let mut score = self.score.borrow_mut();
@@ -202,19 +317,24 @@ impl Link {
             .position(|x| *x & 32767 == 0)
             .expect("Supply a complete RMT train");
         assert!(n > 0);
+        if let Some(peer) = &mut self.target {
+            peer.synchronize(&self.world, self.tick);
+        }
         unsafe { port_send(self.world.0, self.tick, fifo.as_ptr(), n as u32) }
+        if let Some(other) = &self.target {
+            other.radiate(&self.world);
+        }
         let mut s = self.score.borrow_mut();
+        if s.packets == 0 {
+            s.first = self.tick;
+        }
         s.packets += 1;
         if s.packets <= 6 || s.packets.is_multiple_of(25) {
             eprintln!(
-                "TX {}: {n} pulses at {} µs after {} gates, {}/{} high, peer {}/{}",
+                "TX {} at {} µs, {n} pulses after {} gates",
                 s.packets,
                 self.tick / 240,
-                s.gates,
-                s.highs,
-                s.reads,
-                unsafe { port_received(self.world.0) },
-                unsafe { port_sent(self.world.0) }
+                s.gates
             );
         }
     }
@@ -230,7 +350,7 @@ impl Observer<S3> for Link {
 
     fn on_insn(
         &mut self,
-        _cx: &Ctx,
+        cx: &Ctx,
         core: usize,
         cpu: &<S3 as Soc>::Core,
         bus: &mut SocBus,
@@ -239,8 +359,27 @@ impl Observer<S3> for Link {
         if core != 0 {
             return None;
         }
-        self.tick += u64::from(cpu.ccount.wrapping_sub(self.ccount));
+        // The bus owns wall time, including stalls and WAITI. Inside
+        // one batch issued at 240 MHz, CCOUNT resolves individual reads.
+        if self.frontier == cx.cycles {
+            self.tick += u64::from(cpu.ccount.wrapping_sub(self.ccount));
+        } else {
+            let tick = self.offset + cx.cycles - self.origin;
+            assert!(
+                tick >= self.tick,
+                "Check instruction timing within this batch"
+            );
+            self.tick = tick;
+            self.frontier = cx.cycles;
+        }
         self.ccount = cpu.ccount;
+        // Long intervals without reads include EEPROM work, sleep and
+        // decoding. Release the other solver periodically during these too.
+        if let Some(peer) = &mut self.target {
+            if self.tick - peer.sent >= 512 {
+                peer.publish(self.tick);
+            }
+        }
         // The circuit is advanced at changes of load and lazily at GPIO
         // queries. Decode EE.GET_GPIO_IN, independently of its destination.
         let read = (0x40370000..0x403e0000).contains(&pc)
@@ -269,11 +408,12 @@ impl Observer<S3> for Link {
     }
 }
 
+fn connected(b: &SocBus) -> bool {
+    b.periph.gpio.func_in_sel[221] & 255 == 0x85
+}
+
 impl Device {
-    pub fn infrared(&mut self, mode: u32, result: u32) -> Outcome {
-        self.exchange_light(mode, result, Scene::default())
-    }
-    pub fn exchange_light(&mut self, mode: u32, result: u32, scene: Scene) -> Outcome {
+    fn open_radio(&mut self) -> u64 {
         let m = &mut self.machine;
         m.bus
             .schedule_gpio(m.bus.cycles, FRONT, Some(false))
@@ -283,7 +423,6 @@ impl Device {
             .unwrap();
         let before = m.bus.cycles;
         let prev = std::mem::replace(&mut m.max_cycles, before + 2000 * MS);
-        let connected = |b: &SocBus| b.periph.gpio.func_in_sel[221] & 255 == 0x85;
         let stop = m.run_until(u64::MAX, connected);
         assert!(
             connected(&m.bus),
@@ -292,6 +431,45 @@ impl Device {
             String::from_utf8_lossy(&m.console.uart0)
         );
         assert_eq!(m.bus.periph.frequencies(), (240_000_000, 80_000_000));
+        m.max_cycles = prev;
+        before
+    }
+
+    fn attach(
+        &mut self,
+        world: Rc<World>,
+        target: Option<OpticalPeer>,
+        offset: u64,
+    ) -> Rc<RefCell<Score>> {
+        let m = &mut self.machine;
+        let score = Rc::new(RefCell::new(Score {
+            min: u64::MAX,
+            ..Default::default()
+        }));
+        m.add_observer(Box::new(Link {
+            board: self.board.clone(),
+            world,
+            target,
+            score: score.clone(),
+            load: 0,
+            tick: offset,
+            ccount: m.cores[0].ccount,
+            origin: m.bus.cycles,
+            offset,
+            frontier: m.bus.cycles,
+            high: None,
+            running: false,
+            previous: 0,
+        }));
+        score
+    }
+
+    pub fn infrared(&mut self, mode: u32, result: u32) -> Outcome {
+        self.exchange_light(mode, result, Scene::default())
+    }
+    pub fn exchange_light(&mut self, mode: u32, result: u32, scene: Scene) -> Outcome {
+        let before = self.open_radio();
+        let m = &mut self.machine;
         if result == 0 {
             // A player cancels during the course graphics upload.
             m.bus
@@ -303,21 +481,9 @@ impl Device {
         }
         let unit = self.board.borrow().unit();
         let world = Rc::new(World(unsafe { port_k150(&scene.setup(unit), mode) }));
-        let score = Rc::new(RefCell::new(Score {
-            min: u64::MAX,
-            ..Default::default()
-        }));
-        m.add_observer(Box::new(Link {
-            board: self.board.clone(),
-            world: world.clone(),
-            score: score.clone(),
-            load: 0,
-            tick: 0,
-            ccount: m.cores[0].ccount,
-            high: None,
-            running: false,
-            previous: 0,
-        }));
+        let score = self.attach(world.clone(), None, 0);
+        let m = &mut self.machine;
+        let prev = m.max_cycles;
         m.max_cycles = before + 16_000 * MS;
         let stop = m.run_until(u64::MAX, |b| !connected(b));
         m.remove_observer("photodiode");
@@ -347,5 +513,61 @@ impl Device {
         }
         self.run(330);
         Outcome(world)
+    }
+}
+
+pub struct Radiation {
+    pub first: u64,
+    pub trains: u32,
+}
+
+impl Device {
+    pub fn meet(
+        &mut self,
+        scene: Scene,
+        target: OpticalPeer,
+        offset: u64,
+        right: bool,
+    ) -> Radiation {
+        let before = self.open_radio();
+        let input = scene.setup(self.board.borrow().unit());
+        let world = Rc::new(World(unsafe { port_twin(&input, right) }));
+        let start = offset + self.machine.bus.cycles - before;
+        let score = self.attach(world, Some(target), start);
+        let m = &mut self.machine;
+        let limit = std::mem::replace(&mut m.max_cycles, before + 4000 * MS);
+        let stop = m.run_until(u64::MAX, |b| !connected(b));
+        m.remove_observer("photodiode");
+        m.max_cycles = limit;
+        assert!(
+            !connected(&m.bus),
+            "K150 stopped at {} µs: {stop:?}",
+            m.bus.cycles / 240
+        );
+        let s = score.borrow();
+        eprintln!(
+            "Stick {} finished at {} ms after {} gates, {} transmissions",
+            self.serial,
+            (m.bus.cycles - before + offset) / MS,
+            s.gates,
+            s.packets
+        );
+        assert!(s.gates > 0 && s.highs > 0 && s.highs < s.reads);
+        self.run(330);
+        Radiation {
+            first: s.first,
+            trains: s.packets,
+        }
+    }
+}
+
+pub fn verify_guest(before: &[u8], after: &[u8], visitor: &[u8]) {
+    for e in [before, after, visitor] {
+        crate::save::verify(e);
+    }
+    let mismatch = unsafe { meeting_outcome(before.as_ptr(), after.as_ptr(), visitor.as_ptr()) };
+    if !mismatch.is_null() {
+        let reason = unsafe { std::ffi::CStr::from_ptr(mismatch) };
+        panic!("Wrong visitor: {reason:?}");
     }
 }

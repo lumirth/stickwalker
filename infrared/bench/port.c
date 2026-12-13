@@ -44,7 +44,7 @@ Fixture fixture(void) {
                      .light = {.trip_mv = 1, .seed = 0x45557a91}};
 }
 
-Port *port_k150(const Setup *in, unsigned mode) {
+static Fixture mounted(const Setup *in) {
     Fixture x = fixture();
     Board *b = &x.board;
     b->diode.fixed_pf = in->pf;
@@ -63,6 +63,11 @@ Port *port_k150(const Setup *in, unsigned mode) {
     x.path.dc = in->dc;
     x.path.stagger = in->stagger;
     x.path.program_us = 5000;
+    return x;
+}
+
+Port *port_k150(const Setup *in, unsigned mode) {
+    Fixture x = mounted(in);
     return port_new(&x, mode);
 }
 
@@ -100,11 +105,11 @@ static void setup_remote(Port *p, const Fixture *f, unsigned mode, unsigned stic
     p->remote->alternate = t.alternate;
 }
 
-Port *port_new(const Fixture *f, unsigned mode) {
+static Port *pad_port(const Fixture *f, unsigned sticks) {
     Port *p = calloc(1, sizeof(*p));
     assert(p);
     Trial t = f->path;
-    unsigned side = f->right, sticks = 1u << side;
+    unsigned side = f->right;
     p->clock = 1 + (side ? t.drift : -t.drift);
     p->pad.model = f->lumped ? LUMPED : JUNCTION;
     p->pad.board = f->board;
@@ -119,8 +124,46 @@ Port *port_new(const Fixture *f, unsigned mode) {
     // can change with aim without altering the direct light on our diode.
     double normalized = irradiance(p->stick->path, f->response);
     p->echo = normalized ? f->echo / normalized : 0;
+    return p;
+}
+
+Port *port_new(const Fixture *f, unsigned mode) {
+    unsigned sticks = 1u << f->right;
+    Port *p = pad_port(f, sticks);
     setup_remote(p, f, mode, sticks);
     return p;
+}
+
+Port *port_twin(const Setup *in, bool right) {
+    Fixture f = mounted(in);
+    f.right = right;
+    f.response = 1; // sensitivity is specified at 940 nm at the other G5
+    Port *p = pad_port(&f, 3);
+    p->remote = station(koi6002ae, 0); // A passive optical source. No UART.
+    return p;
+}
+
+const Span *port_emission(const Port *source, unsigned *count) {
+    const Light *l = &source->stick->output;
+    *count = l->count;
+    return l->spans;
+}
+
+void port_illuminate(Port *target, const Span *pulses, unsigned count) {
+    // The pin solver consumes a prefix of wall time. Never inject light
+    // into that prefix, even when both batteries power on together.
+    assert(count && target->now <= pulses[0].start &&
+           "Publish the entire RMT train before advancing the optical clock");
+    Endpoint *r = target->remote;
+    Light *l = &r->output;
+    unsigned used = 0;
+    for (unsigned i = r->signal.next; i < l->count; ++i)
+        if (l->spans[i].end > target->now)
+            l->spans[used++] = l->spans[i];
+    l->count = used;
+    r->signal.next = 0;
+    for (unsigned i = 0; i < count; ++i)
+        illuminate(l, pulses[i]);
 }
 
 void port_free(Port *p) {

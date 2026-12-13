@@ -5,6 +5,8 @@ pub const ALL: &[(&str, fn())] = &[
     ("pair", pair),
     ("journey", journey),
     ("lead", lead),
+    ("twins", twins),
+    ("simultaneous", simultaneous),
     ("walk", walk),
     ("settings", settings),
     ("usb", usb),
@@ -86,7 +88,7 @@ fn finish(stick: &mut Device, mode: u32, screen: &str, scene: optical::Scene) ->
     stick.screen(screen);
     let after = stick.export();
     outcome.verify(&before, &after);
-    *stick = Device::boot(&stick.machine.bus.flash, true);
+    *stick = stick.cold_start();
     save::same_game(&after, &stick.export());
     after
 }
@@ -336,4 +338,112 @@ fn sleep_wake() {
         stick.machine.bus.cycles / MS
     );
     assert!((64..=66).contains(&seconds), "wrong saved time {seconds}");
+}
+
+fn twins() {
+    two_players(30 * MS);
+}
+
+// Same issue rate, calibration, UI and button time. Both emit their first
+// probe at once. Only the identities break symmetry in the second round.
+fn simultaneous() {
+    two_players(0);
+}
+
+fn two_players(stagger: u64) {
+    let simultaneous = stagger == 0;
+    let scenes = [
+        optical::Scene {
+            sensitivity: 0.06,
+            dc: 0.25,
+            ..Default::default()
+        },
+        optical::Scene {
+            sensitivity: 0.03,
+            dc: 80.,
+            ripple: 0.15,
+            ..Default::default()
+        },
+    ];
+    let scenes = if simultaneous { [scenes[0]; 2] } else { scenes };
+    let [repeat1, repeat2] = optical::peers();
+    // Each board lives entirely on its own host thread.
+    let threads = optical::peers()
+        .into_iter()
+        .zip([repeat1, repeat2])
+        .enumerate()
+        .map(|(i, (target, rematch))| {
+            std::thread::spawn(move || {
+                let mut flash = empty_flash();
+                let mut e = save::walking([19, 37][i]);
+                for (j, b) in e[0x9100..0x9c00].iter_mut().enumerate() {
+                    *b = (j * 71 + i * 23) as u8;
+                }
+                flash[WALKER..WALKER + e.len()].copy_from_slice(&e);
+                let pin = if simultaneous || i == 0 {
+                    k150::Unit::default()
+                } else {
+                    k150::Unit {
+                        pull_ohm: 36_000,
+                        pad_pf: 5.,
+                        falling: 0.42,
+                        rising: 0.61,
+                        leakage_na: 21,
+                        ..Default::default()
+                    }
+                };
+                let mut d = Device::assembly(&flash, true, false, (1 + i) as u8, pin);
+                let before = d.export();
+                d.press(FRONT);
+                d.cable(false);
+                d.run(90);
+                let sent = d.meet(scenes[i], target, stagger * i as u64, i == 1);
+                d.cable(true);
+                let after = d.export();
+                d = d.cold_start();
+                save::same_game(&after, &d.export());
+                if !simultaneous {
+                    // With the other player leading, encounter history
+                    // must survive across the power loss on both devices.
+                    d.press(FRONT);
+                    let count = d.meet(scenes[i], rematch, stagger * (1 - i) as u64, i == 1);
+                    assert_eq!(
+                        count.trains, 3,
+                        "Stop after the status and already-met messages"
+                    );
+                    save::same_game(&after, &d.export());
+                    d.press(FRONT);
+                    course(&d, &format!("after-rematch-{i}"));
+                }
+                (before, after, sent)
+            })
+        })
+        .collect::<Vec<_>>();
+    let both = threads
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .collect::<Vec<_>>();
+    let mut sends = [both[0].2.trains, both[1].2.trains];
+    sends.sort();
+    if simultaneous {
+        assert!(
+            both[0].2.first.abs_diff(both[1].2.first) < 240,
+            "Overlap the first flashes"
+        );
+        assert_eq!(
+            sends,
+            [27, 28],
+            "One repeat breaks the tie while the other Stick listens"
+        );
+    } else {
+        assert_eq!(sends, [27, 27], "One probe per Stick");
+    }
+    for (i, (before, after, _)) in both.iter().enumerate() {
+        optical::verify_guest(before, after, &both[1 - i].0);
+        assert_eq!(
+            &after[0xce80 + 72..0xce80 + 80],
+            &[109, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(after[0xce80 + 0x8c + 132], 10);
+    }
 }
