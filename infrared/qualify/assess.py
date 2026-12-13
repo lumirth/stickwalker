@@ -322,7 +322,18 @@ def campaign(binary, args):
             f"First assembly {args.first}. First try only. Profiles use = both, "
             "- original only, + Stick only, . neither."
         )
-        for trial, (score, errors) in zip(trials, pool.map(run, trials)):
+        # The 60 card actions and the two complete itineraries dominate
+        # elapsed time. Start those with the controls and print the same
+        # summary in the same order at every worker count.
+        early = {"route", "match", "twins", "trips", "cards"}
+        queue = (
+            sorted(trials, key=lambda t: t.name not in early)
+            if args.jobs > 1
+            else trials
+        )
+        pending = {trial: pool.submit(run, trial) for trial in queue}
+        for trial in trials:
+            score, errors = pending[trial].result()
             show(f"{trial.label()}  {score}")
             if errors:
                 failed += len(errors)

@@ -204,6 +204,45 @@ and spend calibration on the next crossing. Relying on the previous
 gate's residual to calibrate in darkness would make the technique work
 best with an exceptionally weak driver.
 
+### Which history can a simulator discard?
+
+The light and the circuit have separate memories. Give the diode a
+40 ns carrier lifetime and the pin a constant 10 pF. Apply the same
+ramp of light to two charged pins. Start one with a residual optical
+response equivalent to 2,000 µW/cm², the other with none. With
+55 nA per µW/cm² the first has an extra 110 µA decaying exponentially.
+Even after **120 ns** of driving, this still costs about **0.75 mV**.
+The extra drop is the convolution of the carrier tail with the
+electrical response. For driver resistance $R$, capacitance $C$,
+initial excess current $I$ and carrier time constant $T$,
+
+$$
+\Delta V(t) = RI\frac{T}{T-RC}
+              \left(e^{-t/T} - e^{-t/(RC)}\right).
+$$
+
+Meanwhile two pins that see the **same** current and start at different
+voltages converge very quickly. Below the driver's knee, bound the
+charge to replace by integrating the largest capacitance, including
+forward storage. Divide by the minimum charging current left after the
+pull, leakage and brightest light. If this is positive, both pins will
+be above the knee by that time and stay there.
+
+Above the knee the driver's conductance is $G$. A charge difference
+$\Delta Q$ implies at least $\Delta Q/C_{\max}$ of voltage difference.
+The higher voltage gets at least $G \Delta Q/C_{\max}$ less charging
+current. The other conductances help. After $24 C_{\max}/G$, the ratio
+of final to initial charge difference is at most $e^{-24}$, about
+$4 \times 10^{-11}$.
+
+[The session solver](physics/voltage.c) uses this bound for a long
+recharge in changing light. Provided both pins have also crossed the
+rising threshold, integrate the last 24 time constants from the rail
+and advance the carrier state analytically through the skipped part.
+A short recharge, slow driver or heavy load still gets the whole
+calculation. [Check the ramp and tail](checks/circuit.c) against the
+closed form, and the nonlinear circuit against fine steps.
+
 ## When a whole bit disappears
 
 Consider the one pulse distinguishing wire bytes 56 and 57 (hex).
@@ -239,10 +278,11 @@ leave room inside 125 ns.
 - [Charge](physics/node.c) integrates a piecewise linear C(V), inverts
   each quadratic and conserves charge when another capacitor connects.
   It integrates floating ramps exactly and uses RK4 for finite loads.
-- [Voltage](physics/voltage.c) advances V and delayed flux by midpoint
-  integration. Split at light and action boundaries. Resolve the fastest
-  reset with a step of at most one eighth of its rail RC and at most
-  1 ns. Run `python3 tools/bpv10nf.py` to check the digitized curve.
+- [Voltage](physics/voltage.c) splits at light and action boundaries.
+  The reference uses midpoint integration with a step of at most one
+  eighth of the rail RC and at most 1 ns. The whole-session solver uses
+  adaptive RK4 with exact carrier response on each linear ramp.
+  Run `python3 tools/bpv10nf.py` to check the digitized curve.
 - [Linear](physics/linear.c) uses 5 pF of junction capacitance, the same
   fixed load, an uncapped resistor and an analytic solution per ramp.
   This makes whole trades cheap. Check its successes and misses against

@@ -47,20 +47,22 @@ static double lower_branch(Board b, Load l) {
     return l.conductance * (1 - l.bias / b.diode.supply);
 }
 
-static double slope(Board b, Load load, double v, double flux) {
+static double sensitivity_at(const Board *b, double v) {
+    double gain = b->physics.bias_gain ? .050 + .001 * fmax(0, v) : b->diode.sensitivity;
+    return b->physics.gain_scale ? gain * b->physics.gain_scale : gain;
+}
+
+static double slope(const Board *b, Load load, double v, double flux) {
     double current = load.conductance * (load.bias - v);
-    double drop = b.diode.supply - v;
+    double drop = b->diode.supply - v;
     if (load.limit_ua && drop > DRIVER_KNEE)
         current -= load.limit_ua * (drop / DRIVER_KNEE - 1);
-    if (b.physics.nonlinear_pull && load.bias < b.diode.supply)
-        current -= lower_branch(b, load) * v * (4.95 / (3.3 + fmax(0, v)) - 1);
-    current += b.leakage.ua - v * b.leakage.us;
-    if (b.physics.forward && v < 0)
+    if (b->physics.nonlinear_pull && load.bias < b->diode.supply)
+        current -= lower_branch(*b, load) * v * (4.95 / (3.3 + fmax(0, v)) - 1);
+    current += b->leakage.ua - v * b->leakage.us;
+    if (b->physics.forward && v < 0)
         current += 50 / expm1(.410 / .0514) * expm1(-v / .0514);
-    double gain = b.physics.bias_gain ? .050 + .001 * fmax(0, v) : b.diode.sensitivity;
-    if (b.physics.gain_scale)
-        gain *= b.physics.gain_scale;
-    return (current - load.background - flux * gain) / capacitance(b, v);
+    return (current - load.background - flux * sensitivity_at(b, v)) / capacitance(*b, v);
 }
 
 void evolve(ReferenceNode *s, Board b, const Light *l, Load load, double end) {
@@ -95,8 +97,8 @@ void evolve(ReferenceNode *s, Board b, const Light *l, Load load, double end) {
             s->volts = load.bias;
         else {
             double v = s->volts;
-            double vh = v + .5 * dt * slope(b, load, v, before);
-            s->volts = v + dt * slope(b, load, vh, half);
+            double vh = v + .5 * dt * slope(&b, load, v, before);
+            s->volts = v + dt * slope(&b, load, vh, half);
         }
         if (s->volts < 0) {
             s->below_zero = true;
@@ -114,7 +116,7 @@ void evolve(ReferenceNode *s, Board b, const Light *l, Load load, double end) {
 
 // Across zero, extra stored charge changes dV/dt discontinuously. Integrate
 // a scaled negative voltage so a step straddling zero conserves that charge.
-static double gradient(Board b, Load l, double u, double scale, double flux) {
+static double gradient(const Board *b, Load l, double u, double scale, double flux) {
     return u < 0 ? slope(b, l, u / scale, flux) * scale : slope(b, l, u, flux);
 }
 
@@ -135,12 +137,35 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
             s->flux = baseline + rate * left + transient * exp(-left / tau);
         return;
     }
+    // Current-limited recharge in changing light. Bound the time to reach
+    // the driver's linear region even at peak illumination. Once there,
+    // differences in starting charge shrink by e^-24 in the last 24 RCs.
+    // Preserve the carrier tail through the skipped interval.
+    if (l.limit_ua && (rate || transient)) {
+        double rail = b.diode.supply, knee = rail - DRIVER_KNEE;
+        double peak = fmax(x, x + rate * left);
+        if (tau)
+            peak = fmax(peak, s->flux);
+        double sink = (1.5 * lower_branch(b, l) + b.leakage.us) * rail;
+        double available =
+            l.limit_ua - l.background - sensitivity_at(&b, rail) * peak - sink;
+        double retain = 24 * capacitance(b, knee) * DRIVER_KNEE / l.limit_ua;
+        if (available > 0 && b.threshold + b.physics.hysteresis < knee &&
+            left > retain + zero * fmax(0, knee - u) / available) {
+            double skip = left - retain;
+            baseline += rate * skip;
+            if (tau)
+                transient *= exp(-skip / tau);
+            s->below_zero |= u < 0;
+            u = rail;
+            left = retain;
+        }
+    }
     // A hard pull to the rail settles much faster than a bank lasts.
     // For constant illumination, bound the time spent current-limited,
     // then allow 24 time constants of the largest reverse capacitance.
     if (l.conductance > 500 && !rate && !transient && !b.physics.bias_gain) {
-        double light = l.background + b.diode.sensitivity * baseline *
-                                          (b.physics.gain_scale ? b.physics.gain_scale : 1);
+        double light = l.background + sensitivity_at(&b, l.bias) * baseline;
         double g = l.conductance + b.leakage.us;
         double source = l.bias * l.conductance + b.leakage.ua - light;
         double equilibrium = source / g;
@@ -174,7 +199,7 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
     double g = l.conductance + b.leakage.us;
     double rc = g ? capacitance(b, b.diode.supply) / g : INFINITY;
     while (left > 0) {
-        double k1 = gradient(b, l, u, scale, baseline + transient);
+        double k1 = gradient(&b, l, u, scale, baseline + transient);
         if (fabs(k1) < 1e-10 && !rate && fabs(transient) < 1e-10)
             break;
         if (!b.physics.forward && u == 0 && k1 < 0 && !rate && !transient)
@@ -197,9 +222,9 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
         double mid = baseline + rate * .5 * h + transient * decay;
         baseline += rate * h;
         transient *= decay * decay;
-        double k2 = gradient(b, l, u + .5 * h * k1, scale, mid);
-        double k3 = gradient(b, l, u + .5 * h * k2, scale, mid);
-        double k4 = gradient(b, l, u + h * k3, scale, baseline + transient);
+        double k2 = gradient(&b, l, u + .5 * h * k1, scale, mid);
+        double k3 = gradient(&b, l, u + .5 * h * k2, scale, mid);
+        double k4 = gradient(&b, l, u + h * k3, scale, baseline + transient);
         u += h * (k1 + 2 * (k2 + k3) + k4) / 6;
         if (u < 0) {
             s->below_zero = true;

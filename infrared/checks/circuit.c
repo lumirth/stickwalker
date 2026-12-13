@@ -360,7 +360,36 @@ static void divider(void) {
            "Apply the current limit to the output driver independently of the two pulls");
 }
 
+// Two memories with very different time constants. Keep the light history
+// through strong recharge. The linear case has an exact solution: convolve
+// the ramp and the remaining carrier exponential with the electrical RC.
+static void driven_memory(void) {
+    Board b = specimen(0);
+    b.diode.fixed_pf = 10;
+    b.diode.junction_scale = 0;
+    b.physics.tail_us = .040;
+    b.background = 25;
+    const double t = .12, tau = b.physics.tail_us, rate = 5000;
+    Light ramp = {0};
+    illuminate(&ramp, (Span){0, t, 0, rate * t});
+    Load driver = pad_load(b, 4);
+    double rc = b.diode.fixed_pf / driver.conductance;
+    double lag = exp(-t / tau), response = exp(-t / rc);
+    for (int old = 0; old <= 2000; old += 2000) {
+        ReferenceNode s = {.volts = b.diode.supply, .flux = old};
+        propagate(&s, b, &ramp, driver, t);
+        double tail = old + rate * tau;
+        double light = rate * (t - (rc + tau) * (1 - response)) +
+                       tail * tau / (tau - rc) * (lag - response);
+        double drop = b.background * (1 - response) + b.diode.sensitivity * light;
+        near(s.volts, b.diode.supply - drop / driver.conductance);
+        near(s.flux, rate * (t - tau) + tail * lag);
+        assert(s.high && "Charge through the rising threshold while the source changes");
+    }
+}
+
 void check_circuit(void) {
+    driven_memory();
     divider();
     threshold_memory();
     free_discharge();
