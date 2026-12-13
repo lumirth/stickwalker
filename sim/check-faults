@@ -32,7 +32,7 @@ FAULTS = {
     "receipt": (
         "receipt",
         "pokewalker/port/connect.c",
-        "Publish the visit before confirming it on G46",
+        "Publish the game before confirming it on G46",
         (
             b"bool durable = editing && pw_host_exchange_end(complete);",
             b"bool durable = editing;",

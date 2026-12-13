@@ -86,8 +86,8 @@ which charges for the same work across many more physical assemblies.
 
 | Case | Exercise and check |
 | --- | --- |
-| `journey` | On battery, pair and receive a first walk, meet an original walker, collect gifts, return the companion, then go for another walk. Follow the animation back to the uploaded course and the retained game after each action. Connect USB only at the end. |
-| `pair`, `reset` | Inspect first registration and a cartridge reset separately, including the replies, identity and subsequent cold boot. |
+| `journey` | On battery, pair and receive a first walk, meet an original walker, collect gifts, return the companion, then go for another walk. Follow the animation back to the uploaded course. Replay every flash operation in each action, checking that the complete new game becomes visible before the last transmission. Connect USB only at the end. |
+| `pair`, `reset` | Cancel partway through first registration, pair again from the unpaired screen, and separately reset from the cartridge. Check replies, identity and retained data. |
 | `walk`, `lead` | Meet a walker in each role. In `lead` move out to 10 cm and vary the background at 120 Hz. |
 | `visitors` | Shift a full Trainer House history and earn a gift. |
 | `weak`, `bright`, `contrast` | Try a 0.9 mW/sr older walker, 490 µW/cm² steady illumination, then a dim walker 10° off axis against a rippling bright background. Change pad, wiring, leakage, pulse width and clock. |

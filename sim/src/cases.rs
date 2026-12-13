@@ -237,6 +237,11 @@ fn reset() {
 
 fn pair() {
     let mut stick = Device::boot(&empty_flash(), true);
+    // Cancel partway through the upload. Let the player try again
+    // directly from the unpaired screen, without a power cycle.
+    let initial = stick.retained();
+    stick.infrared(SEND, 0);
+    save::same_game(&initial, &stick.retained());
     let after = finish(&mut stick, SEND, "paired", Default::default());
     assert_eq!(after[0x8f00], 25);
 }
@@ -265,9 +270,7 @@ fn play_on(stick: &mut Device, mode: u32, name: &str) -> (Vec<u8>, optical::Outc
     if save::registered(&before) {
         stick.press(FRONT);
     }
-    let outcome = stick.exchange_light(mode, 15, Default::default());
-    let after = stick.retained();
-    outcome.verify(&before, &after);
+    let (after, outcome) = published(stick, mode, &before, false);
     let result = stick.screen(name);
     assert!(
         !draws_course(&result, &after),
@@ -656,43 +659,62 @@ fn receipt() {
     let mut stick = Device::boot(&image, false);
     stick.press(FRONT);
     let before = stick.retained();
-    image.copy_from_slice(&stick.machine.bus.flash);
+    published(&mut stick, MEET, &before, true);
+}
+
+// During a visit as follower, or any of the four walk operations in
+// journey, the last outgoing burst is a receipt. Find the first moment
+// one distinguishing byte changes. Check the entire retained game on
+// *every* side of that boundary, even during a 368-page upload.
+fn published(
+    stick: &mut Device,
+    mode: u32,
+    before: &[u8],
+    reboot: bool,
+) -> (Vec<u8>, optical::Outcome) {
+    let mut image = stick.machine.bus.flash.clone();
     stick.machine.bus.flash_log = Some(Vec::new());
-    let outcome = stick.infrared(MEET, 15);
+    let outcome = stick.infrared(mode, 15);
     let after = stick.retained();
-    outcome.verify(&before, &after);
+    outcome.verify(before, &after);
     let ack = outcome.writes_before_last_tx.unwrap();
     let writes = stick.machine.bus.flash_log.take().unwrap();
     let mut publication = None;
-    const GIFT: usize = 0xce80 + 72;
-    assert_ne!(before[GIFT], after[GIFT]);
+    let marker = match mode {
+        MEET | COLLECT => 0xce80 + 72,    // first visitor gift
+        SEND | UPDATE | RETURN => 0x8f00, // companion
+        _ => unreachable!(),
+    };
+    assert_ne!(before[marker], after[marker]);
     for (i, write) in writes.iter().enumerate() {
         let addr = write.offset..write.offset + write.bytes.len();
         let previous = image[addr.clone()].to_vec();
         image[addr.clone()].copy_from_slice(&write.bytes);
         let (saved, _) = journal::decode_current(&image[WALKER..]).unwrap();
-        if publication.is_none() && saved[GIFT] == after[GIFT] {
+        if publication.is_none() && saved[marker] == after[marker] {
             publication = Some(i + 1);
-            // Boot on each side of the operation that first exposed the gift.
-            let mut cut = image.clone();
-            cut[addr].copy_from_slice(&previous);
-            save::same_game(&before, &Device::boot(&cut, true).export());
-            save::same_game(&after, &Device::boot(&image, true).export());
+            if reboot {
+                let mut cut = image.clone();
+                cut[addr].copy_from_slice(&previous);
+                save::same_game(before, &Device::boot(&cut, true).export());
+                save::same_game(&after, &Device::boot(&image, true).export());
+            }
         }
         let expected = if publication.is_some() {
             &after
         } else {
-            &before
+            before
         };
         save::same_game(expected, &saved);
     }
     assert!(image == stick.machine.bus.flash);
-    let seal = publication.expect("Publish one complete visit");
+    let seal = publication.expect("Publish one complete game");
     eprintln!(
-        "Gift visible at write {seal} of {}, final TX after {ack}",
+        "Mode {mode:02x} visible at write {seal} of {}, final TX after {ack}",
         writes.len()
     );
-    assert!(seal <= ack, "Publish the visit before confirming it on G46");
+    assert!(seal <= ack, "Publish the game before confirming it on G46");
+    (after, outcome)
 }
 
 fn power_cut() {
