@@ -48,7 +48,7 @@ pub fn paired(id: u32) -> Vec<u8> {
     mirror(&mut e, STATUS, 104);
     mirror(&mut e, PROGRESS, 24);
     mirror(&mut e, 0x16f, 1);
-    // A striped course marker on Home. Each menu label has a distinct bar.
+    // A striped course marker on Home and identifiable game messages.
     for x in 0..32 {
         for page in 0..3 {
             let at = 0x8fbe + page * 64 + x * 2;
@@ -57,10 +57,7 @@ pub fn paired(id: u32) -> Vec<u8> {
             }
         }
     }
-    for i in 0..6 {
-        let at = 0x910 + i * 320 + i * 24;
-        e[at..at + 16].fill(255);
-    }
+    super::language::install(&mut e);
     verify(&e);
     e
 }

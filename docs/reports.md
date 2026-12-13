@@ -43,7 +43,7 @@ diode charges in tens of nanoseconds. Even a steady 490 µW/cm² yields
 about 29 µA at 60 µA per mW/cm². That can compete with a pull-up but
 leaves ample room under the roughly 5 mA drive. A reversed diode
 conducts forward, holding the pin near ground. If both checks read low
-the Stick stops driving and shows the wiring guide. An empty socket
+the Stick stops driving and the game reports a connection error. An empty socket
 can still charge. Use **Stick Settings → Diode guide** to check the
 [orientation](hardware/infrared.md#aim-the-optics).
 

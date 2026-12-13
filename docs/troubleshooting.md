@@ -17,13 +17,11 @@ close to the socket. Leave a gap between the leads.
 
 ![The two marked holes at the emitter end of the socket](../crates/sw-desktop/assets/diode.svg)
 
-**Connection error.** Check both screens. If you see **Saved here**,
-the Stick has already kept the result. If it says it kept its previous
-save, the other device may have finished anyway. Check the walk and
-gifts on both sides before trying again. A missed [final reply](protocol.md#what-a-timeout-can-tell-us)
-can leave only one player with a reward. The game can also recognize
-a friend you already met. Resetting the walker erases its pairing and
-progress.
+**Connection error.** Check the walk and gifts on both devices before
+trying again. A missed [final reply](protocol.md#what-a-timeout-can-tell-us)
+can leave only one player with a reward. Desktop’s report shows what
+the Stick kept. If the game says you already met, it remembers that
+friend. Resetting the walker erases its pairing and progress.
 
 **Export the attempt.** Before you try again or restart, plug the Stick
 into USB and choose **Device → Diagnostics → Export Report…** in

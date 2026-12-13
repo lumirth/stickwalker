@@ -84,6 +84,13 @@ which charges for the same work across many more physical assemblies.
 
 ## What each case observes
 
+[The cartridge's miniature language pack](src/language.rs) supplies
+menu and result artwork in the same EEPROM slots as the game's text.
+Look for the requested words anywhere on the panel in the player's
+palette. A rejection, twenty unanswered probes, an interrupted meeting
+and a second visit all leave a perfectly readable screen. Only the
+words tell us which result the game chose.
+
 | Case | Exercise and check |
 | --- | --- |
 | `journey` | On battery, pair and receive a first walk, meet an original walker, collect gifts, return the companion, then go for another walk. Follow the animation back to the uploaded course. Replay every flash operation in each action, checking that the complete new game becomes visible before the last transmission. Connect USB only at the end. |
@@ -94,14 +101,14 @@ which charges for the same work across many more physical assemblies.
 | `shade` | Move a shadow across the [thermal source](../infrared/illumination.md) at 2 Hz. Check all turns while the background current swings between 9.96 and 23.15 µA. |
 | `twins` | Meet with independently booted Sticks, check reciprocal records and gifts, reboot and reverse roles. The other player's record must prevent a second gift. |
 | `simultaneous` | Match the two assemblies and press at the same instant. Check the initial collision and discovery under different identities. |
-| `interrupted` | Block the last walker confirmation. Check the original's reward, the Stick's unchanged save and the notice asking the player to check the other screen. |
-| `collection` | Block the Game Card’s gift commit, deliver the following close, and check its receipt of the inventory, Watts and visitor records against the unchanged Stick and both warnings. |
+| `interrupted` | Block the last walker confirmation. Check the original's reward, the Stick's unchanged save and the game's connection error. |
+| `collection` | Block the Game Card’s gift commit, deliver the following close, and check its receipt of the inventory, Watts and visitor records against the unchanged Stick, the game's result and the exported report. |
 | `receipt` | Replay every actual flash write. A gift and the rest of the visit must appear together, before the final optical receipt. Boot on both sides of publication. |
-| `wiring` | Clamp G5 during recharge, verify the wiring notice and check both socket contacts on the LCD. |
+| `wiring` | Clamp G5 during recharge, verify the original connection error, correct the wiring and meet under bright light. |
 | `blank` | Boot erased storage, see the unpaired screen, cancel a transfer, export and reboot. Check the signature, mirrors and unpaired state. |
 | `cancel` | Send complete 40 ms Side and Front taps inside the masked listen, check the unchanged save and try again. |
-| `silent` | Let all twenty probes go unanswered. Check the USB report, one-line message and return to play. |
-| `connect` | Open the paired menu with Front. Check the Connect label, press again, see the original course, reopen the menu and compare the save. |
+| `silent` | Let all twenty probes go unanswered. Check the USB report, game's no-partner message and return to play. |
+| `connect` | Open the paired menu with Front. Read the Connect label, press again, read the two lines of the refusal, dismiss it, see the original course, reopen the menu and compare the save. |
 | `settings` | Hold Power, navigate with Side and Front, change the palette and restart. Read back the setting and check the changed pixels. Send a palette-only update with invalid mapping bytes and confirm the controls survive. |
 | `motion` | Hold still, then apply a 2 Hz vertical acceleration. Check that the in-game step counter advances only with motion and survives a restart. |
 | `sleep` | Wait through the display timeout on battery. Observe a timer wake, a GPIO wake, FIFO reads, a redrawn screen and a separate menu press. Attach USB and check time and save data. |

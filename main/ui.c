@@ -23,8 +23,7 @@ static struct {
     unsigned menu_row;
     unsigned control_row;
     bool redraw;
-    LinkNotice notice;
-    uint64_t notice_until;
+    bool save_failed;
     uint64_t last_activity;
     uint64_t next_page;
 } ui = {.redraw = true};
@@ -95,11 +94,11 @@ static void row(unsigned index, unsigned selection, const char *label, const cha
 
 // Side of the BPV10NF, flat on top, and a head-on view of the
 // connector. The highlighted column sits beside the onboard emitter.
-static void diode(bool check)
+static void diode(void)
 {
     display_fill(0);
     display_rect(0, 0, SCREEN_W, 16, 3);
-    display_text(9, 4, check ? "Check diode wiring" : "BPV10NF diode guide", 0);
+    display_text(9, 4, "BPV10NF diode guide", 0);
     display_text(9, 23, "Screen up. Use the leftmost pair.", 3);
 
     display_rect(18, 51, 43, 22, 3);
@@ -134,40 +133,27 @@ static void diode(bool check)
         display_rect(136, 66 + j * 11, 3, 4, 2);
     }
     display_text(9, 100, "Flat edge to G5. Other leg to GND.", 3);
-    display_text(9, 116, check ? "Separate the legs and try again." :
-                               "Aim between diode and LED at 5 cm.", 3);
+    display_text(9, 116, "Aim between diode and LED at 5 cm.", 3);
 }
 
 static void show_game(void)
 {
-    if (ui.notice == CHECK_DIODE) {
-        diode(true);
-    } else if (ui.notice == SAVE_FAILED || ui.notice == CHECK_PARTNER) {
-        display_fill(0);
-        display_rect(0, 0, SCREEN_W, 16, 3);
-        display_text(9, 4, "Connect", 0);
-        if (ui.notice == CHECK_PARTNER) {
-            display_text(9, 31, "This Stick kept its previous save.", 3);
-            display_text(9, 53, "Your partner may have saved.", 3);
-            display_text(9, 67, "Check both devices before retrying.", 3);
-        } else {
-            display_text(9, 31, "Could not save on this Stick.", 3);
-            display_text(9, 53, "Check the save in Desktop", 3);
-            display_text(9, 67, "before trying again.", 3);
-        }
-    } else {
+    if (!ui.save_failed) {
         display_game(game_frame);
-        if (ui.notice == REPLY_FAILED) {
-            display_rect(0, 0, SCREEN_W, 16, 3);
-            display_text(9, 4, "Saved here. Check the other device.", 0);
-        }
+        return;
     }
+    display_fill(0);
+    display_rect(0, 0, SCREEN_W, 16, 3);
+    display_text(9, 4, "Connect", 0);
+    display_text(9, 31, "Could not save on this Stick.", 3);
+    display_text(9, 53, "Check the save in Desktop", 3);
+    display_text(9, 67, "before trying again.", 3);
 }
 
 static void draw_page(void)
 {
     if (ui.view == VIEW_DIODE) {
-        diode(false);
+        diode();
         return;
     }
     display_fill(0);
@@ -302,18 +288,18 @@ uint8_t pw_host_buttons(void)
     return ui.view == VIEW_PLAY ? button_levels : 0;
 }
 
-void ui_link_notice(LinkNotice notice)
+void ui_save_failed(void)
 {
-    if (ui.notice != LINK_OK && ui.view == VIEW_PLAY) display_fill(0);
-    ui.notice = notice;
-    ui.notice_until = pw_host_now_us() + 3000000;
+    ui.save_failed = true;
 }
 
 void pw_host_present(const uint8_t pixels[PW_SCREEN_PIXELS])
 {
     memcpy(game_frame, pixels, sizeof(game_frame));
-    if (ui.notice == REPLY_FAILED ? pw_host_now_us() >= ui.notice_until :
-        ui.notice != LINK_OK && !pw_showing_ir_result()) ui_link_notice(LINK_OK);
+    if (ui.save_failed && !pw_showing_ir_result()) {
+        ui.save_failed = false;
+        display_fill(0);
+    }
     if (ui.view == VIEW_PLAY) show_game();
 }
 
@@ -416,7 +402,7 @@ void ui_init(bool nvs_ready)
 
 void ui_restart(void)
 {
-    ui.notice = LINK_OK;
+    ui.save_failed = false;
     screen_asleep = false;
     board_motion(MOTION_LIVE);
     enter_view(VIEW_PLAY);

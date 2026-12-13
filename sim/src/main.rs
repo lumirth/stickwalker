@@ -1,6 +1,7 @@
 mod cases;
 #[path = "../../crates/sw-host/src/save/journal.rs"]
 mod journal;
+mod language;
 mod optical;
 mod save;
 #[path = "../../crates/sw-host/src/protocol/swir.rs"]

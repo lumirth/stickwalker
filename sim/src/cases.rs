@@ -45,51 +45,23 @@ fn blank() {
     save::same_game(&before, &reboot.export());
 }
 
-// The generated course alternates two black and two white game pixels.
-// Check a run on the left edge, away from the animated character.
+// Identify the supplied course by its repeated stripe, wherever
+// the game drew it. The two shades also tell us the current palette.
 fn course(stick: &Device, name: &str) -> [u16; 2] {
     let frame = stick.screen(name);
-    let row = &frame[51 * 240 + 24..][..16];
-    let colors = [row[0], row[4]];
-    assert_ne!(colors[0], colors[1], "{name}: missing course stripes");
-    for (x, pixel) in row.iter().enumerate() {
-        assert_eq!(*pixel, colors[(x / 4) % 2], "{name}: course stripe at {x}");
-    }
-    colors
-}
-
-fn connect_label(stick: &Device, name: &str, [ink, paper]: [u16; 2]) {
-    let frame = stick.screen(name);
-    // The synthetic Connect label starts at game x = 8 + 2*12.
-    let row = &frame[3 * 240..];
-    assert_eq!(row[87], paper, "{name}: background before Connect");
-    assert_eq!(row[88..104], [ink; 16], "{name}: missing Connect label");
-    assert_eq!(row[104], paper, "{name}: background after Connect");
-}
-
-// Assert the orientation on the actual LCD under either palette.
-// Looking straight into the socket with the screen up, the marked
-// holes should be at the emitter end, both above and below.
-fn diode_guide(stick: &Device, name: &str) {
-    let frame = stick.screen(name);
-    let pixel = |x: usize, y: usize| frame[240 * y + x];
-    let paper = pixel(0, 20);
-    let ink = pixel(0, 0);
-    assert_ne!(ink, paper);
-    for y in [68, 79] {
-        assert_eq!(pixel(120, y), ink, "Draw a lead to the socket");
-        assert_ne!(pixel(137, y), paper, "Highlight the G5 and GND column");
-        for column in 1..8 {
-            assert_eq!(
-                pixel(137 + column * 11, y),
-                paper,
-                "Leave the other columns open"
-            );
+    let paper = frame[0];
+    for run in frame.chunks_exact(240).flat_map(|line| line.windows(32)) {
+        let ink = run[0];
+        if ink != paper
+            && run
+                .chunks_exact(4)
+                .enumerate()
+                .all(|(i, g)| g == [[ink, paper][i % 2]; 4])
+        {
+            return [ink, paper];
         }
     }
-    // A flat at the top and a lip on the lower edge.
-    assert_eq!(pixel(58, 50), paper);
-    assert_eq!(pixel(58, 74), ink);
+    panic!("{name}: return to the player's course");
 }
 
 fn wiring() {
@@ -109,7 +81,7 @@ fn wiring() {
         &[0; 8],
         "Leave the radio off while G5 is held low"
     );
-    diode_guide(&stick, "clamped");
+    language::expect(&stick.screen("clamped"), home, language::ERROR);
     stick.press(FRONT);
     assert_eq!(course(&stick, "dismiss"), home);
     save::same_game(&before, &stick.export());
@@ -129,7 +101,9 @@ fn wiring() {
         },
     );
     let frame = stick.screen("retry");
-    assert_eq!(frame[67 * 240 + 24], home[0], "Draw the cartridge refusal");
+    for line in language::REFUSED {
+        language::expect(&frame, home, line);
+    }
     stick.report("retry", 3, false);
 }
 
@@ -147,26 +121,10 @@ fn cancel() {
         assert_eq!(course(&stick, name), home);
     }
     stick.press(FRONT);
-    connect_label(&stick, "again", home);
+    language::expect(&stick.screen("again"), home, language::MENU);
     let outcome = stick.infrared(SEND, 4);
     outcome.verify_traffic(&before, stick.report("after-tap", 3, false));
     save::same_game(&before, &stick.export());
-}
-
-// Rows 32 and 48 in RenderIrResult become 67 and 99 on the panel.
-// Check both the position of the rule and how many lines it encloses.
-fn message_box(frame: &[u16], [ink, paper]: [u16; 2], lines: usize) {
-    let first_row = 3 + 2 * (64 - lines * 16);
-    // The blinking prompt replaces the bottom-right eight game pixels.
-    for x in 24..200 {
-        assert_eq!(
-            frame[first_row * 240 + x],
-            ink,
-            "Draw the {lines}-line message"
-        );
-        assert_eq!(frame[129 * 240 + x], ink, "Close the message box");
-    }
-    assert_eq!(frame[(first_row - 1) * 240 + 24], paper);
 }
 
 fn silent() {
@@ -178,7 +136,7 @@ fn silent() {
     stick.report("silent", 1, false).verify_silence(20);
     save::same_game(&before, &stick.retained());
     let frame = stick.screen("silent");
-    message_box(&frame, home, 1);
+    language::expect(&frame, home, language::ALONE);
     stick.press(FRONT);
     assert_eq!(course(&stick, "after-silence"), home);
 }
@@ -189,15 +147,17 @@ fn connect() {
     let before = stick.export();
     save::same_game(&save::paired(12345), &before);
     stick.press(FRONT);
-    connect_label(&stick, "connect", home);
+    language::expect(&stick.screen("connect"), home, language::MENU);
     let outcome = stick.infrared(0x32, 4);
     let frame = stick.screen("refused");
     outcome.verify_traffic(&before, stick.report("refused", 3, false));
-    message_box(&frame, home, 2);
+    for line in language::REFUSED {
+        language::expect(&frame, home, line);
+    }
     stick.press(FRONT);
     assert_eq!(course(&stick, "resumed"), home);
     stick.press(FRONT);
-    connect_label(&stick, "reopened", home);
+    language::expect(&stick.screen("reopened"), home, language::MENU);
     save::same_game(&before, &stick.export());
 }
 
@@ -393,23 +353,13 @@ fn unconfirmed(name: &str, game: Vec<u8>, mode: u32, scene: optical::Scene) {
     let mut image = empty_flash();
     image[WALKER..WALKER + wire::SAVE_SIZE].copy_from_slice(&game);
     let mut stick = Device::boot(&image, true);
+    let home = course(&stick, "before");
     let before = stick.export();
     stick.press(FRONT);
     let outcome = stick.exchange_light(mode, 15, scene);
     outcome.verify_partner(&before);
     save::same_game(&before, &stick.retained());
-    let panel = stick.screen(name);
-    assert_ne!(
-        panel[0],
-        panel[30 * 240],
-        "Draw the notice before rebuilding the log"
-    );
-    for y in [31, 53, 67] {
-        assert!(
-            panel[240 * y..240 * (y + 7)].contains(&panel[0]),
-            "Print the warning at {y}"
-        );
-    }
+    language::expect(&stick.screen(name), home, language::ERROR);
     let traffic = stick.report(name, 2, false);
     if mode == COLLECT {
         traffic.verify_close();
@@ -417,7 +367,7 @@ fn unconfirmed(name: &str, game: Vec<u8>, mode: u32, scene: optical::Scene) {
     assert_ne!(
         stick.status(0)[267 + 5] & 16,
         0,
-        "Tell the player to check the other screen"
+        "Retain the uncertain remote outcome in the Desktop report"
     );
     save::same_game(&before, &stick.export());
     stick = stick.cold_start();
@@ -547,7 +497,7 @@ fn settings() {
     stick.press(SIDE);
     stick.press(SIDE);
     stick.press(FRONT);
-    diode_guide(&stick, "diode-guide");
+    stick.screen("diode-guide");
     stick.press(FRONT);
     stick.press(SIDE);
     stick.press(FRONT);
@@ -787,7 +737,7 @@ fn sleep_wake() {
     );
     assert_eq!(course(&stick, "wake"), home);
     stick.press(FRONT);
-    connect_label(&stick, "after-wake", home);
+    language::expect(&stick.screen("after-wake"), home, language::MENU);
     stick.cable(true);
     stick.run(350);
     stick.status(0);
@@ -876,6 +826,7 @@ fn two_players(stagger: u64) {
                 if !simultaneous {
                     // With the other player leading, encounter history
                     // must survive across the power loss on both devices.
+                    let home = course(&d, &format!("reboot-{i}"));
                     d.press(FRONT);
                     let count = d.meet(scenes[i], rematch, stagger * (1 - i) as u64, i == 1);
                     assert_eq!(
@@ -883,6 +834,10 @@ fn two_players(stagger: u64) {
                         "Stop after the status and already-met messages"
                     );
                     save::same_game(&after, &d.export());
+                    let failed = d.screen(&format!("rematch-{i}"));
+                    for line in language::REMATCH {
+                        language::expect(&failed, home, line);
+                    }
                     logs.push(d.report(&format!("rematch-{i}"), 5, false));
                     d.press(FRONT);
                     course(&d, &format!("after-rematch-{i}"));

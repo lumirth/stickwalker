@@ -43,10 +43,12 @@ void pw_host_ir_stop(uint8_t result, PwIrOutcome outcome, bool save_error)
     receiver_close();
     board_link_clock(false);
     controls_wait_release();
-    if (save_error) ir_report_fault(IR_STORAGE);
-    if (outcome == PW_IR_REPLY_FAILED) ui_link_notice(REPLY_FAILED);
-    else if (outcome == PW_IR_CHECK_PARTNER) ui_link_notice(CHECK_PARTNER);
-    else if (save_error) ui_link_notice(SAVE_FAILED);
+    // The game chooses every protocol result, even if the other
+    // player may have acted. Keep that distinction in the report.
+    if (save_error) {
+        ir_report_fault(IR_STORAGE);
+        ui_save_failed();
+    }
     ir_report_end(esp_timer_get_time(), result, outcome,
                   heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT), uxTaskGetStackHighWaterMark(NULL));
 }
@@ -59,7 +61,6 @@ bool pw_host_ir_start(bool storage_ready)
     diagnostics_mark(ACTIVITY_IR, now);
     Battery battery = board_battery();
     ir_report_begin(now, battery.millivolts, battery.external);
-    ui_link_notice(LINK_OK);
     if (!storage_ready) return false;
     board_motion(MOTION_OFF);
     audio_off();
@@ -91,7 +92,6 @@ bool pw_host_ir_start(bool storage_ready)
     IrFault fault = receiver_open();
     if (fault != IR_READY) {
         ir_report_fault(fault);
-        if (fault == IR_CLAMPED) ui_link_notice(CHECK_DIODE);
         return false;
     }
     earliest = esp_timer_get_time() + 5000;
