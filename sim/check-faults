@@ -22,12 +22,9 @@ FAULTS = {
     ),
     "fixed": (
         "shade",
-        "main/infrared/aim.c",
+        "main/infrared/receive.c",
         "Unexpected peer outcome",
-        (
-            b"if (ir_aim(&candidate, probe, context))",
-            b"if (false && ir_aim(&candidate, probe, context))",
-        ),
+        (b"    g.min_after = radio.min_after;\n    g.max_after = radio.max_after;", b""),
     ),
     "receipt": (
         "receipt",

@@ -190,7 +190,7 @@ Read the logs and replay the reports under `build/sim/faults/`.
 | Change in the copy | What catches it |
 | --- | --- |
 | Halve each outgoing pulse | The observer measures the high interval at G46. |
-| Keep the opening calibration through `shade` | The original walker cannot complete its exchange. Compare the tracking limits and checksums in the two reports. |
+| Omit the tracking limits when entering the assembly loop | The Stick can still recalibrate before sending. It loses the moving background while listening in `shade` and the partner cannot finish the visit. |
 | Publish after confirming the visit | The same gift survives a reboot, but `receipt` discovers that the last transmission started too early. |
 | Remove the first 450 µs wait after clearing power save | The BMI270 reports an early initialization attempt. The resulting device behavior is undocumented. |
 | Force G38 PWM duty to zero | The panel is enabled but has no illumination. |
