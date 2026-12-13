@@ -419,6 +419,9 @@ static void check_meeting(bool lead, bool lost) {
     play_until_home(&t);
     uint8_t before[65536], after[65536];
     t.game->copy(before);
+    for (unsigned i = 0; i < 10; ++i)
+        memset(before + 0xde24 + i * 548, 81 + i, 548);
+    t.game->init(&t.host, before);
     Walker w;
     provision(&w, 44, WALKER_SSU);
     w.storage.program = 5000 * GRID_PER_US;

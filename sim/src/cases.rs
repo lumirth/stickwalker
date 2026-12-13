@@ -10,6 +10,7 @@ pub const ALL: &[(&str, fn())] = &[
     ("twins", twins),
     ("simultaneous", simultaneous),
     ("walk", walk),
+    ("visitors", visitors),
     ("settings", settings),
     ("usb", usb),
     ("journal", journal),
@@ -211,6 +212,19 @@ fn lead() {
 
 fn walk() {
     visitor("walk", Default::default());
+}
+
+// Collecting gifts leaves the ten Trainer House records in place.
+// A subsequent meeting has to move all of them on the same clock.
+fn visitors() {
+    let mut image = empty_flash();
+    let e = &mut image[WALKER..WALKER + wire::SAVE_SIZE];
+    e.copy_from_slice(&save::walking(19));
+    for (i, record) in e[0xde24..0xde24 + 5480].chunks_mut(548).enumerate() {
+        record.fill(81 + i as u8);
+    }
+    let mut stick = Device::boot(&image, true);
+    finish(&mut stick, MEET, "visitors", Default::default());
 }
 
 fn visitor(name: &str, scene: optical::Scene) {

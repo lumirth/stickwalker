@@ -407,10 +407,10 @@ static bool meet(Link *l, bool lead)
     l->result = IR_RESULT_PEER_ALREADY_SEEN;
     return false;
   }
-  if (!lead && !send_status(l, IR_CMD_PEER_STATUS_REPLY, self)) return false;
-  // Rotate inside the transaction. The incoming trainer bytes fill both the
-  // temporary slot and the new first slot. Abort restores all ten originals.
+  // Rotate while we still own the turn. The first page can follow
+  // immediately after our status reply. Abort restores all ten records.
   PeerStoreHistory();
+  if (!lead && !send_status(l, IR_CMD_PEER_STATUS_REPLY, self)) return false;
   if (!trade(l, lead, !lead) || !trade(l, lead, lead) ||
       !record_matches(other.deviceId, EEPROM_PEER_RECORDS)) return false;
 

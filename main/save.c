@@ -458,15 +458,21 @@ static void mark_edit(size_t address, const uint8_t *source, size_t length) {
     }
 }
 
-static bool flush_edit(size_t length) {
+static bool flush_edit(size_t length, bool last) {
+    size_t at = store.base + store.tail;
+    size_t payload = at + sizeof(Record) + pending.bytes;
+    // A literal page plus its span is 132 bytes. Flushing that size
+    // repeatedly spends a third program on four bytes. End each batch
+    // on the SPI host's 64-byte grid, including across NOR page breaks.
+    // A split span is contiguous on flash and stays private until seal.
+    if (!last) length -= (payload + length) % 64;
     if (!length) return true;
     if (pending.bytes + length > RECORD_BYTES) return false;
-    size_t at = store.base + store.tail;
     if (!pending.bytes) {
         const uint32_t magic = RECORD_MAGIC;
         if (!write_at(at, &magic, sizeof(magic))) return false;
     }
-    if (!write_at(at + sizeof(Record) + pending.bytes, block_check, length)) return false;
+    if (!write_at(payload, block_check, length)) return false;
     pending.sum = crc(pending.sum, block_check, length);
     pending.bytes += length;
     pending.buffered -= length;
@@ -493,12 +499,12 @@ static bool stage_edit(bool finishing) {
             pending.buffered += n;
         }
         if (pending.buffered >= BATCH) {
-            if (!flush_edit(BATCH)) return false;
+            if (!flush_edit(BATCH, false)) return false;
             if (!finishing) return true;
         }
     }
     // Leave short runs buffered until useful work has accumulated.
-    return (!finishing && pending.buffered < 128) || flush_edit(pending.buffered);
+    return (!finishing && pending.buffered < 128) || flush_edit(pending.buffered, finishing);
 }
 
 bool pw_host_exchange_step(void) {

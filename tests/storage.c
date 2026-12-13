@@ -156,6 +156,10 @@ static void check_staging(void) {
     programs = 0;
     staged_walk();
     unsigned total = programs;
+    // Magic, runtime (one or two operations), length and at most one
+    // extra command to reach the first aligned boundary.
+    assert(total <= (record.bytes + 63) / 64 + 5 &&
+           "Hold the last partial 64 bytes until the next turn or publication");
     boot_store();
     assert(!memcmp(expected, eeprom, sizeof(eeprom)) && store.runtime.daily_steps == 56789);
     assert(pw_host_exchange_begin() && pw_host_exchange_end(true)); // Empty collection.

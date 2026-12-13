@@ -52,7 +52,10 @@ a full 64 KiB takes at least 819 ms. Both peers expect a reply within about
 Connect reserves erased journal space before probing. During a turn the
 game writes the working image as usual. Between turns the journal packs
 changed byte ranges by page, encoding zero fills in four bytes. It writes
-up to 384 bytes at a time. Spans may repeat an address. Replay applies them
+up to 384 bytes at a time. A 128-byte page and four-byte span header
+would take three programs if written alone. Keeping the trailing bytes
+for the next batch aligns subsequent writes to 64 bytes, saving roughly
+one program per literal page. Spans may repeat an address. Replay applies them
 in order, so an inventory clear can supersede earlier staging writes.
 
 The first write puts the record magic on flash. Its length stays erased
