@@ -7,6 +7,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+anyhow = "1"
 esp32s3 = { git = "https://github.com/lumirth/esp32sim.git", rev = "49aa3b06a228d79b498176e731158eaf9e69cbd2" }
 esp-soc = { git = "https://github.com/lumirth/esp32sim.git", rev = "49aa3b06a228d79b498176e731158eaf9e69cbd2" }
 crc32fast = "1"

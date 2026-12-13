@@ -3,7 +3,7 @@
 The game and Desktop exchange a 64 KiB EEPROM image. The Stick keeps that image
 in RAM and publishes changes to the `walker2` flash partition. An ordinary USB
 export contains the EEPROM alone. The flash layout below also includes runtime
-state. It is shared by [firmware](../main/save.c) and the [offline reader](../crates/sw-host/src/save.rs).
+state. It is shared by [firmware](../main/save.c) and the [offline reader](../crates/sw-host/src/save/journal.rs).
 
 ## SWK6 layout
 

@@ -120,17 +120,22 @@ unsafe extern "C" {
 
 struct World(*mut c_void);
 
-pub struct Outcome(Rc<World>);
+pub struct Outcome {
+    world: Rc<World>,
+    // Bus operations complete when the controller publishes them.
+    // Sample the frontier at the actual start of the last RMT burst.
+    pub writes_before_last_tx: Option<usize>,
+}
 impl Outcome {
     pub fn verify_visitor(&self, before: &[u8]) {
         crate::save::verify(before);
-        Self::check(unsafe { port_verify_visitor(self.0 .0, before.as_ptr()) });
+        Self::check(unsafe { port_verify_visitor(self.world.0, before.as_ptr()) });
     }
     pub fn verify(&self, before: &[u8], after: &[u8]) {
         for image in [before, after] {
             crate::save::verify(image);
         }
-        Self::check(unsafe { port_verify(self.0 .0, before.as_ptr(), after.as_ptr()) });
+        Self::check(unsafe { port_verify(self.world.0, before.as_ptr(), after.as_ptr()) });
     }
     fn check(message: *const std::ffi::c_char) {
         if !message.is_null() {
@@ -148,6 +153,7 @@ impl Drop for World {
 #[derive(Default)]
 struct Score {
     packets: u32,
+    writes_before_last_tx: Option<usize>,
     first: u64,
     gates: u64,
     next_burst: u64,
@@ -434,6 +440,7 @@ impl Link {
         );
         s.next_burst = self.tick + high * 3 * 20;
         s.packets += 1;
+        s.writes_before_last_tx = bus.flash_log.as_ref().map(Vec::len);
         if s.packets <= 6 || s.packets.is_multiple_of(25) {
             eprintln!(
                 "TX {} at {} µs, {n} pulses after {} gates",
@@ -632,7 +639,10 @@ impl Device {
             );
         }
         self.run(330);
-        Outcome(world)
+        Outcome {
+            world,
+            writes_before_last_tx: s.writes_before_last_tx,
+        }
     }
 }
 

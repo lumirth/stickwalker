@@ -1,4 +1,6 @@
 mod cases;
+#[path = "../../crates/sw-host/src/save/journal.rs"]
+mod journal;
 mod optical;
 mod save;
 use save::WALKER;
@@ -315,6 +317,14 @@ impl Device {
         for (i, page) in image.chunks(wire::CHUNK).enumerate() {
             self.upload(i * wire::CHUNK, page);
         }
+    }
+    // A Desktop export first asks the running game to checkpoint. To
+    // inspect what would survive a cut *now*, read the NOR array directly.
+    fn retained(&self) -> Vec<u8> {
+        let (image, _) = journal::decode_current(&self.machine.bus.flash[WALKER..])
+            .expect("The installed game must be durable before the next request");
+        save::verify(&image);
+        image
     }
     fn export(&mut self) -> Vec<u8> {
         let mut image = vec![];

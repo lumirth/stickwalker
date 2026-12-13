@@ -1,23 +1,16 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     io::{Read, Write},
     path::Path,
 };
 
-pub const EEPROM: usize = 65536;
+mod journal;
+pub(crate) use journal::apply_spans;
+use journal::u32le;
+pub use journal::{EEPROM, decode_current};
 pub const WALKER: usize = 0x610000;
 pub const FLASH: usize = 8 << 20;
-const BANK: usize = 0xe0000;
-fn u32le(p: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes(p[i..i + 4].try_into().unwrap())
-}
-fn crc(a: &[u8], b: &[u8]) -> u32 {
-    let mut h = crc32fast::Hasher::new();
-    h.update(a);
-    h.update(b);
-    h.finalize()
-}
 
 /// Bound both allocation and the actual read if the file grows after opening.
 pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
@@ -65,11 +58,8 @@ impl EepromImage {
     /// (0xCC08 when a Pokemon is strolling) to this Stick's deterministic MAC ID.
     pub fn rekey_device_id(&mut self, mac: [u8; 6]) {
         let id = device_id_from_mac(mac);
-        let mirror_sum = |slice: &[u8]| -> u8 {
-            slice
-                .iter()
-                .fold(1u8, |acc, &byte| acc.wrapping_add(byte))
-        };
+        let mirror_sum =
+            |slice: &[u8]| -> u8 { slice.iter().fold(1u8, |acc, &byte| acc.wrapping_add(byte)) };
         for base in [0x0083usize, 0x0183usize] {
             self.0[base..base + 40].copy_from_slice(&id);
             self.0[base + 40] = mirror_sum(&self.0[base..base + 40]);
@@ -160,76 +150,6 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         }
     }
     temp.persist(path)?;
-    Ok(())
-}
-/// Offline diagnostics only; installs never decode current storage.
-pub fn decode_current(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
-    let mut banks = Vec::new();
-    for base in [0x10000, 0xf0000] {
-        if data.len() < base + 0x11000 {
-            continue;
-        }
-        let h = &data[base..base + 72];
-        let image = &data[base + 4096..base + 0x11000];
-        if &h[68..72] == b"SWK6" && crc(&h[..64], image) == u32le(h, 64) {
-            banks.push((u32le(h, 0), base, image.to_vec(), h[8..64].to_vec()));
-        }
-    }
-    let Some((_, base, mut image, mut runtime)) = banks.into_iter().max_by_key(|b| b.0) else {
-        let header = [0x10000, 0xf0000, 0x11000, 0xf1000].iter().any(|&b| {
-            data.get(b + 68..b + 72)
-                .is_some_and(|m| &m[..3] == b"SWK" && (b'0'..=b'6').contains(&m[3]))
-        });
-        if !header && data.len() >= EEPROM && &data[..8] == b"nintendo" {
-            return Ok((data[..EEPROM].to_vec(), vec![0; 56]));
-        }
-        bail!("No readable committed Stickwalker save.");
-    };
-    let mut at = 0x11000;
-    while at + 72 <= BANK && base + at + 72 <= data.len() {
-        let h = &data[base + at..base + at + 72];
-        let size = u32le(h, 4) as usize;
-        if &h[..4] != b"SWR6"
-            || size > EEPROM + 12
-            || at + 72 + size > BANK
-            || base + at + 72 + size > data.len()
-        {
-            break;
-        }
-        let body = &data[base + at + 72..base + at + 72 + size];
-        if crc(&h[..64], body) != u32le(h, 64) {
-            break;
-        }
-        let mut next = image.clone();
-        if apply_spans(&mut next, body, true).is_err() {
-            break;
-        }
-        image = next;
-        runtime = h[8..64].to_vec();
-        at += 72 + size;
-    }
-    Ok((image, runtime))
-}
-pub(crate) fn apply_spans(image: &mut [u8], mut body: &[u8], zero_runs: bool) -> Result<()> {
-    while !body.is_empty() {
-        ensure!(body.len() >= 4, "Truncated save journal");
-        let addr = u16::from_le_bytes([body[0], body[1]]) as usize;
-        let encoded = u16::from_le_bytes([body[2], body[3]]);
-        body = &body[4..];
-        let zero = zero_runs && encoded & 0x8000 != 0;
-        let count = if zero_runs { encoded & 0x7fff } else { encoded } as usize;
-        ensure!(
-            count > 0 && addr + count <= EEPROM,
-            "Invalid save journal address"
-        );
-        if zero {
-            image[addr..addr + count].fill(0);
-        } else {
-            ensure!(body.len() >= count, "Truncated save journal span");
-            image[addr..addr + count].copy_from_slice(&body[..count]);
-            body = &body[count..];
-        }
-    }
     Ok(())
 }
 // Public lumirth/stickwalker SWE1 checkpoints and SWJ1 byte-span journal.
@@ -360,37 +280,37 @@ mod tests {
             (
                 [0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
                 [
-                    0x21, 0x56, 0x8e, 0xf6, 0x20, 0x8a, 0x0c, 0x5a, 0x6b, 0xe0, 0x27, 0x82,
-                    0x80, 0x71, 0xf8, 0x90, 0xfb, 0xa2, 0xa5, 0x56, 0xd3, 0x76, 0xf2, 0xb2,
-                    0xdb, 0x15, 0x02, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00,
+                    0x21, 0x56, 0x8e, 0xf6, 0x20, 0x8a, 0x0c, 0x5a, 0x6b, 0xe0, 0x27, 0x82, 0x80,
+                    0x71, 0xf8, 0x90, 0xfb, 0xa2, 0xa5, 0x56, 0xd3, 0x76, 0xf2, 0xb2, 0xdb, 0x15,
+                    0x02, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x00,
                 ],
             ),
             (
                 [0x02, 0x05, 0x00, 0x00, 0x00, 0x01],
                 [
-                    0xc9, 0x3c, 0x26, 0x9d, 0x0e, 0x3f, 0xe9, 0xb5, 0x3a, 0x49, 0x17, 0x08,
-                    0x15, 0x72, 0x3d, 0xcc, 0x69, 0x60, 0x95, 0xb9, 0x18, 0xed, 0x01, 0xa8,
-                    0x4f, 0x75, 0x8f, 0x63, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x05,
-                    0x00, 0x00, 0x00, 0x01,
+                    0xc9, 0x3c, 0x26, 0x9d, 0x0e, 0x3f, 0xe9, 0xb5, 0x3a, 0x49, 0x17, 0x08, 0x15,
+                    0x72, 0x3d, 0xcc, 0x69, 0x60, 0x95, 0xb9, 0x18, 0xed, 0x01, 0xa8, 0x4f, 0x75,
+                    0x8f, 0x63, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x05, 0x00, 0x00, 0x00,
+                    0x01,
                 ],
             ),
             (
                 [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff],
                 [
-                    0xdd, 0x32, 0xb9, 0xbe, 0x6d, 0x14, 0x3f, 0x19, 0xcc, 0xfc, 0x30, 0x78,
-                    0x74, 0xc6, 0x2e, 0x12, 0x5d, 0x68, 0xce, 0xf9, 0xcc, 0x59, 0x00, 0x0a,
-                    0x77, 0xb8, 0xca, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb,
-                    0xcc, 0xdd, 0xee, 0xff,
+                    0xdd, 0x32, 0xb9, 0xbe, 0x6d, 0x14, 0x3f, 0x19, 0xcc, 0xfc, 0x30, 0x78, 0x74,
+                    0xc6, 0x2e, 0x12, 0x5d, 0x68, 0xce, 0xf9, 0xcc, 0x59, 0x00, 0x0a, 0x77, 0xb8,
+                    0xca, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+                    0xff,
                 ],
             ),
             (
                 [0x12, 0x34, 0x56, 0x78, 0xfe, 0xa8],
                 [
-                    0xbf, 0x59, 0xeb, 0xd3, 0x6c, 0xbd, 0xa8, 0x26, 0x20, 0xe9, 0xea, 0xcd,
-                    0x66, 0x2c, 0x94, 0x19, 0x54, 0xb0, 0xb2, 0xfb, 0xe6, 0xf8, 0xaa, 0x01,
-                    0x95, 0x50, 0x5b, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x34,
-                    0x56, 0x78, 0xfe, 0xa8,
+                    0xbf, 0x59, 0xeb, 0xd3, 0x6c, 0xbd, 0xa8, 0x26, 0x20, 0xe9, 0xea, 0xcd, 0x66,
+                    0x2c, 0x94, 0x19, 0x54, 0xb0, 0xb2, 0xfb, 0xe6, 0xf8, 0xaa, 0x01, 0x95, 0x50,
+                    0x5b, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78, 0xfe,
+                    0xa8,
                 ],
             ),
         ];

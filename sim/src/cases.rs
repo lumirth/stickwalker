@@ -18,6 +18,7 @@ pub const ALL: &[(&str, fn())] = &[
     ("recovery", recovery),
     ("motion", motion),
     ("power-cut", power_cut),
+    ("receipt", receipt),
     ("sleep", sleep_wake),
 ];
 
@@ -29,6 +30,7 @@ fn blank() {
     let before = stick.export();
     assert!(!save::registered(&before));
     stick.infrared(0x32, 0);
+    save::same_game(&before, &stick.retained());
     stick.report("cancelled", 0, false);
     save::same_game(&before, &stick.export());
     stick.status(0);
@@ -157,10 +159,12 @@ fn finish(stick: &mut Device, mode: u32, screen: &str, scene: optical::Scene) ->
         stick.press(FRONT);
     }
     let outcome = stick.exchange_light(mode, 15, scene);
+    let durable = stick.retained();
+    outcome.verify(&before, &durable);
     stick.screen(screen);
     stick.report(screen, 0, true);
     let after = stick.export();
-    outcome.verify(&before, &after);
+    save::same_game(&durable, &after);
     *stick = stick.cold_start();
     save::same_game(&after, &stick.export());
     after
@@ -181,9 +185,65 @@ fn pair() {
     assert_eq!(after[0x8f00], 25);
 }
 
+// Recognize the background the cartridge actually supplied. The left
+// eight columns of the top tile are clear of the moving sprite. Derive
+// the shade mapping from the panel so this works with any palette.
+fn draws_course(frame: &[u16], image: &[u8]) -> bool {
+    let mut colors = [None; 4];
+    for x in 0..8 {
+        let address = 0x8fbe + 2 * x;
+        for y in 0..8 {
+            let index = ((image[address] >> y) & 1) * 2 + ((image[address + 1] >> y) & 1);
+            let pixel = frame[(51 + y * 2) * 240 + 24 + x * 2];
+            let color = &mut colors[usize::from(index)];
+            if *color.get_or_insert(pixel) != pixel {
+                return false;
+            }
+        }
+    }
+    colors.iter().all(Option::is_some) && (1..4).all(|i| !colors[..i].contains(&colors[i]))
+}
+
+fn play_on(stick: &mut Device, mode: u32, name: &str) -> Vec<u8> {
+    let before = stick.retained();
+    if save::registered(&before) {
+        stick.press(FRONT);
+    }
+    let outcome = stick.exchange_light(mode, 15, Default::default());
+    let after = stick.retained();
+    outcome.verify(&before, &after);
+    let result = stick.screen(name);
+    assert!(
+        !draws_course(&result, &after),
+        "Show the completion sequence"
+    );
+    let mut changes = 0;
+    let mut last = result;
+    for poll in 1..=100 {
+        stick.run(200);
+        let panel = stick.board.borrow().frame();
+        changes += usize::from(last != panel);
+        if draws_course(&panel, &after) {
+            eprintln!(
+                "{name} returned to the course in {} ms with {changes} visible changes",
+                poll * 200
+            );
+            assert!(changes >= 1);
+            stick.screen(&format!("{name}-home"));
+            stick.run(450);
+            return after;
+        }
+        last = panel;
+    }
+    stick.screen("unfinished");
+    panic!("Finish {name} and return to the course without another button or a reset");
+}
+
 fn journey() {
-    let mut stick = Device::boot(&empty_flash(), true);
-    let mut step = |mode, name| finish(&mut stick, mode, name, Default::default());
+    // On battery for the whole walk. No export, restart or USB request
+    // between games, even when checking the save at each boundary.
+    let mut stick = Device::boot(&empty_flash(), false);
+    let mut step = |mode, name| play_on(&mut stick, mode, name);
     let paired = step(SEND, "paired");
     let met = step(MEET, "meeting");
     assert_eq!(met[0xce80 + 72], 109);
@@ -195,6 +255,17 @@ fn journey() {
     let new = step(UPDATE, "next");
     assert_eq!(new[0x8f00], 133);
     assert_eq!(save::trainer(&paired), save::trainer(&new));
+    stick.cable(true);
+    stick.run(350);
+    stick.report("next", 0, true);
+    assert_eq!(
+        stick.status(0)[267 + 5] & 1,
+        0,
+        "The last trip ran on battery"
+    );
+    let last = stick.export();
+    save::same_game(&new, &last);
+    save::same_game(&last, &stick.cold_start().export());
 }
 
 fn lead() {
@@ -246,6 +317,7 @@ fn interrupted() {
         },
     );
     outcome.verify_visitor(&before);
+    save::same_game(&before, &stick.retained());
     let panel = stick.screen("interrupted");
     assert_ne!(
         panel[0],
@@ -394,6 +466,54 @@ fn motion() {
     save::same_game(&walk, &reboot.export());
 }
 
+// The follower's last PEER_START is a receipt. Ask what survives power
+// loss at every actual NOR operation and on the leading edge of that burst.
+// No save driver state crosses a cut, only the contents of the flash chip.
+fn receipt() {
+    let mut image = empty_flash();
+    image[WALKER..WALKER + wire::SAVE_SIZE].copy_from_slice(&save::walking(19));
+    let mut stick = Device::boot(&image, false);
+    stick.press(FRONT);
+    let before = stick.retained();
+    image.copy_from_slice(&stick.machine.bus.flash);
+    stick.machine.bus.flash_log = Some(Vec::new());
+    let outcome = stick.infrared(MEET, 15);
+    let after = stick.retained();
+    outcome.verify(&before, &after);
+    let ack = outcome.writes_before_last_tx.unwrap();
+    let writes = stick.machine.bus.flash_log.take().unwrap();
+    let mut publication = None;
+    const GIFT: usize = 0xce80 + 72;
+    assert_ne!(before[GIFT], after[GIFT]);
+    for (i, write) in writes.iter().enumerate() {
+        let addr = write.offset..write.offset + write.bytes.len();
+        let previous = image[addr.clone()].to_vec();
+        image[addr.clone()].copy_from_slice(&write.bytes);
+        let (saved, _) = journal::decode_current(&image[WALKER..]).unwrap();
+        if publication.is_none() && saved[GIFT] == after[GIFT] {
+            publication = Some(i + 1);
+            // Boot on each side of the operation that first exposed the gift.
+            let mut cut = image.clone();
+            cut[addr].copy_from_slice(&previous);
+            save::same_game(&before, &Device::boot(&cut, true).export());
+            save::same_game(&after, &Device::boot(&image, true).export());
+        }
+        let expected = if publication.is_some() {
+            &after
+        } else {
+            &before
+        };
+        save::same_game(expected, &saved);
+    }
+    assert!(image == stick.machine.bus.flash);
+    let seal = publication.expect("Publish one complete visit");
+    eprintln!(
+        "Gift visible at write {seal} of {}, final TX after {ack}",
+        writes.len()
+    );
+    assert!(seal <= ack, "Publish the visit before confirming it on G46");
+}
+
 fn power_cut() {
     let mut image = paired_flash();
     let bank = WALKER + 65536;
@@ -538,8 +658,10 @@ fn two_players(stagger: u64) {
                 d.cable(false);
                 d.run(90);
                 let sent = d.meet(scenes[i], target, stagger * i as u64, i == 1);
+                let durable = d.retained();
                 d.cable(true);
                 let after = d.export();
+                save::same_game(&durable, &after);
                 d = d.cold_start();
                 save::same_game(&after, &d.export());
                 if !simultaneous {
