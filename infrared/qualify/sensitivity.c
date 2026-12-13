@@ -296,7 +296,37 @@ static void check_spacing(void) {
     }
 }
 
+// With the two-cycle price, a slow register bus and an unfortunate
+// phase, the last adjustable delay can run out even in a few µA of
+// light. Try each clock relationship while the lamp changes by 0.8 µA.
+static void check_lamp(void) {
+    uint8_t bytes[136];
+    payload(bytes, 19);
+    for (unsigned bus = 0; bus < 3; bus++)
+        for (unsigned phase = 0; phase < 3; phase++)
+            for (unsigned j = 0; j < 8; j++) {
+                Source d = {.pad.board = specimen(0)};
+                d.pad.board.diode.fixed_pf = 3.5;
+                d.pad.board.diode.sensitivity = .035;
+                d.pad.board.background = 3.675;
+                d.pad.environment = (Disturbance){.ripple_ua = .4,
+                                                   .hz = 120,
+                                                   .phase = j * .785398,
+                                                   .trip_mv = 1.,
+                                                   .seed = 0x45557a91 ^ (123427 * phase + j)};
+                Sampler s = setup(&d, HEAVY);
+                s.price.write = 6 + 3 * bus;
+                s.phase = phase;
+                Receiver rx;
+                assert(ir_aim(&rx, ask, &s));
+                s.tick += 1000 * 240;
+                Result v = send_train(&s, &rx, walker(30), 3000 * 240, bytes, 16);
+                assert(v.correct && "Reserve time for an earlier crossing on open slopes");
+            }
+}
+
 void check_radio(void) {
+    check_lamp();
     check_spacing();
     check_contrast();
     check_short_pulses();

@@ -15,8 +15,7 @@ to make repeatable.
 
 Take a look at [the whole loop](../main/infrared/measure.S).
 A bank consists of a recharge, three choices of load, and eight reads.
-There are only three loads available, each selected with a register
-write. Leave G5 open, enable the internal pull-down, or enable the
+We use three settings, each selected with one register write. Leave G5 open, enable the internal pull-down, or enable the
 pull-up. We often write the same setting twice. This gives calibration
 and reception exactly the same sequence of bus transactions.
 
@@ -96,6 +95,18 @@ change in background. In darkness a large pull or expensive read
 can swallow a flash in one step. Try a longer integration and the
 return edge. Each candidate is cheap to ask about in advance.
 
+The final delay is part of the measurement's **range**. Imagine that a
+lamp adds 0.8 µA over a 1 µs integration since our last turn. On a fall
+driven by a 4 µA background the extra 0.8 pC costs about 200 ns. We can
+absorb it by asking the same question 200 ns earlier. We favor that
+much room on an open slope, 48 one-cycle delays or 24 two-cycle delays.
+Count the steps up to the fourth read. If we have five highs with
+five instructions between reads, the fifth buys five steps of travel.
+When driving the last fall with a 35 µA pull it takes only 23 ns to make
+up the same charge. There we favor a short final pull and spend more of
+the pulse integrating. [Change the lamp](qualify/sensitivity.c) across
+a simulated transmission, then repeat at each bus phase.
+
 ## Hold the bus phase still
 
 With a 240 MHz CPU and an 80 MHz peripheral bus there are three
@@ -152,7 +163,10 @@ keeps the sampler listening another 400 µs. Protect 512 earlier banks
 at the first such valley. A train can start with several weaker
 characters. The [reader](../main/infrared/read.c) sees them all at once.
 A drift that took several steps to leave a rail on entry also has a
-recognizable history. Begin the quiet estimate after those corrections.
+recognizable history. Begin the quiet estimate after those corrections,
+but protect a drop from four or more to two or less first. That can be
+the real start of the train even if the light changes again before the
+trigger.
 
 For a short flash, at least one of two samples separated by three banks
 usually represents quiet. Take the larger of each pair. The smallest
@@ -160,6 +174,14 @@ of these maxima is evidence for how low quiet itself could have gone.
 A single step below that level can carry a bit. Also look for a dip
 of two counts relative to shoulders within eight banks on either side.
 This local comparison still works on a brighter stretch of the train.
+
+One more comparison falls out of the feedback rule. Consider
+`4 4 3 3 3 3 3 3 6`. The last three steps came with corrections. On
+the same monotone voltage curve, advancing the reads one step can add
+**at most one high**. At the final rise, two counts remain even after
+paying for the tracker's motion. That tells us about a flash at the
+tail of the threes. A rise only to five could come from the adjustment
+and rounding. Leave it quiet.
 
 Sometimes the train shows us enough light to insist on local contrast
 throughout. A drop of five counts is strong evidence. So is a split
@@ -186,12 +208,14 @@ both the readings **and their timestamps**.
   on a Stick where every release lands on the same bus phase.
 * On a flat stretch we can turn this around. Suppose a bank takes
   297 cycles. Seven banks come to 2079 cycles, very nearly one bit.
-  Two stronger split flashes a bit away on either side put the
-  center of our pair right where light belongs. And we have many
-  readings where **light cannot belong**. Do they all say four?
-  The [reader](../main/infrared/read.c) checks five slots in each
-  direction. Require two such split centers within a quarter of
-  a bank plus 1% of the separation. An unexplained dip halfway
+  Other flashes a bit away on either side put the center of our
+  pair right where light belongs. And we have many readings where
+  **light cannot belong**. Do they all stay above three? The
+  [reader](../main/infrared/read.c) looks up to five slots in each
+  direction on the same delay. Every low must fall within two
+  thirds of a bank plus 1% of its separation from the pair, measured
+  against the closest slot. Insist on at least two other slots with
+  dips two counts deep or two banks wide. An unexplained dip halfway
   between slots defeats this interpretation.
 
 This lets the circuit and the transmitter qualify each other's

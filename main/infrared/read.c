@@ -85,15 +85,18 @@ static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end, 
 }
 
 // A change in background during our own send can leave the first
-// few readings pinned at zero. Recover the sampler's last correction
-// before the trigger. Only use the subsequent level to interpret
-// shallow flashes. Retain both flanks of the trigger itself.
+// few readings pinned at zero. Start after those corrections. Once
+// we see a drop from four or more to two or less, protect it. A
+// later correction might occur in the middle of the first character.
 static unsigned settled_start(const uint16_t *ring, unsigned first)
 {
     unsigned start = first > IR_HEAD ? first - IR_HEAD : 0;
     unsigned recent = 0xffff;
-    for (unsigned j = start; j + FLANK + 2 * LAG < first; ++j) {
+    // Protect the trigger, a full preceding bit (up to ten
+    // banks at minimum period), and the reader's left flank.
+    for (unsigned j = start; j + 2 * FLANK + 2 * LAG < first; ++j) {
         unsigned q = highs(ring, j);
+        if (j >= start + FLANK && q < 3 && (recent & IR_EARLY)) break;
         recent = (recent << 4) | q;
         if (q >= 7 || !(recent & IR_EARLY)) start = j + 1;
     }
@@ -135,11 +138,13 @@ static bool split_flash(const uint16_t *ring, unsigned start, unsigned i, unsign
     bool flat = true;
     unsigned matches = 0;
     for (int step = -1; step <= 1; step += 2) {
+        int last = 0;
         unsigned j = i + (step > 0);
         for (int dt = period; dt <= 11 * 6250 / 6; dt += period) {
             j += step;
             if (j <= start || j >= end - 1 || interval(ring, j + (step < 0)) != (unsigned)period) {
-                flat = false;
+                // At least a bit and a half on each side.
+                if (dt * 2 < 6250) flat = false;
                 break;
             }
             // One shoulder suffices to establish the second count of
@@ -147,24 +152,23 @@ static bool split_flash(const uint16_t *ring, unsigned start, unsigned i, unsign
             unsigned x = highs(ring, j);
             if (x >= q + 2 && dt <= 2 * FLANK * period) return true;
             if (!flat && dt >= 2 * FLANK * period) break;
-            if (x == q + 1 || !flat) continue;
+            if (x > q || !flat) continue;
 
-            // Otherwise test one character's worth of a flat plateau.
-            // Every departure must fit a possible pulse, including the
-            // half-period from the center of the split to its edge.
+            // Every other low on this stretch must fit a possible
+            // flash. Count independent slots with a dip at least
+            // two deep or two wide. Include the half bank between
+            // the candidate's center and its edge.
             int offset = 3 * (dt + period / 2);
             int slot = (offset + 3125) / 6250;
             int margin = slot * 63; // 1% within this local comparison
-            if (x > q || !slot || abs(offset - slot * 6250) > 2 * period + margin) {
+            if (!slot || abs(offset - slot * 6250) > 2 * period + margin) {
                 flat = false;
                 continue;
             }
-            // Require two *other* splits with one or two more counts
-            // of total displacement and centers within a quarter bank.
-            unsigned y = highs(ring, j + step);
-            if (y <= q && x + y < 2 * q && x + y + 2 >= 2 * q &&
-                abs(3 * (dt + period) - slot * 6250) <= 3 * period / 4 + margin)
+            if (slot != last && (x < q || highs(ring, j + step) <= q)) {
                 ++matches;
+                last = slot;
+            }
         }
     }
     return flat && matches >= 2;
@@ -227,10 +231,17 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
             if (q >= ceiling) continue;
             uint32_t bias = (6 - q) * ones;
             if (!((before + bias) & (ones << 3)) || !((right + bias) & (ones << 3))) {
-                if (broad || q > 5 || (right >> 28) != q || (before & 15) <= q ||
-                    ((right >> 24) & 15) <= q || !split_flash(ring, start, i, end, q))
-                    continue;
-                second = true;
+                // Four lows in a row move the reads toward more
+                // highs by at most one count. A jump of three back
+                // up from a dip still leaves two counts of contrast.
+                bool rebound = q < 4 && !(before & 0xccc) && (before & 0xccccc000u) &&
+                               (right >> 28) >= q + 3;
+                if (!rebound) {
+                    if (broad || q > 5 || (right >> 28) != q || (before & 15) <= q ||
+                        ((right >> 24) & 15) <= q || !split_flash(ring, start, i, end, q))
+                        continue;
+                    second = true;
+                }
             }
         }
         if (begin >= 0 && t - last > 960) {

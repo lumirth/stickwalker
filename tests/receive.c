@@ -283,7 +283,57 @@ static void split_flash(void) {
            "A dip in a required quiet interval defeats a flat background estimate");
 }
 
+// At 297 cycles per bank seven banks are within five cycles of a
+// bit. Force a tracking correction at three different parts of a
+// character. The quiet floor over these stretches is three.
+static void following_quiet(void) {
+    const unsigned m = IR_RING - 2, period = 297;
+    Receiver rx = {.period = period};
+    for (unsigned i = m - IR_HEAD; i < m + 110; ++i)
+        put(i, period, 4);
+    put(m, period, 2);
+    put(m + 7, period, 2);
+    for (int i = 11; i < 15; i++) put(m + i, period, 3);
+    put(m + 35, period, 1);
+    assert(ir_decode(&rx, words, m + 38, m + 110, wire) == 1 && wire[0] == 0xee &&
+           "Retain an early dip from four to two across a correction before the trigger");
+
+    for (unsigned i = m; i < m + 110; ++i)
+        put(i, period, i < m + 22 ? 4 : 6);
+    put(m, period, 2);
+    for (int i = 16; i < 22; i++) put(m + i, period, 3);
+    assert(ir_decode(&rx, words, m + 3, m + 110, wire) == 1 && wire[0] == 0xfb &&
+           "A three-count rise takes more than one step of tracking");
+    for (int i = 22; i < 30; i++) put(m + i, period, 5);
+    assert(ir_decode(&rx, words, m + 3, m + 110, wire) == 1 && wire[0] == 0xff &&
+           "One count of motion and one of rounding can explain a two-count rise");
+
+    for (unsigned i = m; i < m + 110; ++i)
+        put(i, period, 4);
+    put(m, period, 2);
+    put(m + 7, period, 3);
+    put(m + 8, period, 3);
+    put(m + 21, period, 2);
+    put(m + 60, period, 3);
+    put(m + 63, period, 3);
+    assert(ir_decode(&rx, words, m + 3, m + 110, wire) == 1 && wire[0] == 0xfa &&
+           "Both single and split flashes can establish the clock of an adjacent pair");
+
+    // The tracker has just reached quiet. Only five samples of it
+    // precede the first flash, which was too shallow to trigger.
+    for (unsigned i = m - 16; i < m + 110; ++i)
+        put(i, period, i < m - 5 ? 3 : 4);
+    put(m - 5, period, 5);
+    put(m, period, 3);
+    put(m + 1, period, 3);
+    put(m + 7, period, 2);
+    put(m + 14, period, 2);
+    assert(ir_decode(&rx, words, m + 10, m + 110, wire) == 1 && wire[0] == 0xfc &&
+           "Keep a whole bit before the triggering dip, including its left flank");
+}
+
 int main(void) {
+    following_quiet();
     split_flash();
     drift();
     shoulders();

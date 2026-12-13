@@ -84,7 +84,7 @@ static void consider(Search *s, Exposure e, Reading r)
     // A controlled final slope and expensive reads can spend most of a
     // short flash on a single count. Integrate for more of the pulse.
     int cost = distance(TARGET - r.mean) * 4 + (r.high - r.low) * 5;
-    int target = coarse(s) && e.finish != OPEN ? LONG_BANK : 312;
+    int target = coarse(s) && e.start == DOWN ? LONG_BANK : 312;
     cost += distance(r.period - target) / 30;
     if (ir_direction(e) < 0) {
         if (e.after < 5 || r.low < 4 || r.high > 6) return;
@@ -101,10 +101,14 @@ static void consider(Search *s, Exposure e, Reading r)
         if (e.after < margin) cost += 2 * (margin - e.after);
         if (e.start == OPEN) cost += 4;
     } else {
-        // In bright light the shadow of a hand can change the current
-        // during our own send. Keep room to read earlier as it moves away.
-        int reserve = coarse(s) ? 10 : 16;
-        if (e.after < reserve) cost += 2 * (reserve - e.after);
+        // Even an ordinary lamp can move the crossing substantially.
+        // Allow about 200 ns of advance. At 4 µA, an extra 0.8 µA
+        // over 1 µs costs that much room if the pad finishes open.
+        int reserve = coarse(s) ? 24 : 48;
+        // Count the delay we can remove before falling below four
+        // highs. On a widely spaced bank one more high buys five steps.
+        int room = e.after + (r.mean - 4) * e.stride;
+        if (room < reserve) cost += reserve - room;
         if (e.stride > 1) cost += 2;
         if (e.start != UP && e.stride < s->min_stride) return;
     }
@@ -234,12 +238,16 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
     // on an entirely free discharge within the UART time budget.
     s.min_stride = r.mean == IR_READS ? spacing(&s) : 1;
     if (s.min_stride == 1 || (s.min_stride <= 3 && !coarse(&s))) center(&s, open, r);
-    if (s.cost > 2 && r.mean == 0) {
+    if (s.cost > 2 && r.mean < TARGET) {
         // Ambient light alone discharges the pad too soon. Oppose it,
         // then let it finish the job. Try the shortest possible hold
         // near the point where even steady pull-up can no longer keep up.
         balance(&s, (Exposure){UP, UP, OPEN, 1, 1, n - 2, 1});
         if (s.cost > 4) balance(&s, (Exposure){UP, OPEN, OPEN, 1, 1, n - 2, 1});
+        if (s.cost >= 10) {
+            Exposure brief = {UP, OPEN, OPEN, 1, 1, n - 2, 1};
+            center(&s, brief, ask(&s, brief));
+        }
         if (s.cost >= 10) {
             // Leave the assist before it can nearly balance the diode.
             // At 225 cycles even 144 characters + 400 us fit after the trigger.
