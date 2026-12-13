@@ -112,12 +112,19 @@ the Stick arrived at those bytes even when the peer sent something else.
 A mismatch names the first different decision. A later
 firmware version can make different choices even with the same input.
 
-For a reproducible software example, use the simulated board.
+The simulated board saves the binary report downloaded over USB.
+Replay can give that file to the Desktop renderer in a temporary
+directory. This path also needs the [Rust build tools](building.md).
 
 ```sh
-sim/run --service connect
+sim/run connect
+python3 tools/replay.py build/sim/refused.swir
+```
+
+To open that same example in a browser, keep a copy of the page.
+
+```sh
 cargo run --locked -p sw-host --example device -- report build/sim/refused.swir build/sim/refused.html
-python3 tools/replay.py build/sim/refused.html
 ```
 
 ## Where the bytes live

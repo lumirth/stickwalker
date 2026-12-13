@@ -52,7 +52,10 @@ after a cold boot? Read the partner's record of the conversation, the
 panel memory, the NOR contents and the same USB exports available to
 Desktop. The byte comparison accounts for which device was listening
 during discovery and which terminal replies the cartridge waits for.
-Unexpected peer results save `unexpected.swir` for replay.
+Unexpected peer results save `unexpected.swir` for replay. After a
+multi-case run, `python3 tools/replay.py build/sim/*/*.swir` checks the
+socket, calibration and retained reader decision across all downloads
+through the same renderer as Desktop.
 
 ## Reading the clocks
 

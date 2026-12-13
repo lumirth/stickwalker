@@ -136,8 +136,18 @@ def listen(radio, report):
           f"Reader reproduced {n} reported bytes." if n > 0 else f"Reader returned {kind}.")
 
 
-def replay(radio, path):
-    text = path.read_text(encoding="utf-8")
+def replay(radio, path, scratch):
+    page = path
+    if path.suffix == ".swir":
+        # A simulated USB download has no HTML yet. Use the Desktop
+        # renderer so both inputs exercise exactly the same report.
+        page = Path(scratch) / "simulated.html"
+        subprocess.run(
+            ["cargo", "run", "--quiet", "--locked", "-p", "sw-host", "--example", "device",
+             "--", "report", path.resolve(), page.resolve()],
+            cwd=ROOT, check=True,
+        )
+    text = page.read_text(encoding="utf-8")
     raw = text.partition(START)[2].partition("</script>")[0]
     check(raw, "Choose an HTML file exported from Desktop’s Connect diagnostics.")
     report = json.loads(raw)
@@ -158,14 +168,16 @@ def replay(radio, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("reports", type=Path, nargs="+", metavar="REPORT.html")
+    parser.add_argument("reports", type=Path, nargs="+", metavar="REPORT",
+                        help="Desktop .html file or simulated .swir download")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="stick-replay-") as temp:
         radio = reader(temp)
         for path in args.reports:
             try:
-                replay(radio, path)
-            except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+                replay(radio, path, temp)
+            except (OSError, ValueError, KeyError, TypeError, OverflowError,
+                    subprocess.CalledProcessError) as exc:
                 sys.exit(f"{path} · {exc}")
 
 

@@ -28,6 +28,58 @@ def decode(data):
     return result.stdout[:65536]
 
 
+def check_reports(folder):
+    def export(stem):
+        page = folder / f'{stem}.html'
+        subprocess.run([reader(), 'report', folder / f'{stem}.swir', page], check=True)
+        return page
+
+    def embedded(page):
+        return page.read_text(encoding='utf-8').partition('id="swir">')[2].partition('</script>')[0]
+
+    report, backoff = export('report'), export('backoff')
+    replay = [sys.executable, root / 'tools/replay.py']
+    subprocess.run([*replay, report, folder / 'backoff.swir'], check=True)
+
+    good = json.loads(embedded(report))
+    assert good['socket']['state'] == 'Ready' and good['socket']['before_ms'] == 132
+    assert len(good['turns'][good['listen'] - 1]['wire']) == 136
+    resumed = json.loads(embedded(backoff))
+    turns = resumed['turns']
+    assert resumed['listen'] == 2 and turns[1]['kind'] == 'invalid' and len(resumed['ring']) == 16384, (
+        'Retain the failed decision across silent discovery rounds so it can be replayed.'
+    )
+    assert [t['instrument']['action'] for t in turns[::2]] == ['centered', 'retuned', 'kept']
+    assert turns[2]['instrument'] == {'low': 0, 'high': 2, 'action': 'retuned'}
+    assert turns[3]['instrument'] == {'pulls': [1, 0, 2], 'stride': 5, 'shift': -2, 'limit': True}, (
+        'Report the physical delay limit even when the starting delay is short.'
+    )
+
+    # Each decision must be recomputed. Claiming silence instead of a bad
+    # burst leaves the bytes identical, so comparing only the bytes fails.
+    page = folder / 'changed.html'
+    for change, stage in [('socket', 'socket'), ('gate', 'calibration'),
+                          ('wire', 'turn'), ('silence', 'turn')]:
+        original = backoff if change == 'silence' else report
+        raw = embedded(original)
+        changed = json.loads(raw)
+        if change == 'socket':
+            changed['socket']['cycles'][1] = changed['socket']['cycles'][0]
+        elif change == 'gate':
+            changed['calibration'][0]['gate'][3] += 1
+        elif change == 'wire':
+            changed['turns'][changed['listen'] - 1]['wire'][4] ^= 1
+        else:
+            changed['turns'][changed['listen'] - 1]['kind'] = 'idle'
+        html = original.read_text(encoding='utf-8')
+        page.write_text(html.replace(raw, json.dumps(changed)), encoding='utf-8')
+        rejected = subprocess.run([*replay, page], text=True, capture_output=True)
+        assert rejected.returncode and stage in rejected.stderr.lower(), (
+            f'Replay must identify the changed {change} at the {stage} decision. {rejected.stderr}'
+        )
+    print('Desktop export replays the socket, calibration and both reader outcomes')
+
+
 with TemporaryDirectory(prefix='stick-firmware-') as temporary:
     headers = Path(temporary)
     native = headers / 'pw'
@@ -65,39 +117,7 @@ with TemporaryDirectory(prefix='stick-firmware-') as temporary:
                     '-lz', '-o', str(binary)],
                    cwd=root, check=True)
     subprocess.run([binary], cwd=headers, check=True, timeout=120)
-    report = headers / 'report.html'
-    subprocess.run([reader(), 'report', headers / 'report.swir', report], check=True)
-    replay = [sys.executable, root / 'tools/replay.py', report]
-    backoff = headers / 'backoff.html'
-    subprocess.run([reader(), 'report', headers / 'backoff.swir', backoff], check=True)
-    replayed = subprocess.run([*replay, backoff], text=True, capture_output=True, check=True)
-    print(replayed.stdout, end='')
-    assert 'Socket reproduced Ready from 132 ms before Connect.' in replayed.stdout
-    assert 'Turn 2 reproduced from 16384 samples. Reader returned invalid.' in replayed.stdout
-    assert 'Reader reproduced 136 reported bytes.' in replayed.stdout, (
-        'Replay must compare against the reported reader result, without claiming what the peer sent.'
-    )
-    turns = json.loads(backoff.read_text().split('id="swir">')[1].split('</script>')[0])['turns']
-    assert [t['instrument']['action'] for t in turns[::2]] == ['centered', 'retuned', 'kept']
-    assert turns[2]['instrument'] == {'low': 0, 'high': 2, 'action': 'retuned'}
-    assert turns[3]['instrument'] == {'pulls': [1, 0, 2], 'stride': 5, 'shift': -2, 'limit': True}, (
-        'Report the physical delay limit even when the starting delay is short.'
-    )
-    html = report.read_text()
-    data = html.split('<script type="application/json" id="swir">')[1].split('</script>')[0]
-    for change, reason in [('socket', 'Socket diagnosis diverged'), ('gate', 'Calibration diverged'),
-                           ('wire', 'Reader disagrees')]:
-        changed = json.loads(data)
-        if change == 'socket':
-            changed['socket']['cycles'][1] = changed['socket']['cycles'][0]
-        elif change == 'gate':
-            changed['calibration'][0]['gate'][3] += 1
-        else:
-            changed['turns'][changed['listen'] - 1]['wire'][4] ^= 1
-        report.write_text(html.replace(data, json.dumps(changed)))
-        rejected = subprocess.run(replay, text=True, capture_output=True)
-        assert rejected.returncode and reason in rejected.stderr, rejected.stderr
-    print('Desktop export replays through the firmware and detects divergent gates and packets')
+    check_reports(headers)
     flash = (headers / 'storage-flash.bin').read_bytes()
     actual = decode(flash)
     assert actual == (headers / 'storage-expected.bin').read_bytes()

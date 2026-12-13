@@ -31,8 +31,7 @@ python -m esptool --chip esp32s3 --port "$PORT" \
 The default build includes placeholder artwork. To use the built-in graphics from your own 48 KiB Pokéwalker ROM, extract them locally and rebuild.
 
 ```sh
-python3 tools/extract_resident.py /path/to/pokewalker-rom.bin
-tools/build.sh -DSW_RESIDENT_ASSETS_HEADER="$PWD/assets/local/rom_assets.h" build
+tools/build.sh --rom /path/to/pokewalker-rom.bin build
 ```
 
 ## Desktop
