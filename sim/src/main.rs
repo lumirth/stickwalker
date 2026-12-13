@@ -32,6 +32,10 @@ impl Device {
     }
 
     fn boot(image: &[u8], usb: bool) -> Self {
+        Self::boot_monitor(image, usb, false)
+    }
+
+    fn boot_monitor(image: &[u8], usb: bool, watch_flash: bool) -> Self {
         let mut unit = k150::Unit::default();
         if env::var("STICK_SIM_FLASH").as_deref() == Ok("slow") {
             unit.flash = esp32s3::bus::FlashTiming::SLOW;
@@ -65,6 +69,9 @@ impl Device {
             Timeline::batched(&mut machine, cpi, cap).unwrap()
         };
         time.single_tick = cap == 1;
+        if watch_flash {
+            machine.bus.flash_log = Some(Vec::new());
+        }
         machine.boot_rom();
         let mut device = Self {
             machine,
@@ -77,7 +84,14 @@ impl Device {
         }
         // Poll for a lit panel. Boot time depends on the
         // storage contents and the clocks selected by the ROM and IDF.
-        for _ in 0..100 {
+        // First launch can migrate a full legacy save. Price a complete
+        // 64 KiB of 64-byte programs and three 64 KiB erases.
+        let polls = if unit.flash.program_us > 1000 {
+            340
+        } else {
+            100
+        };
+        for _ in 0..polls {
             device.run(50);
             if device.lit() {
                 eprintln!("lit at {} ms", device.machine.bus.cycles / MS);
@@ -89,7 +103,7 @@ impl Device {
             panic!("panel enabled but dark: check the G38 backlight duty");
         }
         panic!(
-            "no lit frame within 5 s, panel={} backlight={:?} rejected SPI={} UART={}",
+            "no lit frame in {polls} polls, panel={} backlight={:?} rejected SPI={} UART={}",
             b.display_on(),
             b.backlight(&device.machine.bus),
             b.rejected_spi,

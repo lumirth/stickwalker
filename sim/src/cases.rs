@@ -216,12 +216,8 @@ fn power_cut() {
     let bank = WALKER + 65536;
     // Force a real block erase of uncommitted media before first publication.
     image[bank..bank + 65536].fill(0);
-    let mut stick = Device::boot(&image, true);
-    image.clone_from(&stick.machine.bus.flash);
-    stick.machine.bus.flash_log = Some(Vec::new());
-    stick.start_walking();
-    stick.run(12100);
-    stick.request(wire::PREPARE, &[]);
+    // The first bank is now published before the game accepts input.
+    let mut stick = Device::boot_monitor(&image, true, true);
     // Reconstruct the persistent image after each command. No game state,
     // flash driver functions or transaction flags cross the power cut.
     let mut pre = None;
@@ -255,7 +251,9 @@ fn power_cut() {
     let saved = restart.export();
     save::same_game(&durable[bank + 4096..bank + 4096 + wire::SAVE_SIZE], &saved);
     assert_eq!(save::trainer(&saved), 12345);
-    assert!(save::steps(&saved) > 0);
+    save::same_game(&save::paired(12345), &saved);
+    assert_eq!(&durable[WALKER..WALKER + 8], b"nintendo");
+    assert_eq!(&image[WALKER..WALKER + 4], &[0; 4]);
 }
 
 fn sleep_wake() {

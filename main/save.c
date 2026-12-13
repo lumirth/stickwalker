@@ -298,8 +298,7 @@ static size_t next_bank(void) {
     return store.generation && store.base == BANK0 ? BANK0 + BANK_SIZE : BANK0;
 }
 
-// Only erase space for the record being committed. An idle device or
-// an incomplete USB import has no reason to touch the other bank.
+// Only erase whole blocks beyond the committed tail of the current bank.
 static bool reserve_log(size_t end) {
     if (end <= store.erased) return true;
     size_t limit = (end + BLOCK - 1) & ~(BLOCK - 1);
@@ -408,17 +407,30 @@ bool save_finish_import(void) {
     return true;
 }
 
+// Keep a full transaction and the two mirror pages for an ordinary
+// progress checkpoint available before discovery. Migration, rotation
+// and pre-erasing a log block can each outlast the other player's wait.
+static bool prepare_log(bool checkpoint) {
+    size_t reserve = RECORD_BYTES + 2 * sizeof(Record);
+    if (checkpoint) reserve += sizeof(Record) + 2 * (sizeof(Span) + 128);
+    if (!store.generation || store.tail + reserve > BANK_SIZE) {
+        if (!publish_bank(next_bank())) return false;
+    }
+    return reserve_log(store.tail + reserve);
+}
+
+void save_maintain(void) {
+    if (!store.mounted || store.editing || store.dirty || store.failed) return;
+    store.failed = !prepare_log(true); // Leave the current game readable. A save retries from RAM.
+}
+
 // During Connect the game borrows the working image, just as it does for
 // an import. Append spans while waiting for each turn to finish. Until the
 // final length is programmed the entire record is an invalid tail. A reset
 // therefore replays either the prior game or the entire new one.
 bool pw_host_exchange_begin(void) {
-    size_t reserve = RECORD_BYTES + 2 * sizeof(Record);
-    if (!store.mounted || store.editing || store.dirty || store.failed) return false;
-    if (!store.generation || store.tail + reserve > BANK_SIZE) {
-        if (!publish_bank(next_bank())) return false;
-    }
-    if (!reserve_log(store.tail + reserve)) return false;
+    if (!store.mounted || store.editing || store.dirty || store.failed || !prepare_log(false))
+        return false;
     memset(&pending, 0, sizeof(pending));
     store.editing = store.linking = true;
     return true;

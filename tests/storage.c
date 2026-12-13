@@ -199,7 +199,36 @@ static void check_staging(void) {
     printf("Connect kept saves atomic across %u power cuts, cancellation and write faults\n", total * 2);
 }
 
+static void check_preparation(void) {
+    // Raw migration and erasing the next occupied log block can outlast
+    // discovery. Once ready, all repeated idle checks must be pure RAM.
+    memset(flash, 0xff, sizeof(flash));
+    memset(flash, 7, EEPROM_SIZE);
+    memcpy(flash, "nintendo", 8);
+    memset(flash + BANK0 + 2 * BLOCK, 0, BLOCK);
+    boot_store();
+    unsigned old_erases = erases;
+    save_maintain();
+    assert(store.generation && erases > old_erases && "Reserve the next block before Connect");
+    unsigned idle = programs + erases + reads;
+    for (int i = 0; i < 5; ++i) save_maintain();
+    assert(programs + erases + reads == idle && "Avoid flash traffic in the idle loop");
+    uint8_t page[24] = {8};
+    pw_host_eeprom_write(0x156, page, sizeof(page));
+    pw_host_eeprom_write(0x256, page, sizeof(page));
+    assert(save_commit());
+    unsigned prepared = programs + erases + reads;
+    assert(pw_host_exchange_begin());
+    assert(programs + erases + reads == prepared &&
+           "Include the ordinary progress checkpoint in the pre-discovery reserve");
+    assert(pw_host_exchange_end(false));
+    memset(flash, 0xff, sizeof(flash));
+    memset(&retained, 0, sizeof(retained));
+    erases=erase_commands=programs=reads=0;
+}
+
 int main(void) {
+    check_preparation();
     memset(flash, 0xff, sizeof(flash));
     for (unsigned i = 0; i < 65536; ++i)
         flash[i] = (uint8_t)(i * 13 + i / 128);

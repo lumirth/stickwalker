@@ -124,6 +124,7 @@ static void boot(void) {
     host->held = 0;
     assert(save_open());
     pw_init();
+    save_maintain();
 }
 
 static void init(Host *h, const uint8_t *image) {
