@@ -14,7 +14,9 @@ transmission or one listen. Times are in milliseconds since the Stick
 started the link. Select a row to see the duration, work between turns,
 checksum and session token. Use the arrow keys to walk back through a
 transfer. **Issues** picks out quiet listens, unreadable bursts,
-checksum errors and transmitter faults.
+checksum errors, transmitter faults and searches that kept the previous
+setting. **Incoming** includes quiet and unreadable listens. **Outgoing**
+includes failed sends.
 
 * A discovery byte stands alone. A normal packet has an eight-byte
   header and up to 128 bytes of payload. **Show wire bytes** applies

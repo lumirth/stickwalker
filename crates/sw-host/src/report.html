@@ -112,7 +112,7 @@ const ms = us => (us / 1000).toFixed(3);
 const fmt = n => n.toLocaleString("en-US");
 const names = {
   0:"Packed page",2:"Write page",4:"Page received",12:"Read request",14:"Read reply",
-  16:"Walker status request",18:"Walker status",20:"Visitor",22:"Start meeting",28:"Already met",
+  16:"Walker status request",18:"Walker status",20:"Visitor",22:"Meeting confirmation",28:"Already met",
   32:"Game status request",34:"Walker status",36:"Ping",38:"Pong",42:"Reset",44:"Reset and keep steps",
   50:"Pair and send",52:"Pair accepted",54:"Pair declined",56:"Pair confirmation",
   64:"Return",66:"Return accepted",68:"Return declined",78:"Return confirmation",80:"Return receipt",
@@ -153,7 +153,7 @@ const why = () => {
   if(s.fault && s.fault<=4) return "The Stick stopped while starting the infrared hardware.";
   if(s.flags&2) return "The Stick stored this exchange. Check the other screen for the partner’s result.";
   if(s.result===0 && !s.fault) return "The player stopped this exchange. The Stick kept the previous save.";
-  if(!s.fault && retained?.limit && !retained.valid) return "The G5 timing adjustment reached its limit on turn "+data.listen+". Hold both devices still, with steady light on the diode, and try again.";
+  if(!s.fault && retained?.limit && !retained.valid) return "The G5 timing adjustment reached its limit on turn "+data.listen+". Hold both devices still, away from moving shadows or direct sunlight, and try again.";
   if(!lastRx && !s.fault) return (s.received+s.invalid ? "The Stick saw activity but couldn’t verify a reply. " : "The Stick heard no reply. ")
       + "Check that the flat edge faces the screen. Aim the gap beside the diode at the other window, about 5 cm away.";
   if(lastGood) return "Last intact command · " + lastGood.name + " (" + hex(lastGood.cmd) + "), " + (lastGood.out?"sent":"received") + " at " + ms(lastGood.at_us) + " ms.";
@@ -162,10 +162,12 @@ const why = () => {
 text("outcome",data.outcome);
 text("story",why());
 text("time","Connect report  /  "+ms(s.duration_us)+" ms");
-const searches=rows.filter(r=>r.tuning).length;
-$("tuning").hidden=!searches;
+const adjustments=rows.filter(r=>r.instrument?.action==="retuned").length;
+const kept=rows.filter(r=>r.instrument?.action==="kept").length;
+$("tuning").hidden=!(adjustments || kept);
 text("totals",s.sent+" sends · "+s.received+" bursts read · "+s.idle+" quiet · "+s.invalid+" unreadable"
-  +(searches?" · "+searches+(searches===1?" recalibration":" recalibrations"):""));
+  +(adjustments?" · "+adjustments+(adjustments===1?" recalibration":" recalibrations"):"")
+  +(kept?" · "+kept+(kept===1?" check found":" checks found")+" no stable replacement":""));
 $("limited").hidden=!(s.flags&12);
 text("build","Firmware "+data.firmware+" · "+data.build);
 text("resources", (s.flags&1?"USB":"Battery")+" · "+data.millivolts+" mV · Minimum free "+fmt(data.heap_free)+" B heap, "+fmt(data.stack_free)+" B stack");
@@ -220,7 +222,8 @@ function select(i,focus=false) {
 function loadList() {
   $("log").replaceChildren();
   const filter=$("filter").value;
-  list=rows.filter(r=>filter==="all"||r.kind===filter||(filter==="issues"&&r.issue)||(filter==="tuning"&&r.tuning));
+  list=rows.filter(r=>filter==="all" || (filter==="sent"&&r.out) || (filter==="received"&&!r.out)
+    || (filter==="issues"&&r.issue) || (filter==="tuning"&&r.tuning));
   if(!list.length) $("log").textContent="No matching turns.";
   for(const r of list) {
     const btn=document.createElement("button");
