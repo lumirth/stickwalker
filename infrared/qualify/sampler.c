@@ -4,46 +4,63 @@
 #include <limits.h>
 
 const Price price[TIMINGS] = {
-    [APB] = {1, 9, 3, SYNCHRONOUS},       [FAST] = {1, 1, 1, IMMEDIATE},
-    [SLOW] = {2, 2, 2, IMMEDIATE},        [LONG_BUS] = {1, 12, 3, SYNCHRONOUS},
-    [BUSY] = {2, 12, 4, SYNCHRONOUS},     [EARLY_STORE] = {1, 9, 3, POSTED},
-    [SHORT_BUS] = {1, 6, 3, SYNCHRONOUS},
+    [APB] = {1, 9, 3, 5, SYNCHRONOUS},       [FAST] = {1, 1, 1, 1, IMMEDIATE},
+    [SLOW] = {2, 2, 2, 2, IMMEDIATE},        [LONG_BUS] = {1, 12, 3, 5, SYNCHRONOUS},
+    [BUSY] = {2, 12, 3, 5, SYNCHRONOUS},     [EARLY_STORE] = {1, 9, 3, 5, POSTED},
+    [SHORT_BUS] = {1, 6, 3, 5, SYNCHRONOUS}, [GRID] = {1, 9, 3, 5, INDEPENDENT},
+    [HEAVY] = {2, 9, 3, 5, INDEPENDENT},
 };
-const char *const timing[TIMINGS] = {"apb", "ideal", "double", "long", "busy", "posted", "short"};
+const char *const timing[TIMINGS] = {"apb",    "ideal", "double", "long", "busy",
+                                     "posted", "short", "grid",   "heavy"};
+
+static uint64_t bus_edge(const Sampler *s, uint64_t tick) {
+    unsigned phase = (tick + 3 - s->phase) % 3;
+    if (s->price.bus == IMMEDIATE)
+        return tick;
+    if (s->price.bus == INDEPENDENT)
+        return tick - phase;
+    return tick + (3 - phase) % 3;
+}
 
 static void write_pin(Sampler *s, unsigned load) {
-    uint64_t edge = s->tick + s->price.write;
-    if (s->price.bus != IMMEDIATE)
-        edge += (3 - edge % 3) % 3;
+    s->tick += s->price.write;
+    uint64_t edge = bus_edge(s, s->tick);
     s->step(s->pin, edge, load);
-    s->tick = s->price.bus == SYNCHRONOUS ? edge : s->tick + s->price.write;
+    if (s->price.bus == SYNCHRONOUS)
+        s->tick = edge;
     s->pin_load = load;
 }
 
-// Through the start of the integration interval. On entry there's a
-// dummy predecessor instead of the 16 instructions that pack the reads.
+// Through the start of integration. After the recharge store the core
+// folds eight GPIO reads and timestamps the result. The entry jump skips
+// these sixteen instructions. The initial GPIO_OUT store keeps G5 high.
 static void charge_pin(Sampler *s, Exposure e, bool entry) {
     unsigned c = s->price.issue;
+    if (entry)
+        s->tick += 10 * c + s->price.write;
     write_pin(s, 4 | s->pin_load);
-    s->tick += (entry ? 2 * c + s->price.branch : 18 * c);
-    // Read back the enable register. The result cannot arrive on the CPU
-    // before crossing the APB bridge, including after a posted store.
-    s->tick += s->price.write;
-    if (s->price.bus != IMMEDIATE)
-        s->tick += (3 - s->tick % 3) % 3;
+    s->tick += entry ? s->price.branch : 16 * c;
+    s->tick += s->price.write; // GPIO_ENABLE read
+    if (s->price.bus == SYNCHRONOUS || s->price.bus == POSTED)
+        s->tick = bus_edge(s, s->tick);
+    s->tick += 2 * c;
+    // Independent derivation of the alignment delay. Each additional
+    // NOP advances by c modulo three. Here c is its own inverse.
+    unsigned pad = 1 + (3 - c * (s->tick % 3) % 3) % 3;
+    s->tick += (7 + pad) * c + s->price.loop;
     write_pin(s, e.start | 4);
     s->tick += 3 * c;
     write_pin(s, e.start);
-    s->tick += (2 + e.before) * c;
+    s->tick += (1 + e.before) * c + s->price.loop;
     write_pin(s, e.middle);
 }
 
 static uint16_t measure(Sampler *s, Exposure e, bool entry) {
     unsigned c = s->price.issue;
     charge_pin(s, e, entry);
-    s->tick += (52 + e.during) * c;
+    s->tick += (52 + e.during) * c + s->price.loop + s->price.branch;
     write_pin(s, e.finish);
-    s->tick += (3 + e.after) * c + s->price.branch;
+    s->tick += (1 + e.after) * c + s->price.loop;
     unsigned high = 0;
     for (unsigned i = 0; i < IR_READS; ++i) {
         high += s->step(s->pin, s->tick, e.finish);
@@ -51,7 +68,10 @@ static uint16_t measure(Sampler *s, Exposure e, bool entry) {
     }
     // RSR.CCOUNT executes after the last aperture, recharge store and
     // reduction. The low bits alone are stored in each word.
-    return (high << 12) | ((s->tick + s->price.write + 15 * c) & IR_STAMP);
+    uint64_t stamp = s->tick + s->price.write;
+    if (s->price.bus == SYNCHRONOUS)
+        stamp = bus_edge(s, stamp);
+    return (high << 12) | ((stamp + 15 * c) & IR_STAMP);
 }
 
 void ask(void *ctx, Exposure e, uint16_t words[IR_CAL]) {

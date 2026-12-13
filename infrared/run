@@ -111,7 +111,7 @@ def main():
     survey.add_argument(
         "--timing",
         default="apb",
-        choices=("apb", "ideal", "double", "long", "busy", "posted", "short"),
+        choices=("apb", "ideal", "double", "long", "busy", "posted", "short", "grid", "heavy"),
     )
     survey.add_argument(
         "--noise-mv",

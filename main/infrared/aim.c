@@ -55,12 +55,12 @@ static bool slow_fall(const Search *s, Exposure e)
     return e.start == OPEN && e.finish == OPEN && e.after > 210 && e.stride == 1 && !coarse(s);
 }
 
-// Reserve about 50 ns in which to advance a falling read. At
-// 35 µA this is 1.75 pC of adjustment, more than a 1 µA shift
+// Reserve about 42 ns in which to advance a falling read. At
+// 35 µA this is 1.46 pC of adjustment, more than a 1 µA shift
 // over the full exposure. Spend the rest of the pull early.
 static int finish_time(const Search *s)
 {
-    return (12 * DELAY_TEST + s->price / 2) / s->price;
+    return (10 * DELAY_TEST + s->price / 2) / s->price;
 }
 
 static void consider(Search *s, Exposure e, Reading r)
@@ -88,21 +88,35 @@ static void consider(Search *s, Exposure e, Reading r)
     } else {
         // In bright light the shadow of a hand can change the current
         // during our own send. Keep room to read earlier as it moves away.
-        if (e.after < 16) cost += 2 * (16 - e.after);
+        int reserve = coarse(s) ? 10 : 16;
+        if (e.after < reserve) cost += 2 * (reserve - e.after);
         if (e.stride > 1) cost += 2;
         // If a brief nudge already brings the falling edge into range,
         // ambient supplies most of the discharge. Preserve fine spacing.
         if (e.start == DOWN && e.before < 12 && e.stride > 1 && !coarse(s)) return;
         if (slow_fall(s, e)) cost += 9;
         if (e.start == DOWN) {
-            // How strongly does a tiny increase of the initial pull
-            // advance the crossing? Reject nearly flat readings.
+            // Price one extra early pull in units of read spacing. Near
+            // the beginning of the final slope there may be too little
+            // delay left to do this. Take charge off for *less* time and
+            // read later instead. A clipped result in either direction
+            // tells us to try wider spacing or a controlled final slope.
+            // A change of three steps can move the crossing outside
+            // the aperture. Use the wider spacing to follow changes
+            // in the background when each step costs two cycles.
+            int allowance = coarse(s) ? 15 * e.stride : 4 + 2 * e.stride;
             Exposure test = e;
-            test.before += 3;
-            int allowance = 4 + 2 * e.stride;
-            if (coarse(s)) allowance *= 2;
-            test.after -= allowance;
-            if (test.after < 1 || ask(s, test).mean < 2) return;
+            if (e.after > allowance) {
+                test.before += 3;
+                test.after -= allowance;
+                if (ask(s, test).mean < 2) return;
+            } else {
+                if (e.before <= 3) return;
+                test.before -= 3;
+                test.after += allowance;
+                if (ask(s, test).mean > 7) return;
+            }
+            if (coarse(s)) cost += e.stride == 1 ? 5 : -1;
         }
     }
     if (cost < s->cost) {
@@ -131,16 +145,17 @@ static void center(Search *s, Exposure e, Reading r)
         e.after = next;
         r = ask(s, e);
     }
-    // Preserve the location of the fifth read as the aperture widens.
+    // Center between the fifth and sixth reads. Widening the spacing
+    // by two moves that midpoint by 4.5 × 2 delay steps.
     if (e.finish == OPEN && e.after >= 24 && s->cost > 2 &&
         (e.start == DOWN || slow_fall(s, e))) {
         e.stride = 3;
-        e.after -= 10;
+        e.after -= 9;
         r = ask(s, e);
         consider(s, e, r);
         if (s->cost > 2 && e.start == DOWN) {
             e.stride = 5;
-            e.after -= 10;
+            e.after -= 9;
             r = ask(s, e);
             consider(s, e, r);
         }
@@ -177,6 +192,15 @@ static void balance(Search *s, Exposure base)
             hi = change - 1;
         if ((r.mean > 0 && r.mean < IR_READS) || lo > hi) {
             center(s, e, r);
+            // On a shallow landing, the nearest two pull durations
+            // can put the crossing on opposite sides of all eight
+            // reads. Give both a chance to land in a wider aperture.
+            if (s->cost >= 12 && e.start == DOWN && e.finish == OPEN && coarse(s)) {
+                int delta = r.mean > TARGET ? 1 : -1;
+                e.before += delta;
+                e.after -= delta;
+                if (e.before > 0 && e.after > 0) center(s, e, ask(s, e));
+            }
             return;
         }
     }
@@ -198,9 +222,9 @@ static void rising(Search *s)
         if (ask(s, e).mean) lo = mid + 1;
         else hi = mid;
     }
-    // About 38 ns of further discharge. On a 35 µA pull this buys
-    // 1.3 pC, enough for a 1 µA change over a 1.2 µs integration.
-    e.before = lo + (9 * DELAY_TEST + s->price / 2) / s->price;
+    // About 25 ns of further discharge. On a 35 µA pull this buys
+    // 0.88 pC beyond the first observed low.
+    e.before = lo + (6 * DELAY_TEST + s->price / 2) / s->price;
     e.during = n + 1 - lo;
     if (ask(s, e).mean > 1) return;
     e.after = 16;

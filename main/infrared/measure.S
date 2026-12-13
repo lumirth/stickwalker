@@ -24,7 +24,20 @@
     j .Lcharge\@
 
 .align 4
-.Lread\@:
+    // Pay the return jump and the delay load before the final
+    // switch. In a bright scene the remaining fall can be very short.
+.Ldelay\@:
+    l32i a12, a2, 24
+    l32i a13, a2, 16
+    loop a12, 2f
+    nop.n
+2:
+    l32i a12, a2, 28
+    s32i a13, a10, 0               // final slope
+    memw
+    loop a12, 3f
+    nop.n
+3:
     .irp reg,8,9,10,11,12,13,14,15
     ee.get_gpio_in a\reg
     .if \reg != 15
@@ -46,7 +59,20 @@
     add.n a8, a8, a12
     rsr.ccount a9
 .Lcharge\@:
-    l32i a10, a4, 0x20             // synchronize to APB during recharge
+    l32i a10, a4, 0x20             // read back output enable
+    // Release at one phase of the 80 MHz bus, even if a register
+    // transfer doesn't stall issue to a common edge. Absorb variation
+    // while still charging. Time is relative to a rolling epoch.
+    l32i a10, a2, 80
+    l32i a11, a2, 84
+    rsr.ccount a12
+    sub a12, a12, a10
+    mull a13, a12, a11             // high two bits of LOW word
+    extui a13, a13, 30, 2          // 0,2,1 at one cycle/NOP, 0,1,2 at two
+    addi.n a13, a13, 1             // hardware loop needs a nonzero count
+    loop a13, 4f
+    nop.n
+4:
     l32i a10, a2, 4                // IO_MUX_GPIO5
     l32i a11, a2, 8                // initial load
     s32i a11, a10, 0
@@ -119,18 +145,7 @@
     addi.n a3, a3, 1
     l32i a11, a2, 60               // exact gate count in calibration
     beq a3, a11, .Lexit\@
-    l32i a12, a2, 24
-    l32i a13, a2, 16
-    loop a12, 2f
-    nop.n
-2:
-    s32i a13, a10, 0               // final slope
-    memw
-    l32i a12, a2, 28
-    loop a12, 3f
-    nop.n
-3:
-    j .Lread\@
+    j .Ldelay\@
 .Ldone\@:
     addi.n a3, a3, 1
 .Lexit\@:

@@ -1,5 +1,6 @@
 // Measure the deployed decision functions one train at a time. The rig
 // has a clock and a source. The only answer the sampler gets is one bit.
+#include "../../main/infrared/bus_phase.h"
 #include "pad.h"
 #include "peer.h"
 #include "receiver.h"
@@ -97,7 +98,7 @@ static void check_tracking(void) {
     b.physics.hysteresis = .2;
     b.diode.sensitivity = .038;
     int edges = 0;
-    double base[] = {.77, 18};
+    double base[] = {2, 18};
     for (unsigned i = 0; i < 2; ++i) {
         Source d = {.pad = {.board = b, .model = LUMPED}};
         d.pad.board.background = base[i];
@@ -184,7 +185,69 @@ static void check_marks(void) {
            "Reject a start that would cut into the preceding stop");
 }
 
+static void check_phase(void) {
+    // Two bounds on the rounding error and all possible residues. Cross
+    // CCOUNT wrap both between listens and in the middle of one.
+    const uint32_t origins[] = {0, 123456789, UINT32_MAX - 357, UINT32_MAX};
+    const uint32_t ages[] = {0, 521, 38399995, (1u << 29) - 3};
+    for (unsigned c = 1; c <= 2; c++) {
+        uint32_t turn = ir_rotation(5 + (IR_NOP_TEST + 1) * c);
+        for (unsigned a = 0; a < 4; ++a)
+            for (unsigned b = 0; b < 4; ++b)
+                for (unsigned k = 0; k < 3; ++k) {
+                    uint32_t age = ages[b] + k, now = origins[a] + age;
+                    uint32_t epoch = ir_epoch(origins[a], now);
+                    assert(now - epoch == age % 3 && "Rebase by whole APB clocks through wrap");
+                    unsigned extra = ((now - origins[a]) * turn) >> 30;
+                    assert(extra <= 2 && (age + c * extra) % 3 == 0 &&
+                           "Keep the release phase fixed for every calibrated delay cost");
+                }
+    }
+}
+
+static void payload(uint8_t bytes[136], unsigned seed);
+
+// A quarter-drive original at 5 cm with slow edges. About 26 µW/cm²
+// reaches the diode. A train spans more than one period of room light.
+// Change both clocks without changing the optics or moving the lamp.
+static void check_short_pulses(void) {
+    Part source = koi6002a;
+    pulse_limit(&source, -1);
+    source.tx.intensity = .025 * 26;
+    source.tx.baud *= .9913 / 1.0087;
+    uint8_t bytes[136];
+    payload(bytes, 79);
+    for (unsigned i = 0; i < 4; i++)
+        for (unsigned mmio = 6; mmio <= 12; mmio += 3)
+            for (unsigned phase = 0; phase < 3; phase++) {
+                Source d = {.pad.board = specimen(0)};
+                Board *b = &d.pad.board;
+                b->diode.fixed_pf = 4;
+                b->diode.sensitivity = .032;
+                b->physics.hysteresis = .396;
+                b->pull_kohm = b->pull_up_kohm = 38;
+                b->threshold = 1.419;
+                b->background = 1.935;
+                d.pad.environment = (Disturbance){.trip_mv = 1,
+                                                  .seed = 0x1657bd9 + i,
+                                                  .hz = 120,
+                                                  .ripple_ua = .09,
+                                                  .phase = 1.57079632679 * i};
+                Sampler s = setup(&d, HEAVY);
+                s.price.write = mmio;
+                s.phase = phase;
+                Receiver rx;
+                assert(ir_aim(&rx, ask, &s));
+                s.tick += 10000 * 240;
+                Result v = send_train(&s, &rx, source.tx, 5000 * 240, bytes, sizeof(bytes));
+                assert(v.correct &&
+                       "Check both pull durations and the gain on a changing background");
+            }
+}
+
 void check_radio(void) {
+    check_short_pulses();
+    check_phase();
     check_marks();
     check_balance();
     check_turn();
@@ -313,6 +376,7 @@ void diversity(unsigned first, unsigned count, const char *cost, double noise_mv
         uint8_t bytes[136];
         payload(bytes, i);
         Sampler s = setup(&d, c);
+        s.phase = (i * 0x9e3779b9u) % 3;
         Receiver r = {0};
         ir_aim(&r, ask, &s);
         Exposure e = r.gate;

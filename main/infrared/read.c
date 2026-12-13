@@ -3,6 +3,9 @@
 
 // Time relative to each 8N1 start bounds oscillator error to one
 // character, whether this is the first byte or number 136.
+// A 1.5-bank tolerance plus 2% drift over eight data bits must
+// stay below half a bit. Scale by six to keep the arithmetic exact.
+_Static_assert(9 * IR_PERIOD_MAX + 2 * 8 * 125 < 6250, "Shorten banks for 115200 baud");
 typedef struct {
     uint8_t *wire;
     int start, last, tolerance;

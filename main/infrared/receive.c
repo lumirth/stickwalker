@@ -1,4 +1,6 @@
 #include "receive.h"
+#include "bus_phase.h"
+#include "esp_cpu.h"
 #include "esp_timer.h"
 #include "esp_rom_sys.h"
 #include "hal/dedic_gpio_cpu_ll.h"
@@ -26,8 +28,10 @@ typedef struct {
     uint32_t origin, first, post, count;
     uint32_t min_after, max_after, early_mask;
     int32_t direction;
+    uint32_t epoch, rotation;
 } Gates;
-_Static_assert(offsetof(Gates, first) == 52 && sizeof(Gates) == 80 && IR_RING == 16384,
+_Static_assert(offsetof(Gates, first) == 52 && offsetof(Gates, epoch) == 80 &&
+                   sizeof(Gates) == 88 && IR_RING == 16384,
                "Update measure.S alongside the gate layout");
 extern unsigned ir_measure(Gates *settings);
 extern unsigned ir_measure3(Gates *settings);
@@ -45,11 +49,30 @@ enum { G5 = 1 << 5, PIN = (FUNC_GPIO5_GPIO5 << MCU_SEL_S) | FUN_IE };
 static uint16_t records[IR_RING];
 static dedic_gpio_bundle_handle_t input;
 static Receiver radio;
+static uint32_t epoch;
+static uint32_t rotation;
+
+static IRAM_ATTR __attribute__((noinline)) void align_clock(void)
+{
+    unsigned level = portSET_INTERRUPT_MASK_FROM_ISR();
+    uint32_t start, stop;
+    asm volatile ("rsr.ccount %0\n"
+                  "loop %2, 1f\n"
+                  "nop.n\n"
+                  "1: rsr.ccount %1\n"
+                  : "=&a"(start), "=a"(stop) : "a"(IR_NOP_TEST) : "memory");
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(level);
+    epoch = stop;
+    rotation = ir_rotation(stop - start);
+}
 
 static Gates instructions(Exposure e)
 {
     const unsigned loads[] = {PIN, PIN | FUN_PD, PIN | FUN_PU};
+    epoch = ir_epoch(epoch, esp_cpu_get_cycle_count());
     return (Gates){
+        .epoch = epoch,
+        .rotation = rotation,
         .gpio = DR_REG_GPIO_BASE,
         .mux = IO_MUX_GPIO5_REG,
         .start = loads[e.start],
@@ -112,6 +135,7 @@ IrFault receiver_open(void)
     }
     REG_WRITE(GPIO_PIN5_REG, 0); // bypass both synchronizers, push-pull on drive
     if (!charges()) return IR_CLAMPED;
+    align_clock();
     if (!ir_aim(&radio, probe, &radio)) return IR_AIM;
     ir_report_aim(&radio);
     return IR_READY;

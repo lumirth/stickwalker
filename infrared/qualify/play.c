@@ -18,6 +18,7 @@ typedef struct {
     Visitor *other;
     bool listening;
     Service cost;
+    unsigned phase;
     uint64_t origin, earliest, ready;
     unsigned erased;
     double cycles_per_us;
@@ -56,7 +57,8 @@ static bool open_radio(void *context) {
     Player *p = context;
     p->origin = p->host.now;
     p->erased = p->host.erases;
-    p->sampler = (Sampler){.price = price[p->cost.timing], .pin = p, .step = pin};
+    p->sampler =
+        (Sampler){.price = price[p->cost.timing], .phase = p->phase, .pin = p, .step = pin};
     // Start calibration before the designated first probe. This aligns
     // the two speakers on air across implementations. The K150 runs price
     // the entire interval from the player's button press instead.
@@ -153,6 +155,7 @@ static Score play_with(Visitor *other, const Fixture *f, Service cost, unsigned 
     double arrival = f->launch + (!mode ? fmax(0, f->path.stagger) : 0);
     double first = f->launch + (f->right ? f->path.stagger : 0);
     Player p = {.cost = cost,
+                .phase = f->seed % 3,
                 .port = other ? port_stick(f) : port_new(f, mode),
                 .other = other,
                 .cycles_per_us = scale,
