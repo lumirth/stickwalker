@@ -37,6 +37,10 @@ fn columns(text: &str) -> Vec<u8> {
         .collect()
 }
 
+// A continuation cursor in the last tile. Leave the border in the
+// message raster intact when the game composes the two bitplanes.
+const NEXT: [u8; 7] = [0, 0x0c, 0x1c, 0x3c, 0x1c, 0x0c, 0];
+
 pub fn install(e: &mut [u8]) {
     let mut raster = |at: usize, width: usize, text: &str| {
         let words = columns(text);
@@ -61,6 +65,15 @@ pub fn install(e: &mut [u8]) {
     ] {
         raster(0x2530 + slot * 384, 96, label);
     }
+    let at = 0x638; // EEPROM_UI + offsetof(UiResources, next)
+    for (x, bits) in NEXT.into_iter().enumerate() {
+        e[at + 2 * x..at + 2 * x + 2].fill(bits);
+    }
+    e[at + 16..at + 24].fill(0xff);
+}
+
+pub fn prompt(panel: &[u16], colors: [u16; 2]) -> bool {
+    find(panel, &NEXT, colors)
 }
 
 pub fn expect(panel: &[u16], colors: [u16; 2], text: &str) {

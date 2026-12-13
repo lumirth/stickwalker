@@ -109,7 +109,7 @@ words tell us which result the game chose.
 | `blank` | Boot erased storage, see the unpaired screen, cancel a transfer, export and reboot. Check the signature, mirrors and unpaired state. |
 | `cancel` | Send complete 40 ms Side and Front taps inside the masked listen, check the unchanged save and try again. |
 | `silent`, `empty` | Let all twenty probes go unanswered, with a seated diode and with a bare contact. Check the report, the game’s no-partner message and the return to play. |
-| `connect` | Open the paired menu with Front. Read the Connect label, press again, read the two lines of the refusal, dismiss it, see the original course, reopen the menu and compare the save. |
+| `connect` | Open the paired menu with Front. Read the Connect label, press again, read both lines of the refusal while the continue cursor blinks, dismiss it, see the original course, reopen the menu and compare the save. |
 | `settings` | Hold Power, navigate with Side and Front, change the palette and restart. Read back the setting and check the changed pixels. Send a palette-only update with invalid mapping bytes and confirm the controls survive. |
 | `motion` | Hold still, then apply a 2 Hz vertical acceleration. Check that the in-game step counter advances only with motion and survives a restart. |
 | `sleep` | Wait through the display timeout on battery. Observe a timer wake, a GPIO wake, FIFO reads, a redrawn screen and a separate menu press. Attach USB and check time and save data. |

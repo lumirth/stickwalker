@@ -266,6 +266,22 @@ fn connect() {
     for line in language::REFUSED {
         language::expect(&frame, home, line);
     }
+    let initial = language::prompt(&frame, home);
+    for _ in 0..6 {
+        stick.run(150);
+        if language::prompt(&stick.board.borrow().frame(), home) != initial {
+            break;
+        }
+    }
+    let next = stick.screen("prompt");
+    assert_ne!(
+        language::prompt(&next, home),
+        initial,
+        "Let the game blink the continue cursor while awaiting dismissal"
+    );
+    for line in language::REFUSED {
+        language::expect(&next, home, line);
+    }
     stick.press(FRONT);
     assert_eq!(course(&stick, "resumed"), home);
     stick.press(FRONT);
