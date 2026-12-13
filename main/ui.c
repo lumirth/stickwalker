@@ -135,7 +135,7 @@ static void diode(bool check)
     }
     display_text(9, 100, "Flat edge to G5. Other leg to GND.", 3);
     display_text(9, 116, check ? "Separate the legs and try again." :
-                               "Aim the diode from about 5 cm away.", 3);
+                               "Aim between diode and LED at 5 cm.", 3);
 }
 
 static void show_game(void)

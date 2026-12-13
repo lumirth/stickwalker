@@ -14,11 +14,14 @@ from native import native
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
 PAIRS = ("twins", "visits")
-PLACES = ("trips", *PAIRS, "field", "fringe", "weak", "distance", "bearing")
+PLACES = (
+    "trips", *PAIRS, "field", "dome", "tilt", "fringe", "weak", "distance", "bearing"
+)
 GAME = ("game", "match", "route", *PLACES)
 PEERS = (
     "peers",
     "aiming",
+    "sights",
     *GAME,
     "radio",
     "phase",
@@ -224,6 +227,8 @@ def main():
                 if study in GAME:
                     players(binary.parent, key[1], pair=study in PAIRS)
                 params = [] if study == suite else ["--" + study]
+                if study == "sights":
+                    params += [str(args.first), str(args.count)]
                 if study in ("diversity", *PLACES):
                     params += [
                         str(args.first),

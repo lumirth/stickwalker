@@ -1,22 +1,10 @@
 #include "bytes.h"
 #include "play.h"
+#include "sight.h"
 #include "receiver.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
-
-// Random access to the same draw even when the run is subdivided. Mix
-// the high dimensions separately. A radical inverse with a large prime
-// can otherwise turn all the knobs together for a hundred trials.
-static double draw_unit(unsigned id, unsigned column) {
-    uint32_t x = id + 0x9e3779b9u * column;
-    x ^= x >> 16;
-    x *= 0x85ebca6bu;
-    x ^= x >> 13;
-    x *= 0xc2b2ae35u;
-    x ^= x >> 16;
-    return x / 4294967296.;
-}
 
 // Choose the assembly and surroundings before placing either endpoint.
 // The columns are physical coordinates. No knowledge of gate duration,
@@ -48,18 +36,8 @@ Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv) 
     f.lumped = lumped;
     f.launch = 24000;
     f.seed ^= i * 0x9e3779b9u;
+    f.path = draw_position(i, fringe);
     Trial *t = &f.path;
-    // Cover the facing reference, half/double distance, a lens pitch of
-    // offset and the main lobe. The surrounding run crosses the beam edge.
-    t->mount = trimmed;
-    t->cm = 2.5 + (fringe ? 17.5 : 7.5) * draw_unit(i, 59);
-    t->lateral = (fringe ? 3. : 1.02) * (draw_unit(i, 61) - .5);
-    t->height = .68 * (draw_unit(i, 67) - .5);
-    t->yaw = (fringe ? 50 : 20) * (draw_unit(i, 71) - .5);
-    t->mount.inverted = draw_unit(i, 73) < .5 ? 2 : 0;
-    t->mount.window = (fringe ? .50 : .80) + (fringe ? .5 : .20) * draw_unit(i, 79);
-    t->mount.tip[0] = .86 + .33 * draw_unit(i, 83);
-    t->mount.tip[1] = .86 + .33 * draw_unit(i, 89);
     t->program_us = 1000 + (unsigned)(4000 * draw_unit(i, 97));
     t->stagger = 750 + 65000 * draw_unit(i, 101);
     t->drift = .0174 * (draw_unit(i, 17) - .5);
@@ -106,7 +84,7 @@ static void heading(void) {
     puts("trial,mode,side,price,cm,x,y,yaw,window,dc,drift,version,width,filtered,original_rx,"
          "original_tx,g5,partner,original,original_extra,accepted,probes,role,invalid,wrong,tx,"
          "bytes,local,remote,original_ms,elapsed_ms,request_ms,reply_us,source_mw_sr,stick_mw_sr,response,"
-         "original_request_ms,stagger,board_queries,tip,echo");
+         "original_request_ms,stagger,board_queries,tip,echo,pitch,roll");
 }
 
 static bool missed(unsigned i, const char *cost, Fixture f, unsigned mode) {
@@ -124,13 +102,13 @@ static bool missed(unsigned i, const char *cost, Fixture f, unsigned mode) {
     double g5 = irradiance(optical_path(t, peer, 1u << side), rx);
     double partner = irradiance(optical_path(t, side, 1u << side), f.intensity * f.response);
     printf("%u,%02x,%u,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%g,%.5f,%s,%d,%d,%.2f,%.2f,%.2f,%.2f,"
-           "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%.2f,%.2f,%u,%g,%g,%g,%.2f,%.2f,%u,%.3f,%.3f\n",
+           "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%.2f,%.2f,%u,%g,%g,%g,%.2f,%.2f,%u,%.3f,%.3f,%.3f,%.3f\n",
            i, mode, side, cost, t.cm, t.lateral, t.height, t.yaw, t.mount.window, t.dc, t.drift,
            f.older ? "A" : "AE", t.width_limit, t.filtered, x, y, g5, partner, a.complete,
            a.retries, o.accepted, o.probes, o.role, o.invalid, o.wrong, o.tx, o.bytes, o.local,
            o.remote, a.elapsed / 1e3, o.elapsed_us / 1e3, o.request_us / 1e3, o.response_us, rx,
            f.intensity, f.response, a.linked / 1e3, t.stagger, o.calibrations, t.mount.tip[side],
-           f.echo);
+           f.echo, t.pitch, t.roll);
     fflush(stdout);
     return a.complete && !a.retries &&
            (!o.accepted || o.probes != (mode ? 1u : 2u) || o.invalid || o.wrong);
@@ -178,6 +156,10 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
         } else {
             unsigned job = (unsigned)(draw_unit(i, 173) * 3);
             Fixture f = draw(i, job == 1, study == FRINGE, lumped, noise_mv);
+            if (study == DOME)
+                f.path.mount.sight = DIODES;
+            if (study == TILT)
+                tilt(&f.path, i);
             losses += missed(i, cost, f, job == 2 ? DS_SEND : 0);
             trials++;
         }

@@ -330,6 +330,7 @@ static void check_wrong_token(void) {
 
 #include "receiver.h"
 #include "visit.h"
+#include "sight.h"
 #include <stdlib.h>
 void check_game(void);
 void check_physical(void);
@@ -344,7 +345,8 @@ void standard(bool expanded);
 int main(int argc, char **argv) {
     static const char *const studies[] = {
         [FIELD] = "--field", [FRINGE] = "--fringe", [WEAK] = "--weak",
-        [DISTANCE] = "--distance", [BEARING] = "--bearing"};
+        [DISTANCE] = "--distance", [BEARING] = "--bearing",
+        [DOME] = "--dome", [TILT] = "--tilt"};
     for (unsigned i = 0; i < sizeof(studies) / sizeof(*studies); ++i) {
         if (argc == 7 && !strcmp(argv[1], studies[i])) {
             field(atoi(argv[2]), atoi(argv[3]), argv[4], atof(argv[5]), atoi(argv[6]), i);
@@ -363,6 +365,10 @@ int main(int argc, char **argv) {
     }
     if (argc == 7 && !strcmp(argv[1], "--diversity")) {
         diversity(atoi(argv[2]),atoi(argv[3]),argv[4],atof(argv[5]),atoi(argv[6]));
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "--sights")) {
+        sights(atoi(argv[2]), atoi(argv[3]));
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--aiming")) {

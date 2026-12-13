@@ -102,11 +102,11 @@ impl StickView {
                         },
                     ))),
             )
-            .child(div().flex().justify_center().child(img("diode.svg").w(px(330.)).h(px(112.))))
+            .child(div().flex().justify_center().child(img("diode.svg").w(px(424.)).h(px(112.))))
             .child("Look into the socket, screen up. Use the leftmost pair.")
             .child("Flat side to G5, other leg to GND. Trim both legs so the diode sits close to the socket.")
             .child(div().text_color(cx.theme().muted_foreground)
-                .child("Aim at the infrared window from about 5 cm away. With two Sticks, line up the diodes."))
+                .child("Aim the gap between the diode and LED at the other infrared window, about 5 cm away. With two Sticks, line up the gaps."))
             .into_any_element()
     }
 

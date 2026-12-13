@@ -93,6 +93,10 @@ def studies(full):
         for clock in ("grid", "heavy"):
             yield Trial(name, deep if full else quick, clock)
     if full:
+        # Repeat the field across other orientations and with a second
+        # aiming instruction. Keep the comparison to the diode visible.
+        yield Trial("dome", 192)
+        yield Trial("tilt", 192)
         yield Trial("trips", 3, "grid")
         for clock, fixed in (("busy", False), ("posted", False), ("grid", True)):
             yield Trial("field", 96, clock, fixed)
@@ -123,7 +127,7 @@ def verdict(name, row):
     elif name == "weak":
         required = float(row["source_mw_sr"]) >= 0.9
     else:
-        required = name != "fringe"
+        required = name not in ("fringe", "dome")
     return original, ok, required
 
 
@@ -215,12 +219,14 @@ def assess(trial, first, rows):
                             "side",
                             "cm",
                             "yaw",
+                            "pitch",
+                            "roll",
                             "source_mw_sr",
                         )
                         if k in r
                     )
                 )
-    if name != "fringe" and ordinary == 0:
+    if name not in ("fringe", "dome") and ordinary == 0:
         failures.append(
             "No successful original controls. Check the peer and placement."
         )

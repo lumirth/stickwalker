@@ -190,10 +190,11 @@ static void check_mount(void) {
     Path a = optical_path(t, 0, 0);
     assert(a.distance == 5 && fabs(a.transmission - .81) < 1e-10 &&
            "Two upright originals line up TX to RX with one window apiece");
-    t.mount.inverted = 1;
+    t.roll = 180;
     assert(fabs(optical_path(t, 0, 0).distance - hypot(5, .51)) < 1e-10 &&
            "Rolling one original interchanges the lens positions");
-    t.mount.inverted = 0;
+    t.roll = 0;
+    t.mount.sight = DIODES;
     Path out = optical_path(t, 0, 1), in = optical_path(t, 1, 1);
     assert(fabs(out.distance - hypot(6, hypot(.009, .34))) < 1e-10 &&
            fabs(in.distance - hypot(5.44, .255)) < 1e-10 &&
@@ -212,6 +213,43 @@ static void check_mount(void) {
     t.mount.clear = true;
     assert(shadow.transmission < optical_path(t, 0, 1).transmission * .1 &&
            "Check the nearby barrel when aiming diagonally across G5");
+
+    // At a quarter turn, the offsets of the two original lenses are
+    // perpendicular to each other, each half a lens pitch long.
+    t = facing;
+    t.mount = trimmed;
+    t.roll = 90;
+    Path quarter = optical_path(t, 0, 0);
+    assert(fabs(quarter.distance - sqrt(25 + 2 * .255 * .255)) < 1e-10 &&
+           "Rotate each aperture about the same point as its case");
+    t = facing;
+    t.yaw = 10;
+    Path horizontal = optical_path(t, 1, 1);
+    t.yaw = 0;
+    t.pitch = 10;
+    Path vertical = optical_path(t, 1, 1);
+    assert(fabs(horizontal.transmission - vertical.transmission) < 1e-10 &&
+           "Keep the same cone angle for yaw and pitch about aligned ports");
+
+    // Hold the positioning error fixed. On this close diagonal the
+    // diode can hear a walker while hiding the return LED from it.
+    t = facing;
+    t.cm = 2.824;
+    t.lateral = .387;
+    t.height = -.264;
+    t.yaw = 9.781;
+    t.roll = 180;
+    t.mount = trimmed;
+    t.mount.window = .845;
+    t.mount.tip[1] = 1.062;
+    Path guided = optical_path(t, 1, 2);
+    t.mount.sight = DIODES;
+    Path obstructed = optical_path(t, 1, 2);
+    t.mount.clear = true;
+    Path direct = optical_path(t, 1, 2);
+    assert(irradiance(obstructed, 19) < 3 && irradiance(direct, 19) > 17 &&
+           irradiance(guided, 19) > 40 &&
+           "Check the dome shadow and aim between the two lenses on the return path");
 }
 
 // Evaluate each direction without a decoder or a choice of LED power.
@@ -220,23 +258,24 @@ void aiming(void) {
     check_mount();
     puts("alignment,inverted,cm,offset_mm,yaw,left_uW_per_mW_sr,right_uW_per_mW_sr,"
          "left_clear,right_clear");
+    const char *labels[] = {"", "-gap", "-body"};
     const char *names[] = {"originals", "left", "right", "both"};
     for (unsigned sticks = 0; sticks < 4; ++sticks)
-        for (int body = 0; body <= (sticks != 0); ++body)
+        for (int aim = 0; aim <= 2 * (sticks != 0); ++aim)
             for (unsigned rotate = 0; rotate < 2; ++rotate)
                 for (unsigned k = 0; k < 7; ++k)
                     for (int i = -30; i <= 30; ++i) {
                         Trial t = facing;
                         t.mount = trimmed;
-                        t.mount.inverted = 2 * rotate;
-                        t.mount.sight = body ? CASES : DIODES;
+                        t.roll = 180 * rotate;
+                        t.mount.sight = (int[]){DIODES, GAP, CASES}[aim];
                         t.cm = (double[]){1, 2.5, 5, 7.5, 10, 15, 20}[k];
                         for (unsigned j = 0; j < 2; ++j) {
                             if (j && i == 0)
                                 continue;
                             t.lateral = j ? 0 : i * .05;
                             t.yaw = j ? i : 0;
-                            printf("%s%s,%u,%g,%g,%g", names[sticks], body ? "-body" : "", rotate,
+                            printf("%s%s,%u,%g,%g,%g", names[sticks], labels[aim], rotate,
                                    t.cm, t.lateral * 10, t.yaw);
                             for (unsigned clear = 0; clear < 2; ++clear) {
                                 t.mount.clear = clear;

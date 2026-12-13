@@ -137,8 +137,8 @@ changing each separately. The [peer modules](peers.md#which-kodenshi-sheet-appli
 peak near 880 nm. Vishay's application note p. 8 describes ordinary
 IrDA reception of 930–960 nm signals. The [return budget](../../infrared/standard.md#spectral-leverage)
 works backwards to the response needed in each geometry. At a 5 cm
-tip gap in the example below, 9 µW/cm² needs only 0.40 mW/sr
-**after** spectral weighting, or 2.5% relative response at 16 mW/sr.
+tip gap in the example below, 9 µW/cm² needs only 0.374 mW/sr
+**after** spectral weighting, or 2.34% relative response at 16 mW/sr.
 
 ## Aim the optics
 
@@ -159,28 +159,75 @@ across the header and 3.4 mm in height. Use the center of the header
 opening for the diode axis. Its tip projects about 8.6–11.9 mm from
 the socket depending on seating. The silicon lies 4.4 mm behind the tip.
 
-Hold two screens up and face their top ends toward each other. Centering
-the *cases* puts each transmitter **15.14 mm** across from the other
-receiver, because the two offsets from center add. Bringing them closer
-now turns the ray farther off-axis. Lining up the diode domes reduces the
-offset to 2.64 mm. With a cartridge or walker, aim the dome toward the
-middle of its infrared window.
+**Use the gap between the two lenses as the center of the Stick's
+infrared window.** Line that spot up with the middle of the partner's
+window. Two people with Sticks can line up the gaps, screens up.
+
+Why does that little shift help? The lenses are 4.30 mm apart, with
+radii of 2.5 and 0.75 mm. The middle of the gap is 3.03 mm from the
+diode axis, toward the narrower beam. On the outgoing path the diode
+itself can shade the LED. Along the line between them, light from the
+near edge of the emitter has just $4.30 - 2.5 - 0.75 = 1.05$ mm of
+clearance. A diode seated against the socket has its shoulder
+$8.6 - 2.45 = 6.15$ mm above the emitter plane. The first rays hit
+that shoulder at $\arctan(1.05/6.15) ≈ 9.7°$. Leave another 3.3 mm of
+leg showing and the shadow starts at **6.4°**, well within the LED's
+half-intensity angle. Seat it close and keep the ends parallel.
 
 Run `infrared/run aiming`. Each entry below is incident µW/cm² per
 axial mW/sr from the left device, using a 10 mm tip projection, smooth
-component lobes and 90% per original shell. Apply spectral response
-separately. The [geometry](../../infrared/bench/path.c) moves both
-apertures when the right device turns. It also compares a clear path
-with the shadow of an opaque diode barrel across a 1.5 mm emitting
-pupil, using disk overlap at the barrel shoulder and flange.
+component lobes and 90% transmission per original shell. Apply spectral
+response separately. Distance runs from the tip or window on one end
+to the tip or window on the other. Both screens face up.
 
 | Facing pair | 2.5 cm gap | 5 cm | 10 cm |
 | --- | ---: | ---: | ---: |
 | Two originals | 129.6 | 32.40 | 8.10 |
-| Original to Stick, aimed at diode | 91.96 | 29.33 | 8.18 |
-| Stick to original, aimed at window | 53.56 | 22.44 | 7.20 |
-| Sticks, diode to diode | 45.55 | 21.17 | 7.33 |
-| Sticks, cases centered | 0.95 | 4.64 | 4.49 |
+| Original to Stick | 92.50 | 29.38 | 8.18 |
+| Stick to original | 65.59 | 24.05 | 7.35 |
+| Two Sticks | 50.76 | 22.05 | 7.43 |
+| Two Sticks, domes aligned | 45.55 | 21.17 | 7.33 |
+| Two Sticks, cases centered | 0.95 | 4.64 | 4.49 |
+
+Center the cases and each transmitter sits **15.14 mm** across the
+header from the opposite receiver. The two offsets from center add.
+Bringing the devices closer can make the link worse.
+
+### Aiming by hand
+
+The interesting differences appear off axis. The [geometry](../../infrared/bench/path.c)
+rotates the apertures about the player's aim point. Follow rays from
+a 1.5 mm circular LED pupil to the other receiver. Count rays that
+clear the diode flange, barrel and spherical cap. Compare with the
+other extreme of letting every ray through. At 2.824 cm, 9.78° yaw
+and one device inverted, [one such placement](../../infrared/bench/standard.c)
+has plenty of incoming light but loses most of the return beam when
+aimed at the dome. Moving the aim point into the gap increases the
+return from 2.37 to 46.13 µW/cm² at the same positioning error.
+
+Try `infrared/run sights --count 100000`. Compare the light reaching
+both receivers to a common 9 µW/cm² before choosing a Stick receiver.
+Replace one original at the same position. Use 3.6 mW/sr on the originals
+and 8 effective mW/sr on the Stick. Vary tip spacing from 2.5 to 10 cm,
+transverse errors up to 5.1 and 3.4 mm, window transmission from 80%
+to 100% and pointing error up to 10°. Roll the right device upright or
+inverted for yaw, then try continuous roll with the same pointing error
+in any direction. Count placements where **only the original pair**
+clears the reference in both directions.
+
+| Orientation and fit | Aim at case | Aim at diode | Aim at gap |
+| --- | ---: | ---: | ---: |
+| Yaw, 8.6–11.9 mm projection | 1,837 | 218 | 0 |
+| Any tilt, 8.6–11.9 mm | 978 | 656 | 54 |
+| Any tilt, seated at 8.6 mm | 1,105 | 231 | 10 |
+
+All the losses in the last two columns here are on the way **out**.
+A weaker partner can reverse that trade. In the [same experiment](../../infrared/qualify/sight.c)
+at 5 cm with a 0.9 mW/sr walker, any tilt and a seated diode, aiming
+at the gap leaves 28 incoming shortfalls and clears every return.
+The gap is a compromise between feeding the receiver and keeping the
+diode clear of the outgoing beam. The [exchange tests](../../infrared/standard.md)
+follow the light through both circuits, packet decisions and games.
 
 ## Operating conditions
 

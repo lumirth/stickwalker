@@ -55,11 +55,14 @@ Trial placement(unsigned point) {
     return t;
 }
 
-const Mount trimmed = {.sight = DIODES, .window = .90, .tip = {1., 1.}};
+const Mount trimmed = {.sight = GAP, .window = .90, .tip = {1., 1.}};
 
 typedef struct {
     double x, y, depth;
 } Aperture;
+
+// K150 shell, Everlight p. 2 and Vishay p. 4. See docs/hardware/infrared.md.
+static const double led_x = .264, led_y = .34, pupil_r = .075, barrel_r = .25;
 
 // Local coordinates, cm. Looking into an upright connector, +x points
 // along the header from G5 to G3, +y toward the screen. Depth runs back
@@ -70,38 +73,66 @@ static Aperture aperture(Mount m, unsigned index, bool stick, bool tx) {
     if (!stick)
         return (Aperture){tx ? .255 : -.255, 0, 0};
     assert(m.tip[index] >= .86 && m.tip[index] <= 1.19 && "Choose a seated BPV10NF projection");
-    Aperture point = tx ? (Aperture){.264, .34, m.tip[index]} : (Aperture){0, 0, .44};
-    if (m.sight == CASES) {
+    Aperture point = tx ? (Aperture){led_x, led_y, m.tip[index]} : (Aperture){0, 0, .44};
+    if (m.sight == GAP) {
+        // Halfway along the clear segment between the two lens rims.
+        double fraction = .5 + .5 * (barrel_r - pupil_r) / hypot(led_x, led_y);
+        point.x -= fraction * led_x;
+        point.y -= fraction * led_y;
+    } else if (m.sight == CASES) {
         point.x -= .889;
         point.y -= .43;
     }
     return point;
 }
 
-// Area of a uniform emitter pupil still visible past a circular stop.
-// Project onto a section across the diode barrel using similar triangles.
-// This lets us price an opaque package against a completely clear path.
-static double open_fraction(double distance, double pupil, double stop) {
-    if (distance >= pupil + stop)
-        return 1;
-    if (distance <= stop - pupil)
-        return 0;
-    double cut = .5 * (distance + (pupil * pupil - stop * stop) / distance);
-    double h = sqrt(fmax(0., pupil * pupil - cut * cut));
-    double covered =
-        pupil * pupil * atan2(h, cut) + stop * stop * atan2(h, distance - cut) - distance * h;
-    return fmin(1., fmax(0., 1 - covered / (acos(-1.) * pupil * pupil)));
+// Clear distance from a single ray to the BPV body. Start at (u,v)
+// on the LED face, end at the other port (x,y,z). The same parameter
+// along the ray minimizes lateral separation for both cylinders. Clip
+// it to the axial extent of each one. All dimensions here are in cm.
+static double clamp(double x, double a, double b) {
+    return fmax(a, fmin(x, b));
 }
 
-static double clearance(double tip, double x, double y, double axial) {
-    if (axial <= tip)
+static double room(double tip, double x, double y, double z, double u, double v) {
+    double dx = x - u, dy = y - v;
+    u += led_x;
+    v += led_y;
+    double dot = -(dx * u + dy * v), slope = dx * dx + dy * dy;
+    double t = slope ? dot / slope : 0;
+    double shoulder = tip - .245, rim = tip - .76;
+    double base = clamp(t, (tip - .86) / z, rim / z);
+    double side = clamp(t, rim / z, shoulder / z);
+    double cap = clamp((dot + z * shoulder) / (slope + z * z), shoulder / z, 1);
+    double flange = hypot(u + base * dx, v + base * dy) - .2875;
+    double barrel = hypot(u + side * dx, v + side * dy) - barrel_r;
+    double dome = hypot(hypot(u + cap * dx, v + cap * dy), cap * z - shoulder) - .245;
+    return fmin(flange, fmin(barrel, dome));
+}
+
+// Direct rays through a uniform circular pupil. A point at fraction t
+// along a ray moves by (1-t) times a shift on the emitter face, so the
+// entire bundle fits within one pupil radius of the central ray.
+// Integrate only at the edge of the shadow. The clear comparison
+// lets every ray pass, including those refracted by the diode.
+static double clearance(double tip, double x, double y, double z) {
+    if (z <= tip)
         return 0;
-    double top = (tip - .245) / axial;
-    double flange = (tip - .76) / axial;
-    double barrel = open_fraction(hypot(.264 + top * x, .34 + top * y), .075 * (1 - top), .25);
-    double rim =
-        open_fraction(hypot(.264 + flange * x, .34 + flange * y), .075 * (1 - flange), .2875);
-    return fmin(barrel, rim);
+    double center = room(tip, x, y, z, 0, 0);
+    if (center >= pupil_r)
+        return 1;
+    if (center <= -pupil_r)
+        return 0;
+    enum { N = 16 };
+    unsigned seen = 0, total = 0;
+    for (int i = 1 - 2 * N; i < 2 * N; i += 2)
+        for (int j = 1 - 2 * N; j < 2 * N; j += 2) {
+            if (i * i + j * j >= 4 * N * N)
+                continue;
+            total++;
+            seen += room(tip, x, y, z, i * pupil_r / (2 * N), j * pupil_r / (2 * N)) > 0;
+        }
+    return seen / (double)total;
 }
 
 // Half-response angles already include projection.
@@ -114,15 +145,22 @@ Path optical_path(Trial t, unsigned side, unsigned sticks) {
     Mount m = t.mount;
     Aperture a = aperture(m, 0, sticks & 1, side == 0);
     Aperture b = aperture(m, 1, sticks & 2, side == 1);
-    double left = m.inverted & 1 ? -1 : 1, right = m.inverted & 2 ? -1 : 1;
-    double yaw = t.yaw * acos(-1.) / 180;
-    double c = cos(yaw), s = sin(yaw);
-    // Ray from left to right. Positive yaw points the right device toward
-    // global +x. Turning about the sight moves the apertures too.
-    double x = t.lateral - left * a.x - right * b.x * c - b.depth * s;
-    double y = t.height - left * a.y + right * b.y;
-    double z = t.cm + a.depth - right * b.x * s + b.depth * c;
-    double d = hypot(hypot(x, y), z), other = c * z - s * x;
+    const double degree = acos(-1.) / 180;
+    double c = cos(t.yaw * degree), s = sin(t.yaw * degree);
+    double p = cos(t.pitch * degree), q = sin(t.pitch * degree);
+    double cr = cos(t.roll * degree), sr = t.roll == 180 ? 0 : sin(t.roll * degree);
+    // Turn about the right sight. Looking into that connector, positive
+    // roll takes +x toward the screen. Pitch aims up, yaw toward global +x.
+    // Facing devices have opposite x axes and share the same up direction.
+    double bx = cr * b.x - sr * b.y, by = sr * b.x + cr * b.y;
+    double back = p * b.depth + q * by;
+    double x = t.lateral - a.x - c * bx - s * back;
+    double y = t.height - a.y + p * by - q * b.depth;
+    double z = t.cm + a.depth - s * bx + c * back;
+    double d = hypot(hypot(x, y), z);
+    // Resolve the return ray in the right device's local axes.
+    double depth = c * z - s * x, other = p * depth - q * y;
+    double across = c * x + s * z, up = -p * y - q * depth;
     double tx = (side ? other : z) / d, rx = (side ? z : other) / d;
     bool stick_tx = sticks & (1u << side), stick_rx = sticks & (1u << (1 - side));
     double pass = t.throughput;
@@ -133,8 +171,8 @@ Path optical_path(Trial t, unsigned side, unsigned sticks) {
         if (!stick_rx)
             pass *= m.window;
         if (stick_tx && !m.clear)
-            pass *= side ? clearance(m.tip[1], right * (c * x + s * z), -right * y, other)
-                         : clearance(m.tip[0], left * x, left * y, z);
+            pass *= side ? clearance(m.tip[1], cr * across + sr * up, cr * up - sr * across, other)
+                         : clearance(m.tip[0], x, y, z);
     }
     if (t.port_floor) {
         // IrPHY tables 3–4 specify the signal at the finished port.
@@ -170,7 +208,8 @@ void configure_endpoint(Endpoint *e, Trial t, unsigned side, unsigned sticks) {
         e->half_period = 500 / t.khz;
         e->modulation = .3;
     }
-    if (t.latency[side] > 0) e->part.recovery = t.latency[side];
+    if (t.latency[side] > 0)
+        e->part.recovery = t.latency[side];
     e->initial_multiple = t.multiple;
     e->recovery_from = t.origin;
 }

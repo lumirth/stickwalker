@@ -45,6 +45,13 @@ class Score(unittest.TestCase):
         self.assertIn("Stick only 1", summary)
         self.assertIn("original controls", errors[0])
 
+    def test_aim(self):
+        miss = MEETING | {"accepted": "0"}
+        self.assertTrue(assess(Trial("tilt"), 601, [miss])[1])
+        summary, errors = assess(Trial("dome"), 601, [miss])
+        self.assertIn("original only 1", summary)
+        self.assertFalse(errors)
+
     def test_both_players(self):
         pair = MEETING | {
             "stagger": "1000",

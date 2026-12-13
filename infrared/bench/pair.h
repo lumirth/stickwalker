@@ -4,11 +4,10 @@
 // The player places the chosen landmarks. Distance runs from the front
 // of one device to the other (including a diode dome, when fitted).
 typedef struct {
-    enum { AXES, DIODES, CASES } sight;
-    double window;     // one pass through one original shell
-    double tip[2];     // projection from the header in cm
-    unsigned inverted; // rotate either device 180° about its optical axis
-    bool clear;        // remove the shadow cast by the diode itself
+    enum { AXES, DIODES, GAP, CASES } sight;
+    double window; // one pass through one original shell
+    double tip[2]; // projection from the header in cm
+    bool clear;    // remove the shadow cast by the diode itself
 } Mount;
 extern const Mount trimmed;
 
@@ -16,9 +15,10 @@ typedef struct {
     Mount mount;
     Lamp lamp;
     double height; // right sight above the left, cm
-    double cm, lateral, yaw, throughput;
-    double drive[2];       // Independent optical output factors, not battery voltages
-    double sensitivity[2]; // Independent threshold factors
+    double cm, lateral, throughput;
+    double yaw, pitch, roll; // degrees about the right sight
+    double drive[2];         // Independent optical output factors, not battery voltages
+    double sensitivity[2];   // Independent threshold factors
     double dc, khz, drift, alternate;
     bool filtered, broad, port_floor;
     int width_limit; // -1 short, +1 long, 0 typical
