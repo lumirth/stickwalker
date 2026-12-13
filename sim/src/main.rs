@@ -43,6 +43,7 @@ fn paired_flash() -> Vec<u8> {
 fn service_profile(cpi: u32, mmio_ticks: u32) -> esp32s3::service::Profile {
     let mut p = esp32s3::service::Profile::payload_only();
     p.issue = cpi;
+    p.sram_load_use = true;
     p.memory.mmio.latency = mmio_ticks;
     p.memory.flash.latency = (8 + 24 / 4 + 6) * 3;
     p
@@ -55,6 +56,7 @@ fn execution_costs() {
     assert_eq!(profile.memory.flash.cycles(16), 156);
     assert_eq!(profile.memory.mmio.cycles(4), 9);
     assert_eq!(profile.memory.internal.cycles(4), 0);
+    assert!(profile.sram_load_use);
     assert_eq!(profile.dma_sram.cycles(4), 3);
 }
 
@@ -62,6 +64,7 @@ struct Device {
     machine: Machine,
     board: k150::Shared,
     time: Timeline,
+    service: Option<esp32s3::service::Profile>,
     seq: u16,
     serial: u8,
 }
@@ -117,11 +120,13 @@ impl Device {
         machine.console.mask = 3;
         machine.dbg.stop_on_unimplemented = true;
         machine.write_flash(0, image).unwrap();
-        let mut time = if env::var_os("STICK_SIM_SERVICE").is_some() {
+        let service = env::var_os("STICK_SIM_SERVICE").map(|_| {
             let price = env::var("STICK_SIM_MMIO")
                 .map(|s| s.parse().expect("MMIO time in reference ticks"))
                 .unwrap_or(9);
-            let profile = service_profile(cpi, price);
+            service_profile(cpi, price)
+        });
+        let mut time = if let Some(profile) = service {
             esp32s3::service::attach(&mut machine, profile).unwrap();
             Timeline::default()
         } else {
@@ -136,6 +141,7 @@ impl Device {
             machine,
             board,
             time,
+            service,
             seq: 0,
             serial,
         };
@@ -330,6 +336,9 @@ impl Device {
             heap > 8192 && stack > 1024,
             "Leave space for runtime variation in Connect"
         );
+        if let Some(profile) = self.service {
+            optical::check_cadence(&record, profile);
+        }
         optical::Traffic::from_report(record)
     }
     fn fetch_report(&mut self, name: &str) -> Vec<u8> {

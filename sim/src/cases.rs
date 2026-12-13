@@ -9,6 +9,7 @@ pub const ALL: &[(&str, fn())] = &[
     ("lead", lead),
     ("weak", weak),
     ("bright", bright),
+    ("contrast", contrast),
     ("twins", twins),
     ("simultaneous", simultaneous),
     ("walk", walk),
@@ -388,6 +389,33 @@ fn bright() {
             noise: 2.,
             width: 1,
             drift: 0.0087,
+            ..Default::default()
+        },
+    );
+}
+
+// A long free discharge in a bright scene. Keep the weak partner
+// while adding the upper indoor reference and a moving lamp.
+fn contrast() {
+    guest(
+        "contrast",
+        k150::Unit {
+            pull_ohm: 35_000,
+            falling: 1.26 / 3.3,
+            rising: 1.46 / 3.3,
+            ..Default::default()
+        },
+        optical::Scene {
+            wiring_pf: 4.,
+            drive: 0.25,
+            yaw: 10.,
+            stagger: 31_000.,
+            dc: 490.,
+            ripple: 0.784,
+            sensitivity: 0.032,
+            noise: 2.,
+            width: -1,
+            filtered: true,
             ..Default::default()
         },
     );

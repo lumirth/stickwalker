@@ -166,6 +166,56 @@ impl Traffic {
     }
 }
 
+// A second clock for the deployed sampler. Count one steady trip
+// around measure.S. There are six register accesses, four hardware
+// loop setups, one direct jump and 83 fixed issue slots. Eight reads
+// span seven spacings. The alignment loop adds one to three NOPs.
+// Compare with what the actual guest reported, after the exchange.
+fn bank_cycles(profile: esp32s3::service::Profile, query: &[u8; 30]) -> u32 {
+    use crate::swir::u16le;
+    let delay: u32 = [4, 6, 8]
+        .map(|j| u32::from(u16le(&query[j..])))
+        .iter()
+        .sum();
+    let service = 6 * profile.memory.mmio.cycles(4) as u32 + 4 * 5 + profile.taken_branch;
+    let slots = 83 + 7 * u32::from(query[3]) + delay;
+    (1..=3)
+        .map(|pad| service + (slots + pad) * profile.issue)
+        .find(|period| period % 3 == 0)
+        .expect("Run the service comparison at one or two cycles per issue")
+}
+
+pub fn check_cadence(record: &crate::swir::Record<'_>, profile: esp32s3::service::Profile) {
+    use crate::swir::u16le;
+    for (i, query) in record.queries.iter().enumerate() {
+        let period = bank_cycles(profile, query) & 4095;
+        // Use the same eight interior intervals as the calibration.
+        for j in (14..30).step_by(2) {
+            let dt = u16le(&query[j..]).wrapping_sub(u16le(&query[j - 2..])) & 4095;
+            assert_eq!(
+                u32::from(dt),
+                period,
+                "Query {i}, bank {}. Check SRAM dependencies, instruction counts and APB \
+                 alignment in measure.S and qualify/sampler.c",
+                (j - 10) / 2
+            );
+        }
+    }
+}
+
+#[test]
+fn allow_a_nonzero_alignment_loop() {
+    let mut query = [0u8; 30];
+    query[3] = 2;
+    query[4] = 1;
+    query[6] = 1;
+    query[8] = 10;
+    // Before the loop the periods are 186 and 295. The first case
+    // needs three alignment instructions, the second just one.
+    assert_eq!(bank_cycles(super::service_profile(1, 9), &query), 189);
+    assert_eq!(bank_cycles(super::service_profile(2, 9), &query), 297);
+}
+
 pub struct Outcome {
     world: Rc<World>,
     // Bus operations complete when the controller publishes them.

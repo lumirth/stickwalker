@@ -118,6 +118,26 @@ $2^{29}$ cycles the error is less than 1/12 turn, too small to push
 2/3 into the last quadrant. Rebase by whole bus clocks between calls.
 Unsigned subtraction carries the alignment across a counter wrap.
 
+The time budget depends on *where* each instruction runs. The [S3 timing
+model](https://github.com/lumirth/esp32sim/blob/6ea7b81b4188e27cfa527f2cf06c6a7a3e852b2a/docs/s3-service.md#integer-load-dependencies)
+allows an extra cycle between an internal SRAM load and its immediate
+consumer at single-cycle issue. Fill that slot with independent work. In the compiled loop
+every loaded value has time to arrive. For a register access of $M$
+cycles, a delay instruction of $c$ cycles and a spacing of $s$
+instructions, the service model gives a steady bank period of
+
+$$
+6 M + 4 × 5 + 3 + c (83 + 7 s + b + d + a + p).
+$$
+
+Here $b,d,a$ are the three delay counts and $p$ is the unique choice
+among 1, 2 and 3 that makes the period a multiple of three for $c=1$
+or $2$. The four hardware loops include alignment. The final three
+cycles outside the parentheses pay for the jump. [Check this count
+against the 240 MHz timestamps](../sim/src/optical.rs) returned over
+USB with `sim/run --service contrast`. Measuring only whether a
+packet passed would miss a change in timing that calibration absorbed.
+
 ## Follow quiet through a reply
 
 A hand can change the light between turns. Check the landing point

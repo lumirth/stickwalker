@@ -68,13 +68,13 @@
     rsr.ccount a12
     sub a12, a12, a10
     mull a13, a12, a11             // high two bits of LOW word
+    l32i a10, a2, 4                // IO_MUX_GPIO5
     extui a13, a13, 30, 2          // 0,2,1 at one cycle/NOP, 0,1,2 at two
+    l32i a11, a2, 8                // initial load
     addi.n a13, a13, 1             // hardware loop needs a nonzero count
     loop a13, 4f
     nop.n
 4:
-    l32i a10, a2, 4                // IO_MUX_GPIO5
-    l32i a11, a2, 8                // initial load
     s32i a11, a10, 0
     memw
     l32i a12, a2, 20
@@ -89,10 +89,11 @@
 
     // Finish the preceding record while light accumulates. A fixed path
     // even on a hit, across wrap, and in calibration. First sample at 0.
+    // Keep an independent instruction between each SRAM load and use.
     l32i a11, a2, 48
+    slli a12, a8, 12
     sub a9, a9, a11
     extui a11, a9, 0, 12
-    slli a12, a8, 12
     or a11, a11, a12
     l32i a12, a2, 44
     extui a13, a3, 0, 14
@@ -105,15 +106,15 @@
     extui a11, a6, 20, 4           // q[i-6]
     minu a11, a11, a8              // min(q[i-6], q[i])
     extui a13, a6, 8, 4            // q[i-3]
+    l32i a12, a2, 40               // contrast less one, 8 inhibits
     slli a6, a6, 4
     or a6, a6, a8
-    l32i a12, a2, 40               // contrast less one, 8 inhibits
     add.n a12, a12, a13
-    sub a12, a12, a11
     l32i a13, a2, 36               // quiet interval
+    sub a12, a12, a11
+    l32i a14, a2, 52               // first hit index
     add.n a13, a13, a9
     movltz a7, a13, a12
-    l32i a14, a2, 52               // first hit index
     movgez a11, a14, a12
     movltz a11, a3, a12
     minu a14, a14, a11
@@ -132,18 +133,18 @@
     add.n a14, a12, a14
     addi a11, a8, -7
     movgez a13, a14, a11
+    l32i a14, a2, 64
     addi a11, a3, -3
     movltz a13, a12, a11
-    l32i a14, a2, 64
+    l32i a11, a2, 68
     maxu a13, a13, a14
-    l32i a14, a2, 68
-    minu a13, a13, a14
-    s32i a13, a2, 28
+    minu a13, a13, a11
     l32i a11, a2, 56               // post-trigger storage limit
+    s32i a13, a2, 28
     beq a15, a11, .Ldone\@
     bgeu a9, a7, .Ldone\@
-    addi.n a3, a3, 1
     l32i a11, a2, 60               // exact gate count in calibration
+    addi.n a3, a3, 1
     beq a3, a11, .Lexit\@
     j .Ldelay\@
 .Ldone\@:
