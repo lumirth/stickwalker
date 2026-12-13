@@ -76,6 +76,28 @@ static void arrival(void) {
            "Require a falling edge so a return from the rail cannot create an FF byte");
 }
 
+// At the same depth a split and a single tell us different things.
+// Only the split establishes a whole period of visible phases at
+// depth four. One-count jitter preceded the split. On the weaker train it
+// takes the entire second flash to produce the same one-count dip.
+static void depth(void) {
+    Receiver rx = {.period = 300};
+    for (unsigned i = 0; i < 184; ++i)
+        put(i, rx.period, 4);
+    put(14, rx.period, 3);
+    put(22, rx.period, 3);
+    put(81, rx.period, 0);
+    put(82, rx.period, 0);
+    assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xff &&
+           "Use a wide deep flash to separate one-count quiet jitter from a real start");
+    put(14, rx.period, 4);
+    put(22, rx.period, 4);
+    put(82, rx.period, 4);
+    put(88, rx.period, 3);
+    assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xfe &&
+           "An isolated zero at depth four still allows a one-count data flash");
+}
+
 // Two bright flashes, nine banks apart. A high of seven shifts the
 // read head. The intervening five is quiet on the adjusted trajectory.
 static void adjacent(void) {
@@ -201,6 +223,7 @@ int main(void) {
     arrival();
     settled();
     adjacent();
+    depth();
     shallow();
     prefix();
     puts("Read all bytes, drift, shallow contrasts, ring wrap and timing errors");

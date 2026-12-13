@@ -60,6 +60,13 @@ static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end)
             unsigned p = highs(ring, j - LAG);
             if (p < floor) floor = q > p ? q : p;
         }
+        // A pulse that empties two adjacent banks between quiet
+        // shoulders has at least a whole bank of visible phases at
+        // depth four. Ignore one-count jitter even on the low end
+        // of the quiet range. A single empty bank buys less.
+        if (!q && !highs(ring, j - 1) && j + LAG < end &&
+            highs(ring, j - LAG) >= 4 && highs(ring, j + LAG) >= 4)
+            return 0;
         if (j >= begin + FLANK && j + FLANK < end && highs(ring, j - FLANK) >= q + 5 &&
             highs(ring, j + FLANK) >= q + 5)
             return 0;
