@@ -299,7 +299,33 @@ static void free_discharge(void) {
            "Recalculate spacing from free discharge across the new capacitance or trip range");
 }
 
+// A 10 pF node sees a 50 kΩ pull-up and a linear fade from 55 µA
+// to zero in 240 ns. Its 500 ns time constant puts the minimum of
+// V(t) = .55 + (2.75/.24)(t − .5) + (1.07 + 2.75 × .5/.24) exp(−2t)
+// at 1.531 V. Both endpoints are above the falling threshold.
+static void threshold_memory(void) {
+    Board b = specimen(0);
+    b.diode = (Circuit){3.3, 10, 0, .055};
+    b.pull_up_kohm = 50;
+    b.threshold = 1.55;
+    b.physics.hysteresis = .3;
+    b.physics.step = .00002;
+    Light fade = {0};
+    illuminate(&fade, (Span){0, .24, 1000, 0});
+    ReferenceNode slow = {.volts = 1.62, .high = true}, fast = slow, foil = slow;
+    Load up = pad_load(b, 2);
+    evolve(&slow, b, &fade, up, .24);
+    propagate(&fast, b, &fade, up, .24);
+    b.diode.fixed_pf = 5; // plus 5 pF in the constant-capacitance model
+    linear(&foil, b, &fade, up, .24);
+    near(foil.volts, 1.778044745);
+    assert(fabs(slow.volts - foil.volts) < 1e-6 && fabs(fast.volts - foil.volts) < 1e-6);
+    assert(!slow.high && !fast.high && !foil.high &&
+           "Remember a Schmitt crossing inside a light ramp even after the voltage turns back");
+}
+
 void check_circuit(void) {
+    threshold_memory();
     free_discharge();
     floating_pin();
     whole_session_solver();

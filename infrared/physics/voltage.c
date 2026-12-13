@@ -187,6 +187,12 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
             if (!b.physics.forward)
                 u = 0;
         }
+        // A ramp or a decaying carrier tail can reverse the current
+        // between pin actions. Keep the latch through the reversal.
+        if (u <= b.threshold)
+            s->high = false;
+        else if (u > b.threshold + b.physics.hysteresis)
+            s->high = true;
         left -= h;
     }
     if (tau)
