@@ -152,10 +152,13 @@ struct Score {
     writes_before_last_tx: Option<usize>,
     first: u64,
     gates: u64,
+    releases: [u32; 3],
+    last_release: Option<(u64, u32)>,
     next_burst: u64,
     reads: u64,
     highs: u64,
     banks: u64,
+    last_start: Option<u64>,
     min: u64,
     max: u64,
 }
@@ -390,7 +393,21 @@ impl Link {
             );
         }
         if self.load & 4 != 0 && !drive {
-            self.score.borrow_mut().gates += 1;
+            let mut s = self.score.borrow_mut();
+            s.gates += 1;
+            if s.packets > 0 {
+                // Count issue phases before applying an optional APB grid.
+                // At a locked 240 MHz one CCOUNT tick is one wall tick.
+                s.releases[(self.tick % 3) as usize] += 1;
+                if let Some((tick, counter)) = s.last_release {
+                    assert_eq!(
+                        self.ccount.wrapping_sub(counter),
+                        (self.tick - tick) as u32,
+                        "Check CCOUNT during active execution, memory stalls and trap entry"
+                    );
+                }
+                s.last_release = Some((self.tick, self.ccount));
+            }
         }
         // A pin change becomes visible here at the next issue. In the
         // optional phase comparison land the change at the last APB edge
@@ -409,10 +426,12 @@ impl Link {
             let mut score = self.score.borrow_mut();
             if score.packets != 0 && self.tick - self.previous > 24 {
                 score.banks += 1;
-                let dt = self.tick - self.previous;
-                if dt < 650 {
-                    score.min = score.min.min(dt);
-                    score.max = score.max.max(dt);
+                if let Some(start) = score.last_start.replace(self.tick) {
+                    let dt = self.tick - start;
+                    if dt < 650 {
+                        score.min = score.min.min(dt);
+                        score.max = score.max.max(dt);
+                    }
                 }
             }
             self.previous = self.tick;
@@ -670,10 +689,22 @@ impl Device {
             String::from_utf8_lossy(&m.console.uart0)
         );
         eprintln!(
-            "{} banks after first TX. {} to {} cycles per bank.",
-            s.banks, s.min, s.max
+            "{} banks after first TX. {} to {} cycles between first reads. Releases by CPU phase {:?}.",
+            s.banks, s.min, s.max, s.releases
         );
         assert!(s.packets > 0 && s.reads > s.highs && s.highs > 0);
+        if outcome != result {
+            // Ask for exactly what a player could export after a failure.
+            // Wait until the outcome is known before attaching any cable.
+            self.cable(true);
+            self.run(330);
+            self.screen("unexpected");
+            let record = self.fetch_report("unexpected");
+            eprintln!(
+                "Saved unexpected.swir · game {}, radio {}",
+                record[6], record[7]
+            );
+        }
         assert_eq!(outcome, result);
         if result == 0 {
             assert!(
