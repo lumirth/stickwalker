@@ -34,6 +34,7 @@ _Static_assert(offsetof(Gates, first) == 52 && offsetof(Gates, epoch) == 80 &&
                    sizeof(Gates) == 88 && IR_RING == 16384,
                "Update measure.S alongside the gate layout");
 extern unsigned ir_measure(Gates *settings);
+extern unsigned ir_measure2(Gates *settings);
 extern unsigned ir_measure3(Gates *settings);
 extern unsigned ir_measure5(Gates *settings);
 
@@ -41,6 +42,7 @@ static unsigned measure(Gates *g, Exposure e)
 {
     if (e.stride == 5) return ir_measure5(g);
     if (e.stride == 3) return ir_measure3(g);
+    if (e.stride == 2) return ir_measure2(g);
     return ir_measure(g);
 }
 

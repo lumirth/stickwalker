@@ -53,12 +53,17 @@ static bool coarse(const Search *s) { return s->price >= 3 * DELAY_TEST / 2; }
 // At steady current, T_free = Q_to_trip / I. Voltage per count on
 // the final open slope is Q_to_trip / C_at_trip times stride / T_free.
 // The first ratio is about 1.2–2.1 V across the assembly study. Ask
-// which spacing gives us roughly 5 mV or more. Allow about 80 steps
-// from release through the two switches and the first few reads.
+// which spacing gives us roughly 5 mV or more. Give the closest
+// spacing another 32 steps (~4 mV at 300 steps) to avoid halving
+// gain where the background is strongest. Allow about 80 steps for
+// the switches, bookkeeping and the first few reads.
 static int spacing(Search *s)
 {
-    for (int stride = 1; stride <= 5; stride += 2) {
-        Exposure e = {OPEN, OPEN, OPEN, 1, 1, 256 * stride - 80, 1};
+    static const int steps[] = {1, 2, 3, 5};
+    for (unsigned i = 0; i < sizeof(steps) / sizeof(*steps); ++i) {
+        int stride = steps[i];
+        int span = stride == 1 ? 288 : 256 * stride;
+        Exposure e = {OPEN, OPEN, OPEN, 1, 1, span - 80, 1};
         if (ask(s, e).mean <= 3) return stride;
     }
     return PULL_ONLY;
@@ -131,7 +136,7 @@ static void center(Search *s, Exposure e, Reading r)
     }
     // Pay for the spacing the slope requires. Seeking a quieter
     // count by widening it further would also shrink the signal.
-    // Preserve the midpoint (4.5 steps) and leave six steps of trim.
+    // Aim at 4.5 highs and leave at least six steps of trim.
     if (e.finish == OPEN && s->min_stride > 1 && s->min_stride < PULL_ONLY) {
         int shift = 9 * (s->min_stride - 1) / 2;
         if (e.after < shift + 6) return;
@@ -228,7 +233,7 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
     // cycle per step even a three-step spacing can sometimes land
     // on an entirely free discharge within the UART time budget.
     s.min_stride = r.mean == IR_READS ? spacing(&s) : 1;
-    if (s.min_stride == 1 || (s.min_stride == 3 && !coarse(&s))) center(&s, open, r);
+    if (s.min_stride == 1 || (s.min_stride <= 3 && !coarse(&s))) center(&s, open, r);
     if (s.cost > 2 && r.mean == 0) {
         // Ambient light alone discharges the pad too soon. Oppose it,
         // then let it finish the job. Try the shortest possible hold

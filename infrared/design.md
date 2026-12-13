@@ -70,16 +70,23 @@ excursion. Even with the curved junction it varies remarkably little.
 The [circuit calculation](checks/circuit.c) gives 1.216–2.089 V over
 the assembly sweep. At 256 read spacings per free discharge that is
 **4.75–8.16 mV per count**. A timed free discharge measures the ratio
-we need. The firmware tests successive spacings of one, three and
-five instruction steps, choosing the shortest with enough slope.
-If all are too short we supply our own final slope.
+we need. The firmware tests spacings of one, two, three and five
+instruction steps and takes the shortest that gives enough slope.
+We stretch the first interval a little, to about 300 steps (4–7 mV).
+Doubling the spacing here would halve the gain just where flashes
+are competing with the largest background. When even five steps
+leave too little headroom, we supply our own final slope.
 
 This changes the value of a quiet result. Seeing five highs in every
 bank looks wonderful at any spacing. Five steps between reads can
 make quiet perfectly stable by throwing away the entire signal.
-[Try one of the bright assemblies](qualify/sensitivity.c) at 490 µW/cm²
-background with 18 µW/cm² flashes. Success here depends on retaining
-the gain of the narrower read.
+[Try a dim walker in a bright room](qualify/sensitivity.c). One
+assembly discharges in 340 cycles at 490 µW/cm² background. One
+step is about 5 mV. Now add an 18 µW/cm² flash split across adjacent
+banks. In 0.6 µs a 0.032 µA per µW/cm² diode collects 0.35 pC, worth
+29 mV on 12 pF. At triple spacing that is just under two counts.
+Double spacing gives us almost three. That one count is the
+difference between preserving a whole packet and losing a start.
 
 Keep the total bank time roughly fixed and trade one load against
 another. When the crossing enters the aperture, one reading tells us how

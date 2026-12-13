@@ -155,5 +155,6 @@
 .endm
 
 bank ir_measure,0
+bank ir_measure2,1
 bank ir_measure3,2
 bank ir_measure5,4

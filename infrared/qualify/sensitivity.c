@@ -264,7 +264,40 @@ static void check_contrast(void) {
     }
 }
 
+// At 490 µW/cm² this assembly sheds ~22 pC in 340 cycles. A delay
+// step moves quiet by about 5 mV. Over 0.6 µs half a weak pulse
+// contributes 0.35 pC (~29 mV), just two counts at triple spacing.
+static void check_spacing(void) {
+    Part source = koi6002ae;
+    pulse_limit(&source, -1);
+    source.tx.intensity = .025 * 18;
+    uint8_t bytes[136];
+    payload(bytes, 79);
+    for (unsigned i = 0; i < 8; ++i) {
+        Source d = {.pad.board = specimen(0)};
+        Board *b = &d.pad.board;
+        b->diode.fixed_pf = 6;
+        b->diode.sensitivity = .032;
+        b->physics.hysteresis = .2;
+        b->threshold = 1.26;
+        b->pull_kohm = 35;
+        b->background = 490 * b->diode.sensitivity;
+        d.pad.environment = (Disturbance){.trip_mv = 2,
+                                          .seed = 0x1657bd9 + i,
+                                          .hz = 120,
+                                          .ripple_ua = .05 * b->background,
+                                          .phase = .7853981634 * i};
+        Sampler s = setup(&d, GRID);
+        s.phase = i % 3;
+        Receiver rx;
+        assert(ir_aim(&rx, ask, &s));
+        Result v = send_train(&s, &rx, source.tx, 24000 + 39 * i, bytes, sizeof(bytes));
+        assert(v.correct && "Preserve weak flashes when spreading the reads on a free slope");
+    }
+}
+
 void check_radio(void) {
+    check_spacing();
     check_contrast();
     check_short_pulses();
     check_phase();
