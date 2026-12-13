@@ -34,6 +34,28 @@ fn paired_flash() -> Vec<u8> {
     image
 }
 
+// Flash clocks are thirds of the simulation timebase. The bootloader
+// switches to quad I/O. Price a fresh EB read on every flash line fill.
+// ESP-IDF's S3 rom/spi_flash.h expresses the address and dummy lengths
+// as count−1. A 32-byte line costs 84 clocks in all.
+fn service_profile(cpi: u32, mmio_ticks: u32) -> esp32s3::service::Profile {
+    let mut p = esp32s3::service::Profile::payload_only();
+    p.issue = cpi;
+    p.memory.mmio.latency = mmio_ticks;
+    p.memory.flash.latency = (8 + 24 / 4 + 6) * 3;
+    p
+}
+
+#[test]
+fn execution_costs() {
+    let profile = service_profile(1, 9);
+    assert_eq!(profile.memory.flash.cycles(32), 252);
+    assert_eq!(profile.memory.flash.cycles(16), 156);
+    assert_eq!(profile.memory.mmio.cycles(4), 9);
+    assert_eq!(profile.memory.internal.cycles(4), 0);
+    assert_eq!(profile.dma_sram.cycles(4), 3);
+}
+
 struct Device {
     machine: Machine,
     board: k150::Shared,
@@ -94,9 +116,10 @@ impl Device {
         machine.dbg.stop_on_unimplemented = true;
         machine.write_flash(0, image).unwrap();
         let mut time = if env::var_os("STICK_SIM_SERVICE").is_some() {
-            let mut profile = esp32s3::service::Profile::payload_only();
-            profile.issue = cpi;
-            profile.memory.mmio.latency = 8;
+            let price = env::var("STICK_SIM_MMIO")
+                .map(|s| s.parse().expect("MMIO time in reference ticks"))
+                .unwrap_or(9);
+            let profile = service_profile(cpi, price);
             esp32s3::service::attach(&mut machine, profile).unwrap();
             Timeline::default()
         } else {

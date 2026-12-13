@@ -60,11 +60,19 @@ def main():
     parser.add_argument("--fine", action="store_true", help="one instruction and one sleeping RTC tick at a time")
     parser.add_argument("--double-cost", action="store_true", help="charge two cycles per instruction")
     parser.add_argument("--service", action="store_true", help="price branches, cache misses, MMIO and DMA service")
+    parser.add_argument("--mmio", type=int, default=9, metavar="TICKS",
+                        help="register service in 240 MHz ticks with --service (default 9)")
+    parser.add_argument("--apb-phase", type=int, choices=range(3),
+                        help="place G5 writes on the last APB edge at this phase with --service")
     parser.add_argument("--slow-flash", action="store_true", help="use the K150 slow flash profile")
     parser.add_argument("--time", action="append", default=[], metavar="FUNCTION",
                         help="count calls and inclusive time of an LX7 windowed function during IR")
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
+    if not args.service and (args.mmio != 9 or args.apb_phase is not None):
+        parser.error("Use --service with --mmio and --apb-phase")
+    if args.mmio < 3:
+        parser.error("Allow at least one 80 MHz bus period (3 ticks) per register access")
     options = cargo_options(args.esp32sim)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -95,7 +103,14 @@ def main():
     os.environ["STICK_SIM_CAP"] = "1" if args.fine else "64"
     os.environ["STICK_SIM_CPI"] = "2" if args.double_cost else "1"
     os.environ["STICK_SIM_FLASH"] = "slow" if args.slow_flash else "typical"
+    if args.apb_phase is None:
+        os.environ.pop("STICK_SIM_APB_PHASE", None)
+    else:
+        os.environ["STICK_SIM_APB_PHASE"] = str(args.apb_phase)
     if args.service:
+        os.environ["STICK_SIM_MMIO"] = str(args.mmio)
+        print(f"Service with {args.mmio} MMIO ticks, APB phase {args.apb_phase}, "
+              f"issue {os.environ['STICK_SIM_CPI']}, {os.environ['STICK_SIM_FLASH']} flash", flush=True)
         os.environ["STICK_SIM_SERVICE"] = "1"
     else:
         os.environ.pop("STICK_SIM_SERVICE", None)

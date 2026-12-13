@@ -208,8 +208,10 @@ pub fn peers() -> [OpticalPeer; 2] {
 
 impl OpticalPeer {
     fn publish(&mut self, tick: u64) {
-        self.sent = tick;
-        self.mine.store(tick, Ordering::Release);
+        if tick > self.sent {
+            self.sent = tick;
+            self.mine.store(tick, Ordering::Release);
+        }
     }
 
     fn synchronize(&mut self, world: &World, tick: u64) {
@@ -315,6 +317,22 @@ impl Timer {
     }
 }
 
+// Observe the same interval as the optical attachment. Boot and prior
+// menu work should not count toward the cost of a conversation.
+fn account(bus: &SocBus, initial: Option<esp32s3::service::Observations>) {
+    let Some(a) = initial else {
+        return;
+    };
+    let b = bus.observations().unwrap();
+    assert_eq!(b.unsupported, None, "Resolve the missing device service");
+    assert_eq!(b.lost, a.lost, "Check DMA FIFO service and overflow");
+    let [data, code] = [0, 1].map(|i| b.fills[i] - a.fills[i]);
+    eprintln!(
+        "Observed {code} instruction and {data} data fills, {} SPI3 wire bytes, {} CPU and {} DMA wait ticks.",
+        b.shifted - a.shifted, b.cpu_wait_ticks[0] - a.cpu_wait_ticks[0], b.dma_wait_ticks - a.dma_wait_ticks
+    );
+}
+
 struct Link {
     timers: Vec<Timer>,
     board: k150::Shared,
@@ -322,6 +340,7 @@ struct Link {
     target: Option<OpticalPeer>,
     score: Rc<RefCell<Score>>,
     load: u32,
+    apb_phase: Option<u64>,
     tick: u64,
     ccount: u32,
     origin: u64,
@@ -336,6 +355,22 @@ impl Drop for Link {
     fn drop(&mut self) {
         for timer in &self.timers {
             timer.report();
+        }
+    }
+}
+
+fn bus_edge(tick: u64, phase: u64) -> u64 {
+    tick.saturating_sub((tick + 3 - phase) % 3)
+}
+
+#[test]
+fn last_apb_edge_before_an_issue() {
+    assert_eq!(bus_edge(0, 2), 0);
+    for phase in 0..3 {
+        for tick in 2..300 {
+            let edge = bus_edge(tick, phase);
+            assert!(edge <= tick && edge + 3 > tick);
+            assert_eq!(edge % 3, phase);
         }
     }
 }
@@ -357,11 +392,19 @@ impl Link {
         if self.load & 4 != 0 && !drive {
             self.score.borrow_mut().gates += 1;
         }
+        // A pin change becomes visible here at the next issue. In the
+        // optional phase comparison land the change at the last APB edge
+        // by then. Dedicated reads always keep the full CPU resolution.
+        let tick = if let Some(phase) = self.apb_phase.filter(|_| !read) {
+            bus_edge(self.tick, phase)
+        } else {
+            self.tick
+        };
         self.load = load;
         if let Some(peer) = &mut self.target {
-            peer.synchronize(&self.world, self.tick);
+            peer.synchronize(&self.world, tick);
         }
-        let high = unsafe { port_step(self.world.0, self.tick, load) };
+        let high = unsafe { port_step(self.world.0, tick, load) };
         if read {
             let mut score = self.score.borrow_mut();
             if score.packets != 0 && self.tick - self.previous > 24 {
@@ -564,6 +607,9 @@ impl Device {
             target,
             score: score.clone(),
             load: 0,
+            apb_phase: std::env::var("STICK_SIM_APB_PHASE")
+                .ok()
+                .map(|x| x.parse().expect("APB phase in 240 MHz ticks")),
             tick: offset,
             ccount: m.cores[0].ccount,
             origin: m.bus.cycles,
@@ -600,7 +646,9 @@ impl Device {
         // each with its own on-air deadline and potentially several
         // flash programs. Allow 100 ms per turn plus discovery and exit.
         m.max_cycles = before + 45_000 * MS;
+        let opening = m.bus.observations();
         let stop = m.run_until(u64::MAX, |b| !connected(b));
+        account(&m.bus, opening);
         m.remove_observer("photodiode");
         m.max_cycles = prev;
         let ticks = m.bus.cycles - before;
@@ -661,7 +709,9 @@ impl Device {
         let score = self.attach(world, Some(target), start);
         let m = &mut self.machine;
         let limit = std::mem::replace(&mut m.max_cycles, before + 4000 * MS);
+        let opening = m.bus.observations();
         let stop = m.run_until(u64::MAX, |b| !connected(b));
+        account(&m.bus, opening);
         m.remove_observer("photodiode");
         m.max_cycles = limit;
         assert!(
