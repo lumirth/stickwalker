@@ -54,4 +54,6 @@ unsigned port_role(const Port *);
 double port_request(const Port *);
 unsigned port_sent(Port *p);
 unsigned port_received(Port *p);
+const char *port_verify_transfer(const Port *p, const uint8_t *image, const uint8_t *tx,
+                                 unsigned sent, const uint8_t *rx, unsigned received);
 const char *port_verify(const Port *p, const uint8_t *before, const uint8_t *after);

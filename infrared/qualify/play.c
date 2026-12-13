@@ -23,6 +23,7 @@ typedef struct {
     unsigned erased;
     double cycles_per_us;
     uint64_t first;
+    Traffic *traffic;
     Score observer;
 } Player;
 
@@ -97,6 +98,8 @@ static bool light(void *context, const uint8_t *wire, unsigned n) {
     port_send(p->port, s->tick, symbols, count);
     if (p->other)
         shine(p->other, p->port, wire, n);
+    else
+        observe_bytes(&p->traffic->sent, wire, n);
     p->earliest = s->tick + 240ull * ir_spacing_us(count);
     Score *o = &p->observer;
     o->tx++;
@@ -133,8 +136,10 @@ static int read_light(void *context, uint8_t *wire, unsigned timeout) {
         o->bytes += n;
         if (p->other)
             heard(p->other, begin, p->ready, wire, n);
-        else
+        else {
+            observe_bytes(&p->traffic->received, wire, n);
             o->wrong += !port_matches(p->port, wire, n);
+        }
     } else if (n < 0)
         o->invalid++;
     return n;
@@ -160,6 +165,10 @@ static Score play_with(Visitor *other, const Fixture *f, Service cost, unsigned 
                 .other = other,
                 .cycles_per_us = scale,
                 .first = f->launch ? llround(first * scale) : 0};
+    if (!other) {
+        p.traffic = calloc(1, sizeof(*p.traffic));
+        assert(p.traffic);
+    }
     p.host = (Host){.context = &p,
                     .id = other && f->right ? 44 : 33,
                     .program_us = cost.program_us,
@@ -210,6 +219,11 @@ static Score play_with(Visitor *other, const Fixture *f, Service cost, unsigned 
         o.accepted =
             refusal ? o.remote == 4 && o.local == IR_RESULT_REJECTED && o.view == VIEW_IR_RESULT
                     : success && o.remote == 15;
+        Traffic *t = p.traffic;
+        if (o.accepted && o.probes == (mode ? 1u : 2u))
+            verify(port_verify_transfer(p.port, before, t->sent.data, t->sent.len, t->received.data,
+                                        t->received.len));
+        free(t);
     }
     port_free(p.port);
     return o;

@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod swir;
 mod wire;
 pub use wire::*;
 

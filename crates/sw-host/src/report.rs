@@ -4,8 +4,7 @@ use crate::{protocol, usb};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
-const MAX_BYTES: usize = 88 + 192 * 30 + 65536 + 16384 * 2;
-const SHORT: &str = "The Connect report is incomplete. Export it again from Diagnostics.";
+use protocol::swir::{self, Kind, MAX_BYTES, SHORT, u16le, u32le};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Summary {
@@ -164,12 +163,6 @@ struct Turn<'a> {
     wire: &'a [u8],
 }
 
-fn u16le(b: &[u8]) -> u16 {
-    u16::from_le_bytes([b[0], b[1]])
-}
-fn u32le(b: &[u8]) -> u32 {
-    u32::from_le_bytes(b[..4].try_into().unwrap())
-}
 fn gate(b: &[u8]) -> [u16; 7] {
     [
         b[0].into(),
@@ -192,73 +185,33 @@ fn setting(b: &[u8]) -> Setting {
 
 fn parse<'a>(data: &'a [u8], firmware: &'a str, build: &'a str) -> Result<Report<'a>> {
     let summary = Summary::parse(data).context("This version of Desktop can’t read the report.")?;
-    ensure!(data.len() == summary.size as usize, "{SHORT}");
-    let (h, body) = data.split_first_chunk::<88>().context(SHORT)?;
-    let end = u32le(&h[84..]);
-    let nq = u16le(&h[32..]) as usize;
-    let bytes = u32le(&h[44..]) as usize;
-    ensure!(nq <= 192 && bytes <= 65536, "{SHORT}");
-    let (queries, rest) = body.split_at_checked(nq * 30).context(SHORT)?;
-    let (mut events, samples) = rest.split_at_checked(bytes).context(SHORT)?;
-    ensure!(samples.len() == end.min(16384) as usize * 2, "{SHORT}");
-    let calibration = queries
-        .as_chunks::<30>()
-        .0
+    let record = swir::parse(data)?;
+    let h = record.header;
+    let calibration = record
+        .queries
         .iter()
         .map(|b| Query {
             gate: gate(b),
             samples: std::array::from_fn(|i| u16le(&b[10 + i * 2..])),
         })
         .collect();
-    let mut turns = Vec::new();
-    let mut counts = [0u16; 4];
-    let listen = u16le(&h[76..]);
-    let mut last_listen = 0;
-    let mut last_activity = 0;
-    while !events.is_empty() {
-        let (e, rest) = events.split_first_chunk::<12>().context(SHORT)?;
-        let (wire, rest) = rest.split_at_checked(e[9].into()).context(SHORT)?;
-        let (kind, bucket) = match e[8] {
-            1 => ("sent", 0),
-            2 => ("received", 1),
-            3 => ("idle", 2),
-            4 => ("invalid", 3),
-            5 => ("failed", 0),
-            _ => anyhow::bail!("{SHORT}"),
-        };
-        ensure!(
-            wire.len() <= 144 && wire.is_empty() == (bucket >= 2),
-            "{SHORT}"
-        );
-        counts[bucket] += 1;
-        if bucket != 0 {
-            last_listen = turns.len() as u16 + 1;
-            if bucket != 2 {
-                last_activity = last_listen;
-            }
-        }
-        turns.push(Turn {
-            at_us: u32le(e),
-            duration_us: u32le(&e[4..]),
-            kind,
-            detail: u16le(&e[10..]),
-            wire,
-        });
-        events = rest;
-    }
-    if summary.flags & 8 == 0 {
-        ensure!(
-            counts
-                == [
-                    summary.sent,
-                    summary.received,
-                    summary.idle,
-                    summary.invalid
-                ]
-                && (listen == last_listen || (listen > 0 && listen == last_activity)),
-            "{SHORT}"
-        );
-    }
+    let turns = record
+        .events
+        .into_iter()
+        .map(|event| Turn {
+            at_us: u32le(event.meta),
+            duration_us: u32le(&event.meta[4..]),
+            kind: match event.kind {
+                Kind::Sent => "sent",
+                Kind::Received => "received",
+                Kind::Idle => "idle",
+                Kind::Invalid => "invalid",
+                Kind::Failed => "failed",
+            },
+            detail: u16le(&event.meta[10..]),
+            wire: event.wire,
+        })
+        .collect();
     Ok(Report {
         format: 1,
         firmware,
@@ -272,13 +225,12 @@ fn parse<'a>(data: &'a [u8], firmware: &'a str, build: &'a str) -> Result<Report
         initial: setting(&h[48..]),
         turns,
         last: setting(&h[62..]),
-        listen,
+        listen: u16le(&h[76..]),
         after: u16le(&h[78..]),
         first: u32le(&h[80..]),
-        end,
-        ring: samples
-            .as_chunks::<2>()
-            .0
+        end: u32le(&h[84..]),
+        ring: record
+            .samples
             .iter()
             .copied()
             .map(u16::from_le_bytes)

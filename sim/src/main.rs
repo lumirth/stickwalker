@@ -3,6 +3,8 @@ mod cases;
 mod journal;
 mod optical;
 mod save;
+#[path = "../../crates/sw-host/src/protocol/swir.rs"]
+mod swir;
 use save::WALKER;
 #[path = "../../crates/sw-host/src/protocol/wire.rs"]
 mod wire;
@@ -304,9 +306,15 @@ impl Device {
     }
     // Read in arbitrary USB pages from the foreground firmware. Keep
     // the synthetic record for the same replay path as Desktop uses.
-    fn report(&mut self, name: &str, result: u8, saved: bool) {
+    fn report(&mut self, name: &str, result: u8, saved: bool) -> optical::Traffic {
         let all = self.fetch_report(name);
-        let summary = &all[..32];
+        let record = swir::parse(&all).expect("Desktop can parse the exported record");
+        let summary = record.header;
+        eprintln!(
+            "{name} used {} calibration queries and retained {} samples",
+            record.queries.len(),
+            record.samples.len()
+        );
         assert_eq!(
             summary[5] & 14,
             u8::from(saved) << 1,
@@ -322,13 +330,14 @@ impl Device {
             heap > 8192 && stack > 1024,
             "Leave space for runtime variation in Connect"
         );
+        optical::Traffic::from_report(record)
     }
     fn fetch_report(&mut self, name: &str) -> Vec<u8> {
         let status = self.status(0);
         let summary = &status[267..299];
         assert_eq!(&summary[..5], b"SWIR\x01");
         let size = u32::from_le_bytes(summary[16..20].try_into().unwrap()) as usize;
-        assert!((88..=104152).contains(&size));
+        assert!((88..=swir::MAX_BYTES).contains(&size));
         let mut all = Vec::new();
         while all.len() < size {
             let mut p = summary[8..16].to_vec();

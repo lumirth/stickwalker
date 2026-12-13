@@ -1,8 +1,8 @@
 #include "port.h"
 #include "outcome.h"
+#include "record_io.h"
 #include "session.h"
 #include "stroll.h"
-#include "record_io.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -11,6 +11,7 @@
 
 struct Port {
     Endpoint *stick, *remote;
+    Traffic partner;
     Cartridge cartridge;
     HgssJob job;
     Walker original;
@@ -116,6 +117,7 @@ static void setup_remote(Port *p, const Fixture *f, unsigned mode, unsigned stic
         p->original.packet_delay = t.work;
         p->remote->walker = &p->original;
     }
+    p->remote->traffic = &p->partner;
     configure_endpoint(p->remote, t, side ^ 1, sticks);
     p->remote->alternate = t.alternate;
 }
@@ -291,6 +293,14 @@ unsigned port_received(Port *p) {
     return p->remote->received;
 }
 
+const char *port_verify_transfer(const Port *p, const uint8_t *image, const uint8_t *tx,
+                                 unsigned sent, const uint8_t *rx, unsigned received) {
+    assert(p->partner.received.len == p->remote->received &&
+           p->partner.sent.len == p->remote->sent);
+    return transfer_error(p->remote->cart ? &p->cartridge.game : NULL, port_role(p), &p->partner,
+                          image, tx, sent, rx, received);
+}
+
 const char *port_verify_visitor(const Port *p, const uint8_t *before) {
     assert(!p->remote->cart);
     const uint8_t *original = p->original.image;
@@ -349,6 +359,8 @@ static Result control(const Fixture *f, unsigned mode, bool refusal, const uint8
     w.packet_delay = t.work;
     Endpoint *local = p->stick =
         station(f->older ? koi6002a : koi6002ae, f->launch + (f->right ? t.stagger : 0));
+    Traffic traffic = {0};
+    local->traffic = &traffic;
     local->walker = &w;
     configure_endpoint(local, t, f->right, 0);
     double start = fmax(local->start, p->remote->start);
@@ -368,20 +380,31 @@ static Result control(const Fixture *f, unsigned mode, bool refusal, const uint8
                                          w.action == IR_ACTION_NONE
                                    : remote == 15 && w.action == expected);
     if (done && !refusal) {
-        const char *error = other ? visit_outcome(image, w.image, other)
-                                  : port_verify(p, image, w.image);
-        if (!error && other) error = visit_outcome(other, p->original.image, image);
+        const char *error =
+            other ? visit_outcome(image, w.image, other) : port_verify(p, image, w.image);
+        if (!error && other)
+            error = visit_outcome(other, p->original.image, image);
         if (error) {
             fprintf(stderr, "Original %02x: %s\n", mode, error);
             abort();
         }
     }
-    if (retained) memcpy(retained, w.image, sizeof(w.image));
+    if (retained)
+        memcpy(retained, w.image, sizeof(w.image));
     double linked = local->first_request ? local->first_request : port_request(p);
     double elapsed =
         w.done ? fmax(port_finished(p), local->start + w.now / local->ticks_per_us) : end;
     double disconnected = w.done ? local->start + w.disconnected / local->ticks_per_us : end;
     unsigned attempts = local->probes + port_probes(p);
+    if (done && attempts == (mode ? 1u : 2u)) {
+        const char *error = port_verify_transfer(p, image, traffic.sent.data, traffic.sent.len,
+                                                 traffic.received.data, traffic.received.len);
+        if (error) {
+            fprintf(stderr, "Original %02x: %s (%u/%u and %u/%u)\n", mode, error, local->sent,
+                    p->remote->received, p->remote->sent, local->received);
+            abort();
+        }
+    }
     Result r = {done, attempts - (mode ? 1 : 2), linked ? linked - start : -1, elapsed - start,
                 disconnected - start};
     port_free(p);

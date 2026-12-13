@@ -34,7 +34,22 @@ typedef struct {
     Sent entries[128];
 } Sends;
 
+// Independent of UART packet boundaries. Observe exactly what each game wrote
+// or consumed, including the one-byte probe before its partner began listening.
 typedef struct {
+    uint8_t data[65536];
+    unsigned len;
+} Stream;
+typedef struct {
+    Stream sent, received;
+} Traffic;
+void observe_bytes(Stream *, const uint8_t *, unsigned n);
+void reseal(uint8_t *wire, unsigned n);
+const char *transfer_error(const Hgss *ds, unsigned role, const Traffic *peer, const uint8_t *image,
+                           const uint8_t *tx, unsigned sent, const uint8_t *rx, unsigned received);
+
+typedef struct {
+    Traffic *traffic;
     Sends *observer;
     Scope *scope;
     void (*illuminate_pin)(void *, Span);

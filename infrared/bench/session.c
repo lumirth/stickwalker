@@ -66,6 +66,8 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
         e->ledger[e->written].matched = false;
         e->ledger[e->written++].data = wire[i];
     }
+    if (e->traffic)
+        observe_bytes(&e->traffic->sent, wire, n);
     e->sent += n;
     e->last_command = wire[0] ^ 0xaa;
     if (n == 1 && e->last_command == 0xfc)
@@ -100,6 +102,10 @@ static void run_walker(Endpoint *e) {
                 e->received++;
             }
             p->pending = 0;
+        }
+        if (e->traffic && byte != NO_BYTE) {
+            uint8_t b = byte;
+            observe_bytes(&e->traffic->received, &b, 1);
         }
         e->received += byte != NO_BYTE;
         poll_walker(w, e->tick, byte);
@@ -142,6 +148,8 @@ static void service(Endpoint *e, double now) {
             assert(c->used < sizeof(c->fifo) && "Cartridge receive capacity exceeded");
             assert((!c->used || now - c->last < c->pause || c->partial) &&
                    "Two complete ranges before a poll require a queue policy");
+            if (e->traffic)
+                observe_bytes(&e->traffic->received, &s->data, 1);
             c->fifo[c->used++] = s->data;
             if (c->observed < sizeof(c->stream))
                 c->stream[c->observed++] = s->data;
@@ -191,7 +199,8 @@ static double boundary_at(Endpoint *e, double now) {
 }
 
 static void expose(Endpoint *e, Endpoint *other, double now, double end) {
-    if (now < e->start || (!e->walker && !e->cart && !e->illuminate_pin) || (e->walker && e->walker->done))
+    if (now < e->start || (!e->walker && !e->cart && !e->illuminate_pin) ||
+        (e->walker && e->walker->done))
         return;
     Span input = incident(&other->signal, &e->interference, now, end);
     if (e->half_period && ((unsigned)(now / e->half_period) & 1)) {

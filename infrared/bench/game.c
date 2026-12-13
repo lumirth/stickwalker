@@ -5,6 +5,7 @@
 #include "hgss.h"
 #include "outcome.h"
 #include "pokewalker_host.h"
+#include "session.h"
 #include "stroll.h"
 #include <assert.h>
 #include <dlfcn.h>
@@ -91,8 +92,8 @@ static bool send(void *arg, const uint8_t *b, unsigned count) {
         return true;
     }
     if (t->fault == FAIL_RECEIPT && count >= 8 &&
-        ((b[0] ^ 0xaa) == 0x38 || (b[0] ^ 0xaa) == 0x5a ||
-         (b[0] ^ 0xaa) == 0x50 || (b[0] ^ 0xaa) == 0x68)) {
+        ((b[0] ^ 0xaa) == 0x38 || (b[0] ^ 0xaa) == 0x5a || (b[0] ^ 0xaa) == 0x50 ||
+         (b[0] ^ 0xaa) == 0x68)) {
         t->injected = true;
         return false;
     }
@@ -113,19 +114,7 @@ static bool send(void *arg, const uint8_t *b, unsigned count) {
     return true;
 }
 
-// Recompute a valid checksum when exercising semantic guards. The wire has
-// already been whitened. Except BAD_SUM each change crosses the frame check.
-static void reseal(uint8_t *wire, unsigned n) {
-    unsigned sum = 2;
-    for (unsigned i = 0; i < n; i++)
-        if (i != 2 && i != 3)
-            sum += (wire[i] ^ 0xaa) << (i % 2 ? 0 : 8);
-    while (sum > 65535)
-        sum = (sum >> 16) + (sum & 65535);
-    wire[2] = sum ^ 0xaa;
-    wire[3] = (sum >> 8) ^ 0xaa;
-}
-
+// Except BAD_SUM, each change crosses the frame check.
 static int inject(TrialGame *t, uint8_t *out, unsigned n) {
     unsigned cmd = out[0] ^ 0xaa;
     if (t->injected || n < 8)
@@ -566,7 +555,26 @@ static void lost_console(DsMode mode, Fault fault) {
     }
 }
 
+// Same two saves and handshake phase in every case. A byte swap with
+// the same word sum, a missing prefix, or an extra probe must be visible.
+static void check_observer(void) {
+    Traffic t = {0};
+    uint8_t tx[] = {0x56, 1, 2, 3, 4}, rx[] = {0x56, 9, 8};
+    observe_bytes(&t.received, tx + 1, 4);
+    observe_bytes(&t.sent, rx, 3);
+    assert(!transfer_error(NULL, IR_PHASE_INITIATOR, &t, NULL, tx, 5, rx, 3));
+    assert(transfer_error(NULL, IR_PHASE_INITIATOR, &t, NULL, tx, 5, rx + 1, 2));
+    assert(transfer_error(NULL, IR_PHASE_INITIATOR, &t, NULL, tx, 5, rx, 2));
+    assert(transfer_error(NULL, IR_PHASE_INITIATOR, &t, NULL, tx + 1, 4, rx, 3));
+    tx[1] = 3;
+    tx[2] = 4;
+    tx[3] = 1;
+    tx[4] = 2;
+    assert(transfer_error(NULL, IR_PHASE_INITIATOR, &t, NULL, tx, 5, rx, 3));
+}
+
 void check_game(void) {
+    check_observer();
     const DsMode modes[] = {DS_SEND, DS_UPDATE, DS_COLLECT, DS_RETURN};
     for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
         lost_console(modes[i], NO_CLOSE);

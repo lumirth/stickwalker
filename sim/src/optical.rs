@@ -98,6 +98,14 @@ unsafe extern "C" {
         before: *const u8,
         after: *const u8,
     ) -> *const std::ffi::c_char;
+    fn port_verify_transfer(
+        port: *const c_void,
+        image: *const u8,
+        tx: *const u8,
+        sent: u32,
+        rx: *const u8,
+        received: u32,
+    ) -> *const std::ffi::c_char;
     fn port_free(port: *mut c_void);
     fn port_twin(setup: &Setup, right: bool) -> *mut c_void;
     fn port_emission(port: *const c_void, n: &mut u32) -> *const Span;
@@ -116,6 +124,48 @@ unsafe extern "C" {
 
 struct World(*mut c_void);
 
+#[derive(Default)]
+pub struct Traffic {
+    tx: Vec<u8>,
+    rx: Vec<u8>,
+    invalid: usize,
+    probes: usize,
+}
+
+impl Traffic {
+    // Only read the player's USB export, after the exchange has ended.
+    pub fn from_report(record: crate::swir::Record<'_>) -> Self {
+        use crate::swir::{u32le, Kind};
+        let mut bytes = Self::default();
+        let mut end = 0;
+        for e in record.events {
+            let start = u32le(e.meta);
+            assert!(start >= end, "Overlapping events in a half-duplex link");
+            end = start + u32le(&e.meta[4..]);
+            match e.kind {
+                Kind::Sent => {
+                    bytes.probes += usize::from(e.wire.len() == 1);
+                    bytes.tx.extend(e.wire);
+                }
+                Kind::Received => bytes.rx.extend(e.wire),
+                Kind::Idle => (),
+                Kind::Invalid | Kind::Failed => bytes.invalid += 1,
+            }
+        }
+        assert!(end <= u32le(&record.header[20..]));
+        bytes
+    }
+
+    pub fn verify_peer(&self, peer: &Self, lost: bool, probes: usize) {
+        assert_eq!(self.probes, probes);
+        assert_eq!(self.invalid, 0);
+        assert_eq!(self.tx[0], 0x56);
+        let sent = &self.tx[usize::from(lost)..];
+        assert_eq!(sent.len(), peer.rx.len(), "Account for each delivered byte");
+        assert!(sent == peer.rx, "The other Stick read different bytes");
+    }
+}
+
 pub struct Outcome {
     world: Rc<World>,
     // Bus operations complete when the controller publishes them.
@@ -123,6 +173,21 @@ pub struct Outcome {
     pub writes_before_last_tx: Option<usize>,
 }
 impl Outcome {
+    pub fn verify_traffic(&self, before: &[u8], bytes: Traffic) {
+        assert_eq!(before.len(), crate::wire::SAVE_SIZE);
+        assert_eq!(bytes.probes, 1, "Connect on the first probe");
+        assert_eq!(bytes.invalid, 0, "Receive every burst cleanly");
+        Self::check(unsafe {
+            port_verify_transfer(
+                self.world.0,
+                before.as_ptr(),
+                bytes.tx.as_ptr(),
+                bytes.tx.len().try_into().unwrap(),
+                bytes.rx.as_ptr(),
+                bytes.rx.len().try_into().unwrap(),
+            )
+        });
+    }
     pub fn verify_visitor(&self, before: &[u8]) {
         crate::save::verify(before);
         Self::check(unsafe { port_verify_visitor(self.world.0, before.as_ptr()) });
@@ -136,7 +201,7 @@ impl Outcome {
     fn check(message: *const std::ffi::c_char) {
         if !message.is_null() {
             let reason = unsafe { std::ffi::CStr::from_ptr(message) };
-            panic!("Wrong retained data: {reason:?}");
+            panic!("Exchange mismatch: {reason:?}");
         }
     }
 }

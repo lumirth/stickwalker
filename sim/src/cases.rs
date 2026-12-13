@@ -135,9 +135,9 @@ fn connect() {
     save::same_game(&save::paired(12345), &before);
     stick.press(FRONT);
     connect_label(&stick, "connect", home);
-    stick.infrared(0x32, 4);
+    let outcome = stick.infrared(0x32, 4);
     let frame = stick.screen("refused");
-    stick.report("refused", 3, false);
+    outcome.verify_traffic(&before, stick.report("refused", 3, false));
     // Two-line refusal frame. A timeout would draw the upper rule at y=48.
     assert_eq!(frame[67 * 240 + 24], home[0]);
     stick.press(FRONT);
@@ -164,7 +164,7 @@ fn finish(stick: &mut Device, mode: u32, screen: &str, scene: optical::Scene) ->
     let durable = stick.retained();
     outcome.verify(&before, &durable);
     stick.screen(screen);
-    stick.report(screen, 0, true);
+    outcome.verify_traffic(&before, stick.report(screen, 0, true));
     let after = stick.export();
     save::same_game(&durable, &after);
     *stick = stick.cold_start();
@@ -206,7 +206,7 @@ fn draws_course(frame: &[u16], image: &[u8]) -> bool {
     colors.iter().all(Option::is_some) && (1..4).all(|i| !colors[..i].contains(&colors[i]))
 }
 
-fn play_on(stick: &mut Device, mode: u32, name: &str) -> Vec<u8> {
+fn play_on(stick: &mut Device, mode: u32, name: &str) -> (Vec<u8>, optical::Outcome) {
     let before = stick.retained();
     if save::registered(&before) {
         stick.press(FRONT);
@@ -233,7 +233,7 @@ fn play_on(stick: &mut Device, mode: u32, name: &str) -> Vec<u8> {
             assert!(changes >= 1);
             stick.screen(&format!("{name}-home"));
             stick.run(450);
-            return after;
+            return (after, outcome);
         }
         last = panel;
     }
@@ -246,20 +246,20 @@ fn journey() {
     // between games, even when checking the save at each boundary.
     let mut stick = Device::boot(&empty_flash(), false);
     let mut step = |mode, name| play_on(&mut stick, mode, name);
-    let paired = step(SEND, "paired");
-    let met = step(MEET, "meeting");
+    let (paired, _) = step(SEND, "paired");
+    let (met, _) = step(MEET, "meeting");
     assert_eq!(met[0xce80 + 72], 109);
     assert_eq!(met[0xce80 + 0x8c + 136 + 132], 10);
-    let collected = step(COLLECT, "collected");
+    let (collected, _) = step(COLLECT, "collected");
     assert_eq!(collected[0xce80 + 72], 0);
-    let home = step(RETURN, "returned");
+    let (home, _) = step(RETURN, "returned");
     assert_eq!(home[0xed + 91] & 3, 1);
-    let new = step(UPDATE, "next");
+    let (new, outcome) = step(UPDATE, "next");
     assert_eq!(new[0x8f00], 133);
     assert_eq!(save::trainer(&paired), save::trainer(&new));
     stick.cable(true);
     stick.run(350);
-    stick.report("next", 0, true);
+    outcome.verify_traffic(&home, stick.report("next", 0, true));
     assert_eq!(
         stick.status(0)[267 + 5] & 1,
         0,
@@ -717,6 +717,12 @@ fn two_players(stagger: u64) {
                 let durable = d.retained();
                 d.cable(true);
                 let after = d.export();
+                let scene = if simultaneous {
+                    "simultaneous"
+                } else {
+                    "friends"
+                };
+                let mut logs = vec![d.report(&format!("{scene}-{i}"), 0, true)];
                 save::same_game(&durable, &after);
                 d = d.cold_start();
                 save::same_game(&after, &d.export());
@@ -730,10 +736,11 @@ fn two_players(stagger: u64) {
                         "Stop after the status and already-met messages"
                     );
                     save::same_game(&after, &d.export());
+                    logs.push(d.report(&format!("rematch-{i}"), 5, false));
                     d.press(FRONT);
                     course(&d, &format!("after-rematch-{i}"));
                 }
-                (before, after, sent)
+                (before, after, sent, logs)
             })
         })
         .collect::<Vec<_>>();
@@ -756,7 +763,18 @@ fn two_players(stagger: u64) {
     } else {
         assert_eq!(sends, [27, 27], "One probe per Stick");
     }
-    for (i, (before, after, _)) in both.iter().enumerate() {
+    for (i, (before, after, _, logs)) in both.iter().enumerate() {
+        let other = &both[1 - i].3;
+        // With a simultaneous start both first probes are lost during TX.
+        let probes = if simultaneous && both[i].2.trains == 28 {
+            2
+        } else {
+            1
+        };
+        logs[0].verify_peer(&other[0], simultaneous || i == 0, probes);
+        if !simultaneous {
+            logs[1].verify_peer(&other[1], i == 1, 1);
+        }
         optical::verify_guest(before, after, &both[1 - i].0);
         assert_eq!(
             &after[0xce80 + 72..0xce80 + 80],
