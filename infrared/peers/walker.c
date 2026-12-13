@@ -104,7 +104,7 @@ void finish_walker(void) {
     }
 }
 
-void provision(Walker *w, u8 id, StorageMode mode) {
+void provision_as(Walker *w, u8 id, StorageMode mode, DeviceStatus status) {
     active = w;
     storage(w);
     memset(w, 0, sizeof(*w));
@@ -112,7 +112,6 @@ void provision(Walker *w, u8 id, StorageMode mode) {
     w->state.randomState = 0x56789abc + id;
     w->state.save.totalSteps = 0x012345;
     w->state.save.watts = 0x123;
-    DeviceStatus status = {.registered = 1, .hasPokemon = 1};
     memset(status.deviceId, id, sizeof(status.deviceId));
     EepromMirrorWrite(EEPROM_ID_PRIMARY, EEPROM_ID_BACKUP, status.deviceId,
                       sizeof(status.deviceId));
@@ -130,11 +129,12 @@ void provision(Walker *w, u8 id, StorageMode mode) {
     w->storage.serial = mode == WALKER_SSU;
 }
 
+void provision(Walker *w, u8 id, StorageMode mode) {
+    provision_as(w, id, mode, (DeviceStatus){.registered = 1, .hasPokemon = 1});
+}
+
 void provision_new(Walker *w, u8 id) {
-    provision(w, id, RAM_CONTROL);
-    DeviceStatus blank = {.firmwareRevision = 2};
-    memset(blank.deviceId, id, 40);
-    EepromMirrorWrite(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)&blank, sizeof(blank));
+    provision_as(w, id, RAM_CONTROL, (DeviceStatus){.firmwareRevision = 2});
 }
 
 static void run(Walker *w, u32 now, int byte, void (*task)(void)) {

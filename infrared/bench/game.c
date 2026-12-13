@@ -1,7 +1,6 @@
 // The actual Connect foreground speaks through the same host ABI on the
 // desktop and on the board. Only this side of the ABI can see both images.
 #include "../../tests/game.h"
-#include "application/pw_eeprom_m95512.h"
 #include "bytes.h"
 #include "hgss.h"
 #include "outcome.h"
@@ -321,13 +320,9 @@ static void check_without_companion(TrialGame *t) {
     for (int lead = 0; lead < 2; lead++) {
         for (int incompatible = 0; incompatible < 2; incompatible++) {
             Walker w;
-            provision(&w, 44, RAM_CONTROL);
-            if (incompatible) {
-                DeviceStatus s;
-                EepromMirrorRead(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)&s, sizeof(s));
-                s.firmwareCompatibility = 1;
-                EepromMirrorWrite(EEPROM_STATUS_PRIMARY, EEPROM_STATUS_BACKUP, (u8 *)&s, sizeof(s));
-            }
+            DeviceStatus friend = {.registered = 1, .hasPokemon = 1,
+                                   .firmwareCompatibility = incompatible};
+            provision_as(&w, 44, RAM_CONTROL, friend);
             memcpy(partner, w.image, sizeof(partner));
             t->other = &w;
             t->lead = lead;

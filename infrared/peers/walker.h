@@ -47,6 +47,7 @@ typedef struct {
 
 void check_gift(const Walker *w, bool awarded);
 typedef enum { RAM_CONTROL, WALKER_SSU } StorageMode;
+void provision_as(Walker *w, u8 id, StorageMode mode, DeviceStatus status);
 void provision_new(Walker *w, u8 id);
 void provision(Walker *w, u8 id, StorageMode mode);
 void begin(Walker *w, u32 now);
