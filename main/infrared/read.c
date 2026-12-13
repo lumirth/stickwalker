@@ -46,6 +46,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     // Reach across a split flash even when tracking has just moved
     // the quiet count by one. Six banks are about one bit time.
     const unsigned offset = 6;
+    if (end - i <= 2 * offset) return PW_IR_INVALID;
     unsigned singles = 0;
     for (unsigned j = i + 1; j + 1 < end; ++j) {
         unsigned q = highs(ring, j);
@@ -58,22 +59,29 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     }
     Train train = {.wire = wire, .tolerance = (3 * rx->period + 1) / 2};
     int t = 0, begin = -1, last = 0;
+    // Two sliding windows, one on each side of the candidate. Pack six
+    // counts into five-bit lanes. To test x >= q+2 add 14-q to x and
+    // look for bit four. Counts are 0..8 so carries stay inside a lane.
+    // The two unused high bits never contribute to the result.
+    const uint32_t ones = 0x02108421u;
+    uint32_t left = 0, right = 0;
+    for (unsigned d = 0; d < offset; ++d) {
+        left = (left << 5) | highs(ring, i + d);
+        right = (right << 5) | highs(ring, i + offset + d);
+    }
     for (i += offset; i + offset < end; i++) {
+        right = (right << 5) | highs(ring, i + offset);
         unsigned dt = (ring[i & (IR_RING - 1)] - ring[(i - 1) & (IR_RING - 1)]) & IR_STAMP;
         if (dt < rx->period / 2 || dt > rx->period + 96) return PW_IR_INVALID;
         t += dt;
         unsigned q = highs(ring, i);
-        // A full flash plus one exposure occupies less than four
-        // nominal gates. Take the local high on *each* side, so a ramp
-        // in background alone is insufficient to make a pulse.
-        unsigned a = 0, b = 0;
-        for (unsigned j = 1; j <= offset; ++j) {
-            unsigned prev = highs(ring, i - j), next = highs(ring, i + j);
-            a = prev > a ? prev : a;
-            b = next > b ? next : b;
-        }
-        if (a <= q || b <= q) continue;
-        if (a == q + 1 || b == q + 1) {
+        uint32_t bias = (14 - q) * ones;
+        bool fall = (left + bias) & (ones << 4);
+        bool rise = (right + bias) & (ones << 4);
+        left = (left << 5) | q;
+        // A ramp alone cannot mark a pulse. The shallower split
+        // explanation requires both flanks to be higher as well.
+        if (!fall || !rise) {
             if ((singles & (1u << q)) || highs(ring, i - 1) <= q || highs(ring, i + 1) != q ||
                 highs(ring, i + 2) <= q)
                 continue;

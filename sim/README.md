@@ -14,6 +14,7 @@ sim/run                  # all scenarios
 sim/run connect          # one cold boot
 sim/run usb recovery     # a selection
 sim/run --fine sleep     # one instruction per core, one sleeping RTC edge
+sim/run --service --time ir_decode --time esp_partition_write walk
 sim/run --double-cost motion
 sim/run --slow-flash recovery
 sim/run --slow-flash --fine recovery
@@ -23,6 +24,13 @@ The default schedule allows 64 instructions per core at one cycle each.
 `--fine` changes scheduling, `--double-cost` changes issue cost and
 `--slow-flash` changes program and erase times. Combine them to investigate
 a timing-sensitive result. Keep a given board profile through cold boots.
+
+`--service` charges branch, cache, peripheral and DMA work. Use `--time NAME`
+once per exported function to measure its inclusive duration during the
+optical exchange. The observer reads the PC and CALL8 return address, so
+the firmware runs unchanged. Choose a nonrecursive, windowed function.
+Interrupts, scheduling delays and stalls count toward its time.
+Sum only disjoint calls to avoid counting callees twice.
 
 Each case starts with a fresh 8 MiB flash image. The runner builds the current
 development firmware, places the files at the offsets in IDF's

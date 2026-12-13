@@ -36,6 +36,22 @@ def cargo_options(checkout):
     return options
 
 
+def measure(firmware, functions):
+    root = Path(os.getenv("IDF_TOOLS_PATH", ROOT / ".deps/idf-tools"))
+    nm = next(root.glob("tools/xtensa-esp-elf/*/*/bin/xtensa-esp32s3-elf-nm"), None)
+    if nm is None:
+        sys.exit("Install the ESP-IDF Xtensa tools to time firmware functions")
+    output = subprocess.check_output([nm, firmware / "stickwalker.elf"], text=True)
+    symbols = {}
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[1] == "T":
+            symbols[parts[2]] = int(parts[0], 16)
+    if missing := set(functions) - symbols.keys():
+        sys.exit(f"Choose exported, non-inlined firmware functions. Missing {sorted(missing)}")
+    return ",".join(f"{name}={symbols[name]}" for name in functions)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--esp32sim", type=Path, metavar="DIR", help="use a local esp32sim checkout")
@@ -43,6 +59,8 @@ def main():
     parser.add_argument("--double-cost", action="store_true", help="charge two cycles per instruction")
     parser.add_argument("--service", action="store_true", help="price branches, cache misses, MMIO and DMA service")
     parser.add_argument("--slow-flash", action="store_true", help="use the K150 slow flash profile")
+    parser.add_argument("--time", action="append", default=[], metavar="FUNCTION",
+                        help="count calls and inclusive time of an LX7 windowed function during IR")
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
     options = cargo_options(args.esp32sim)
@@ -67,6 +85,7 @@ def main():
         data = (firmware / name).read_bytes()
         memoryview(image)[start:start + len(data)] = data
     (BUILD / "firmware.bin").write_bytes(image)
+    os.environ["STICK_SIM_TIME"] = measure(firmware, args.time) if args.time else ""
     os.environ["STICK_SIM_ROM"] = str(rom)
     os.environ["STICK_SIM_CAP"] = "1" if args.fine else "64"
     os.environ["STICK_SIM_CPI"] = "2" if args.double_cost else "1"

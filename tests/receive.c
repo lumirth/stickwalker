@@ -93,7 +93,27 @@ static void prefix(void) {
            "Recover a split mark when the tracking loop moves during a flash");
 }
 
+// Every point on a flat bottom is at most six samples from each
+// shoulder only in their intersection. A width of eleven leaves one
+// such point, a width of twelve leaves none. Check all count pairs
+// directly, including carries into neighboring lanes and through wrap.
+static void shoulders(void) {
+    const unsigned start = IR_RING - 5;
+    Receiver rx = {.period = 300};
+    for (unsigned q = 0; q <= IR_READS; ++q)
+        for (unsigned high = q; high <= IR_READS; ++high)
+            for (unsigned width = 1; width <= 13; ++width) {
+                for (unsigned i = start - IR_HEAD; i < start + 64; ++i)
+                    put(i, 300, i >= start && i < start + width ? q : high);
+                int got = ir_decode(&rx, words, start, start + 64, wire);
+                bool dip = (high >= q + 2 && width <= 11) || (high == q + 1 && width == 2);
+                assert((dip ? got == 1 && wire[0] == 0xff : got == PW_IR_INVALID) &&
+                       "Require a higher shoulder in each six-sample window");
+            }
+}
+
 int main(void) {
+    shoulders();
     for (int i = 0; i < 256; ++i)
         decode(303, 115200, 12 * IR_RING - 100 + i, 1);
     for (unsigned period = 240; period <= 420; period += 3) {

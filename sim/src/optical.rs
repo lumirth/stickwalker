@@ -239,7 +239,72 @@ impl Drop for OpticalPeer {
     }
 }
 
+// Optional observer. The application supplies no timestamps or markers.
+// At a windowed CALL8 entry the return PC is still in the caller's a8.
+// Handle the long CALLX8 form the same way, including time in callees,
+// stalled flash commands, ISRs and scheduling within the measured call.
+#[derive(Default)]
+struct Timer {
+    name: String,
+    entry: u32,
+    back: Option<u32>,
+    start: u64,
+    total: u64,
+    peak: u64,
+    calls: u64,
+}
+
+impl Timer {
+    fn selected() -> Vec<Self> {
+        std::env::var("STICK_SIM_TIME")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(|pair| {
+                let (name, address) = pair.split_once('=').unwrap();
+                Self {
+                    name: name.into(),
+                    entry: address.parse().unwrap(),
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }
+    fn visit(&mut self, pc: u32, cpu: &<S3 as Soc>::Core, tick: u64) {
+        if self.back == Some(pc) {
+            let elapsed = tick - self.start;
+            self.calls += 1;
+            self.total += elapsed;
+            self.peak = self.peak.max(elapsed);
+            self.back = None;
+        }
+        if pc == self.entry {
+            assert!(self.back.is_none(), "Time only nonrecursive functions");
+            let link = cpu.get_ar(8);
+            assert_eq!(link >> 30, 2, "Choose a CALL8 or CALLX8 callee");
+            self.back = Some((link & 0x3fff_ffff) | (pc & 0xc000_0000));
+            self.start = tick;
+        }
+    }
+
+    fn report(&self) {
+        eprintln!(
+            "{} · {} completed calls, {} µs total, {} µs peak{}",
+            self.name,
+            self.calls,
+            self.total / 240,
+            self.peak / 240,
+            if self.back.is_some() {
+                ", last call still active"
+            } else {
+                ""
+            }
+        );
+    }
+}
+
 struct Link {
+    timers: Vec<Timer>,
     board: k150::Shared,
     world: Rc<World>,
     target: Option<OpticalPeer>,
@@ -253,6 +318,14 @@ struct Link {
     high: Option<bool>,
     running: bool,
     previous: u64,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        for timer in &self.timers {
+            timer.report();
+        }
+    }
 }
 
 impl Link {
@@ -395,6 +468,9 @@ impl Observer<S3> for Link {
             self.frontier = cx.cycles;
         }
         self.ccount = cpu.ccount;
+        for timer in &mut self.timers {
+            timer.visit(pc, cpu, self.tick);
+        }
         // Long intervals without reads include EEPROM work, sleep and
         // decoding. Release the other solver periodically during these too.
         if let Some(peer) = &mut self.target {
@@ -469,6 +545,7 @@ impl Device {
             ..Default::default()
         }));
         m.add_observer(Box::new(Link {
+            timers: Timer::selected(),
             board: self.board.clone(),
             world,
             target,
