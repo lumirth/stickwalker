@@ -1,5 +1,6 @@
 #include "hgss.h"
 #include "play.h"
+#include "draw.h"
 #include "bytes.h"
 #include "stroll.h"
 #include "walker.h"
@@ -346,7 +347,7 @@ int main(int argc, char **argv) {
     static const char *const studies[] = {
         [FIELD] = "--field", [FRINGE] = "--fringe", [WEAK] = "--weak",
         [DISTANCE] = "--distance", [BEARING] = "--bearing",
-        [DOME] = "--dome", [TILT] = "--tilt"};
+        [DOME] = "--dome", [TILT] = "--tilt", [SHADE] = "--shade"};
     for (unsigned i = 0; i < sizeof(studies) / sizeof(*studies); ++i) {
         if (argc == 7 && !strcmp(argv[1], studies[i])) {
             field(atoi(argv[2]), atoi(argv[3]), argv[4], atof(argv[5]), atoi(argv[6]), i);
@@ -420,6 +421,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     assert(argc == 1);
+    check_draws();
     check_radio();
     check_storage();
     check_strolls();

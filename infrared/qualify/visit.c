@@ -173,25 +173,26 @@ void visits(unsigned first, unsigned count, const char *cost, double noise_mv, b
             bool mounted) {
     puts("trial,price,cm,x,y,yaw,dc,drift,stagger,original,original_extra,original_ms,"
          "left,right,probes,wrong,invalid,request_ms,elapsed_ms,tx_left,tx_right,g5_left,g5_right,rx_"
-         "left,rx_right,missed,original_request_ms,reply_us");
+         "left,rx_right,missed,original_request_ms,reply_us,partner_trial,pf_left,pf_right");
     unsigned losses = 0;
     Service s = prices(schedule_for(cost));
     unsigned trials = count * (mounted ? 2 : 1);
     for (unsigned step = 0; step < trials; step++) {
         unsigned i = first + step % count;
-        bool reverse = mounted ? step >= count : i % 2;
+        bool reverse = mounted ? step >= count : right_first(i);
         Visitor *v = calloc(2, sizeof(*v));
         assert(v);
         Fixture a = draw(i, false, false, lumped, noise_mv);
-        Fixture b = draw(i + 0x1b06, true, false, lumped, noise_mv);
+        unsigned partner = partner_index(i);
+        Fixture b = draw(partner, true, false, lumped, noise_mv);
         if (mounted) {
             a.path = placement(i - first);
             a.path.program_us = 5000;
             a.path.mount = trimmed;
             a.intensity = b.intensity = fixture().intensity;
         }
-        // Positive stagger puts the left player on air first. Reverse
-        // only the order of arrivals to give each unit both roles.
+        // Positive stagger puts the left player on air first. On the
+        // reference placements change only the order of arrivals.
         if (reverse) {
             a.launch += a.path.stagger;
             a.path.stagger = -a.path.stagger;
@@ -219,14 +220,15 @@ void visits(unsigned first, unsigned count, const char *cost, double noise_mv, b
         double end = fmax(l.elapsed_us, r.elapsed_us);
         Trial t = a.path;
         printf("%u,%s,%.3f,%.3f,%.3f,%.3f,%g,%.5f,%.3f,%u,%u,%.3f,%u,%u,%u,%u,%u,%.3f,%.3f,"
-               "%u,%u,%.3f,%.3f,%u,%u,%u,%.3f,%u\n",
+               "%u,%u,%.3f,%.3f,%u,%u,%u,%.3f,%u,%u,%.3f,%.3f\n",
                i, cost, t.cm, t.lateral, t.height, t.yaw, t.dc, t.drift, t.stagger,
                control.complete, control.retries, control.elapsed / 1e3, l.accepted, r.accepted,
                probes, wrong, invalid, fmax(l.request_us, r.request_us) / 1e3, end / 1e3, l.tx,
                r.tx, irradiance(optical_path(t, 1, 3), b.intensity),
                irradiance(optical_path(t, 0, 3), a.intensity), v[0].received, v[1].received,
                v[0].missed + v[1].missed, control.linked / 1e3,
-               l.response_us > r.response_us ? l.response_us : r.response_us);
+               l.response_us > r.response_us ? l.response_us : r.response_us,
+               partner, a.board.diode.fixed_pf, b.board.diode.fixed_pf);
         fflush(stdout);
         // Each game sends a probe and 26 messages. The later player
         // arrives after its partner's probe, then hears every message.

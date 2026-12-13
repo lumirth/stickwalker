@@ -475,13 +475,13 @@ void diversity(unsigned first, unsigned count, const char *cost, double noise_mv
         b->background = base * b->diode.sensitivity + .003;
         d.pad.environment = (Disturbance){.ripple_ua = base * b->diode.sensitivity *
                                                        (radical(i, 19) < .5 ? .05 : .0),
-                                          .phase = 6.283185307 * draw_unit(i, 163),
-                                          .hz = draw_unit(i, 167) < .5 ? 100 : 120,
+                                          .phase = 6.283185307 * draw_unit(i, DRAW_PHASE),
+                                          .hz = draw_unit(i, DRAW_HZ) < .5 ? 100 : 120,
                                           .trip_mv = noise_mv,
                                           .seed = 0x58762381 ^ i};
-        unsigned source = (unsigned)(3 * draw_unit(i, 47));
+        unsigned source = (unsigned)(3 * draw_unit(i, DRAW_PART));
         Part part = (Part[]){koi6002a, koi6002ae, koi6713bt}[source];
-        int width = (int)(3 * draw_unit(i, 103)) - 1;
+        int width = (int)(3 * draw_unit(i, DRAW_WIDTH)) - 1;
         if (width) pulse_limit(&part, width);
         double drift = .0174 * (radical(i, 17) - .5);
         part.tx.baud *= (1 + drift) / (1 - drift);

@@ -8,14 +8,14 @@ Trial draw_position(unsigned i, bool fringe) {
     // Cover the facing reference, half/double distance, a lens pitch of
     // offset and the main lobe. The surrounding run crosses the beam edge.
     t.mount = trimmed;
-    t.cm = 2.5 + (fringe ? 17.5 : 7.5) * draw_unit(i, 59);
-    t.lateral = (fringe ? 3. : 1.02) * (draw_unit(i, 61) - .5);
-    t.height = .68 * (draw_unit(i, 67) - .5);
-    t.yaw = (fringe ? 50 : 20) * (draw_unit(i, 71) - .5);
-    t.roll = draw_unit(i, 73) < .5 ? 180 : 0;
-    t.mount.window = (fringe ? .50 : .80) + (fringe ? .5 : .20) * draw_unit(i, 79);
-    t.mount.tip[0] = .86 + .33 * draw_unit(i, 83);
-    t.mount.tip[1] = .86 + .33 * draw_unit(i, 89);
+    t.cm = 2.5 + (fringe ? 17.5 : 7.5) * draw_unit(i, DRAW_DISTANCE);
+    t.lateral = (fringe ? 3. : 1.02) * (draw_unit(i, DRAW_OFFSET) - .5);
+    t.height = .68 * (draw_unit(i, DRAW_HEIGHT) - .5);
+    t.yaw = (fringe ? 50 : 20) * (draw_unit(i, DRAW_YAW) - .5);
+    t.roll = draw_unit(i, DRAW_FLIP) < .5 ? 180 : 0;
+    t.mount.window = (fringe ? .50 : .80) + (fringe ? .5 : .20) * draw_unit(i, DRAW_WINDOW);
+    t.mount.tip[0] = .86 + .33 * draw_unit(i, DRAW_LEFT_TIP);
+    t.mount.tip[1] = .86 + .33 * draw_unit(i, DRAW_RIGHT_TIP);
     return t;
 }
 
@@ -25,10 +25,10 @@ Trial draw_position(unsigned i, bool fringe) {
 void tilt(Trial *t, unsigned i) {
     const double degree = acos(-1.) / 180;
     double theta = t->yaw * degree;
-    double around = 360 * degree * draw_unit(i, 227);
+    double around = 360 * degree * draw_unit(i, DRAW_ROTATION);
     t->pitch = asin(sin(theta) * sin(around)) / degree;
     t->yaw = atan2(sin(theta) * cos(around), cos(theta)) / degree;
-    t->roll = 360 * draw_unit(i, 229);
+    t->roll = 360 * draw_unit(i, DRAW_ROLL);
 }
 
 typedef struct {
@@ -69,7 +69,7 @@ static void sweep(unsigned first, unsigned count, bool tilted, bool seated) {
     Budget result[3][CASES + 1] = {0};
     for (unsigned i = first; i < first + count; i++) {
         Trial t = draw_position(i, false);
-        unsigned side = draw_unit(i, 173) < .5;
+        unsigned side = draw_unit(i, DRAW_ROLE) < .5;
         if (tilted)
             tilt(&t, i);
         if (seated)

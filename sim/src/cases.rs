@@ -12,6 +12,7 @@ pub const ALL: &[(&str, fn())] = &[
     ("weak", weak),
     ("bright", bright),
     ("contrast", contrast),
+    ("shade", shade),
     ("twins", twins),
     ("simultaneous", simultaneous),
     ("walk", walk),
@@ -467,6 +468,26 @@ fn contrast() {
             noise: 2.,
             width: -1,
             filtered: true,
+            ..Default::default()
+        },
+    );
+}
+
+// Move a shadow across the 1,000 lux thermal cone in the illumination
+// calculation. Only the background changes. The G5 current swings from
+// 9.96 to 23.15 µA while the two players keep their lenses aligned.
+fn shade() {
+    visitor(
+        "shade",
+        optical::Scene {
+            cm: 7.5,
+            dc: (23.15 + 9.96) / (2. * 0.060),
+            ripple: (23.15 - 9.96) / 2.,
+            sensitivity: 0.060,
+            hz: 2.,
+            noise: 2.,
+            filtered: true,
+            stagger: 22_000.,
             ..Default::default()
         },
     );

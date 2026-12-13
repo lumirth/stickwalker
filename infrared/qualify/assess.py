@@ -85,6 +85,7 @@ def studies(full):
     yield Trial("bearing", 12 if full else 3)
     for name, quick, deep in [
         ("field", 32, 192),
+        ("shade", 6, 48),
         ("visits", 12, 64),
         ("weak", 6, 36),
         ("fringe", 12, 96),

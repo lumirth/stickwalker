@@ -18,55 +18,55 @@ Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv) 
     // At most 5 nA of diode dark current. Independently vary the sign
     // and size of pad leakage within the 50 nA PICO-1 rating. Compare the
     // charge-limited driver at half to one and a half times its estimate.
-    b->background = .005 * draw_unit(i, 193);
-    b->diode.supply = 3.1 + .4 * draw_unit(i, 23);
+    b->background = .005 * draw_unit(i, DRAW_DARK);
+    b->diode.supply = 3.1 + .4 * draw_unit(i, DRAW_SUPPLY);
     b->threshold *= b->diode.supply / 3.3;
-    pad_leakage(b, .10 * (draw_unit(i, 197) - .5));
-    b->strength = .5 + draw_unit(i, 199);
+    pad_leakage(b, .10 * (draw_unit(i, DRAW_LEAK) - .5));
+    b->strength = .5 + draw_unit(i, DRAW_STRENGTH);
     // Follow the carrier tail across a change of load. Compare the
     // zero-lag approximation with a 60–100 ns optical step response.
-    if (draw_unit(i, 211) < .5)
-        b->physics.tail_us = (.06 + .04 * draw_unit(i, 223)) / log(9.);
-    b->physics.hysteresis = .08 + .26 * draw_unit(i, 29);
-    b->diode.junction_scale = .85 + .30 * draw_unit(i, 31);
-    b->physics.extra_forward_pf = 80 * draw_unit(i, 37);
-    b->physics.smooth_cap = draw_unit(i, 41) < .5;
-    b->physics.nonlinear_pull = draw_unit(i, 43) < .5;
-    f.older = draw_unit(i, 47) < .5;
-    f.compressed = draw_unit(i, 53) < .5;
+    if (draw_unit(i, DRAW_TAIL) < .5)
+        b->physics.tail_us = (.06 + .04 * draw_unit(i, DRAW_SETTLING)) / log(9.);
+    b->physics.hysteresis = .08 + .26 * draw_unit(i, DRAW_HYSTERESIS);
+    b->diode.junction_scale = .85 + .30 * draw_unit(i, DRAW_CAP_SCALE);
+    b->physics.extra_forward_pf = 80 * draw_unit(i, DRAW_FORWARD_PF);
+    b->physics.smooth_cap = draw_unit(i, DRAW_CAP_SHAPE) < .5;
+    b->physics.nonlinear_pull = draw_unit(i, DRAW_PULL_SHAPE) < .5;
+    f.older = draw_unit(i, DRAW_PART) < .5;
+    f.compressed = draw_unit(i, DRAW_PACKING) < .5;
     f.lumped = lumped;
     f.launch = 24000;
     // The library times even a zero wait and checks the busy bit.
     // Vary the software alongside the radio clocks on each DS.
-    f.byte_work = 2 + 6 * draw_unit(i, 233);
+    f.byte_work = 2 + 6 * draw_unit(i, DRAW_SPI);
     f.seed ^= i * 0x9e3779b9u;
     f.path = draw_position(i, fringe);
     Trial *t = &f.path;
-    t->program_us = 1000 + (unsigned)(4000 * draw_unit(i, 97));
-    t->stagger = 750 + 65000 * draw_unit(i, 101);
-    t->drift = .0174 * (draw_unit(i, 17) - .5);
+    t->program_us = 1000 + (unsigned)(4000 * draw_unit(i, DRAW_EEPROM));
+    t->stagger = 750 + 65000 * draw_unit(i, DRAW_START);
+    t->drift = .0174 * (draw_unit(i, DRAW_SERIAL) - .5);
     t->latency[0] = t->latency[1] = 0; // fitted part
-    t->width_limit = (int)(3 * draw_unit(i, 103)) - 1;
-    t->filtered = draw_unit(i, 107) < .5;
-    t->alternate = .9 + .1 * draw_unit(i, 109);
+    t->width_limit = (int)(3 * draw_unit(i, DRAW_WIDTH)) - 1;
+    t->filtered = draw_unit(i, DRAW_FILTER) < .5;
+    t->alternate = .9 + .1 * draw_unit(i, DRAW_ALTERNATE);
     // A 60 cm link with a 9 µW/cm² decision takes 32.4 mW/sr. Include
     // that strong end, a reference emitter and a dim original supplying
     // only one quarter of reference current in the surrounding study.
-    t->drive[0] = exp2(3 * draw_unit(i, 113));
-    t->drive[1] = exp(log(9.) * draw_unit(i, 127));
+    t->drive[0] = exp2(3 * draw_unit(i, DRAW_LEFT_POWER));
+    t->drive[1] = exp(log(9.) * draw_unit(i, DRAW_RIGHT_POWER));
     if (fringe)
-        t->drive[!right] = exp2(-2 * draw_unit(i, 131));
-    f.intensity = (fringe ? 2.7 : 16.) * pow(144. / (fringe ? 2.7 : 16.), draw_unit(i, 137));
-    f.response = (fringe ? .1 : .35) + .55 * draw_unit(i, 139);
-    f.edge_us = .02 + .28 * draw_unit(i, 149);
-    f.echo = 8 * draw_unit(i, 151);
+        t->drive[!right] = exp2(-2 * draw_unit(i, DRAW_DIM));
+    f.intensity = (fringe ? 2.7 : 16.) * pow(144. / (fringe ? 2.7 : 16.), draw_unit(i, DRAW_INTENSITY));
+    f.response = (fringe ? .1 : .35) + .55 * draw_unit(i, DRAW_RESPONSE);
+    f.edge_us = .02 + .28 * draw_unit(i, DRAW_EDGE);
+    f.echo = 8 * draw_unit(i, DRAW_ECHO);
 
-    t->dc = (double[]){0, 20, 60, 100, 230, 490}[(unsigned)(6 * draw_unit(i, 13))];
-    t->lamp = (Lamp){.peak = t->dc * (draw_unit(i, 19) < .5 ? .05 : 0),
-                     .phase = 6.283185307 * draw_unit(i, 163),
-                     .hz = draw_unit(i, 167) < .5 ? 100 : 120};
+    t->dc = (double[]){0, 20, 60, 100, 230, 490}[(unsigned)(6 * draw_unit(i, DRAW_BASE))];
+    t->lamp = (Lamp){.peak = t->dc * (draw_unit(i, DRAW_RIPPLE) < .5 ? .05 : 0),
+                     .phase = 6.283185307 * draw_unit(i, DRAW_PHASE),
+                     .hz = draw_unit(i, DRAW_HZ) < .5 ? 100 : 120};
     f.light = (Disturbance){
-        .trip_mv = noise_mv, .release_fc = 60 * (draw_unit(i, 157) - .5), .seed = i ^ 0x86039227};
+        .trip_mv = noise_mv, .release_fc = 60 * (draw_unit(i, DRAW_RELEASE) - .5), .seed = i ^ 0x86039227};
     return f;
 }
 
@@ -74,12 +74,12 @@ void trips(unsigned first, unsigned count, const char *cost, double noise_mv, bo
     play_heading();
     Service s = prices(schedule_for(cost));
     for (unsigned i = first; i < first + count; ++i) {
-        Fixture f = draw(i, draw_unit(i, 173) < .5, false, lumped, noise_mv);
+        Fixture f = draw(i, draw_unit(i, DRAW_ROLE) < .5, false, lumped, noise_mv);
         // Keep one board, peer pair and console throughout the trip.
         // Poll phase, dispatch and flash service vary across pairs.
-        f.period += 1500 * draw_unit(i, 179);
-        s.dispatch_us = 400 + 1400 * draw_unit(i, 181);
-        s.program_us = 800 + 4200 * draw_unit(i, 191);
+        f.period += 1500 * draw_unit(i, DRAW_POLL);
+        s.dispatch_us = 400 + 1400 * draw_unit(i, DRAW_DISPATCH);
+        s.program_us = 800 + 4200 * draw_unit(i, DRAW_PROGRAM);
         itinerary(&f, i, s);
     }
 }
@@ -88,7 +88,7 @@ static void heading(void) {
     puts("trial,mode,side,price,cm,x,y,yaw,window,dc,drift,version,width,filtered,original_rx,"
          "original_tx,g5,partner,original,original_extra,accepted,probes,role,invalid,wrong,tx,"
          "bytes,local,remote,original_ms,elapsed_ms,request_ms,reply_us,source_mw_sr,stick_mw_sr,response,"
-         "original_request_ms,stagger,board_queries,tip,echo,pitch,roll");
+         "original_request_ms,stagger,board_queries,tip,echo,pitch,roll,ripple,hz,phase");
 }
 
 static bool missed(unsigned i, const char *cost, Fixture f, unsigned mode) {
@@ -106,13 +106,13 @@ static bool missed(unsigned i, const char *cost, Fixture f, unsigned mode) {
     double g5 = irradiance(optical_path(t, peer, 1u << side), rx);
     double partner = irradiance(optical_path(t, side, 1u << side), f.intensity * f.response);
     printf("%u,%02x,%u,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%g,%.5f,%s,%d,%d,%.2f,%.2f,%.2f,%.2f,"
-           "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%.2f,%.2f,%u,%g,%g,%g,%.2f,%.2f,%u,%.3f,%.3f,%.3f,%.3f\n",
+           "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%.2f,%.2f,%u,%g,%g,%g,%.2f,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%g,%g,%g\n",
            i, mode, side, cost, t.cm, t.lateral, t.height, t.yaw, t.mount.window, t.dc, t.drift,
            f.older ? "A" : "AE", t.width_limit, t.filtered, x, y, g5, partner, a.complete,
            a.retries, o.accepted, o.probes, o.role, o.invalid, o.wrong, o.tx, o.bytes, o.local,
            o.remote, a.elapsed / 1e3, o.elapsed_us / 1e3, o.request_us / 1e3, o.response_us, rx,
            f.intensity, f.response, a.linked / 1e3, t.stagger, o.calibrations, t.mount.tip[side],
-           f.echo, t.pitch, t.roll);
+           f.echo, t.pitch, t.roll, t.lamp.peak, t.lamp.hz, t.lamp.phase);
     fflush(stdout);
     return a.complete && !a.retries &&
            (!o.accepted || o.probes != (mode ? 1u : 2u) || o.invalid || o.wrong);
@@ -126,7 +126,7 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
         if (study == DISTANCE || study == BEARING) {
             // Follow a single pair past the first miss. Keep both assemblies,
             // clocks, start order, light and initial electrical state fixed.
-            unsigned job = i % 3;
+            unsigned job = field_job(i);
             Fixture f = draw(i, job == 1, false, lumped, noise_mv);
             Trial *t = &f.path;
             t->cm = 5;
@@ -147,7 +147,7 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
         } else if (study == WEAK) {
             // Dim only the other walker's emitter. Keep even the orientation,
             // grip, start order and electrical perturbations for each comparison.
-            Fixture f = draw(i, draw_unit(i, 173) < .5, false, lumped, noise_mv);
+            Fixture f = draw(i, draw_unit(i, DRAW_ROLE) < .5, false, lumped, noise_mv);
             f.path.cm = 5;
             f.path.drive[f.right] = 1.;
             f.intensity = fixture().intensity;
@@ -158,12 +158,24 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
                 trials++;
             }
         } else {
-            unsigned job = (unsigned)(draw_unit(i, 173) * 3);
+            unsigned job = field_job(i);
             Fixture f = draw(i, job == 1, study == FRINGE, lumped, noise_mv);
             if (study == DOME)
                 f.path.mount.sight = DIODES;
             if (study == TILT)
                 tilt(&f.path, i);
+            if (study == SHADE) {
+                // The 1,000 lux cones in illumination.md. Move the
+                // central shadow in and out over 0.2 to 1 s without
+                // changing aim. Use the shared radiation in µW/cm²,
+                // converting to current on each diode separately.
+                bool daylight = draw_unit(i, DRAW_BASE) < .5;
+                double open = (daylight ? 4.53 : 23.15) / .060;
+                double shaded = (daylight ? 1.95 : 9.96) / .060;
+                f.path.dc = (open + shaded) / 2;
+                f.path.lamp.peak = (open - shaded) / 2;
+                f.path.lamp.hz = .5 + 2 * draw_unit(i, DRAW_HZ);
+            }
             losses += missed(i, cost, f, job == 2 ? DS_SEND : 0);
             trials++;
         }

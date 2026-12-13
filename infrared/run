@@ -15,7 +15,7 @@ LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
 PAIRS = ("twins", "visits")
 PLACES = (
-    "trips", *PAIRS, "field", "dome", "tilt", "fringe", "weak", "distance", "bearing"
+    "trips", *PAIRS, "field", "dome", "tilt", "shade", "fringe", "weak", "distance", "bearing"
 )
 GAME = ("game", "match", "route", *PLACES)
 PEERS = (
