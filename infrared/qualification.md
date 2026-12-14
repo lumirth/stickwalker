@@ -84,6 +84,39 @@ state at 24, 18, 12, 9, 6 and 4.5. Here we can separate an optical
 loss from a loss of sensitivity, down to the same launch phase, noise
 sequence and junction charge.
 
+### When a dim walker meets a bright lamp
+
+A player can gain more by turning away from a lamp than by moving
+closer. Take 64 pairs at 5 cm, each with a quarter-power walker,
+starting at 221451 in [`glare`](qualify/field.c). Give the lamp a
+mean of 490 µW/cm² and 5% ripple. The amplitude alone is 24.5 µW/cm².
+That is comparable to the peak of the received signal. At 120 Hz it
+moves at most 1.60 µW/cm² over one character, yet it can pass through
+the whole 49 µW/cm² range within a 136-byte packet. The reader can
+track a change in background and still lose contrast on a short pulse.
+
+Count a first-attempt meeting where both players get the right result
+with clean bytes. Each row changes one thing in `GLARE`. In the last
+two columns each ordinary instruction takes two cycles.
+
+| Change | Original pair | Stick, `heavy` | Stick, `busy` |
+| --- | ---: | ---: | ---: |
+| Start at 5 cm | 60 | 57 | 53 |
+| Set `cm` to 4 | 61 | 63 | 62 |
+| Center both windows and square the faces | 64 | 64 | 62 |
+| Keep the same mean, set `lamp.peak` to zero | 60 | 64 | 64 |
+| Keep the ripple, double the walker's intensity to 1.8 mW/sr | 64 | 64 | 64 |
+
+At the starting point `grid` and `posted` both gave 64. Of the 60
+original successes, `heavy` lost six and `busy` lost eight. All
+unfinished Stick visits kept the local save and the original partner
+received no reward. This is a real weakness in the combined dim,
+moving-background and slow-instruction case. The cleaner comparison
+is the steady lamp. Removing ripple preserves the peak current from
+the walker, the mean current from the room and the grip. It buys
+back all the misses. Moving closer can also help, though it increases
+the angle between the two sight lines.
+
 ### Price the answer
 
 The [native game](qualify/play.c) buys every probe, settle, read, RMT
@@ -105,21 +138,164 @@ bank, last stop to first release, RMT light, visible game, reports and
 durable saves. A long decode after an early page and a late reply to
 the last one cost the same CPU time but have different deadlines.
 
+Use the [cycle observer](../sim/README.md#two-views-of-a-conversation)
+on `ir_decode`. Divide the time inside the compiled reader by the
+number of banks it retained. The second number in each pair is the
+largest mean for **one reply**. The last columns measure a longer
+interval, from the start of one Stick transmission to the end of
+the next, including the peer's turn.
+
+| Compiled game | Ticks/bank, nominal | Ticks/bank, slow | Longest round, nominal | Longest round, slow |
+| --- | ---: | ---: | ---: | ---: |
+| Weak walker | 207 / 329 | 167 / 234 | 44.82 ms | 48.96 ms |
+| Dim against ripple | 100 / 374 | 369 / 594 | 42.76 ms | 59.45 ms |
+| Moving shadow | 95 / 170 | 166 / 254 | 42.79 ms | 51.97 ms |
+
+Nominal uses bus phase 1 and nine ticks per access. Slow doubles
+issue cost, uses phase 2 and twelve ticks, and stretches flash
+service. Changing the machine changes the measurements. It can
+even *reduce* decoding work, as it does in the first row. The last
+stop bit to first G5 release took at most 48 µs nominal and 60 µs
+slow in these three cases. The [trade with an original
+EEPROM](turnaround.md) gave as little as 122.45 µs before a reply.
+A second independent probe can arrive much sooner. Start both
+Sticks together in `simultaneous` to see them collide, back off
+and meet.
+
+So use 180 and 360 for economical comparisons, and vary the price.
+Set `decode_cycles` in [`prices`](qualify/play.c) to 96 on `grid`
+and 600 on `heavy`. From 3912873 take 48 fields, 12 weak strips,
+12 visits and two five-action trips each, with 2 mV variation.
+Both retained all 93 required first attempts. The longest Stick
+turn in the slower set took 54.07 ms from end of listen to start of
+send. The largest increase in total time was 11.11 s over a whole
+stroll. Charging every reply like the most expensive one is useful
+for deadlines. It makes a poor prediction of the time on a player's
+screen.
+
+## What changes when a player swaps devices?
+
+The comparison below uses thirteen full sets on the 0.2.0 receiver.
+The two shared controls (`match` and `route`) appear once.
+Each entry counts a game action in a specified physical and timing
+model. One assembly can appear at several powers, in more than one
+model and on both sides of the same conversation.
+
+| Clean first attempts | Both | Original only | Stick only | Neither |
+| --- | ---: | ---: | ---: | ---: |
+| Design comparisons | 22,345 | 0 | 15 | 3 |
+| Surrounding comparisons | 5,935 | 421 | 1,544 | 2,708 |
+
+The design comparisons include 8,736 varied placements, 2,496 rotations,
+1,248 moving shadows, 3,250 meetings between two Sticks and **313 whole
+trips** of five actions each. All three joint misses came from a
+0.9 mW/sr walker under `heavy`. They delivered 9.63–11.34 µW/cm²
+at G5 and 3.95–8.27 at the original. None of the 920 clean original
+visits at that intensity cost the Stick an extra probe.
+
+The surrounding comparisons include aiming at the dome (2,496 clean
+on both sides), lower drive, lower spectral gain and the outer parts
+of the distance, angle and power sweeps. Eighteen Stick substitutions
+finished after extra probes or imperfect reads. Count these separately
+from clean successes. The remaining 3,111 misses did not finish. We
+checked retained outcomes throughout. There were no one-sided saves in these sweeps. To see one, try
+[blocking a last reply](../sim/README.md#what-each-case-observes).
+Losing the receipt after a partner acts is fundamentally different from
+a miss in the middle of a transfer.
+
+### Where the difference starts
+
+* **Distance.** All 156 pairs agreed and worked at every step from
+  2.5 to 12.5 cm. At 13.75 cm three original successes were lost. At
+  20 cm the totals were 47 both, 14 original only, 80 Stick only and
+  15 neither. Five sweeps contained a hole between successes. Try
+  `infrared/run distance --first 70219492 --count 1 --noise-mv 2`. At 13.75–16.25 cm
+  only the original works. At 17.5 cm only the Stick works.
+* **Bearing.** Both worked throughout −20° to +17.5° in 2.5° steps.
+  At +20° the original worked alone in three cases. The asymmetry
+  makes sense for [two separated lenses](../docs/hardware/infrared.md).
+  Each ray turns a different amount. There were no interior holes on
+  this grid.
+* **Dimmer walkers.** At 0.45 mW/sr both worked in 651 comparisons,
+  the original alone in 111 and the Stick alone in 116. At 0.225
+  those numbers were 74, 60 and 321. A more sensitive receiver at
+  one placement can still lose to the original at another. Watch
+  both directions and [how the pulse lands](design.md#what-a-string-of-ones-can-hide).
+
+Separate the reader from the other player's ability to hear G46.
+For each power, `diversity` tests 8,320 assemblies on both `grid`
+and `heavy`, with 3,328 of them also on each of three other models.
+Of these 26,624 trains at each level, **all** came through at 144
+and 36 µW/cm². At 24, 18, 12, 9, 6 and 4.5 the exact counts were
+26,592, 26,355, 24,495, 21,624, 15,793 and 10,411. The first 32
+misses at 24 all came from the two-cycle schedules. This is why
+time spent in the measurement loop can be worth much more than the
+same time spent after the train.
+
+### How long to hold still
+
+Medians in ms among the 22,345 matched first attempts. Measure from
+both players being on air to the last local outcome. The last column
+is the median of the **paired differences**. The [sender of FA](../docs/protocol.md)
+drives the walker transfer.
+
+| Action | Number | Originals | With Stick | Added time |
+| --- | ---: | ---: | ---: | ---: |
+| Stick sends FA | 6,538 | 650 | 850 | +181 |
+| Stick receives FA | 5,915 | 638 | 841 | +185 |
+| Two Sticks | 3,250 | 661 | 837 | +192 |
+| Game Card declines registration | 5,077 | 41 | 35 | −6 |
+| Pair and start a walk | 313 | 6,899 | 8,265 | +1,146 |
+| Meet during a walk | 313 | 772 | 937 | +173 |
+| Collect gifts | 313 | 1,495 | 1,682 | +183 |
+| Return | 313 | 2,403 | 2,011 | −392 |
+| Start another walk | 313 | 3,594 | 2,910 | −644 |
+
+The first request moved by at most 10.34 ms. Most of the difference
+comes later. The first walk has 368 page writes. Each additional
+millisecond per page adds 0.368 s. The slowest first walk took
+16.46 s and still met each individual deadline. On return the
+[original EEPROM work](../docs/protocol.md) is a larger part of
+the elapsed time. A Stick can finish sooner even while taking
+longer to decode.
+
 ## Reproduce the comparisons
 
+Start with `infrared/run check` and `infrared/run qualify`. To
+repeat the table from the repository root, use a fresh output
+directory for each set and score them together.
+
 ```sh
-infrared/run check
-infrared/run qualify
-infrared/run qualify --full --first 3912873 --jobs 4
-infrared/run qualify --full --first 51794253 --jobs 4
-infrared/run qualify --full --first 70219487 --jobs 4
-infrared/run glare --first 221451 --count 64 --timing grid --noise-mv 2
-infrared/run glare --first 221451 --count 64 --timing heavy --noise-mv 2
+set -e
+runs=build/qualification/0.2.0
+for first in 3912873 51794253 70219487 13508198 82493406 60903732 9274081 \
+             82692134 85880171 86008968 46348174 46613372 90611577
+do
+    infrared/run qualify --full --first "$first" --output "$runs/$first"
+done
+infrared/run review "$runs"/*
+```
+
+`review` requires matching binary digests across the sets, verifies
+each command and CSV, scores the outcomes again and prints the
+timings, one-sided saves and interior gaps. The last three columns
+count Stick attempts that finished with extra probes or imperfect
+reads, attempts that never finished, and any save on just one side.
+That last count can overlap the others. Vary `--first` for another set. To finish an
+interrupted set, add `--resume` to `qualify`. Physical observations
+are reused only where the inputs and results still match.
+
+For the bright lamp, the compiled costs and the deliberate errors,
+use the [firmware build environment](../docs/building.md) and run
+
+```sh
+for cost in grid heavy busy posted
+do
+    infrared/run glare --first 221451 --count 64 --timing "$cost" --noise-mv 2
+done
+sim/run --time ir_decode --apb-phase 1 --output build/nominal weak contrast shade
+sim/run --time ir_decode --mmio 12 --apb-phase 2 --double-cost --slow-flash \
+    --output build/slow weak contrast shade bright lead journey twins simultaneous
 sim/check-faults
 sim/run --firmware dist/firmware/*.swfw
 ```
-
-Find the CSVs and summary under `build/qualification`. Use `--output`
-to keep another run. The three sets share the reference positions.
-Use a new `--first` to change assemblies, placements, clocks, data and
-other perturbations without teaching the decoder about the study.

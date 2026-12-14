@@ -5,7 +5,9 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
 
-from .assess import STRIPS, assess, exact, gaps, mark, one_sided, studies, verdict
+from .assess import (
+    ITINERARIES, STRIPS, assess, exact, finished, gaps, mark, one_sided, studies, verdict,
+)
 from .evidence import Batch
 
 
@@ -46,7 +48,7 @@ def combine(folders):
 
 
 def action(name, row):
-    if name in ("cards", "trips", "route"):
+    if name in ITINERARIES:
         return {
             "32": "first stroll",
             "00": "visit on stroll",
@@ -68,6 +70,8 @@ def spread(values):
 
 
 def report(batches):
+    totals = defaultdict(Counter)
+    studies = defaultdict(Counter)
     counts = defaultdict(Counter)
     power = Counter()
     actions = defaultdict(list)
@@ -84,14 +88,20 @@ def report(batches):
         strips = defaultdict(str)
         for r in rows:
             old, new, required = verdict(name, r)
-            counts["ordinary" if required else "surrounding"][old, new] += 1
+            band = totals["ordinary" if required else "surrounding"]
+            partial = one_sided(name, r)
+            for c in (band, studies[name]):
+                c[old, new] += 1
+                if not new:
+                    c["imperfect" if finished(name, r) else "unfinished"] += 1
+                c["one-sided"] += partial
             if old and new and required:
                 actions[action(name, r)].append(r)
             if name in STRIPS:
                 column, values = STRIPS[name]
                 counts[f"{column}={float(r[column]):g}"][old, new] += 1
                 strips[r["trial"]] += mark(old, new)
-            if one_sided(name, r):
+            if partial:
                 print(
                     f"One-sided save  {trial.label()}  {r.get('trial', first)}  "
                     f"{r.get('source_mw_sr', '')}"
@@ -103,9 +113,15 @@ def report(batches):
                     f"{trial.label()}  {index}  {pattern}  gap at {column}={', '.join(holes)}"
                 )
 
-    print("\nComparison           both    original only    Stick only    neither")
-    for key, c in counts.items():
-        print(f"{key:18} {c[1, 1]:6} {c[1, 0]:16} {c[0, 1]:13} {c[0, 0]:10}")
+    print("\nFirst attempts and endings of the substitutions that missed")
+    for title, table in [("Range", totals), ("Study", studies), ("Sweep", counts)]:
+        print(f"\n{title:18}   both    original only    Stick only    neither"
+              "    imperfect    unfinished    one-sided saves")
+        for key, c in table.items():
+            print(
+                f"{key:18} {c[1, 1]:6} {c[1, 0]:16} {c[0, 1]:13} {c[0, 0]:10}"
+                f" {c['imperfect']:12} {c['unfinished']:13} {c['one-sided']:18}"
+            )
     print("\nExact 136-byte reads")
     for level in STRIPS["diversity"][1]:
         got = power[level, True]

@@ -12,6 +12,7 @@ from pathlib import Path
 from .evidence import Batch
 
 ACTIONS = ("32", "00", "60", "40", "52")
+ITINERARIES = ("cards", "trips", "route")
 STRIPS = {
     "weak": ("source_mw_sr", [1.8, 0.9, 0.45, 0.225]),
     "distance": ("cm", [2.5 + 1.25 * i for i in range(17)] + [25.0, 30.0]),
@@ -115,16 +116,15 @@ def studies(full):
 def verdict(name, row):
     """Return first-try original, clean substitution, inside the design region."""
     original = row["original"] == "1" and int(row["original_extra"]) == 0
-    ok = int(row["invalid"]) == int(row["wrong"]) == 0
+    ok = finished(name, row) and int(row["invalid"]) == int(row["wrong"]) == 0
     if name in ("visits", "twins"):
         second = int(float(row["stagger"]) > 0)
-        ok &= row["left"] == row["right"] == "1" and int(row["probes"]) == 2
+        ok &= int(row["probes"]) == 2
         ok &= int(row["tx_left"]) == int(row["tx_right"]) == 27
         ok &= int(row["rx_left"]) == 26 + second and int(row["rx_right"]) == 27 - second
         ok &= int(row["missed"]) == 0
     else:
         meeting = row["mode"] == "00"
-        ok &= row["accepted"] == "1"
         ok &= int(row["probes"]) == (2 if meeting else 1)
         if meeting:
             ok &= int(row["role"]) == 3 + int(row["side"])
@@ -195,6 +195,24 @@ def gaps(profile, values):
         yield f"{values[a]:g}" if b == a + 1 else f"{values[a]:g}…{values[b - 1]:g}"
 
 
+def finished(name, row):
+    if name in ("visits", "twins"):
+        return row["left"] == row["right"] == "1"
+    if row["accepted"] != "1":
+        return False
+    # Registration of an already paired walker should end in a refusal.
+    # The very same command starts a successful first walk in a trip.
+    refusal = name not in ITINERARIES and row["mode"] == "32"
+    expected = ("3", "4") if refusal else ("0", "15")
+    observed = row["local"], row["remote"]
+    if observed != expected:
+        raise ValueError(
+            f"Wrong outcomes for {name} mode {row['mode']}: {observed}. "
+            f"Check both participants before accepting the exchange. Expected {expected}."
+        )
+    return True
+
+
 def one_sided(name, r):
     if name in ("visits", "twins"):
         return r["left"] != r["right"]
@@ -236,11 +254,7 @@ def assess(trial, first, rows):
         old, new, required = verdict(name, r)
         pairs[old, new] += 1
         partial += one_sided(name, r)
-        ended = (
-            r["left"] == r["right"] == "1"
-            if name in ("visits", "twins")
-            else r["accepted"] == "1"
-        )
+        ended = finished(name, r)
         recovered += ended and not new
         rejected += not ended and not new
         if name in STRIPS:
