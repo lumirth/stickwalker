@@ -1,8 +1,14 @@
 """Give correct-looking endings to the wrong participants and to the wrong attempts."""
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from .assess import Trial, assess, gaps, studies, verdict
+from .evidence import Batch
+from .review import combine
 
 MEETING = {
     "trial": "601",
@@ -171,6 +177,64 @@ class Score(unittest.TestCase):
         for full in (True, False):
             labels = [trial.label() for trial in studies(full)]
             self.assertEqual(len(labels), len(set(labels)))
+
+
+class Studies(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.binary = self.root / "peers"
+        for name in ("peers", "game.so", "other.so"):
+            (self.root / name).write_bytes(name.encode())
+        self.trial = Trial("field")
+        self.args = SimpleNamespace(first=601, full=True, resume=True)
+
+    def run_study(self, name="study", trial=None):
+        batch = Batch(self.root / name)
+        batch.start(self.binary, self.args)
+        csv = ",".join(MEETING) + "\n" + ",".join(MEETING.values()) + "\n"
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = csv.encode()
+            rows, resumed = batch.rows(trial or self.trial, self.binary)
+            self.assertEqual(rows, [MEETING])
+            self.assertEqual(run.called, not resumed)
+            return resumed
+
+    def test_only_reuse_identical_studies(self):
+        self.assertFalse(self.run_study())
+        self.assertTrue(self.run_study())
+        self.assertFalse(self.run_study(trial=Trial("field", 2)))
+        self.args.first += 1
+        self.assertFalse(self.run_study())
+        for name in ("game.so", "peers", "other.so"):
+            (self.root / name).write_bytes(b"changed")
+            self.assertFalse(self.run_study())
+        self.args.resume = False
+        self.assertFalse(self.run_study())
+
+    def test_recompute_and_check_coordinates(self):
+        self.run_study()
+        self.args.first += 2
+        self.run_study("other")
+        folder = self.root / "study"
+        with patch("qualify.review.studies", return_value=[self.trial]):
+            self.assertEqual(len(list(combine([folder]))), 1)
+            with self.assertRaisesRegex(ValueError, "disjoint"):
+                list(combine([folder, folder]))
+            with self.assertRaisesRegex(ValueError, "trial=603"):
+                list(combine([folder, self.root / "other"]))
+            self.binary.write_bytes(b"new")
+            self.run_study("other")
+            with self.assertRaisesRegex(ValueError, "binaries"):
+                list(combine([folder, self.root / "other"]))
+            (folder / "field-grid.csv").write_bytes(b"partial")
+            with self.assertRaisesRegex(ValueError, "resume"):
+                list(combine([folder]))
+            self.args.first = 601
+            self.binary.write_bytes(b"peers")
+            self.assertFalse(self.run_study())
 
 
 if __name__ == "__main__":

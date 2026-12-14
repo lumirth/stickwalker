@@ -1,15 +1,15 @@
 """Compare complete games, then look past the edge of each comparison."""
 
 import argparse
-import csv
 import os
 import re
 import shlex
-import subprocess
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+
+from .evidence import Batch
 
 ACTIONS = ("32", "00", "60", "40", "52")
 STRIPS = {
@@ -33,6 +33,11 @@ def arguments(argv, default):
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument(
         "--output", type=Path, help="directory for the CSVs and summary"
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="rescore completed studies from the same binaries and rerun changed or missing ones",
     )
     args = parser.parse_args(argv)
     if not 0 < args.first < 99_999_000 or args.jobs < 1:
@@ -190,6 +195,26 @@ def gaps(profile, values):
         yield f"{values[a]:g}" if b == a + 1 else f"{values[a]:g}…{values[b - 1]:g}"
 
 
+def one_sided(name, r):
+    if name in ("visits", "twins"):
+        return r["left"] != r["right"]
+    # Refusing a second pairing is a correct ending with no committed inventory.
+    return (r["local"] == "0") != (r["remote"] == "15")
+
+
+def mark(old, new):
+    return ("=" if new else "-") if old else ("+" if new else ".")
+
+
+def exact(r):
+    return (
+        r["correct"] == "1"
+        and r["out"] == "136"
+        and not int(r["lost"])
+        and not int(r["extra"])
+    )
+
+
 def assess(trial, first, rows):
     validate(trial, first, rows)
     name = trial.name
@@ -197,14 +222,7 @@ def assess(trial, first, rows):
     if name == "diversity":
         for level in STRIPS[name][1]:
             points = [r for r in rows if float(r["peak"]) == level]
-            bad = [
-                r
-                for r in points
-                if r["correct"] != "1"
-                or r["out"] != "136"
-                or int(r["lost"])
-                or int(r["extra"])
-            ]
+            bad = [r for r in points if not exact(r)]
             if level >= 36:
                 failures.extend(f"{r['trial']} at {level} µW/cm²" for r in bad)
             lines.append(f"{level:g}={len(points) - len(bad)}/{len(points)}")
@@ -217,20 +235,16 @@ def assess(trial, first, rows):
     for r in rows:
         old, new, required = verdict(name, r)
         pairs[old, new] += 1
-        if name in ("visits", "twins"):
-            partial += r["left"] != r["right"]
-            ended = r["left"] == r["right"] == "1"
-        else:
-            # A refused second pairing is the correct ending for the
-            # status probe. It has no transfers or committed inventory.
-            partial += (r["local"] == "0") != (r["remote"] == "15")
-            ended = r["accepted"] == "1"
+        partial += one_sided(name, r)
+        ended = (
+            r["left"] == r["right"] == "1"
+            if name in ("visits", "twins")
+            else r["accepted"] == "1"
+        )
         recovered += ended and not new
         rejected += not ended and not new
         if name in STRIPS:
-            profiles[r["trial"]] += (
-                ("=" if new else "-") if old else ("+" if new else ".")
-            )
+            profiles[r["trial"]] += mark(old, new)
         if old and required:
             ordinary += 1
             reliable += int(new)
@@ -288,26 +302,16 @@ def assess(trial, first, rows):
 
 def campaign(binary, args):
     folder = args.output.resolve()
-    folder.mkdir(parents=True, exist_ok=True)
+    batch = Batch(folder)
+    batch.start(binary, args)
     summary = folder / "summary.txt"
     trials = list(studies(args.full))
 
     def run(trial):
-        path = folder / f"{trial.label()}.csv"
-        with path.open("w") as output:
-            p = subprocess.run(
-                trial.command(binary, args.first),
-                cwd=binary.parent,
-                stdout=output,
-                stderr=subprocess.PIPE,
-                text=True,
-                check=False,
-            )
-        if p.returncode:
-            return f"bench exited {p.returncode}", [p.stderr.strip()]
         try:
-            with path.open() as data:
-                return assess(trial, args.first, list(csv.DictReader(data)))
+            rows, resumed = batch.rows(trial, binary)
+            score, problems = assess(trial, args.first, rows)
+            return ("resumed  " if resumed else "") + score, problems
         except (KeyError, ValueError) as e:
             return "Incomplete study", [str(e)]
 

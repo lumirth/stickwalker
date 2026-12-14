@@ -83,7 +83,13 @@ def compile_lab(tree, suite, sanitize):
     else:
         flags += ["-Wall", "-Wextra", "-Werror", "-Wpedantic"]
         groups += ["checks"] if suite == "optics" else ["reader", "studies"]
-    inputs.extend(LAB / group for group in groups)
+    # An edit to the Python observer can use the same native bench.
+    inputs.extend(
+        path
+        for group in groups
+        for path in sorted((LAB / group).iterdir())
+        if path.name != "__pycache__" and path.suffix != ".py"
+    )
     product(
         binary, flags, inputs, lambda: link(tree, binary, suite, groups, flags.copy())
     )
@@ -152,6 +158,11 @@ def qualification():
 
 
 def main():
+    if sys.argv[1:2] == ["review"]:
+        from qualify.review import main as review
+
+        review(sys.argv[2:])
+        return
     if sys.argv[1:2] == ["qualify"]:
         qualification()
         return
@@ -163,7 +174,8 @@ def main():
         "experiments",
         nargs="*",
         metavar="NAME",
-        help="check | qualify [-h] | optics | " + " | ".join(PEERS + STUDIES + LX7),
+        help="check | qualify [-h] | review [-h] | optics | "
+        + " | ".join(PEERS + STUDIES + LX7),
     )
     parser.add_argument(
         "--sanitize", action="store_true", help="Also instrument long studies"

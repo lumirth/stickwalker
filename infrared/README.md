@@ -52,7 +52,12 @@ Each run gets a private directory and fresh games. The lab reuses only
 compiler and options. Change a circuit and it rebuilds the bench. Vary
 a clock or assembly number and it goes straight to the experiment.
 Remove `build/infrared/` to force a rebuild after a system header change.
-The campaign always recomputes all trials.
+A qualification recomputes every trial by default. After an interruption,
+repeat the same command with `--resume`. The [lab](qualify/evidence.py)
+checks the binaries, arguments and file contents for each completed study
+and scores the observations again. Use `infrared/run review DIR …` to
+apply the observer to one or more complete runs without compiling or
+simulating. [Read the results](qualification.md) for examples.
 
 ```sh
 infrared/run

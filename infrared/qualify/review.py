@@ -1,0 +1,119 @@
+"""Reevaluate one or more disjoint qualification runs without rerunning the circuit."""
+
+import argparse
+from collections import Counter, defaultdict
+from pathlib import Path
+from statistics import median
+
+from .assess import STRIPS, assess, exact, gaps, mark, one_sided, studies, verdict
+from .evidence import Batch
+
+
+def combine(folders):
+    controls = {}
+    ranges = []
+    settings = None
+    for folder in folders:
+        batch = Batch(folder)
+        if not batch.setup:
+            raise ValueError(
+                f"Missing {batch.index}. Run infrared/run qualify in a fresh directory."
+            )
+        first = batch.setup["first"]
+        compare = {key: value for key, value in batch.setup.items() if key != "first"}
+        if settings is not None and compare != settings:
+            raise ValueError(
+                "Use runs of the same size, read checks and native binaries."
+            )
+        settings = compare
+        trials = list(studies(settings["full"]))
+        stop = first + max(t.count for t in trials)
+        if any(lo < stop and first < hi for lo, hi in ranges):
+            raise ValueError(f"Overlapping assemblies at {first}. Use disjoint runs.")
+        ranges.append((first, stop))
+        for trial in trials:
+            rows, _ = batch.rows(trial)
+            _, failures = assess(trial, first, rows)
+            if trial.name in ("match", "route"):
+                if trial in controls:
+                    if rows != controls[trial]:
+                        raise ValueError(
+                            f"Repeated {trial.name} changed. Check determinism."
+                        )
+                    continue
+                controls[trial] = rows
+            yield first, trial, rows, failures
+
+
+def action(name, row):
+    if name in ("cards", "trips", "route"):
+        return "itinerary " + row["mode"]
+    if name in ("twins", "visits"):
+        return "two Sticks"
+    return "walker side " + row["side"] if row["mode"] == "00" else "refusal"
+
+
+def spread(values):
+    return " / ".join(f"{x:.2f}" for x in (min(values), median(values), max(values)))
+
+
+def report(batches):
+    counts = defaultdict(Counter)
+    power = Counter()
+    actions = defaultdict(list)
+    problems = 0
+    for first, trial, rows, failures in batches:
+        name = trial.name
+        if failures:
+            problems += len(failures)
+            print(trial.repeat(first), *failures, sep="\n  ")
+        if name == "diversity":
+            for r in rows:
+                power[float(r["peak"]), exact(r)] += 1
+            continue
+        strips = defaultdict(str)
+        for r in rows:
+            old, new, required = verdict(name, r)
+            counts["ordinary" if required else "surrounding"][old, new] += 1
+            if old and new and required:
+                actions[action(name, r)].append(r)
+            if name in STRIPS:
+                column, values = STRIPS[name]
+                counts[f"{column}={float(r[column]):g}"][old, new] += 1
+                strips[r["trial"]] += mark(old, new)
+            if one_sided(name, r):
+                print(
+                    f"One-sided save  {trial.label()}  {r.get('trial', first)}  "
+                    f"{r.get('source_mw_sr', '')}"
+                )
+        for index, pattern in strips.items():
+            holes = list(gaps(pattern, values))
+            if holes:
+                print(
+                    f"{trial.label()}  {index}  {pattern}  gap at {column}={', '.join(holes)}"
+                )
+
+    print("\nComparison           both    original only    Stick only    neither")
+    for key, c in counts.items():
+        print(f"{key:18} {c[1, 1]:6} {c[1, 0]:16} {c[0, 1]:13} {c[0, 0]:10}")
+    print("\nExact 136-byte reads")
+    for level in STRIPS["diversity"][1]:
+        got = power[level, True]
+        print(f"{level:6g} µW/cm²   {got}/{got + power[level, False]}")
+    print("\nFirst attempts, ms (min / median / max)")
+    for label, rows in sorted(actions.items()):
+        print(
+            f"{label:16} {len(rows):5}   original {spread([float(r['original_ms']) for r in rows])}"
+            f"   Stick {spread([float(r['elapsed_ms']) for r in rows])}"
+        )
+    if problems:
+        raise ValueError(f"Check the {problems} flagged comparisons above.")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="infrared/run review", description=__doc__)
+    parser.add_argument("folders", nargs="+", type=Path)
+    try:
+        report(combine(parser.parse_args(argv).folders))
+    except (ValueError, KeyError, OSError) as e:
+        raise SystemExit(str(e)) from e
