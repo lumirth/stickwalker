@@ -7,7 +7,20 @@ On a DS that window is in the Game Card. Start about 5 cm away.
 Aim the gap between the two lenses on the Stick. With a friend, press
 Center on **Connect** together and hold still until both screens finish.
 
-**An occasional connection error.** Turn the pair away from bright
+**Connection error.** Check the walk and gifts on both devices before
+trying again. A missed [final reply](protocol.md#what-a-timeout-can-tell-us)
+can leave only one player with a reward. Desktop’s report shows what
+the Stick kept. If the game says you already met, it remembers that
+friend. Resetting the walker erases its pairing and progress.
+
+**Export the attempt.** Before you try again or restart, plug the Stick
+into USB and choose **Device → Diagnostics → Export Report…** in
+Stickwalker Desktop. The offline HTML file shows the exchange,
+calibration and the readings behind one decision. Include it with
+what you tried and what both screens showed when [reporting a problem](https://github.com/lumirth/stickwalker/issues).
+[How to read and replay the report](reports.md)
+
+**If Connect works intermittently.** Turn the pair away from bright
 lamps or shade both devices. Some lamps flicker faster than you can
 see. Keep fingers clear of both windows and the space between them.
 With a Pokéwalker, try a little closer, about 4 cm, still aimed at the
@@ -21,26 +34,13 @@ lead goes into GND directly below. Trim the leads so the lens sits
 close to the socket. Leave a gap between the leads.
 
 Watch the little diode in the margin beside the socket when Connect
-is selected. An **×** means the Stick sees an empty contact. Push
+is selected. A small **×** means the Stick sees an empty contact. Push
 both legs in. **Arrows** mean the contact stays low. Separate the
 legs first, then check which way the diode faces. The guide shows
 **Ready** when the connection looks good. The game leaves that
 margin clear. The warning follows the socket when you flip the screen.
 
 ![The two marked holes at the emitter end of the socket](../crates/sw-desktop/assets/diode.svg)
-
-**Connection error.** Check the walk and gifts on both devices before
-trying again. A missed [final reply](protocol.md#what-a-timeout-can-tell-us)
-can leave only one player with a reward. Desktop’s report shows what
-the Stick kept. If the game says you already met, it remembers that
-friend. Resetting the walker erases its pairing and progress.
-
-**Export the attempt.** Before you try again or restart, plug the Stick
-into USB and choose **Device → Diagnostics → Export Report…** in
-Stickwalker Desktop. The offline HTML file shows the exchange,
-calibration and the readings behind one decision. Include it with
-what you tried and what both screens showed when [reporting a problem](https://github.com/lumirth/stickwalker/issues).
-[How to read and replay the report](reports.md)
 
 ## An update made things worse
 

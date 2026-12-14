@@ -175,40 +175,46 @@ screen.
 
 ## What changes when a player swaps devices?
 
-The comparison below uses thirteen full sets on the 0.2.0 receiver.
-The two shared controls (`match` and `route`) appear once.
 Each entry counts a game action in a specified physical and timing
 model. One assembly can appear at several powers, in more than one
-model and on both sides of the same conversation.
+model and on both sides of the same conversation. Across fourteen
+sets on the 0.2.0 receiver, we count the two shared controls
+(`match` and `route`) once.
 
 | Clean first attempts | Both | Original only | Stick only | Neither |
 | --- | ---: | ---: | ---: | ---: |
-| Design comparisons | 22,345 | 0 | 15 | 3 |
-| Surrounding comparisons | 5,935 | 421 | 1,544 | 2,708 |
+| Ordinary comparisons | 24,059 | 0 | 15 | 3 |
+| Surrounding comparisons | 6,410 | 456 | 1,645 | 2,913 |
 
-The design comparisons include 8,736 varied placements, 2,496 rotations,
-1,248 moving shadows, 3,250 meetings between two Sticks and **313 whole
+The ordinary comparisons include 9,408 varied placements, 2,688 rotations,
+1,344 moving shadows, 3,500 meetings between two Sticks and **337 whole
 trips** of five actions each. All three joint misses came from a
 0.9 mW/sr walker under `heavy`. They delivered 9.63–11.34 µW/cm²
-at G5 and 3.95–8.27 at the original. None of the 920 clean original
-visits at that intensity cost the Stick an extra probe.
+at G5 and 3.95–8.27 at the original. All 992 clean original visits at
+that intensity in the power sweep also worked first try on the Stick.
 
-The surrounding comparisons include aiming at the dome (2,496 clean
+We used thirteen sets during development. For a fresh test after
+packaging, take the first 32 bits of the application SHA-256, reduce
+modulo 99,000,000 and add one. Here `0x5b43ef16` starts the fourteenth
+set at assembly 46,178,775. All **1,714 new ordinary comparisons**
+worked first try on both sides. Outside that range the same set gave
+475 both, 35 original only, 101 Stick only and 205 neither.
+
+The surrounding comparisons include aiming at the dome (2,688 clean
 on both sides), lower drive, lower spectral gain and the outer parts
 of the distance, angle and power sweeps. Eighteen Stick substitutions
-finished after extra probes or imperfect reads. Count these separately
-from clean successes. The remaining 3,111 misses did not finish. We
-checked retained outcomes throughout. There were no one-sided saves in these sweeps. To see one, try
+finished after extra probes or imperfect reads. Another 3,351 did
+not finish. We checked retained outcomes throughout. There were no
+one-sided saves in these sweeps. To see one, try
 [blocking a last reply](../sim/README.md#what-each-case-observes).
-Losing the receipt after a partner acts is fundamentally different from
-a miss in the middle of a transfer.
+A partner can act before its receipt gets lost.
 
 ### Where the difference starts
 
-* **Distance.** All 156 pairs agreed and worked at every step from
+* **Distance.** All 168 pairs agreed and worked at every step from
   2.5 to 12.5 cm. At 13.75 cm three original successes were lost. At
-  20 cm the totals were 47 both, 14 original only, 80 Stick only and
-  15 neither. Five sweeps contained a hole between successes. Try
+  20 cm the totals were 53 both, 15 original only, 82 Stick only and
+  18 neither. Five sweeps contained a hole between successes. Try
   `infrared/run distance --first 70219492 --count 1 --noise-mv 2`. At 13.75–16.25 cm
   only the original works. At 17.5 cm only the Stick works.
 * **Bearing.** Both worked throughout −20° to +17.5° in 2.5° steps.
@@ -216,48 +222,77 @@ a miss in the middle of a transfer.
   makes sense for [two separated lenses](../docs/hardware/infrared.md).
   Each ray turns a different amount. There were no interior holes on
   this grid.
-* **Dimmer walkers.** At 0.45 mW/sr both worked in 651 comparisons,
-  the original alone in 111 and the Stick alone in 116. At 0.225
-  those numbers were 74, 60 and 321. A more sensitive receiver at
+* **Dimmer walkers.** At 0.45 mW/sr both worked in 704 comparisons,
+  the original alone in 122 and the Stick alone in 124. At 0.225
+  those numbers were 86, 64 and 342. A more sensitive receiver at
   one placement can still lose to the original at another. Watch
   both directions and [how the pulse lands](design.md#what-a-string-of-ones-can-hide).
 
 Separate the reader from the other player's ability to hear G46.
-For each power, `diversity` tests 8,320 assemblies on both `grid`
-and `heavy`, with 3,328 of them also on each of three other models.
-Of these 26,624 trains at each level, **all** came through at 144
+For each power, `diversity` tests 8,960 assemblies on both `grid`
+and `heavy`, with 3,584 of them also on each of three other models.
+Of these 28,672 trains at each level, **all** came through at 144
 and 36 µW/cm². At 24, 18, 12, 9, 6 and 4.5 the exact counts were
-26,592, 26,355, 24,495, 21,624, 15,793 and 10,411. The first 32
-misses at 24 all came from the two-cycle schedules. This is why
-time spent in the measurement loop can be worth much more than the
-same time spent after the train.
+28,637, 28,387, 26,380, 23,309, 17,036 and 11,226. The 35 misses at
+24 all came from the two-cycle schedules (20 `heavy` and 15 `busy`).
+Saving a cycle in the measurement loop can be worth much more than
+saving it after the train.
 
 ### How long to hold still
 
-Medians in ms among the 22,345 matched first attempts. Measure from
+Medians in ms among the 24,059 matched first attempts. Measure from
 both players being on air to the last local outcome. The last column
 is the median of the **paired differences**. The [sender of FA](../docs/protocol.md)
 drives the walker transfer.
 
 | Action | Number | Originals | With Stick | Added time |
 | --- | ---: | ---: | ---: | ---: |
-| Stick sends FA | 6,538 | 650 | 850 | +181 |
-| Stick receives FA | 5,915 | 638 | 841 | +185 |
-| Two Sticks | 3,250 | 661 | 837 | +192 |
-| Game Card declines registration | 5,077 | 41 | 35 | −6 |
-| Pair and start a walk | 313 | 6,899 | 8,265 | +1,146 |
-| Meet during a walk | 313 | 772 | 937 | +173 |
-| Collect gifts | 313 | 1,495 | 1,682 | +183 |
-| Return | 313 | 2,403 | 2,011 | −392 |
-| Start another walk | 313 | 3,594 | 2,910 | −644 |
+| Stick sends FA | 7,054 | 652 | 851 | +181 |
+| Stick receives FA | 6,428 | 638 | 841 | +185 |
+| Two Sticks | 3,500 | 661 | 837 | +191 |
+| Game Card declines registration | 5,392 | 41 | 35 | −6 |
+| Pair and start a walk | 337 | 6,899 | 8,187 | +1,146 |
+| Meet during a walk | 337 | 772 | 936 | +173 |
+| Collect gifts | 337 | 1,495 | 1,682 | +179 |
+| Return | 337 | 2,403 | 2,011 | −392 |
+| Start another walk | 337 | 3,594 | 2,906 | −644 |
 
-The first request moved by at most 10.34 ms. Most of the difference
+The first request moved by at most 10.39 ms. Most of the difference
 comes later. The first walk has 368 page writes. Each additional
 millisecond per page adds 0.368 s. The slowest first walk took
 16.46 s and still met each individual deadline. On return the
 [original EEPROM work](../docs/protocol.md) is a larger part of
 the elapsed time. A Stick can finish sooner even while taking
 longer to decode.
+
+### How the packaged game spends that time
+
+Follow the same player through [`journey`](../sim/README.md#what-each-case-observes)
+on a simulated StickS3. Time each action from the Front press until
+the firmware disconnects the G5 input. This includes radio setup and
+leaves the completion animation to play afterwards. The Stick runs on
+battery through all five actions.
+
+| Action | 0.2.0 package | Slow CPU, bus and flash | Flash operations |
+| --- | ---: | ---: | ---: |
+| First walk | 9,091 ms | 13,375 ms | 783 |
+| Meet | 601 ms | 824 ms | 39 |
+| Collect gifts | 1,741 ms | 1,799 ms | 4 |
+| Return | 2,040 ms | 2,116 ms | 7 |
+| Next walk | 3,102 ms | 3,751 ms | 102 |
+
+The first walk accounts for 783 of the 935 flash operations. A slow
+machine adds over four seconds there and less than a tenth of a second
+on collection or return. Yet the longest first-walk round takes only
+57.70 ms on the slow machine, within the Game Card's 100 ms wait.
+
+Which of those writes can a player afford to interrupt? Reading the
+image after every operation gives the previous game until the last
+write of each action, then the complete new game. Only then does the
+Stick transmit the receipt. A player who loses power during page 367
+still has the previous save. Power loss during the receipt leaves
+the **new** save intact. The [other device’s outcome](../docs/protocol.md#what-a-timeout-can-tell-us)
+depends on how much of that receipt got through.
 
 ## Reproduce the comparisons
 
@@ -269,7 +304,7 @@ directory for each set and score them together.
 set -e
 runs=build/qualification/0.2.0
 for first in 3912873 51794253 70219487 13508198 82493406 60903732 9274081 \
-             82692134 85880171 86008968 46348174 46613372 90611577
+             82692134 85880171 86008968 46348174 46613372 90611577 46178775
 do
     infrared/run qualify --full --first "$first" --output "$runs/$first"
 done
@@ -281,9 +316,9 @@ each command and CSV, scores the outcomes again and prints the
 timings, one-sided saves and interior gaps. The last three columns
 count Stick attempts that finished with extra probes or imperfect
 reads, attempts that never finished, and any save on just one side.
-That last count can overlap the others. Vary `--first` for another set. To finish an
-interrupted set, add `--resume` to `qualify`. Physical observations
-are reused only where the inputs and results still match.
+That last count can overlap the others. Vary `--first` for another
+set. To finish an interrupted set, add `--resume` to `qualify`. Physical
+observations are reused only where the inputs and results still match.
 
 For the bright lamp, the compiled costs and the deliberate errors,
 use the [firmware build environment](../docs/building.md) and run
