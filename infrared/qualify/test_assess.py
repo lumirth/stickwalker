@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from .assess import Trial, assess, gaps, studies, verdict
 from .evidence import Batch
-from .review import combine
+from .review import action, combine
 
 MEETING = {
     "trial": "601",
@@ -32,6 +32,14 @@ MEETING = {
 
 
 class Score(unittest.TestCase):
+    def test_handshake_from_the_players_side(self):
+        # The first player is already listening when the second probes.
+        self.assertEqual(action("field", MEETING), "Stick sends FA")
+        later = MEETING | {"side": "1", "role": "4"}
+        self.assertEqual(action("field", later), "Stick receives FA")
+        self.assertEqual(action("field", later | {"mode": "32"}), "card refusal")
+        self.assertEqual(action("trips", later | {"mode": "32"}), "first stroll")
+
     def test_first_try(self):
         self.assertEqual(verdict("field", MEETING), (True, True, True))
         for change in (

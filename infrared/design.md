@@ -472,6 +472,49 @@ often occur when a quiet crossing lands close to a read. Requiring
 the second count there protects strong replies against coincidental
 alignment between a jittering boundary and the data clock.
 
+### What a string of ones can hide
+
+There are two ways a one-count dip can matter. It can change a bit in
+a packet we already have. It can also be the only reason to keep
+listening. A wire byte of `ff` has a single flash, at its start. Send
+a row of these and the relative phase of successive flashes advances
+by one character modulo the bank period.
+
+On one slow assembly a bank takes 384 cycles. At 115,200 baud the
+next start lands 97⅓ cycles further on. At 113,636.36 baud there
+are almost exactly **55 banks per character**. A flash split over a
+recharge can produce `5 4 4 5` every time. The reader could use that
+evidence. The sampler needs a valley two deep to open or extend a
+recording.
+
+A small clock change can cost *more* than exact alignment. At
+113,612.84 baud the start moves by 4.37 cycles per character. More
+starting positions now lead into that split. Crossing even a 24-cycle
+interval can take five characters, long enough to run out the 400 µs
+timer. This is why sweeping power alone can be misleading.
+
+| 136 wire bytes, 96 launch phases | 115,200 | 115,740.74 | 113,636.36 | 113,612.84 |
+| --- | ---: | ---: | ---: | ---: |
+| All `ff`, 36 µW/cm² | 96 | 92 | 90 | 36 |
+| All `ff`, 39 µW/cm² | 96 | 96 | 96 | 96 |
+| Mixed, 24 µW/cm² | 96 | 96 | 96 | 96 |
+
+To repeat this contrast use [the single-train rig](qualify/sensitivity.c)
+with `assembly(90611820)`, 3 nA background, the diversity study’s ±2 mV
+sequence, `BUSY` phase 2 and a short A(E) flash. Run `ir_aim` for a
+reply on a fresh instrument each time. Start at 24,000 cycles plus
+0 through 380 in steps of four. For mixed bytes use `payload` with
+that assembly number and set the first eight wire bytes to `aa`.
+The counts above require every byte.
+
+I would keep the two-count trigger. Reducing it to one on steady
+rising crossings rescued those sparse messages but cost eight
+first attempts across two 192-placement fields. Even requiring a
+steady five with an extra microsecond of floating let a silent
+assembly (49911889) trigger after about 10 ms in darkness. A little
+more light buys back the sparse case. A false trigger can take us
+off the air before a strong first reply.
+
 ## Spend one start bit at a time
 
 Every 8N1 character starts with light. We can restart the timing

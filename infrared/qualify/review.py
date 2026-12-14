@@ -47,10 +47,20 @@ def combine(folders):
 
 def action(name, row):
     if name in ("cards", "trips", "route"):
-        return "itinerary " + row["mode"]
+        return {
+            "32": "first stroll",
+            "00": "visit on stroll",
+            "60": "collect gifts",
+            "40": "return",
+            "52": "next stroll",
+        }[row["mode"]]
     if name in ("twins", "visits"):
         return "two Sticks"
-    return "walker side " + row["side"] if row["mode"] == "00" else "refusal"
+    if row["mode"] == "00":
+        # The role belongs to the original. It enters INITIATOR (3)
+        # on receiving FA and RESPONDER (4) on receiving F8.
+        return {"3": "Stick sends FA", "4": "Stick receives FA"}[row["role"]]
+    return "card refusal"
 
 
 def spread(values):
@@ -100,11 +110,17 @@ def report(batches):
     for level in STRIPS["diversity"][1]:
         got = power[level, True]
         print(f"{level:6g} µW/cm²   {got}/{got + power[level, False]}")
-    print("\nFirst attempts, ms (min / median / max)")
+    print("\nFirst attempts, ms (min / median / max). Differences within each pair.")
     for label, rows in sorted(actions.items()):
+        old = [float(r["original_ms"]) for r in rows]
+        new = [float(r["elapsed_ms"]) for r in rows]
+        request = [float(r["request_ms"]) - float(r["original_request_ms"]) for r in rows]
+        longest = max(int(r["reply_us"]) for r in rows)
         print(
-            f"{label:16} {len(rows):5}   original {spread([float(r['original_ms']) for r in rows])}"
-            f"   Stick {spread([float(r['elapsed_ms']) for r in rows])}"
+            f"{label:18} {len(rows):5}   original {spread(old)}   Stick {spread(new)}"
+            f"\n    Δ first request {spread(request)}"
+            f"   Δ completion {spread([b - a for a, b in zip(old, new)])}"
+            f"   longest Stick turn {longest / 1000:.3f}"
         )
     if problems:
         raise ValueError(f"Check the {problems} flagged comparisons above.")
