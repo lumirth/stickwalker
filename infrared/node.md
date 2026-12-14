@@ -235,13 +235,49 @@ current. The other conductances help. After $24 C_{\max}/G$, the ratio
 of final to initial charge difference is at most $e^{-24}$, about
 $4 \times 10^{-11}$.
 
-[The session solver](physics/voltage.c) uses this bound for a long
-recharge in changing light. Provided both pins have also crossed the
-rising threshold, integrate the last 24 time constants from the rail
-and advance the carrier state analytically through the skipped part.
-A short recharge, slow driver or heavy load still gets the whole
-calculation. [Check the ramp and tail](checks/circuit.c) against the
-closed form, and the nonlinear circuit against fine steps.
+[The session solver](physics/voltage.c) advances the carrier state
+analytically to the start of these last 24 time constants. Both pins
+must also have crossed the rising threshold. Even this last slice has
+a useful shortcut. Write $w(V)$ for the current available from all the
+electrical branches and $I(t)$ for the photocurrent. The circuit obeys
+
+$$
+C(V) V' = w(V) - I(t),\qquad
+T(V)w' = I(t)-w,\qquad T(V)=C(V)/(-dw/dV).
+$$
+
+The supplied current itself follows a low-pass response. Bound $T$ by
+the capacitance and the differential conductances over the reachable
+voltage interval. Use the midpoint of that range to convolve the light
+ramp and carrier tail. How much error can this introduce? Start the
+constant-$T$ solution at $I(0)$. Its slope is a weighted average of input
+slopes and zero. Subtract the two equations. The error follows the same
+stable filter, driven by the slope of the midpoint solution times the
+error in $T$. So its magnitude, apart from the decaying initial term, is
+at most half the range of $T$ times the largest current slope. Use the
+shortcut when that costs at most 2 µV. Integrate steep transitions and
+short resets directly.
+
+### A read close to the edge
+
+A second change of variable helps after release. An open pin accumulates
+charge. Integrate a ramp and its exponential tail exactly, then invert
+$Q(V)$ to obtain the voltage. Every straight segment of the capacitance
+plot contributes a quadratic in voltage. For the smooth junction law
+take $y=\sqrt{1+V/0.7}-1$. For $F$ fixed pF and junction scale $S$ the
+charge in pC is $y[0.7F(y+2)+15.4S]$. With a pad shunt only the small
+leakage term still needs numerical integration.
+
+This matters even in steady light. One open interval began at about
+1.97745 V and came within 3 µV of a 1.68726254 V falling trip. Stepping
+directly in voltage across the changes of slope in figure 5 shifted
+the result by 8.7 µV when an unrelated clock edge divided the interval.
+The two partitions gave opposite digital answers. Integrating charge
+preserves the area on either side of each knot. [The circuit checks](checks/circuit.c)
+move a clock edge across a known discharge with the comparator 100 nV on
+either side. They also compare a triangular pulse with the integral of
+its carrier response, a driven ramp with the two-pole solution and whole
+sequences of changing loads with a separate 20 ps calculation in volts.
 
 ## When a whole bit disappears
 

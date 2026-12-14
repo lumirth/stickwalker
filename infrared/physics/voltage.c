@@ -6,6 +6,21 @@
 #include <math.h>
 #include <stddef.h>
 
+static const double digitized[][2] = {
+#include "fig5.inc"
+};
+
+// First possible right-hand endpoint, using the uniform plot spacing.
+static unsigned knot(double v) {
+    if (v > 3)
+        return 23;
+    if (v > 1)
+        return 13 + (unsigned)(5 * (v - 1));
+    if (v > .3)
+        return 6 + (unsigned)(10 * (v - .3));
+    return 1;
+}
+
 double capacitance(Board b, double v) {
     double fixed = b.diode.fixed_pf;
     double scale = b.diode.junction_scale;
@@ -16,21 +31,9 @@ double capacitance(Board b, double v) {
     // Same visual picks through 3.3 V as the charge calculation.
     static const double visual[][2] = {{0, 11},  {.1, 10.4}, {.2, 9.5},  {.5, 7.9},
                                        {1, 6.5}, {2, 5.2},   {3.3, 4.45}};
-    static const double digitized[][2] = {
-#include "fig5.inc"
-    };
     const double (*points)[2] = b.physics.figure5 ? digitized : visual;
     unsigned count = (b.physics.figure5 ? sizeof(digitized) : sizeof(visual)) / sizeof(*points);
-    // Figure 5 is uniformly spaced between 1 and 3 volts.
-    unsigned first = 1;
-    if (b.physics.figure5) {
-        if (v > 3)
-            first = 23;
-        else if (v > 1)
-            first = 13 + (unsigned)(5 * (v - 1));
-        else if (v > .3)
-            first = 6 + (unsigned)(10 * (v - .3));
-    }
+    unsigned first = b.physics.figure5 ? knot(v) : 1;
     for (unsigned i = first; i < count; i++) {
         if (v > points[i][0])
             continue;
@@ -120,6 +123,135 @@ static double gradient(const Board *b, Load l, double u, double scale, double fl
     return u < 0 ? slope(b, l, u / scale, flux) * scale : slope(b, l, u, flux);
 }
 
+// Invert the current supplied by the driver, pulls and pad leakage.
+// The nonlinear lower leg draws D × 4.95 V/(3.3 + V) in reverse bias.
+static double balance(const Board *b, Load l, double g, double lower, double drawn) {
+    double source = l.bias * l.conductance + b->leakage.ua - drawn;
+    if (!lower || source <= 0)
+        return source / g;
+    double k = 3.3 * g + 4.95 * lower - source;
+    return (6.6 * source) / (k + sqrt(k * k + 13.2 * g * source));
+}
+
+// On the linear part of the driver, the supplied current w obeys
+// T(V) w' = I(t) - w, where T = C(V)/(-dw/dV). Bound T by including
+// the differential conductance of both pulls. Freezing it at the midpoint
+// costs at most half its range times max |I'|, plus the e^-24 initial term.
+// Convolve the ramp and carrier pole directly when this costs under 2 µV.
+static bool follow(ReferenceNode *s, Board b, Load l, double low, double baseline, double rate,
+                   double transient, double dt) {
+    if (b.physics.bias_gain)
+        return false;
+    double lower = b.physics.nonlinear_pull ? lower_branch(b, l) : 0;
+    double g = l.conductance + b.leakage.us - lower;
+    double fast = capacitance(b, b.diode.supply) / (g + 1.5 * lower);
+    double slow = capacitance(b, low) / g;
+    double rc = .5 * (slow + fast);
+    double tau = b.physics.tail_us, gain = sensitivity_at(&b, 0);
+    double slope = fabs(rate);
+    if (transient) {
+        if (tau < 2 * rc)
+            return false;
+        slope = fmax(slope, fabs(rate - transient / tau));
+    }
+    if (.5 * (slow - fast) * gain * slope > .000002 * g)
+        return false;
+    double tail = transient ? transient * exp(-dt / tau) : 0;
+    double end = baseline + rate * dt + tail;
+    double mean = end - rate * rc;
+    if (transient)
+        mean += tail * rc / (tau - rc);
+    s->volts = balance(&b, l, g, lower, l.background + gain * mean);
+    if (tau)
+        s->flux = end;
+    return true;
+}
+
+// In reverse bias an open pin integrates photocurrent. Integrate
+// capacitance exactly, even when a sample spans a kink in figure 5.
+// Return a negative value when the interval needs the forward model.
+static double discharge(const Board *b, double v, double q) {
+    double fixed = b->diode.fixed_pf, scale = b->diode.junction_scale;
+    if (b->physics.smooth_cap) {
+        // y = sqrt(1 + V/.7) - 1, Q = y(.7 F(y + 2) + 15.4 S).
+        double y = sqrt(1 + v / .7) - 1;
+        double k = 1.4 * fixed + 15.4 * scale;
+        double remaining = y * (.7 * fixed * y + k) - q;
+        if (remaining <= 0)
+            return -1;
+        y = 2 * remaining / (k + sqrt(k * k + 2.8 * fixed * remaining));
+        return .7 * y * (y + 2);
+    }
+    unsigned i = knot(v);
+    while (v > digitized[i][0])
+        i++;
+    for (; i; --i) {
+        double x = digitized[i - 1][0];
+        double c = fixed + scale * digitized[i - 1][1];
+        double slope = scale * (digitized[i][1] - digitized[i - 1][1]) / (digitized[i][0] - x);
+        double dv = v - x;
+        double area = dv * (c + .5 * slope * dv);
+        if (q <= area) {
+            double top = c + slope * dv;
+            return v - 2 * q / (top + sqrt(top * top - 2 * slope * q));
+        }
+        v = x;
+        q -= area;
+    }
+    return -1;
+}
+
+static bool integrate_light(ReferenceNode *s, const Board *b, double background, double baseline,
+                            double rate, double transient, double dt) {
+    double tau = b->physics.tail_us;
+    double gain = sensitivity_at(b, 0), g = b->leakage.us;
+    double v = s->volts, dc = background - b->leakage.ua;
+    if (dc < 0 || v <= 0 || v > 5 || b->physics.bias_gain ||
+        !(b->physics.smooth_cap || b->physics.figure5) || g * dt > .04)
+        return false;
+    double decay = transient ? exp(-dt * .5 / tau) : 0;
+    double tail = transient * decay;
+    double current = dc + gain * baseline;
+    double ramp = gain * rate * dt;
+    double q = dt * (current + .5 * ramp) + gain * tau * (transient - tail * decay);
+    // Only the small pad shunt depends on the evolving voltage. Apply
+    // RK4 to this residual after removing the known optical integral.
+    if (g) {
+        if (q > 8) {
+            // Limit each quadrature to about one volt of discharge.
+            // A larger drop than C(0) V must enter forward bias.
+            if (q > v * (b->diode.fixed_pf + 11 * b->diode.junction_scale))
+                return false;
+            ReferenceNode next = *s;
+            if (!integrate_light(&next, b, background, baseline, rate, transient, .5 * dt) ||
+                !integrate_light(&next, b, background, baseline + .5 * rate * dt, rate, tail,
+                                 .5 * dt))
+                return false;
+            *s = next;
+            return true;
+        }
+        double half = .5 * dt * (current + .25 * ramp) + gain * tau * (transient - tail);
+        double step = g * dt;
+        double a = discharge(b, v, half + .5 * step * v);
+        if (a <= 0)
+            return false;
+        double c = discharge(b, v, half + .5 * step * a);
+        if (c <= 0)
+            return false;
+        double d = discharge(b, v, q + step * c);
+        if (d <= 0)
+            return false;
+        q += step * (v + 2 * (a + c) + d) / 6;
+    }
+    double end = discharge(b, v, q);
+    if (end <= 0)
+        return false;
+    s->volts = end;
+    if (tau)
+        s->flux = baseline + rate * dt + tail * decay;
+    return true;
+}
+
 // For a linear light ramp the carrier response is a linear ramp plus one
 // exponential. Evaluate it exactly at the RK stages, including in the dark.
 static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, double left) {
@@ -128,6 +260,8 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
     double baseline = x - rate * tau;
     if (fabs(transient) < 1e-12)
         transient = 0;
+    if (!l.conductance && integrate_light(s, &b, l.background, baseline, rate, transient, left))
+        return;
     double zero = b.diode.fixed_pf + 11 * b.diode.junction_scale;
     double scale = 1 + b.physics.extra_forward_pf / zero;
     double u = s->volts < 0 ? s->volts * scale : s->volts;
@@ -147,16 +281,24 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
         if (tau)
             peak = fmax(peak, s->flux);
         double sink = (1.5 * lower_branch(b, l) + b.leakage.us) * rail;
-        double available =
-            l.limit_ua - l.background - sensitivity_at(&b, rail) * peak - sink;
-        double retain = 24 * capacitance(b, knee) * DRIVER_KNEE / l.limit_ua;
+        double drain = l.background + sensitivity_at(&b, rail) * peak + sink;
+        double available = l.limit_ua - drain;
+        double rc = capacitance(b, knee) * DRIVER_KNEE / l.limit_ua;
+        double retain = 24 * rc;
         if (available > 0 && b.threshold + b.physics.hysteresis < knee &&
             left > retain + zero * fmax(0, knee - u) / available) {
             double skip = left - retain;
+            double low = knee;
+            // After eight extra RCs the droop is at most Imax/G plus
+            // 0.66 V × exp(-8). Tighten the capacitance bound there.
+            if (skip > 8 * rc + zero * fmax(0, knee - u) / available)
+                low = fmax(low, rail - drain * DRIVER_KNEE / l.limit_ua - .00023);
             baseline += rate * skip;
             if (tau)
                 transient *= exp(-skip / tau);
             s->below_zero |= u < 0;
+            if (follow(s, b, l, low, baseline, rate, transient, retain))
+                return;
             u = rail;
             left = retain;
         }
@@ -166,17 +308,10 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
     // then allow 24 time constants of the largest reverse capacitance.
     if (l.conductance > 500 && !rate && !transient && !b.physics.bias_gain) {
         double light = l.background + sensitivity_at(&b, l.bias) * baseline;
-        double g = l.conductance + b.leakage.us;
-        double source = l.bias * l.conductance + b.leakage.ua - light;
-        double equilibrium = source / g;
         double lower = lower_branch(b, l);
-        if (source > 0 && lower && b.physics.nonlinear_pull) {
-            // Solve source = g V + D × 4.95 V/(3.3 + V). Dropping the
-            // lower leg from the rate bound is conservative.
-            g -= lower;
-            double k = 3.3 * g + 4.95 * lower - source;
-            equilibrium = (6.6 * source) / (k + sqrt(k * k + 13.2 * g * source));
-        }
+        double nonlinear = b.physics.nonlinear_pull ? lower : 0;
+        double g = l.conductance + b.leakage.us - nonlinear;
+        double equilibrium = balance(&b, l, g, nonlinear, light);
         double available = g * equilibrium;
         if (l.limit_ua) {
             double sink = (1.5 * lower + b.leakage.us) * b.diode.supply;
@@ -188,8 +323,8 @@ static void interval(ReferenceNode *s, Board b, Load l, double x, double rate, d
         // it contracts at least as fast as a linear RC at its lowest bias.
         double low = fmin(s->volts, equilibrium);
         bool linear = low >= 0 && (!l.limit_ua || b.diode.supply - low <= DRIVER_KNEE);
-        if (available > 0 && left > (linear ? 24 * capacitance(b, low) / g
-                                            : charge / available + 24 * zero / g)) {
+        if (available > 0 &&
+            left > (linear ? 24 * capacitance(b, low) / g : charge / available + 24 * zero / g)) {
             s->volts = equilibrium;
             if (tau)
                 s->flux = baseline;

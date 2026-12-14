@@ -379,8 +379,8 @@ static void driven_memory(void) {
         ReferenceNode s = {.volts = b.diode.supply, .flux = old};
         propagate(&s, b, &ramp, driver, t);
         double tail = old + rate * tau;
-        double light = rate * (t - (rc + tau) * (1 - response)) +
-                       tail * tau / (tau - rc) * (lag - response);
+        double light =
+            rate * (t - (rc + tau) * (1 - response)) + tail * tau / (tau - rc) * (lag - response);
         double drop = b.background * (1 - response) + b.diode.sensitivity * light;
         near(s.volts, b.diode.supply - drop / driver.conductance);
         near(s.flux, rate * (t - tau) + tail * lag);
@@ -388,7 +388,45 @@ static void driven_memory(void) {
     }
 }
 
+// A kink in C(V) must not turn somebody else's clock tick into a GPIO
+// edge. Deposit exactly the charge between 2.1 and 1.69 V, straddling
+// two segments of the digitized plot. Move the comparator by 100 nV
+// each way and cut the same physical interval in several places.
+static void open_boundaries(void) {
+    Board b = specimen(0);
+    b.diode.fixed_pf = 3.2;
+    b.diode.junction_scale = .92;
+    double area =
+        .1 * capacitance(b, 2.05) + .2 * capacitance(b, 1.90) + .11 * capacitance(b, 1.745);
+    Light gap = {0};
+    b.background = area / .61;
+    for (int sign = -1; sign <= 1; sign += 2) {
+        b.threshold = 1.69 + sign * .0000001;
+        for (unsigned cut = 0; cut < 61; ++cut) {
+            ReferenceNode s = {.volts = 2.1, .high = true};
+            propagate(&s, b, &gap, pad_load(b, 0), cut * .01);
+            propagate(&s, b, &gap, pad_load(b, 0), .61);
+            near(s.volts, 1.69);
+            assert(s.high == (sign < 0) && "Conserve charge across plot knots and clock edges");
+        }
+    }
+
+    // Integrate the whole carrier response to a triangular pulse. Light
+    // still in the optical pole at release has yet to reach the node.
+    Light pulse = {0};
+    illuminate(&pulse, (Span){0, .45, 0, 120});
+    illuminate(&pulse, (Span){.45, .9, 120, 0});
+    b.physics.tail_us = .04;
+    double flux = 120 / .45 * .04 * pow(-expm1(-.45 / .04), 2);
+    b.background = (area - b.diode.sensitivity * (54 - .04 * flux)) / .9;
+    ReferenceNode s = {.volts = 2.1};
+    propagate(&s, b, &pulse, pad_load(b, 0), .9);
+    near(s.volts, 1.69);
+    near(s.flux, flux);
+}
+
 void check_circuit(void) {
+    open_boundaries();
     driven_memory();
     divider();
     threshold_memory();
