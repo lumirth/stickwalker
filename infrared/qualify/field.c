@@ -120,22 +120,39 @@ void cards(unsigned id, const char *cost, double noise_mv, bool lumped) {
     }
 }
 
-// The Stick joins while the walker is waiting to transmit again. The
-// walker sends its probe, then answers the one that arrived during that
-// wait. Both trains fall in one listen. Score from the Stick's arrival.
-void delayed_arrival(void) {
-    Fixture f = draw(52811298, true, false, false, 2);
-    f.path.stagger = 810000;
+static Fixture at_five_cm(unsigned i, bool right, bool lumped, double noise_mv) {
+    Fixture f = draw(i, right, false, lumped, noise_mv);
     f.path.cm = 5;
-    f.path.lateral = f.path.height = f.path.yaw = 0;
-    f.path.drive[0] = f.path.drive[1] = 1;
+    f.path.drive[right] = 1;
     f.intensity = fixture().intensity;
     f.response = fixture().response;
+    return f;
+}
+
+static Score meet(Fixture f, Timing timing) {
     uint8_t before[65536], after[65536];
     start_walk(before, f.seed, 33);
-    Score o = play(&f, prices(GRID), 0, false, before, after);
+    return play(&f, prices(timing), 0, false, before, after);
+}
+
+void check_meetings(void) {
+    // The Stick joins while the walker is waiting to transmit again. The
+    // walker probes, then answers the one that arrived during that wait.
+    Fixture late = at_five_cm(52811298, true, false, 2);
+    late.path.stagger = 810000;
+    late.path.lateral = late.path.height = late.path.yaw = 0;
+    late.path.drive[0] = 1;
+    Score o = meet(late, GRID);
     assert(o.accepted && o.tx == 27 && !o.invalid && !o.wrong &&
            "Recognize the complete walker reply beside its probe on the first shared turn");
+
+    // A short A pulse supplies 22.2 µW/cm² against a 20 µW/cm²
+    // background. Follow its changing phase through every reply.
+    Fixture dim = at_five_cm(90611610, true, false, 2);
+    dim.path.drive[0] = .25;
+    o = meet(dim, HEAVY);
+    assert(o.accepted && o.probes == 2 && o.tx == 27 && !o.invalid && !o.wrong &&
+           "Leave room for lamp ripple on the return edge before meeting a dim walker");
 }
 
 static void heading(void) {
@@ -201,11 +218,7 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
         } else if (study == WEAK || study == GLARE) {
             // Dim only the other walker's emitter. Keep even the orientation,
             // grip, start order and electrical perturbations for each comparison.
-            Fixture f = draw(i, draw_unit(i, DRAW_ROLE) < .5, false, lumped, noise_mv);
-            f.path.cm = 5;
-            f.path.drive[f.right] = 1.;
-            f.intensity = fixture().intensity;
-            f.response = fixture().response;
+            Fixture f = at_five_cm(i, draw_unit(i, DRAW_ROLE) < .5, lumped, noise_mv);
             // Isolate the combined cost of a quarter-power walker
             // and a bright flickering lamp at the reference distance.
             if (study == GLARE) {

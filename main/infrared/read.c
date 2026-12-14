@@ -167,6 +167,37 @@ static bool triggered(const uint16_t *ring, unsigned i, unsigned end)
     return false;
 }
 
+// Two isolated drops of one in the closing gap can also happen
+// side by side on the bit clock. Transfer that evidence only across
+// a fixed cadence with the same quiet level in every bit.
+static unsigned quiet_dip(const uint16_t *ring, unsigned start, unsigned end)
+{
+    unsigned period = interval(ring, end - 1);
+    if (period < IR_PERIOD_MIN - 3 || period > IR_PERIOD_MAX + 3 || period % 3)
+        return IR_READS;
+    // Leave both shoulders of the last trigger out of the comparison.
+    unsigned span = IR_GAP / period - 2 * LAG;
+    if (end - start <= span + 1) return IR_READS;
+    unsigned top = highs(ring, end - 1);
+    unsigned other = highs(ring, end - 2);
+    if (other > top) top = other;
+    if (top < 4 || top > 6) return IR_READS;
+
+    unsigned dips = 0, away = 0;
+    for (unsigned j = end - 1; j > start; --j) {
+        unsigned q = highs(ring, j);
+        if (q > top || interval(ring, j) != period) return IR_READS;
+        away = q == top ? 0 : away + 1;
+        if (j >= end - span) {
+            if (away > 1 || q + 1 < top) return IR_READS;
+            dips += away;
+        } else if (dips < 2 || 3 * period * away > 6250) {
+            return IR_READS;
+        }
+    }
+    return top - 1;
+}
+
 // A shallow dip needs contrast at the same delay. A pair can
 // also borrow the bit clock from other flashes on a flat stretch.
 static bool shallow(const uint16_t *ring, unsigned start, unsigned i, unsigned end, unsigned q,
@@ -281,6 +312,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     // The first flank may still be moving off a rail on entry.
     bool broad = false;
     unsigned floor = quiet_floor(ring, i + FLANK, end, &broad);
+    unsigned noise = broad ? IR_READS : quiet_dip(ring, i, end);
     unsigned early = leading_floor(ring, i + FLANK, first, floor);
     // A seven or eight moves the read head toward a lower count.
     // A broad flash has enough contrast to exclude the return to
@@ -329,7 +361,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
                 if (!recovery(rx, ring, i, before, right, q, bias, broad)) {
                     unsigned next = right >> 28;
                     bool pair = next == q;
-                    if (broad || q > 5 || (before & 15) <= q || next < q ||
+                    if (broad || q == noise || q > 5 || (before & 15) <= q || next < q ||
                         (pair && ((right >> 24) & 15) <= q) ||
                         !shallow(ring, start, i, end, q, pair, leading))
                         continue;

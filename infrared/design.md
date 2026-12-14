@@ -210,11 +210,24 @@ a little more or less work. If only one direction crosses a
 boundary, try moving halfway into the quiet side and check for
 stability again.
 
-On the rising return we use the same measured preference for a large
-change. The two slopes then involve different pulls, so the half-read
-calculation belongs specifically to the falling case. In daylight
-the open slope itself gives us gain. Quiet moving between four and six
-is often worth accepting to keep that slope.
+This works on the rising return too. The background removes charge
+while the pin floats. That makes a fall arrive earlier and a rise
+arrive later. **Both cost us highs.** On the slow clock we can try
+shortening the initial pull by one of the three extra delay steps
+spent getting below the falling threshold. The two slopes then
+involve different pulls, so we measure the change directly.
+
+Consider a [short walker pulse](qualify/field.c) delivering
+22.2 µW/cm² against 20 µW/cm² of background. At 33.7 nA per µW/cm²
+the background removes 0.051 pC in 75 ns. That is about a sixth of
+a read on a 36 µA return slope with two cycles per read. It takes
+just that much adjustment to move a jittering four or five to a
+steady five. With two cycles per instruction this pair uses 363
+cycles per bank and both players complete the meeting on the
+first probe.
+
+In daylight the open slope itself gives us gain. Quiet moving
+between four and six is often worth accepting to keep that slope.
 
 ### Use the pull-up as a fine adjustment
 
@@ -422,6 +435,22 @@ both the readings **and their timestamps**.
   trigger an isolated dip of the same depth in the preceding
   quiet can also explain the pair as jitter. Once the train is
   underway, such a dip can itself be data.
+
+A longer answer gives us another observation before we owe a reply.
+Suppose quiet is five, the reader has independent evidence that four
+can also be quiet, and the only argument for a `5 4 4 5` is the clock.
+What happens during the **400 µs closing gap**? If it contains two
+or more isolated fours among fives, jitter is an economical explanation
+for the pair. A dip with even a 1% independent probability per bank
+would produce about 0.8 adjacent pairs in 8,000 banks. Some will
+land right on a slot.
+
+We transfer that evidence only across a steady cadence, with no higher
+reading and a return to the same high level at least once per bit.
+[Change just the baseline](../tests/receive.c) and the very same pair
+can be a flash. In particular, two quiet levels can alternate for
+hundreds of banks under a lamp with **no change in delay**. Treating
+the end as representative of the whole reply then costs real bits.
 
 This lets the circuit and the transmitter qualify each other's
 evidence. A strong, broad flash switches the whole comparison off.

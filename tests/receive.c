@@ -509,6 +509,31 @@ static void early_jitter(void) {
            "Do not borrow a later bit clock through earlier one-count jitter");
 }
 
+// A genuine split and two stray lows can occupy the same slot.
+// Use the closing quiet only while its baseline belongs to the data.
+static void closing_quiet(void) {
+    const unsigned m = IR_RING - 5, p = 297, end = m + 18 + IR_GAP / p + 1;
+    Receiver rx = {.period = p};
+    for (unsigned i = m - IR_HEAD; i < end; ++i)
+        put(i, p, 5);
+    put(m - 120, p, 4);
+    put(m - 117, p, 4); // a four can be quiet
+    put(m, p, 2);
+    put(m + 7, p, 4);
+    put(m + 8, p, 4);
+    put(m + 14, p, 2);
+    assert(ir_decode(&rx, words, m + 3, end, wire) == 1 && wire[0] == 0xfc &&
+           "A split on the clock is plausible against a steady background");
+    put(end - 37, p, 4);
+    put(end - 161, p, 4);
+    assert(ir_decode(&rx, words, m + 3, end, wire) == 1 && wire[0] == 0xfd &&
+           "Check isolated dips in the closing gap before accepting a one-count pair");
+    for (unsigned j = m - 228; j < m - 215; ++j)
+        put(j, p, 4);
+    assert(ir_decode(&rx, words, m + 3, end, wire) == 1 && wire[0] == 0xfc &&
+           "A change of baseline defeats the inference even at constant cadence");
+}
+
 // The first flash also tests what we can conclude from its depth.
 // An unsplit depth of five still permits a 6-5-5-6 on the bit clock.
 // With the same two lows off the clock the reader must stay quiet.
@@ -575,6 +600,7 @@ int main(void) {
     following_quiet();
     correction();
     early_jitter();
+    closing_quiet();
     bright_split();
     advancing_split();
     isolated_start();

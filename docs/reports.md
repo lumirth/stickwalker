@@ -69,8 +69,10 @@ retained window, then zoom and pan. In a long quiet listen this is the
 last 16,384 samples.
 
 Before every send the Stick checks the setting in the expected quiet
-interval. A check showing **4–6/8 high** is centered. If any of the four
+interval. The ordinary working band is **4–6/8 high**. If any of the four
 paired observations falls outside that band the Stick searches again.
+It can also change settings within the band, for instance if the
+background brightened during discovery or the next wait is shorter.
 Choose **Recalibrations** to jump to those sends. A run of checks tending
 toward zero means earlier discharge or a later return. Watch the following
 listen to see which pull sequence and read spacing the Stick chose. A
@@ -78,8 +80,10 @@ failed search keeps the last usable setting.
 
 The **final delay shift** on an incoming row measures tracking during
 that listen, in loop iterations relative to its opening setting. A
-negative shift moves the reads earlier. The loop can move up to 56
-iterations earlier and 76 later. It must leave at least one iteration.
+negative shift moves the reads earlier. The loop can move up to 128
+iterations earlier or 127 later. Each setting gets the travel that
+fits its [bank period](../main/infrared/radio.h), leaving at least
+one iteration in the final delay.
 Look for **tracking limit** on successive listens when the background
 changes quickly. The detailed [measurement design](../infrared/design.md)
 explains how to distinguish those shifts from individual flashes.

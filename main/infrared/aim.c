@@ -326,8 +326,9 @@ static void trim(Search *s)
     Reading current = {0};
     int best = 8;
     // A rise is only visible after a fall through the lower trip.
-    // Keep the discharge margin bought by rising() if the light dims.
-    int first = e.finish == UP ? 0 : -3;
+    // Spend at most one of the three steps of discharge margin
+    // bought by rising(). Keep the other two in case the light dims.
+    int first = e.finish == UP ? -1 : -3;
     for (int d = first; d <= 3; ++d) {
         Exposure next = e;
         next.before += d;
@@ -367,7 +368,9 @@ static void center_float(Search *s)
 {
     Receiver *r = &s->best;
     Exposure e = r->gate;
-    if (e.start != DOWN || e.finish != DOWN || r->quiet != TARGET) return;
+    // On either return a longer float removes more charge.
+    // Both an earlier fall and a later rise cost us highs.
+    if (e.start != DOWN || e.finish == OPEN || r->quiet != TARGET) return;
     int extension = 3 * ((int)r->period * DELAY_TEST / (60 * s->price));
     if (e.during <= 2 * extension) return;
     Exposure short_gate = e, long_gate = e;
