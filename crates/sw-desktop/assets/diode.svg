@@ -1,21 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="304" viewBox="0 0 400 152">
-  <title>BPV10NF lead ends and StickS3 socket. The leg beside the flat goes in G5, the marked leg in GND.</title>
+  <title>Trimmed BPV10NF and StickS3 socket. The leg beside the flat goes in G5, the marked leg in GND.</title>
   <rect width="400" height="152" fill="#f5f7f9"/>
   <path d="M200 13V139" stroke="#ccd4dc" stroke-width=".65"/>
 
-  <!-- Vishay 81503 p. 4. Enlarged lead end, in mm. The flat is tangent to the 5 mm barrel. -->
-  <g transform="translate(106 65) scale(16)">
-    <path d="M-2.5 -1.41973A2.875 2.875 0 1 1 -2.5 1.41973Z" stroke="#111c28" stroke-width=".065" fill="#253343"/>
-    <path d="M-2.5 -1.41973V1.41973" stroke="#c46900" stroke-width=".16"/>
-    <g fill="#e6ebf0" stroke-width=".13">
-      <rect x="-1.585" y="-.25" width=".63" height=".5" stroke="#ffb44c"/>
-      <rect x=".955" y="-.25" width=".63" height=".5" stroke="#66e5d8"/>
+  <!-- Vishay 81503 p. 4. Tilt 20 degrees to expose the underside of the rim.
+       In mm, axial lengths project at cos(20), circular ends at sin(20). -->
+  <g transform="translate(106 78) scale(8.6)" stroke="#111c28" stroke-width=".1">
+    <path d="M-2.5 -.94L-2.45 -5.78A2.45 2.45 0 0 1 2.45 -5.78L2.5 -.94Z" fill="#253343"/>
+    <path d="M-2.5 -1.426A2.875 .983 0 0 1 2.875 -.94V0H-2.5Z" fill="#354659"/>
+    <path d="M-2.5 -.486A2.875 .983 0 1 1 -2.5 .486Z" fill="#748597"/>
+    <path d="M-2.5 -1.426V.486" stroke="#b95d00" stroke-width=".26"/>
+    <g transform="scale(1 .93969)" fill="#c4cdd6">
+      <path d="M-1.585 0V2.3H-1.77V3.3H-1.585V5.1H-.955V3.3H-.77V2.3H-.955V0Z"/>
+      <path d="M.955 0V2.3H.785V3.3H.955V5.1H1.585V0Z"/>
+      <rect x=".955" y=".85" width=".63" height=".85" fill="#10151a"/>
     </g>
   </g>
   <g fill="none" stroke="#925106">
-    <path aria-label="FLAT" transform="translate(18 60)" stroke-width="1.25"
+    <path aria-label="FLAT" transform="translate(33 69)" stroke-width="1.25"
           d="M0 10V.6H6M0 5H5M9 0V9.4H15M17 10L20.5 .5H21.2L24.7 10M18.1 7H23.6M25 .6H33M29 .6V10"/>
-    <path d="M55 65H62"/>
+    <path d="M70 74H81"/>
   </g>
 
   <!-- K150 shell end, in mm, rotated to match the assembly photo. The clear window is beside G5. -->
@@ -25,7 +29,7 @@
     <path d="M0 5.7H24" fill="none"/>
     <g fill="#273746">
       <rect x="4.07" y="7.74" width="3.36" height="2.06"/>
-      <circle cx="5.75" cy="8.77" r=".75" fill="#fff9dd"/>
+      <circle cx="5.75" cy="8.77" r=".75" fill="#697785"/>
       <rect x="16.77" y="7.74" width="3.36" height="2.06"/>
       <rect id="vent" x="9.44" y="6.74" width="1.12" height="2.12" rx=".56"/>
       <use href="#vent" x="2"/>
@@ -48,10 +52,9 @@
     </g>
   </g>
   <g fill="none">
-    <path d="M85.68 70V93L77.5 101.18M296.28 112V116L290.28 122" stroke="#ffb44c" stroke-width="1.25"/>
-    <path d="M77.5 101.18L76 102.68V127M290.28 122L284.28 128H272" stroke="#925106" stroke-width="1.1"/>
-    <path d="M126.32 70V93L134.5 101.18" stroke="#66e5d8" stroke-width="1.25"/>
-    <path d="M134.5 101.18L136 102.68V127" stroke="#006963" stroke-width="1.1"/>
+    <path d="M296.28 112V116L290.28 122" stroke="#ffb44c" stroke-width="1.25"/>
+    <path d="M89.5 111L76 124.5V127M290.28 122L284.28 128H272" stroke="#925106" stroke-width="1.1"/>
+    <path d="M122.5 111L136 124.5V127" stroke="#006963" stroke-width="1.1"/>
     <path d="M308.22 112V116L314.22 122" stroke="#66e5d8" stroke-width="1.25"/>
     <path d="M314.22 122L320.22 128H332" stroke="#006963" stroke-width="1.1"/>
     <g stroke-width="1.5">

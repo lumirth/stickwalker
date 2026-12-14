@@ -144,7 +144,7 @@ static uint64_t check_diode(uint64_t now)
     return show ? ui.probe_at : UINT64_MAX;
 }
 
-// Lead and socket ends, in the same orientation as the Desktop guide.
+// The flat side and G5 are on the left in both views.
 static void diode(void)
 {
     display_fill(0);
@@ -153,18 +153,26 @@ static void diode(void)
     display_text(9, 4, "BPV10NF", 0);
     icon(130, 0, ui.diode, 0, 3);
     display_text(152, 4, advice[ui.diode], 0);
-    // BPV10NF at 9 px/mm. Clip the 5.75 mm rim at the 5 mm barrel.
-    enum { radius = 26, flat = 22 };
-    int half_width = radius;
-    for (int y = 0; y <= radius; ++y) {
-        // Include pixel centers within half a pixel of the outline.
-        while (half_width * half_width + y * y > radius * (radius + 1)) --half_width;
-        int left = half_width > flat ? flat : half_width;
-        display_rect(65 - left, 49 - y, left + half_width + 1, 1, 3);
-        if (y) display_rect(65 - left, 49 + y, left + half_width + 1, 1, 3);
+    // BPV10NF at 5 px/mm, tilted to show the underside of the rim.
+    for (int y = 0; y < 12; ++y) {
+        int r = 12;
+        while (r * r + y * y > 12 * 13) --r;
+        display_rect(65 - r, 34 - y, 2 * r + 1, 1, 3);
     }
-    display_text(9, 46, "Flat", 3);
-    display_rect(35, 49, 6, 1, 3);
+    display_rect(53, 35, 25, 25, 3);
+    display_rect(53, 60, 28, 5, 3);
+    display_rect(53, 61, 28, 4, 2);
+    display_rect(55, 65, 24, 1, 2);
+    display_text(9, 57, "Flat", 3);
+    display_rect(36, 60, 14, 1, 3);
+
+    // The cathode widens on both sides. The anode widens inward.
+    display_rect(57, 63, 3, 23, 2);
+    display_rect(56, 73, 5, 5, 2);
+    display_rect(70, 63, 3, 23, 2);
+    display_rect(69, 73, 1, 5, 2);
+    display_text(49, 90, "G5", 3);
+    display_text(68, 90, "GND", 3);
 
     // Stick end at 2.75 px/mm, with 7 px between pins.
     display_rect(143, 36, 4, 32, 2);
@@ -172,27 +180,21 @@ static void diode(void)
     display_rect(147, 20, 36, 64, 1);
     display_rect(158, 20, 1, 64, 3);
     display_rect(163, 65, 6, 9, 3);
-    display_rect(164, 68, 4, 4, 0);
     display_rect(163, 30, 6, 9, 3);
     for (int i = 0; i < 3; ++i) display_rect(161, 45 + 5 * i, 6, 3, 3);
     display_rect(169, 24, 15, 56, 3);
     for (int i = 0; i < 2; ++i) {
-        int leg = 54 + 22 * i;
         int pin = 173 + 7 * i;
-        display_rect(leg - 3, 47, 6, 5, 0);
-        display_rect(leg, 52, 1, 36, 2);
         for (int j = 0; j < 8; ++j)
             display_rect(pin - 2, 74 - j * 7, 4, 4, j ? 1 : 0);
         display_rect(pin, 78, 1, 9, 2);
         display_rect(i ? pin : pin - 9, 86, 10, 1, 2);
     }
-    display_text(48, 90, "G5", 3);
-    display_text(68, 90, "GND", 3);
     display_text(155, 90, "G5", 3);
     display_text(181, 90, "GND", 3);
-    display_text(9, 103, "Flat edge to G5. Other leg to GND.", 3);
+    display_text(9, 103, "Flat edge to G5.", 3);
     display_text(9, 116, ui.diode == DIODE_REVERSED ? "Separate the legs or turn it over." :
-                                                   "Aim between diode and LED at 5 cm.", 3);
+                                                   "See back of Stick for G5 and GND.", 3);
 }
 
 static void show_game(void)

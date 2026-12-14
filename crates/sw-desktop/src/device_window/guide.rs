@@ -84,9 +84,8 @@ impl Render for Guide {
                 Some(("diode.svg", 222.)),
                 "diode-insert.webp",
                 [
-                    "Use the pair of holes labeled G5 and GND on the back of the Stick.",
-                    "Line up the marked leg with GND and the leg beside the flat edge with G5.",
-                    "Push both legs in together.",
+                    "Find G5 and GND on the back of the Stick.",
+                    "Put the leg beside the flat edge in G5 and the marked leg in GND.",
                 ].as_slice()
             ),
             Step::Fit => (
@@ -96,6 +95,7 @@ impl Render for Guide {
                     "The rim should sit flat against the Stick with no bare legs showing.",
                     "If the legs go all the way in and there’s still a gap, pull the diode out and trim a little off both legs.",
                     "If it feels loose, pull it out and pinch the legs slightly inward.",
+                    "With Stickwalker running, hold Power for 1.5 seconds. Select Diode guide and look for Ready.",
                 ].as_slice()
             ),
         };

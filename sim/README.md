@@ -122,7 +122,7 @@ words tell us which result the game chose.
 | `visitors` | Shift a full Trainer House history and earn a gift. |
 | `weak`, `bright`, `contrast` | Try a 0.9 mW/sr older walker, 490 µW/cm² steady illumination, then a dim walker 10° off axis against a rippling bright background. Change pad, wiring, leakage, pulse width and clock. |
 | `shade` | Move a shadow across the [thermal source](../infrared/illumination.md) at 2 Hz. Check all turns while the background current swings between 9.96 and 23.15 µA. |
-| `twins` | Meet with independently booted Sticks, check reciprocal records and gifts, reboot and reverse roles. The other player's record must prevent a second gift. |
+| `twins` | Line up the diode tips on independently booted Sticks, meet, check reciprocal records and gifts, reboot and reverse roles. The other player's record must prevent a second gift. |
 | `simultaneous` | Match the two assemblies and press at the same instant. Check the initial collision and discovery under different identities. |
 | `interrupted` | Block the last walker confirmation. Check the original's reward, the Stick's unchanged save and the game's connection error. |
 | `collection` | Block the Game Card’s gift commit, deliver the following close, and check its receipt of the inventory, Watts and visitor records against the unchanged Stick, the game's result and the exported report. |
@@ -133,7 +133,7 @@ words tell us which result the game chose.
 | `cancel` | Send complete 40 ms Side and Front taps inside the masked listen, check the unchanged save and try again. |
 | `silent`, `empty` | Let all twenty probes go unanswered, with a seated diode and with a bare contact. Check the report, the game’s no-partner message and the return to play. |
 | `connect` | Open the paired menu with Front. Read the Connect label, press again, read both lines of the refusal while the continue cursor blinks, dismiss it, see the original course, reopen the menu and compare the save. |
-| `settings` | Hold Power, navigate with Side and Front, change the palette and restart. Read back the setting and check the changed pixels. Send a palette-only update with invalid mapping bytes and confirm the controls survive. |
+| `settings` | Hold Power, navigate with Side and Front, change the palette, try each wiring state in the diode guide and restart. Read back the setting and check the changed pixels. Send a palette-only update with invalid mapping bytes and confirm the controls survive. |
 | `motion` | Hold still, then apply a 2 Hz vertical acceleration. Check that the in-game step counter advances only with motion and survives a restart. |
 | `sleep` | Wait through the display timeout on battery. Observe a timer wake, a GPIO wake, FIFO reads, a redrawn screen and a separate menu press. Attach USB and check time and save data. |
 | `usb` | Send one replacement page and part of the next frame. Check busy status, a cold restart from that point, then timeout and reconnect on the original device. Both paths must retain the old game. |

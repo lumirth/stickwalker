@@ -625,7 +625,23 @@ fn settings() {
     stick.press(SIDE);
     stick.press(SIDE);
     stick.press(FRONT);
-    stick.screen("diode-guide");
+    let ready = stick.screen("diode-guide");
+    let mut check = |contact, name| {
+        stick.socket.set(contact);
+        stick.run(350);
+        stick.screen(name)
+    };
+    let missing = check(optical::Contact::Empty, "guide-empty");
+    let reversed = check(optical::Contact::Reversed, "guide-reversed");
+    assert!(
+        missing != ready && reversed != ready && missing != reversed,
+        "Update the guide as the player removes or reverses the diode"
+    );
+    let fitted = optical::Contact::Fitted(Default::default());
+    assert!(
+        check(fitted, "guide-refitted") == ready,
+        "Show Ready again after the player fixes the connection"
+    );
     stick.press(FRONT);
     stick.press(SIDE);
     stick.press(FRONT);
