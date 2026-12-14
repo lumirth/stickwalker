@@ -1,16 +1,44 @@
 # Release Stickwalker
 
-Firmware and Desktop have independent versions. Set the firmware version in `VERSION` or the Desktop version in `crates/sw-desktop/Cargo.toml`. Update Cargo.lock when the crate version changes. The release workflow creates a draft titled `Stickwalker Firmware v<version>` or `Stickwalker Desktop v<version>`. Write its notes in the draft before publishing, for players and in short paragraphs: what changed and what it means for them, anything they need (such as a data-capable USB-C cable or a supported platform), and how to install. The published 0.1.0 releases are the model. For a patch release, open with a short paragraph on what changed, then a `---` rule and the previous release's notes.
-
-Pushes to main and pull requests run Clippy and workspace tests on macOS, Windows, and Linux. Ubuntu also builds development firmware and runs the storage tests with sanitizers.
+Firmware and Desktop have independent versions. Set the firmware version
+in `VERSION` and the Desktop version in `crates/sw-desktop/Cargo.toml`.
+Update `Cargo.lock` when the crate version changes.
 
 ## Prepare a release
 
-Firmware releases are blocked while Connect is unavailable. CMake rejects a build that requests the exact release version.
+Rehearse the firmware build from a clean checkout with the
+[pinned SDK](../../docs/building.md#firmware). This puts the version from
+`VERSION` in the application and the package. It makes no tag or network
+publication.
 
-A `desktop-v*` tag builds Desktop for Apple silicon, Windows x86-64, and Linux x86-64. Each desktop job runs the workspace tests before packaging. The workflow creates a draft release.
+```sh
+tools/build.sh --release --keep-loose build
+python3 tools/package.py check-firmware --release
+infrared/run qualify --full
+sim/run --firmware dist/firmware/*.swfw
+python3 tools/replay.py build/sim/*/*.swir
+```
 
-For the first stable launch, publish the firmware first so new installs can download it. Test the desktop installer, USB reconnection after flashing, and an app update on each supported OS. On Windows, SmartScreen can prompt when opening the unsigned executable. [Windows download instructions](README.md#windows)
+Read [what the comparison measures](../../infrared/qualification.md).
+Keep the package and its simulation output together. The release build
+uses the default artwork. Omit `--release` for ordinary development.
+
+A `firmware-v<version>` tag matching `VERSION` selects the same build.
+The [workflow](../../.github/workflows/release.yml) checks the version,
+plays the packaged image through the simulated StickS3 and runs the
+optical comparison before creating a draft. A `desktop-v<version>` tag
+builds Desktop for Apple silicon, Windows x86-64 and Linux x86-64.
+Each Desktop job runs the workspace tests before packaging.
+
+Write the draft notes for players. Cover what changed, anything they
+need (such as a data-capable USB-C cable) and how to install. For a
+patch, open with a short paragraph on what changed, then a `---` rule
+and the previous release's notes.
+
+For a joint release, publish the firmware first so new installs can
+download it. Test the Desktop installer, USB reconnection after flashing
+and an app update on each supported OS. On Windows, SmartScreen can prompt
+when opening the unsigned executable. [Windows download instructions](README.md#windows)
 
 ## Sign the macOS release
 
@@ -37,7 +65,7 @@ For CI, set the repository variables `STICKWALKER_UPDATE_KEY` and `STICKWALKER_S
 Review the artifacts and release notes, check out the tag, and run the command for that release.
 
 ```sh
-python3 tools/release.py publish firmware-v0.1.0
+python3 tools/release.py publish firmware-v0.2.0
 ```
 
 Firmware publication uploads the versioned images and the `.swfw` package, adds the version to `firmware-feed/versions.json`, and then replaces `firmware-feed/firmware.json`, which older Desktop versions read. Desktop retrieves them over HTTPS and verifies their SHA-256 hashes.
@@ -45,7 +73,7 @@ Firmware publication uploads the versioned images and the `.swfw` package, adds 
 ```sh
 export STICKWALKER_UPDATE_KEY="$(op read 'op://Developer/Stickwalker Sparkle update key/public key')"
 export SPARKLE_PRIVATE_KEY="$(op read 'op://Developer/Stickwalker Sparkle update key/private key')"
-python3 tools/release.py publish desktop-v0.1.0
+python3 tools/release.py publish desktop-v0.2.0
 ```
 
 Desktop publication signs and verifies the update artifacts, marks the release as GitHub's Latest, and updates `desktop-feed/latest.json` and the Sparkle appcasts. Keep the feed URLs available to installed clients and the dated preview releases available to their users.

@@ -1,4 +1,4 @@
-"""Check local documentation links, the Connect plan and source comments."""
+"""Check documentation links, headings and source comments."""
 
 import re
 import subprocess
@@ -75,14 +75,12 @@ def problems(path: Path, rel: str) -> list[str]:
     found = []
     if path.suffix == ".md":
         found.extend(links(path, rel, text))
-        if rel != "TASKS.md":
-            return found
-        for match in re.finditer(r"\brestor(?:e|ing)\s+Connect\b", text, re.IGNORECASE):
-            line = text.count("\n", 0, match.start()) + 1
-            found.append(
-                f"{rel}:{line}: Describe the Connect experience players should have, "
-                "such as easy aiming or safe recovery after interruption."
-            )
+        for line, title in enumerate(text.splitlines(), 1):
+            if re.fullmatch(r"#{1,6}\s+restor(?:e|ing)\s+Connect\s*", title, re.I):
+                found.append(
+                    f"{rel}:{line}: Describe the Connect experience players should have, "
+                    "such as easy aiming or safe recovery after interruption."
+                )
         return found
     for line, chunk in comments(path, text):
         for m in re.finditer(
