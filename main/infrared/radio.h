@@ -23,6 +23,8 @@ typedef enum { OPEN, DOWN, UP } Bias;
 
 typedef struct {
     Bias start, middle, finish;
+    // Zero before and during select a single uninterrupted float.
+    // The general schedule has three nonempty delays.
     int before, during, after;
     int stride;
 } Exposure;

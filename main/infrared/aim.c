@@ -98,6 +98,19 @@ static void consider(Search *s, Exposure e, Reading r)
 {
     if (r.low < 3 || r.high > 7 || r.period < IR_PERIOD_MIN ||
         r.period > IR_PERIOD_MAX) return;
+    if (!e.before) {
+        // A 5% lamp can lengthen a free discharge by 10/95 from
+        // crest to trough. Reserve that much room to follow it in
+        // both directions. The full bank bounds the discharge time.
+        int reserve = (r.period * 2 + 18) / 19;
+        if ((e.after - 1) * s->price >= reserve * DELAY_TEST &&
+            r.period - IR_TRACK_MIN >= reserve && IR_PERIOD_MAX - r.period >= reserve &&
+            r.low >= 4 && r.high <= 6) {
+            s->best = (Receiver){e, r.period, r.mean, r.high - r.low, 0, 0};
+            s->cost = 0;
+        }
+        return;
+    }
     // A controlled final slope and expensive reads can spend most of a
     // short flash on a single count. Integrate for more of the pulse.
     int cost = distance(TARGET - r.mean) * 4 + (r.high - r.low) * 5;
@@ -116,8 +129,8 @@ static void consider(Search *s, Exposure e, Reading r)
         test.after += 3;
         // A fall already below the tracking band needs more room
         // even if a steeper return costs a little signal.
-        if (s->best.gate.start == DOWN && s->best.quiet >= 4 && ask(s, test).mean > r.mean)
-            return;
+        if (s->best.gate.start == DOWN && s->best.gate.after > 1 &&
+            s->best.quiet >= 4 && ask(s, test).mean > r.mean) return;
         cost += 5;
     } else if (e.finish == DOWN) {
         int margin = finish_time(s);
@@ -215,11 +228,22 @@ static void balance(Search *s, Exposure base)
             // On a shallow landing, the nearest two pull durations
             // can put the crossing on opposite sides of all eight
             // reads. Try centering from both directions.
-            if (s->cost > 4 && e.start == DOWN && e.finish == OPEN && coarse(s)) {
+            if (e.start == DOWN && e.finish == OPEN && coarse(s)) {
                 int delta = r.mean > TARGET ? 1 : -1;
-                e.before += delta;
-                e.after -= delta;
-                if (e.before > 0 && e.after > 0) center(s, e, ask(s, e));
+                Exposure adjacent = e;
+                adjacent.before += delta;
+                adjacent.after -= delta;
+                if (s->cost > 4 && adjacent.before > 0 && adjacent.after > 0)
+                    center(s, adjacent, ask(s, adjacent));
+                // At two cycles per step, adjacent pulls can hit
+                // the same APB edge. Back off by two to guarantee
+                // a shorter pull and make room for wider reads.
+                if (s->cost > 4 && s->min_stride > 1 &&
+                    s->min_stride < PULL_ONLY && e.before > 2) {
+                    e.before -= 2;
+                    e.after += 2;
+                    center(s, e, ask(s, e));
+                }
             }
             return;
         }
@@ -279,7 +303,10 @@ static void trim(Search *s)
     if (!coarse(s) || e.start != DOWN || e.middle != OPEN || e.finish == OPEN) return;
     Reading current = {0};
     int best = 8;
-    for (int d = -3; d <= 3; ++d) {
+    // A rise is only visible after a fall through the lower trip.
+    // Keep the discharge margin bought by rising() if the light dims.
+    int first = e.finish == UP ? 0 : -3;
+    for (int d = first; d <= 3; ++d) {
         Exposure next = e;
         next.before += d;
         next.during -= d;
@@ -327,7 +354,16 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
     // cycle per step even a three-step spacing can sometimes land
     // on an entirely free discharge within the UART time budget.
     s.min_stride = r.mean == IR_READS ? spacing(&s) : 1;
-    if (s.min_stride == 1 || (s.min_stride <= 3 && !coarse(&s))) center(&s, open, r);
+    // At two cycles per read a weak flash can move the crossing
+    // just two counts. Spend all the light on an open pin when
+    // ambient can supply the slope. Eliminating three writes lets
+    // us start reading earlier and avoids leaking signal through UP.
+    if (coarse(&s) && s.min_stride == 1) {
+        Exposure free = {OPEN, OPEN, OPEN, 0, 0, 40, 1};
+        center(&s, free, ask(&s, free));
+    }
+    if (s.cost && (s.min_stride == 1 || (s.min_stride <= 3 && !coarse(&s))))
+        center(&s, open, r);
     if (s.cost > 2 && r.mean < TARGET) {
         // Ambient light alone discharges the pad too soon. Oppose it,
         // then let it finish the job. Try the shortest possible hold

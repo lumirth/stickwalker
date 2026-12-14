@@ -4,7 +4,7 @@
 // A record is the number of highs and 12 bits of CCOUNT (240 MHz).
 .section .iram1,"ax"
 .align 4
-.macro bank name,padding
+.macro bank name,padding,free=0
 .align 4
 .global \name
 .type \name,@function
@@ -15,7 +15,17 @@
     movi a5, 32
     movi a6, 0
     l32i a7, a2, 32                // time for first light
+    .if \free
+    // Keep both pulls disconnected across recharges. An early crossing
+    // in bright light leaves little room for redundant bus transactions.
+    l32i a10, a2, 4
+    l32i a11, a2, 8
+    .endif
     movi a8, 0                     // dummy predecessor in last ring slot
+    .if \free
+    s32i a11, a10, 0
+    memw
+    .endif
     s32i a5, a4, 0x08              // drive high when enabled
     rsr.ccount a10
     s32i a10, a2, 48
@@ -24,9 +34,18 @@
     j .Lcharge\@
 
 .align 4
+    .if \free
+    // The assembler aligns the first instruction in a hardware
+    // loop. Leave those two bytes before the jump target.
+    nop.n
+    .endif
     // Pay the return jump and the delay load before the final
     // switch. In a bright scene the remaining fall can be very short.
 .Ldelay\@:
+    .if \free
+    // The new delay is still in a13 from tracking.
+    loop a13, 3f
+    .else
     l32i a12, a2, 24
     l32i a13, a2, 16
     loop a12, 2f
@@ -36,6 +55,7 @@
     s32i a13, a10, 0               // final slope
     memw
     loop a12, 3f
+    .endif
     nop.n
 3:
     .irp reg,8,9,10,11,12,13,14,15
@@ -68,13 +88,20 @@
     rsr.ccount a12
     sub a12, a12, a10
     mull a13, a12, a11             // high two bits of LOW word
+    .if !\free
     l32i a10, a2, 4                // IO_MUX_GPIO5
+    .endif
     extui a13, a13, 30, 2          // 0,2,1 at one cycle/NOP, 0,1,2 at two
+    .if !\free
     l32i a11, a2, 8                // initial load
+    .endif
     addi.n a13, a13, 1             // hardware loop needs a nonzero count
     loop a13, 4f
     nop.n
 4:
+    .if \free
+    s32i a5, a4, 0x28              // release straight into integration
+    .else
     s32i a11, a10, 0
     memw
     l32i a12, a2, 20
@@ -85,6 +112,7 @@
     nop.n
 1:
     s32i a13, a10, 0               // integrate
+    .endif
     memw
 
     // Finish the preceding record while light accumulates. A fixed path
@@ -159,3 +187,4 @@ bank ir_measure,0
 bank ir_measure2,1
 bank ir_measure3,2
 bank ir_measure5,4
+bank ir_float,0,1

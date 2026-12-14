@@ -325,27 +325,30 @@ static void check_spacing(void) {
     source.tx.intensity = .025 * 18;
     uint8_t bytes[136];
     payload(bytes, 79);
-    for (unsigned i = 0; i < 8; ++i) {
-        Source d = {.pad.board = specimen(0)};
-        Board *b = &d.pad.board;
-        b->diode.fixed_pf = 6;
-        b->diode.sensitivity = .032;
-        b->physics.hysteresis = .2;
-        b->threshold = 1.26;
-        b->pull_kohm = 35;
-        b->background = 490 * b->diode.sensitivity;
-        d.pad.environment = (Disturbance){.trip_mv = 2,
-                                          .seed = 0x1657bd9 + i,
-                                          .hz = 120,
-                                          .ripple_ua = .05 * b->background,
-                                          .phase = .7853981634 * i};
-        Sampler s = setup(&d, GRID);
-        s.phase = i % 3;
-        Receiver rx;
-        assert(ir_aim(&rx, ask, &s));
-        TrainScore v = send_train(&s, &rx, source.tx, 24000 + 39 * i, bytes, sizeof(bytes));
-        assert(v.correct && "Preserve weak flashes when spreading the reads on a free slope");
-    }
+    for (unsigned issue = 1; issue <= 2; ++issue)
+        for (unsigned phase = 0; phase < 3; ++phase)
+            for (unsigned i = 0; i < 8; ++i) {
+                Source d = {.pad.board = specimen(0)};
+                Board *b = &d.pad.board;
+                b->diode.fixed_pf = 6;
+                b->diode.sensitivity = .032;
+                b->physics.hysteresis = .2;
+                b->threshold = 1.26;
+                b->pull_kohm = 35;
+                b->background = 490 * b->diode.sensitivity;
+                d.pad.environment = (Disturbance){.trip_mv = 2,
+                                                  .seed = 0x1657bd9 + i,
+                                                  .hz = 120,
+                                                  .ripple_ua = .05 * b->background,
+                                                  .phase = .7853981634 * i};
+                Sampler s = setup(&d, issue == 2 ? HEAVY : GRID);
+                s.phase = phase;
+                Receiver rx;
+                assert(ir_aim(&rx, ask, &s));
+                TrainScore v = send_train(&s, &rx, source.tx, 24000 + 39 * i, bytes, sizeof(bytes));
+                assert(v.correct &&
+                       "Preserve a weak train through a full lamp cycle on each bus phase");
+            }
 }
 
 // With the two-cycle price, a slow register bus and an unfortunate

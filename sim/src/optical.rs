@@ -2,6 +2,9 @@
 //! changes to the attached circuit and sees only its digital level in return.
 //! The emitting edge source is the S3's RMT FIFO with the board gate applied.
 use super::{Device, FRONT, MS};
+#[cfg(all(test, feature = "g5"))]
+#[path = "../../infrared/lx7/schedule.rs"]
+mod schedule;
 mod socket;
 use emu_core::Bus;
 use esp32s3::{
@@ -186,9 +189,9 @@ impl Traffic {
 }
 
 // A second clock for the deployed sampler. Count one steady trip
-// around measure.S. There are six register accesses, four hardware
-// loop setups, one direct jump and 83 fixed issue slots. Eight reads
-// span seven spacings. The alignment loop adds one to three NOPs.
+// around measure.S. A single float saves three register accesses,
+// two loop setups and ten issue slots. Both schedules take seven
+// spacings for eight reads and one to three NOPs for alignment.
 // Compare with what the actual guest reported, after the exchange.
 fn bank_cycles(profile: esp32s3::service::Profile, query: &[u8; 30]) -> u32 {
     use crate::swir::u16le;
@@ -196,8 +199,16 @@ fn bank_cycles(profile: esp32s3::service::Profile, query: &[u8; 30]) -> u32 {
         .map(|j| u32::from(u16le(&query[j..])))
         .iter()
         .sum();
-    let service = 6 * profile.memory.mmio.cycles(4) as u32 + 4 * 5 + profile.taken_branch;
-    let slots = 83 + 7 * u32::from(query[3]) + delay;
+    let floating = u16le(&query[4..]) == 0;
+    let (bus, loops, fixed) = if floating {
+        assert_eq!(&query[..4], &[0, 0, 0, 1]);
+        assert_eq!(u16le(&query[6..]), 0);
+        (3, 2, 73)
+    } else {
+        (6, 4, 83)
+    };
+    let service = bus * profile.memory.mmio.cycles(4) as u32 + loops * 5 + profile.taken_branch;
+    let slots = fixed + 7 * u32::from(query[3]) + delay;
     (1..=3)
         .map(|pad| service + (slots + pad) * profile.issue)
         .find(|period| period % 3 == 0)
@@ -233,6 +244,11 @@ fn allow_a_nonzero_alignment_loop() {
     // needs three alignment instructions, the second just one.
     assert_eq!(bank_cycles(super::service_profile(1, 9), &query), 189);
     assert_eq!(bank_cycles(super::service_profile(2, 9), &query), 297);
+
+    let mut float = [0u8; 30];
+    float[3] = 1;
+    float[8] = 40;
+    assert_eq!(bank_cycles(super::service_profile(2, 9), &float), 282);
 }
 
 pub struct Outcome {
