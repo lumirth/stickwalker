@@ -175,7 +175,14 @@ def main():
     survey.add_argument(
         "--lumped", action="store_true", help="compare a fixed capacitance"
     )
+    parser.add_argument(
+        "--check-reads",
+        action="store_true",
+        help="check every native GPIO program and electrical state with the full circuit",
+    )
     args = parser.parse_args()
+    if args.check_reads:
+        os.environ["STICK_CHECK_READS"] = "1"
     if (
         min(args.first, args.count) < 1
         or args.first + args.count > 100000000

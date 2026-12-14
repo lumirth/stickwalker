@@ -21,6 +21,7 @@ Follow a question back to the physics or forward into a game.
 
 | Question | Chapter |
 | --- | --- |
+| When can a simulation skip circuit work? | [Comparing whole trajectories](node.md#when-do-we-need-the-voltage) |
 | Where should a player be able to aim? | [The reach of a pair](standard.md) |
 | When will the other device answer? | [The clocks inside a conversation](peers.md) |
 | What physical state carries information? | [The charge on G5](node.md) |

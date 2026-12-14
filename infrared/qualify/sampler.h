@@ -1,4 +1,5 @@
 #pragma once
+#include "program.h"
 #include "../../main/infrared/radio.h"
 
 // CPU instructions and MMIO in 240 MHz ticks. Synchronous stalls
@@ -14,6 +15,7 @@ typedef struct {
     Price price;
     void *pin;
     bool (*step)(void *pin, uint64_t tick, unsigned load);
+    unsigned (*sample)(void *pin, const Program *program);
     uint64_t tick;
     unsigned phase; // APB phase relative to the CPU epoch
     unsigned pin_load;

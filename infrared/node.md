@@ -279,6 +279,67 @@ either side. They also compare a triangular pulse with the integral of
 its carrier response, a driven ramp with the two-pole solution and whole
 sequences of changing loads with a separate 20 ps calculation in volts.
 
+## When do we need the voltage?
+
+Eight reads can carry eight bits. They cost eight **questions** about
+a trajectory, often just one calculation. The [native bench](physics/program.c)
+can see the pin settings and times through the last of those reads because
+the CPU uses the answer only afterwards. The [peer](bench/session.c) has
+its own events. A read of G5 leaves the other device's light, filter,
+UART and clock alone.
+
+Take a repeated sequence of loads with constant background. After a
+sufficient recharge it has one trajectory, even when the trip point
+changes on every drive. On each interval the circuit moves monotonically
+toward equilibrium. Suppose the latch is high for falling trips $x<b$,
+and hysteresis is $h$. At the next endpoint $V$,
+
+$$
+b_{\rm new}=\max(V-h,\min(b,V)).
+$$
+
+Above $V$ the comparator has fallen. Below $V-h$ it has risen. In between
+it remembers. Starting with a high latch, apply this rule at each pin
+change and read. The resulting eight boundaries answer the question for
+**every** trip point. Keep them for this circuit, these timings and this
+background. Draw the switching displacement afresh each time.
+
+There are two useful ways to use the answer when illumination changes.
+
+* **Small differences.** Approximate a moving background by a nearby
+  constant. Bound the current error by the midpoint discrepancy plus
+  the maximum slew times half the interval. A passive circuit contracts
+  differences in charge, so even a fully floating pin can lose at most
+  $\max|\delta I|\,t/C_{\min}$ in voltage margin. A residual carrier
+  response of $F$ contributes at most $F\tau$ more fluence. The latch
+  update above can never enlarge a voltage error. Use the answer only
+  while each trip lies outside its error band.
+* **Large differences.** Sometimes even a fraction of a pulse guarantees
+  eight lows. Count only light arriving between release and two carrier
+  time constants before the first read. At least $1-e^{-2}$ of that
+  charge has arrived by the read. To give it every chance to leak away,
+  apply the full interval's attenuation
+  $\exp(-\sum G_{\max}\Delta t/C_{\min})$ to all of it. Cap the starting
+  deficit at the smallest dark charge above zero, since a forward-biased
+  node must come back through zero. Divide by $C_{\max}$ to get a
+  minimum voltage drop. Check both the fall and the possibility of
+  rising again through the last read.
+
+Near a boundary, solve the circuit directly. A conclusive answer lets
+us postpone computing the terminal voltage. Retain the exact stimulus,
+pin schedule and carrier history. The next drive usually erases the
+voltage by the recharge bound above. A short drive or an unrelated
+operation requires the voltage, so finish the preceding calculation
+first. The optical pole keeps evolving even when the voltage is forgotten.
+
+Run `infrared/run --check-reads field --first 3912873 --count 4 --timing grid --noise-mv 2`
+to carry a second circuit through every write and read. It checks all
+eight bits individually, the latch, time, load, switching state, voltage
+and remaining light. The [circuit checks](checks/circuit.c) include a
+pulse starting between programs and two trips 100 nV to either side of
+an interior read. The compiled board drives each physical operation
+directly.
+
 ## When a whole bit disappears
 
 Consider the one pulse distinguishing wire bytes 56 and 57 (hex).

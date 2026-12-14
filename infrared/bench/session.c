@@ -228,19 +228,19 @@ static double boundary_at(Endpoint *e, double now) {
     return at;
 }
 
-static void expose(Endpoint *e, Endpoint *other, double now, double end) {
-    if (now < e->start || (!e->walker && !e->cart && !e->illuminate_pin) ||
-        (e->walker && e->walker->done))
-        return;
+static Span light_at(Endpoint *e, Endpoint *other, double now, double end) {
     Span input = incident(&other->signal, &e->interference, now, end);
     if (e->half_period && ((unsigned)(now / e->half_period) & 1)) {
         input.from += e->modulation;
         input.to += e->modulation;
     }
-    if (e->illuminate_pin) {
-        e->illuminate_pin(e->pin, input);
+    return input;
+}
+
+static void expose(Endpoint *e, Endpoint *other, double now, double end) {
+    if (now < e->start || (!e->walker && !e->cart) || (e->walker && e->walker->done))
         return;
-    }
+    Span input = light_at(e, other, now, end);
     Recovery rx = now >= e->tx_start ? e->rx : (Recovery){0};
     if (e->scope) {
         Scope *p = e->scope;
@@ -274,22 +274,32 @@ static bool finished(const Endpoint *e) {
     return e->walker ? e->walker->done : e->cart && isinf(e->next);
 }
 
-void simulate(Endpoint *a, Endpoint *b, double until) {
-    advance_pair(a, b, 0, until);
+static double next_event(Endpoint *a, Endpoint *b, double now) {
+    double end = fmin(boundary_at(a, now), boundary_at(b, now));
+    // Stop before even the fastest new frame can finish.
+    end = fmin(end, now + 9e6 / fmax(a->clock.baud, b->clock.baud));
+    assert(end > now && "An endpoint scheduled an event in the past");
+    return end;
 }
 
-void advance_pair(Endpoint *a, Endpoint *b, double now, double until) {
+Span socket_light(Endpoint *stick, Endpoint *remote, double from, double now) {
+    assert(from <= now && !stick->walker && !stick->cart);
+    if (now > from)
+        expose(remote, stick, from, now);
+    service(remote, now);
+    stick->next = INFINITY;
+    return light_at(stick, remote, now, next_event(stick, remote, now));
+}
+
+void simulate(Endpoint *a, Endpoint *b, double until) {
+    double now = 0;
     assert(until >= now);
     for (;;) {
         service(a, now);
         service(b, now);
         if (now == until || (finished(a) && finished(b)))
             return;
-        double end = fmin(until, fmin(boundary_at(a, now), boundary_at(b, now)));
-        // A previously idle receiver could see a new edge inside this
-        // segment. Stop before even the fastest such frame can finish.
-        end = fmin(end, now + 9e6 / fmax(a->clock.baud, b->clock.baud));
-        assert(end > now && "An endpoint scheduled an event in the past");
+        double end = fmin(until, next_event(a, b, now));
         expose(a, b, now, end);
         expose(b, a, now, end);
         now = end;

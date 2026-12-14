@@ -1,7 +1,8 @@
-#include "voltage.h"
+#include "program.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static const Circuit diode = {3.3, 2, 1, .055};
 static const Load floating = {0};
@@ -425,7 +426,89 @@ static void open_boundaries(void) {
     near(s.flux, flux);
 }
 
+// Compute V at an interior read without a comparator. Put the trip
+// point on either side. A cached count or a rounded microvolt would
+// turn two distinct observations into one.
+static void marginal_read(void) {
+    const Program p = {
+        .block = {.t = {0, 45, 60, 105, 256, 270}, .pin = {4, 5, 1, 0, 0}, .stride = 2}};
+    Pad x = {.board = specimen(0)};
+    x.board.background = 1;
+    Pad ref = x;
+    Light quiet = {0};
+    for (unsigned i = 0; i < PIN_WRITES; ++i) {
+        pad_until(&ref, &quiet, p.block.t[i] / 240.);
+        pad_load_at(&ref, p.block.pin[i]);
+    }
+    pad_until(&ref, &quiet, 276 / 240.);
+    for (int sign = -1; sign <= 1; sign += 2) {
+        Pad y = x;
+        y.board.threshold = ref.state.volts + sign * 1e-7;
+        Responses *table = responses(&y, 240);
+        unsigned bits = read_pin(table, &y, &quiet, &p);
+        assert(bits == (sign < 0 ? 15 : 7) &&
+               "Recompute the pin when a comparator boundary lies inside the error bound");
+        free(table);
+    }
+}
+
+// Give a second pad just the individual writes and reads. Carry light
+// through gaps between programs, invalidate a deferred value with a short
+// recharge and ask for the final analog state, even on identical reads.
+static void apertures(void) {
+    Light light = {0};
+    for (unsigned j = 0; j < 90; j += 5) {
+        double t = (315 * j + 295) / 240.;
+        double peak = (j % 3 == 0) ? 1500 : 31;
+        illuminate(&light, (Span){t, t + .03, 0, peak});
+        illuminate(&light, (Span){t + .03, t + 1.55, peak, peak});
+        illuminate(&light, (Span){t + 1.55, t + 1.60, peak, 0});
+    }
+    for (unsigned k = 0; k < 8; ++k) {
+        Pad x = {.board = specimen(0),
+                 .environment = {.trip_mv = 2, .seed = 53, .release_fc = -17}};
+        x.board.background = 1;
+        x.board.physics.tail_us = k & 1 ? .04 : 0;
+        x.board.physics.smooth_cap = k & 2;
+        if (k & 4) {
+            x.environment.ripple_ua = .8;
+            x.environment.hz = 120;
+        }
+        Responses *table = responses(&x, 240);
+        Pad y = x;
+        for (unsigned i = 0; i < 96; ++i) {
+            Program p = {
+                .start = 315 * i,
+                .block = {.t = {0, 45, 60, 79, 256, 270}, .pin = {4, 5, 1, 0, 0}, .stride = 2}};
+            if (i % 7 == 5)
+                p.block.t[1] = 1;
+            for (unsigned j = 0; j < PIN_WRITES; j++) {
+                pad_until(&y, &light, (p.start + p.block.t[j]) / 240.);
+                pad_load_at(&y, p.block.pin[j]);
+            }
+            unsigned mask = 0;
+            for (unsigned j = 0; j < PIN_READS; j++) {
+                pad_until(&y, &light, (p.start + 270 + 2 * j) / 240.);
+                mask |= (unsigned)y.state.high << j;
+            }
+            assert(read_pin(table, &x, &light, &p) == mask &&
+                   "Preserve every latch observation across a change in stimulus");
+            near(x.state.flux, y.state.flux);
+            assert(x.environment.seed == y.environment.seed && x.offset == y.offset);
+            if (i % 4 == 3) {
+                resolve(table, &x);
+                near(x.state.volts, y.state.volts);
+                assert(x.load == y.load && x.state.high == y.state.high &&
+                       x.state.time == y.state.time);
+            }
+        }
+        free(table);
+    }
+}
+
 void check_circuit(void) {
+    marginal_read();
+    apertures();
     open_boundaries();
     driven_memory();
     divider();

@@ -3,6 +3,8 @@
 #include "sampler.h"
 #include <limits.h>
 
+_Static_assert(IR_READS == PIN_READS, "Update the GPIO program for the new read count");
+
 const Price price[TIMINGS] = {
     [APB] = {1, 9, 3, 5, SYNCHRONOUS},       [FAST] = {1, 1, 1, 1, IMMEDIATE},
     [SLOW] = {2, 2, 2, 2, IMMEDIATE},        [LONG_BUS] = {1, 12, 3, 5, SYNCHRONOUS},
@@ -22,10 +24,17 @@ static uint64_t bus_edge(const Sampler *s, uint64_t tick) {
     return tick + (3 - phase) % 3;
 }
 
-static void write_pin(Sampler *s, unsigned load) {
+static void write_pin(Sampler *s, Program *p, unsigned i, unsigned load) {
     s->tick += s->price.write;
     uint64_t edge = bus_edge(s, s->tick);
-    s->step(s->pin, edge, load);
+    if (p) {
+        if (!i)
+            p->start = edge;
+        p->block.t[i] = edge - p->start;
+        p->block.pin[i] = load;
+    } else {
+        s->step(s->pin, edge, load);
+    }
     if (s->price.bus == SYNCHRONOUS)
         s->tick = edge;
     s->pin_load = load;
@@ -34,11 +43,11 @@ static void write_pin(Sampler *s, unsigned load) {
 // Through the start of integration. After the recharge store the core
 // folds eight GPIO reads and timestamps the result. The entry jump skips
 // these sixteen instructions. The initial GPIO_OUT store keeps G5 high.
-static void charge_pin(Sampler *s, Exposure e, bool entry) {
+static void charge_pin(Sampler *s, Program *p, Exposure e, bool entry) {
     unsigned c = s->price.issue;
     if (entry)
         s->tick += 10 * c + s->price.write;
-    write_pin(s, 4 | s->pin_load);
+    write_pin(s, p, 0, 4 | s->pin_load);
     s->tick += entry ? s->price.branch : 16 * c;
     s->tick += s->price.write; // GPIO_ENABLE read
     if (s->price.bus == SYNCHRONOUS || s->price.bus == POSTED)
@@ -48,24 +57,32 @@ static void charge_pin(Sampler *s, Exposure e, bool entry) {
     // NOP advances by c modulo three. Here c is its own inverse.
     unsigned pad = 1 + (3 - c * (s->tick % 3) % 3) % 3;
     s->tick += (7 + pad) * c + s->price.loop;
-    write_pin(s, e.start | 4);
+    write_pin(s, p, 1, e.start | 4);
     s->tick += 3 * c;
-    write_pin(s, e.start);
+    write_pin(s, p, 2, e.start);
     s->tick += (1 + e.before) * c + s->price.loop;
-    write_pin(s, e.middle);
+    write_pin(s, p, 3, e.middle);
 }
 
 static uint16_t measure(Sampler *s, Exposure e, bool entry) {
     unsigned c = s->price.issue;
-    charge_pin(s, e, entry);
+    Program block, *p = &block;
+    charge_pin(s, p, e, entry);
     s->tick += (52 + e.during) * c + s->price.loop + s->price.branch;
-    write_pin(s, e.finish);
+    write_pin(s, p, 4, e.finish);
     s->tick += (1 + e.after) * c + s->price.loop;
     unsigned high = 0;
-    for (unsigned i = 0; i < IR_READS; ++i) {
-        high += s->step(s->pin, s->tick, e.finish);
-        s->tick += i + 1 < IR_READS ? e.stride * c : c;
+    p->block.t[PIN_WRITES] = s->tick - p->start;
+    p->block.stride = e.stride * c;
+    if (s->sample) {
+        high = __builtin_popcount(s->sample(s->pin, p));
+    } else {
+        for (unsigned i = 0; i < PIN_WRITES; ++i)
+            s->step(s->pin, p->start + p->block.t[i], p->block.pin[i]);
+        for (unsigned i = 0; i < IR_READS; ++i)
+            high += s->step(s->pin, s->tick + i * p->block.stride, e.finish);
     }
+    s->tick = last_read(p) + c;
     // RSR.CCOUNT executes after the last aperture, recharge store and
     // reduction. The low bits alone are stored in each word.
     uint64_t stamp = s->tick + s->price.write;
@@ -79,7 +96,7 @@ void ask(void *ctx, Exposure e, uint16_t words[IR_CAL]) {
     ++s->calls;
     for (unsigned i = 0; i < IR_CAL; ++i)
         words[i] = measure(s, e, !i);
-    charge_pin(s, e, false);
+    charge_pin(s, NULL, e, false);
     s->tick += 48 * s->price.issue;
 }
 
@@ -113,7 +130,7 @@ int listen_radio(Sampler *s, const Receiver *r, unsigned wait_us, uint8_t wire[P
         if (i++ - first == IR_RING - IR_HEAD || s->tick >= deadline)
             break;
     }
-    charge_pin(s, gate, false);
+    charge_pin(s, NULL, gate, false);
     s->tick += 46 * s->price.issue;
     s->trigger = first;
     s->words = i;

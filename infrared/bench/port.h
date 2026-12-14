@@ -1,5 +1,5 @@
 #pragma once
-#include "pad.h"
+#include "program.h"
 #include "pair.h"
 
 // The bench supplies one digital input and consumes actual high and low
@@ -50,6 +50,7 @@ const char *port_verify_partner(const Port *port, const uint8_t *before);
 void port_illuminate(Port *target, const Span *pulses, unsigned count);
 void port_free(Port *p);
 bool port_step(Port *p, uint64_t ticks, unsigned pin);
+unsigned port_sample(Port *p, const Program *program);
 void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count);
 unsigned port_result(Port *p);
 // Compare a publication to the peer ledger after the receiver has decided.

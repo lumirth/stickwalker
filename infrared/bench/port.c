@@ -15,26 +15,58 @@ struct Port {
     Cartridge cartridge;
     HgssJob job;
     Walker original;
-    double now, echo, edge_us, clock;
+    double now, from, until, echo, edge_us, clock;
     Light reflected;
     Ray local;
     Pad pad;
+    Responses *responses;
+    Span current;
     Light in;
     unsigned trains;
 };
 
-static void illuminate_pad(void *pin, Span span) {
-    Port *p = pin;
+// The partner and the lamp have their own clocks. A read of G5 can
+// split the pin integration without changing the partner's exposure.
+static void next_light(Port *p) {
+    Span span = socket_light(p->stick, p->remote, p->from, p->now);
+    p->from = span.start;
+    p->until = span.end;
     // The same accumulated charge survives the change of speaker.
     if (p->echo) {
         Span outbound = incident(&p->local, &(Ray){0}, span.start, span.end);
         span.from += p->echo * outbound.from;
         span.to += p->echo * outbound.to;
     }
+    p->current = span;
+}
+
+// Collect the actual incident waveform through the next open-loop
+// observation. Flush full chunks in order, even during long silences.
+static void collect(Port *p, double start, double end) {
+    assert(p->now <= start && start <= end);
     p->in.count = p->pad.state.span = 0;
-    if (span.from || span.to)
-        illuminate(&p->in, span);
-    pad_until(&p->pad, &p->in, span.end);
+    if (!p->until)
+        next_light(p);
+    while (p->now < end) {
+        if (p->current.from || p->current.to)
+            illuminate(&p->in, p->current);
+        p->now = fmin(end, p->until);
+        if (p->now == p->until)
+            next_light(p);
+        // Keep space for edges within the program itself. A flush
+        // applies the old pin settings only up to its first write.
+        if (p->in.count >= sizeof(p->in.spans) / sizeof(Span) / 2 && p->now <= start) {
+            resolve(p->responses, &p->pad);
+            pad_until(&p->pad, &p->in, p->now);
+            p->in.count = p->pad.state.span = 0;
+        }
+    }
+}
+
+static void advance_to(Port *p, double end) {
+    resolve(p->responses, &p->pad);
+    collect(p, end, end);
+    pad_until(&p->pad, &p->in, end);
 }
 
 Fixture fixture(void) {
@@ -147,8 +179,6 @@ static Port *pad_port(const Fixture *f, unsigned sticks) {
         p->pad.environment.phase = t.lamp.phase;
     }
     p->stick = station(koi6002ae, 0);
-    p->stick->pin = p;
-    p->stick->illuminate_pin = illuminate_pad;
     configure_endpoint(p->stick, t, side, sticks);
     // Drive belongs to each physical emitter. A weak original on this
     // side is replaced along with its optics when we substitute a Stick.
@@ -191,6 +221,7 @@ void port_illuminate(Port *target, const Span *pulses, unsigned count) {
     // into that prefix, even when both batteries power on together.
     assert(count && target->now <= pulses[0].start &&
            "Publish the entire RMT train before advancing the optical clock");
+    target->until = 0;
     Endpoint *r = target->remote;
     Light *l = &r->output;
     unsigned used = 0;
@@ -204,21 +235,23 @@ void port_illuminate(Port *target, const Span *pulses, unsigned count) {
 }
 
 void port_free(Port *p) {
+    free(p->responses);
     free(p->stick);
     free(p->remote);
     free(p);
 }
 
-static void advance_to(Port *p, uint64_t ticks) {
-    double end = ticks / (240. * p->clock);
-    if (end != p->now)
-        advance_pair(p->stick, p->remote, p->now, end);
-    p->now = end;
+bool port_step(Port *p, uint64_t ticks, unsigned pin) {
+    advance_to(p, ticks / (240. * p->clock));
+    return pad_load_at(&p->pad, pin);
 }
 
-bool port_step(Port *p, uint64_t ticks, unsigned pin) {
-    advance_to(p, ticks);
-    return pad_load_at(&p->pad, pin);
+unsigned port_sample(Port *p, const Program *program) {
+    double rate = 240. * p->clock;
+    if (!p->responses)
+        p->responses = responses(&p->pad, rate);
+    collect(p, program->start / rate, last_read(program) / rate);
+    return read_pin(p->responses, &p->pad, &p->in, program);
 }
 
 // Drive both circuits from the same light. In particular the local
@@ -230,7 +263,11 @@ static void emit(Port *p, double peak, double start, double end, double from, do
 }
 
 void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count) {
-    advance_to(p, ticks);
+    advance_to(p, ticks / (240. * p->clock));
+    // Finish the partner's view of the previous train before replacing it.
+    if (p->from < p->now)
+        next_light(p);
+    p->until = 0;
     Endpoint *s = p->stick;
     assert(p->now >= s->tx_end && count);
     s->output.count = s->signal.next = 0;
@@ -269,8 +306,9 @@ void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count) {
 
 unsigned port_result(Port *p) {
     // Poll through the final receipt even after the Stick releases G5.
-    advance_pair(p->stick, p->remote, p->now, p->now + 100000);
-    p->now += 100000;
+    advance_to(p, p->now + 100000);
+    if (p->from < p->now)
+        next_light(p);
     return p->remote->cart ? p->cartridge.game.result
                            : (p->original.done ? (p->original.state.irResult ? 1 : 15) : 0);
 }

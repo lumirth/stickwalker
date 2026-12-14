@@ -7,21 +7,30 @@
 #include "draw.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
     Pad pad;
     Light light;
+    Responses *responses;
 } Source;
 
 static bool step(void *context, uint64_t tick, unsigned pin) {
     Source *s = context;
+    resolve(s->responses, &s->pad);
     pad_until(&s->pad, &s->light, tick / 240.);
     return pad_load_at(&s->pad, pin);
 }
 
+static unsigned sample(void *context, const Program *p) {
+    Source *s = context;
+    return read_pin(s->responses, &s->pad, &s->light, p);
+}
+
 static Sampler setup(Source *source, Timing cost) {
-    return (Sampler){.price = price[cost], .pin = source, .step = step};
+    return (Sampler){.price = price[cost], .pin = source, .step = step,
+                     .sample = source->responses ? sample : NULL};
 }
 
 typedef struct {
@@ -546,6 +555,7 @@ void diversity(unsigned first, unsigned count, const char *cost, double noise_mv
         part.tx.baud *= (1 + drift) / (1 - drift);
         uint8_t bytes[136];
         payload(bytes, i);
+        d.responses = responses(&d.pad, 240);
         Sampler s = setup(&d, c);
         s.phase = (i * 0x9e3779b9u) % 3;
         Receiver r = {0};
@@ -571,5 +581,6 @@ void diversity(unsigned first, unsigned count, const char *cost, double noise_mv
                    v.bytes, v.correct, v.lost, v.extra,
                    (const char *[]){"A", "AE", "BT"}[source], width, part.tx.baud);
         }
+        free(d.responses);
     }
 }

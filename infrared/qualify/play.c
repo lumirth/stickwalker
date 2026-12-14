@@ -55,6 +55,16 @@ static bool pin(void *context, uint64_t tick, unsigned load) {
     return port_step(p->port, tick, load);
 }
 
+static unsigned sample(void *context, const Program *program) {
+    Player *p = context;
+    if (p->other) {
+        uint64_t end = last_read(program);
+        uint64_t earliest = end + (p->listening ? 240ull * p->cost.dispatch_us : 0);
+        reach(p->other, p->port, end, earliest > p->first ? earliest : p->first);
+    }
+    return port_sample(p->port, program);
+}
+
 static void query(void *context, Exposure e, uint16_t words[IR_CAL]) {
     Sampler *s = context;
     s->tick += 520 * s->price.issue;
@@ -66,7 +76,8 @@ static bool open_radio(void *context) {
     p->origin = p->host.now;
     p->erased = p->host.erases;
     p->sampler =
-        (Sampler){.price = price[p->cost.timing], .phase = p->phase, .pin = p, .step = pin};
+        (Sampler){.price = price[p->cost.timing], .phase = p->phase,
+                  .pin = p, .step = pin, .sample = sample};
     // Start calibration before the designated first probe. This aligns
     // the two speakers on air across implementations. The K150 runs price
     // the entire interval from the player's button press instead.
