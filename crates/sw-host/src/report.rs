@@ -46,18 +46,18 @@ impl Summary {
 
     pub fn outcome(&self) -> &'static str {
         if self.size == 0 {
-            return "No attempt since power-on";
+            return "No recent attempt";
         }
         if self.flags & 2 != 0 {
             return if self.fault == 0 {
-                "Saved on this Stick"
+                "Completed"
             } else {
-                "Saved here, final reply failed"
+                "Saved, final reply failed"
             };
         }
         if self.flags & 16 != 0 {
             return if self.fault == 8 {
-                "Save failed here, check partner"
+                "Save failed. Check the other device."
             } else {
                 "Check the other device"
             };
@@ -72,7 +72,7 @@ impl Summary {
                 6 => "Couldn’t start transmission",
                 7 => "Transmitter timed out",
                 8 => "Couldn’t save the exchange",
-                9 => "G5 stayed low during recharge",
+                9 => "Check diode wiring",
                 _ => "Device error",
             };
         }
@@ -98,7 +98,7 @@ impl Summary {
             let mut request = self.start_us.to_le_bytes().to_vec();
             request.extend((data.len() as u32).to_le_bytes());
             let bytes = page(&request)
-                .context("Couldn’t read this attempt. Reopen Diagnostics to get the latest one.")?;
+                .context("Couldn’t read this attempt. Try exporting the latest report.")?;
             ensure!(
                 !bytes.is_empty() && bytes.len() <= size - data.len(),
                 "{SHORT}"
@@ -348,14 +348,14 @@ mod tests {
     }
 
     #[test]
-    fn tells_the_player_which_device_saved() {
+    fn distinguishes_success_from_an_unconfirmed_transfer() {
         let mut data = report();
         for (flags, fault, message) in [
             (0, 8, "Couldn’t save the exchange"),
             (16, 0, "Check the other device"),
-            (16, 8, "Save failed here, check partner"),
-            (2, 0, "Saved on this Stick"),
-            (2, 7, "Saved here, final reply failed"),
+            (16, 8, "Save failed. Check the other device."),
+            (2, 0, "Completed"),
+            (2, 7, "Saved, final reply failed"),
         ] {
             data[5..8].copy_from_slice(&[flags, 2, fault]);
             let summary = Summary::parse(&data).unwrap();

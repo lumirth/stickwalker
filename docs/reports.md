@@ -30,7 +30,7 @@ includes failed sends.
   spans sampling, including the quiet gap. Decoding, drawing and saving
   occupy time between turns. A long pause near a confirmation is a
   good reason to examine the write schedule.
-* **Saved on this Stick** means local publication succeeded. Read the
+* **Completed** means the Stick finished the exchange and saved the result. Read the
   [peer's view of that turn](protocol.md) alongside what the player saw.
   In particular, an outgoing receipt alone cannot tell us who heard it.
 
@@ -60,7 +60,7 @@ under light, or a successful active recharge in strong light. The
 [inspection](../infrared/node.md#finding-the-diode) stays in the report
 even if you unplug the diode while looking at the result screen.
 
-A **G5 stayed low during recharge** report points to touching leads or
+A **Check diode wiring** result points to touching leads or
 a reversed diode. Before calibration the Stick charges G5 with its
 lowest drive strength and checks it after 1 and 5 µs. A correctly seated
 diode charges in tens of nanoseconds. Even a steady 490 µW/cm² yields

@@ -202,6 +202,25 @@ fn a_failed_or_cancelled_sparkle_restart_releases_the_window(cx: &mut TestAppCon
     .unwrap();
 }
 
+fn click_diagnostics(cx: &mut TestAppContext, view: &Entity<StickView>, selector: &'static str) {
+    cx.run_until_parked();
+    assert!(
+        !cx.has_pending_prompt(),
+        "Open Diagnostics in its own window so the device remains usable"
+    );
+    let handle = cx.update(|cx| {
+        view.read(cx)
+            .diagnostics
+            .expect("Open the Diagnostics window")
+    });
+    let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+    let bounds = window
+        .debug_bounds(selector)
+        .expect("Show the action for the selected Stick");
+    window.simulate_click(bounds.center(), Default::default());
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn diagnostics_copies_resets_and_legacy_link_summary(cx: &mut TestAppContext) {
     use host::usb::{DeviceMode, Diagnostics, Info, Link, Port};
@@ -248,9 +267,9 @@ fn diagnostics_copies_resets_and_legacy_link_summary(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Copy");
-    cx.run_until_parked();
+    cx.dispatch_action(window, crate::ShowDiagnostics);
+    click_diagnostics(cx, &view, "copy-details");
+    assert_eq!(cx.windows().len(), 2, "Reuse the open Diagnostics window");
     let copied = cx
         .read_from_clipboard()
         .and_then(|c| c.text())
@@ -495,15 +514,62 @@ fn diagnostics_opens_the_report_picker_for_the_selected_attempt(cx: &mut TestApp
                     fault: 0,
                 }),
             });
-            assert!(super::format_diagnostics(info).contains("2 bursts read"));
         });
         w.dispatch_action(Box::new(crate::ShowDiagnostics), cx);
     })
     .unwrap();
     cx.run_until_parked();
-    cx.simulate_prompt_answer("Export Report…");
-    cx.run_until_parked();
+    click_diagnostics(cx, &view, "copy-details");
+    assert!(
+        cx.read_from_clipboard()
+            .unwrap()
+            .text()
+            .unwrap()
+            .contains("2 bursts read")
+    );
+    click_diagnostics(cx, &view, "export-report");
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
+
+    // A different Stick can appear on the same port while Diagnostics is open.
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            let mut next = v.state.clone();
+            let info = next.connection.info_mut().unwrap();
+            info.mac = "70:04:1D:DC:1A:21".into();
+            info.version = "1.2.3".into();
+            info.diagnostics
+                .as_mut()
+                .unwrap()
+                .report
+                .as_mut()
+                .unwrap()
+                .size = 0;
+            v.present(next, w, cx);
+        });
+    })
+    .unwrap();
+    click_diagnostics(cx, &view, "copy-details");
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(
+        copied.contains("1.2.3") && !copied.contains("2 bursts read"),
+        "Refresh Diagnostics when the selected device changes"
+    );
+    click_diagnostics(cx, &view, "export-report");
+    assert!(
+        !cx.did_prompt_for_new_path(),
+        "Disable export until the new Stick has a report"
+    );
+
+    let diagnostics = cx.update(|cx| view.read(cx).diagnostics.unwrap());
+    cx.dispatch_action(diagnostics, crate::CloseWindow);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.windows(),
+        vec![window],
+        "Close only the Diagnostics window"
+    );
+    cx.dispatch_action(window, crate::ShowDiagnostics);
+    click_diagnostics(cx, &view, "copy-details");
 }

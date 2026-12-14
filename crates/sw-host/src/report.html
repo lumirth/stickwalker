@@ -3,61 +3,56 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Connect report · Stickwalker</title>
+<title>Stickwalker Connect report</title>
 <style>
-:root{--paper:#fafaf7;--ink:#212623;--muted:#56615d;--rule:#cdd3cb;--glass:#e3ebdf;--rx:#006956;--tx:#375c9b;--bad:#ac3e15;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}
-@media(prefers-color-scheme:dark){:root{--paper:#161a18;--ink:#f1f2ed;--muted:#b2bdb7;--rule:#48524a;--glass:#2a3930;--rx:#73dbb7;--tx:#9abfff;--bad:#ffad84}}
-*{box-sizing:border-box}
-body{margin:0 auto;padding:32px 24px 60px;max-width:1160px;background:var(--paper);color:var(--ink);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
-h1,h2,h3,p{margin:0}
-header,.line,nav,footer{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
-header{padding-bottom:12px;border-bottom:2px solid var(--ink);font-weight:650}
-h1{font-size:clamp(26px,4vw,42px);font-weight:620;letter-spacing:-.035em;line-height:1.1;margin:24px 0 10px}
-h2,summary{font-size:19px;font-weight:620;letter-spacing:-.015em}
-h3{font-size:17px;font-weight:620}
-section,details,footer{border-top:1px solid var(--rule);padding-top:18px;margin-top:24px}
-.muted,footer{color:var(--muted);font-size:14px;font-weight:400}
-#story{max-width:76ch}
-#totals,#scope,#hint{margin-top:10px}
-nav{justify-content:flex-start;gap:6px}
-button,select{background:none;border:1px solid var(--rule);border-radius:6px;padding:6px 12px;color:inherit;font:500 14px/1.4 system-ui}
-button,select,summary,input{cursor:pointer;accent-color:var(--rx)}
-button:disabled{color:var(--muted);opacity:.5;cursor:default}
-button:not(:disabled):hover,select:hover{background:var(--glass)}
-button:not(:disabled):active{transform:translateY(1px)}
-:focus-visible{outline:2px solid var(--tx);outline-offset:-2px}
-#exchange{margin-top:14px;display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px}
-#log,#queries{max-height:290px;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
-#log button{width:100%;border:none;border-bottom:1px solid var(--rule);border-radius:0;display:grid;align-items:center;gap:8px;grid-template-columns:86px 30px 26px auto 46px;text-align:left;padding:8px}
-#log [aria-selected=true]{background:var(--glass);box-shadow:inset 3px 0 var(--rx)}
-#log button span:last-child{text-align:right}
-#packet{min-width:0;overflow:auto}
-#packet p{margin-top:6px}
-tt,code,pre,#log button span:not(:nth-child(4)),td{font:13px/1.6 var(--mono)}
-pre{margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}
-.rx{color:var(--rx)}.tx{color:var(--tx)}.bad{color:var(--bad)}
-canvas{display:block;touch-action:pan-y;margin:16px 0 4px;width:100%;height:175px;cursor:crosshair}
-#pan{width:100%;margin:8px 0 4px}
-#queries{margin-top:12px}
-#socket table{max-width:420px}
-#socket table :is(th,td):not(:first-child){text-align:right}
-table{border-collapse:collapse;width:100%;white-space:nowrap}
-th,td{padding:6px 12px 6px 0;border-bottom:1px solid var(--rule);text-align:left}
-th{position:sticky;top:0;background:var(--paper);font-size:13px}
-details p{margin-top:8px}
-footer{align-items:start;overflow-wrap:anywhere}
-footer div{min-width:0}
-[hidden]{display:none}
-@media(max-width:850px){#exchange{display:block}#log{max-height:210px}#packet{margin-top:18px}}
-@media(max-width:570px){body{padding:18px 14px}#log button{grid-template-columns:66px 24px auto 1fr;gap:4px;padding:7px 4px 7px 7px;font-size:13px}
-#log button span:last-child{display:none}#log button span:not(:nth-child(4)){font-size:11px}#log button,button,select,summary{min-height:44px}nav{gap:8px}#pan{height:32px}}
-@media print{#log,#queries{max-height:none}nav,#pan{display:none}#exchange{display:block}}
+body { font: 14px/1.45 system-ui, sans-serif; margin: 16px; font-variant-numeric: tabular-nums }
+h1 { font-size: 18px }
+h2, h3 { font-size: 15px; margin: 0 }
+p { margin: 4px 0 }
+section, details, footer { margin-top: 16px }
+.line, nav { display: flex; align-items: center; flex-wrap: wrap; gap: 6px }
+.line { justify-content: space-between; margin-bottom: 6px }
+summary { cursor: pointer }
+footer { overflow-wrap: anywhere; font-size: 13px }
+#exchange { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px }
+#log, #queries { max-height: 300px; overflow: auto }
+#log { border: 1px solid GrayText }
+#log button {
+  display: grid; grid-template-columns: 11ch 2ch 2ch 1fr 5ch; gap: 1ch;
+  width: 100%; background: none; color: inherit; border: 0; text-align: left;
+  font: 13px/1.5 ui-monospace, monospace; padding: 3px 6px; outline-offset: -2px
+}
+#log button span:first-child, #log button span:last-child { text-align: right }
+#log [aria-selected=true] { background: Highlight; color: HighlightText }
+#log [aria-selected=true] span { color: inherit }
+#packet, #socket { overflow: auto }
+pre { white-space: pre-wrap; overflow-wrap: anywhere }
+canvas { display: block; width: 100%; height: 160px; cursor: crosshair }
+#pan { margin: 4px 0; width: 100% }
+table { border-collapse: collapse; white-space: nowrap; font-size: 13px }
+th, td { text-align: left; padding: 3px 12px 3px 0 }
+th { position: sticky; top: 0; background: Canvas }
+td { font-family: ui-monospace, monospace }
+:root { --rx: #222; --muted: #555; --rule: #ddd; --bad: #b21b16 }
+@media (prefers-color-scheme: dark) {
+  :root { --rx: #eee; --muted: #bbb; --rule: #555; --bad: #ff8a84 }
+}
+.bad { color: var(--bad) }
+@media (max-width: 850px) {
+  #exchange { display: block }
+  #log { max-height: 210px; margin-bottom: 12px }
+  #log button { font-size: 12px; padding: 6px 3px; gap: .5ch }
+}
+@media print {
+  #log, #queries { max-height: none }
+  nav, #pan { display: none }
+  #exchange { display: block }
+}
 </style>
-<header>Stickwalker <span class="muted" id="time"></span></header>
 <main>
-<h1 id="outcome">Connect report</h1>
-<p id="story"></p>
-<p class="muted" id="totals"></p>
+<h1>Stickwalker Connect report</h1>
+<p><strong id="outcome"></strong> · <span id="time"></span></p>
+<p id="totals"></p>
 <p id="limited" class="bad" hidden>Recording space ran out. Some observations are missing.</p>
 <section id="conversation" hidden>
 <div class="line">
@@ -71,8 +66,8 @@ footer div{min-width:0}
 <div id="log" role="listbox" aria-label="Time in ms, direction, command and length"></div>
 <div id="packet" aria-live="polite">
 <h3 id="heading"></h3>
-<p id="timing" class="muted"></p>
-<p id="instrument" class="muted" hidden></p>
+<p id="timing"></p>
+<p id="instrument" hidden></p>
 <p id="integrity"></p>
 <pre id="contents"></pre>
 <button id="mask">Show wire bytes</button>
@@ -87,27 +82,24 @@ footer div{min-width:0}
 <button id="minus" aria-label="Zoom out">−</button><button id="plus" aria-label="Zoom in">+</button>
 </nav>
 </div>
-<p id="scope" class="muted"></p>
+<p id="scope"></p>
 <canvas id="chart" aria-label="Number of high readings out of eight over time. A dip indicates earlier discharge or a delayed return."></canvas>
 <input type="range" aria-label="Pan through readings" id="pan" min="0" value="0">
-<div class="line"><code id="cursor"></code><span class="muted" id="axis"></span></div>
+<div class="line"><code id="cursor"></code><span id="axis"></span></div>
 </section>
 <details id="socket" hidden>
 <summary id="fitting"></summary>
 <p id="bias"></p>
 <table aria-label="Socket response in 240 MHz cycles">
-<thead><tr><th scope="col">Cycles</th><th scope="col">G4</th><th scope="col">G5</th><th scope="col">G6</th></tr></thead>
+<thead><tr><th scope="col">Cycles at 240 MHz</th><th scope="col">G4</th><th scope="col">G5</th><th scope="col">G6</th></tr></thead>
 <tbody id="swings"></tbody>
 </table>
-<p class="muted">Cycles at 240 MHz spent waiting for each edge, up to the end of the check.
-A seated diode adds charge to G5. Compare it with the empty contacts on either side.</p>
 </details>
 <details id="aim" hidden>
 <summary>Calibration</summary>
 <p id="chosen"></p>
-<p class="muted">The Stick charges G5, changes the pull twice and counts high readings. Delays are loop iterations. Each question takes ten samples.</p>
 <div id="queries"><table>
-<thead><tr><th>Query</th><th>Pull sequence</th><th>Delays</th><th>Read spacing</th><th>High counts</th><th>Period</th></tr></thead>
+<thead><tr><th>Query</th><th>Pull sequence</th><th>Delays (loops)</th><th>Read spacing</th><th>High counts (out of 8)</th><th>Period</th></tr></thead>
 <tbody id="answers"></tbody>
 </table></div>
 </details>
@@ -153,25 +145,7 @@ function describe(t,i) {
   return {...t,i,p,cmd,out,valid,name,ack,joint,tuning,limit,issue:!valid||t.kind==="failed"||action==="kept"};
 }
 const rows=turns.map(describe);
-const lastRx=rows.findLast(r=>!r.out && r.valid);
-const lastGood=rows.findLast(r=>r.valid && !r.ack && r.kind!=="failed");
 const retained=rows[data.listen-1];
-const why = () => {
-  if(s.flags&16) return "The Stick kept its previous save. The other device may have saved. Check both screens before starting another transfer.";
-  if(s.flags&2 && s.fault) return "The Stick stored this exchange but couldn’t finish its final reply. Check the other device before starting another transfer.";
-  if(s.fault===8) return "The Stick couldn’t store this exchange. Check the save in Desktop before trying again.";
-  if(s.fault===9) return "Check for touching leads or a reversed diode. Put the flat side toward the screen on G5, with the other leg on GND.";
-  if(s.fault===5) return "G5 couldn’t hold a steady reading. Check that the flat edge faces the screen and both leads are seated.";
-  if(s.fault && s.fault<=4) return "The Stick stopped while starting the infrared hardware.";
-  if(s.flags&2) return "The Stick stored this exchange. Check the other screen for the partner’s result.";
-  if(s.result===0 && !s.fault) return "The player stopped this exchange. The Stick kept the previous save.";
-  if(data.socket?.state==="Empty" && !lastRx && !s.fault) return "G5 looked empty just before Connect. Reseat both legs of the BPV10NF in the two holes closest to the emitter. Check Diode guide in Stick Settings.";
-  if(!s.fault && retained?.limit && !retained.valid) return "The G5 timing adjustment reached its limit on turn "+data.listen+". Hold both devices still, away from moving shadows or direct sunlight, and try again.";
-  if(!lastRx && !s.fault) return (s.received+s.invalid ? "The Stick saw activity but couldn’t verify a reply. " : "The Stick heard no reply. ")
-      + "Check that the flat edge faces the screen. Aim the gap beside the diode at the other window, about 5 cm away.";
-  if(lastGood) return "Last intact command · " + lastGood.name + " (" + hex(lastGood.cmd) + "), " + (lastGood.out?"sent":"received") + " at " + ms(lastGood.at_us) + " ms.";
-  return "The Stick kept the previous save.";
-};
 if(data.socket) {
   const {state,before_ms,bias,cycles}=data.socket;
   const detail={
@@ -190,12 +164,12 @@ if(data.socket) {
   $("socket").hidden=false;
 }
 text("outcome",data.outcome);
-text("story",why());
-text("time","Connect report  /  "+ms(s.duration_us)+" ms");
+const save = s.flags&2 ? "Save updated" : s.fault===8 ? "Save failed" : "Save unchanged";
+text("time",ms(s.duration_us)+" ms · "+save+" · Result "+s.result+" · Fault "+s.fault);
 const adjustments=rows.filter(r=>r.instrument?.action==="retuned").length;
 const kept=rows.filter(r=>r.instrument?.action==="kept").length;
 $("tuning").hidden=!(adjustments || kept);
-text("totals",s.sent+" sends · "+s.received+" bursts read · "+s.idle+" quiet · "+s.invalid+" unreadable"
+text("totals",s.sent+" sent · "+s.received+" received · "+s.idle+" quiet · "+s.invalid+" unreadable"
   +(adjustments?" · "+adjustments+(adjustments===1?" recalibration":" recalibrations"):"")
   +(kept?" · "+kept+(kept===1?" check found":" checks found")+" no stable replacement":""));
 $("limited").hidden=!(s.flags&12);
@@ -243,7 +217,7 @@ function select(i,focus=false) {
   if(r.p.length>=8 && r.valid) check+=" · Token "+r.p.slice(4,8).map(hex).join("");
   if(r.valid && [0,2,128,130].includes(r.cmd)) check+=" · Page "+hex(r.p[1])+hex(r.cmd&128);
   if(r.valid && r.cmd===12 && r.p.length===11) check+=" · Read "+r.p[10]+" B at "+hex(r.p[8])+hex(r.p[9]);
-  text("integrity",r.p.length?check:r.kind==="idle"?"No trigger":"The reader rejected the samples.");
+  text("integrity",r.p.length?check:r.kind==="idle"?"No trigger":"Samples rejected");
   $("mask").hidden=!r.p.length;
   text("mask",showWire?"Show packet":"Show wire bytes");
   const bytes=(showWire?r.wire:r.p).map(hex);
@@ -261,12 +235,11 @@ function loadList() {
     btn.setAttribute("aria-selected","false");
     btn.id="row"+r.i;
     btn.tabIndex=-1;
-    const values=[ms(r.at_us),r.out?"TX":"RX",r.p.length?hex(r.cmd):"–",r.name,r.p.length+" B"];
+    const values=[ms(r.at_us)+" ms",r.out?"TX":"RX",r.p.length?hex(r.cmd):"–",r.name,r.p.length+" B"];
     values.forEach((v,i)=>{
       const bit=document.createElement("span");
       bit.textContent=v;
-      if(i===0) bit.className="muted";
-      if(i===1) bit.className=r.issue?"bad":r.out?"tx":"rx";
+      if(i===1 && r.issue) bit.className="bad";
       btn.append(bit);
     });
     btn.onclick=()=>select(r.i);
@@ -310,7 +283,7 @@ function plot(){
   for(let i=1;i<n;i++) ticks.push(ticks[i-1]+((sample(i)-sample(i-1))&4095));
   let span=n, start=0;
   $("plot").hidden=false;
-  text("last","G5 · listen on turn "+data.listen);
+  text("last","G5 samples · Turn "+data.listen);
   text("scope",describeGate(data.last)+" · final delay "+data.after+" · "+fmt(n)+" samples retained");
   text("axis",trigger<n?"Time from trigger":"Time from first retained sample");
   const us=i=>((ticks[i]-(ticks[trigger]??0))/240).toFixed(2);

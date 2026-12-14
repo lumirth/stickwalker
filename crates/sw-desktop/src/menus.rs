@@ -145,36 +145,40 @@ pub fn open_about(cx: &mut App) {
         cx.global_mut::<AppState>().about = Some(handle);
     }
 }
+pub fn utility_window(focus: &FocusHandle, context: &'static str, cx: &App) -> Div {
+    div()
+        .size_full()
+        .v_flex()
+        .bg(cx.theme().background)
+        .text_color(cx.theme().foreground)
+        .track_focus(focus)
+        .key_context(context)
+        .map(|root| {
+            let main = cx.global::<AppState>().main_window;
+            forward(
+                forward_device_actions(root, main),
+                main,
+                vec![
+                    Box::new(CopyPalette),
+                    Box::new(PastePalette),
+                    Box::new(ImportPalettes),
+                    Box::new(ExportPalettes),
+                ],
+            )
+        })
+        .on_action(|_: &CloseWindow, w, _| w.remove_window())
+        .on_action(|_: &AppearanceDark, w, cx| preferences::set_appearance(Some(true), w, cx))
+        .on_action(|_: &AppearanceLight, w, cx| preferences::set_appearance(Some(false), w, cx))
+        .on_action(|_: &AppearanceSystem, w, cx| preferences::set_appearance(None, w, cx))
+}
+
 struct AboutWindow(FocusHandle);
 impl Render for AboutWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .v_flex()
+        utility_window(&self.0, "Stickwalker About", cx)
             .items_center()
             .justify_center()
             .gap_2()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .track_focus(&self.0)
-            .key_context("Stickwalker About")
-            .map(|root| {
-                let main = cx.global::<AppState>().main_window;
-                forward(
-                    forward_device_actions(root, main),
-                    main,
-                    vec![
-                        Box::new(CopyPalette),
-                        Box::new(PastePalette),
-                        Box::new(ImportPalettes),
-                        Box::new(ExportPalettes),
-                    ],
-                )
-            })
-            .on_action(|_: &CloseWindow, w, _| w.remove_window())
-            .on_action(|_: &AppearanceDark, w, cx| preferences::set_appearance(Some(true), w, cx))
-            .on_action(|_: &AppearanceLight, w, cx| preferences::set_appearance(Some(false), w, cx))
-            .on_action(|_: &AppearanceSystem, w, cx| preferences::set_appearance(None, w, cx))
             .child(img("stickwalker.png").size_16())
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Stickwalker"))
             .child(

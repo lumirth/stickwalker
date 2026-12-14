@@ -102,11 +102,11 @@ impl StickView {
                         },
                     ))),
             )
-            .child(div().flex().justify_center().child(img("diode.svg").w(px(424.)).h(px(112.))))
+            .child(div().flex().justify_center().child(img("diode.svg").w(px(330.)).h(px(112.))))
             .child("Look into the socket, screen up. Use the leftmost pair.")
             .child("Flat side to G5, other leg to GND. Trim both legs so the diode sits close to the socket.")
             .child(div().text_color(cx.theme().muted_foreground)
-                .child("Aim the gap between the diode and LED at the other infrared window, about 5 cm away. With two Sticks, line up the gaps."))
+                .child("Start about 5 cm apart. Point the gap between the diode and LED at the other device’s infrared window."))
             .into_any_element()
     }
 
@@ -365,7 +365,7 @@ impl StickView {
                             .small()
                             .label("Diagnostics")
                             .disabled(self.locked() || linking)
-                            .on_click(cx.listener(|v, _, w, cx| v.show_diagnostics(w, cx))),
+                            .on_click(|_, _, cx| super::diagnostics::open(cx)),
                     ),
             ),
         )
@@ -515,7 +515,7 @@ impl Render for StickView {
                 d
             })
             .on_action(cx.listener(|v, _: &ResetWalker, w, cx| v.reset(false, w, cx)))
-            .on_action(cx.listener(|v, _: &ShowDiagnostics, w, cx| v.show_diagnostics(w, cx)))
+            .on_action(|_: &ShowDiagnostics, _, cx| super::diagnostics::open(cx))
             .on_action(cx.listener(|v, _: &EraseInstall, w, cx| v.reset(true, w, cx)))
             .on_action(cx.listener(|v, _: &OpenPackage, w, cx| v.files(FileAction::Package, w, cx)))
             .on_action(cx.listener(|v, _: &FirmwareVersions, _, cx| v.open_versions(cx)))

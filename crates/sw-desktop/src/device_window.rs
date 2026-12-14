@@ -1,3 +1,4 @@
+mod diagnostics;
 mod install;
 pub(crate) mod render;
 #[cfg(all(test, debug_assertions))]
@@ -45,6 +46,7 @@ pub struct StickView {
     pub(super) palette: Entity<PaletteSelector>,
     editor: Option<(AnyWindowHandle, Entity<PaletteEditor>)>,
     _editor_subscription: Option<Subscription>,
+    diagnostics: Option<AnyWindowHandle>,
     versions: Option<(AnyWindowHandle, Entity<VersionsWindow>)>,
     _versions_subscription: Option<Subscription>,
     _tasks: Vec<Task<()>>,
@@ -190,6 +192,7 @@ impl StickView {
             palette,
             editor: None,
             _editor_subscription: None,
+            diagnostics: None,
             versions: None,
             _versions_subscription: None,
             _tasks: tasks,
@@ -601,42 +604,6 @@ impl StickView {
         .detach();
     }
 
-    pub(super) fn show_diagnostics(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(info) = self.state.connection.info() else {
-            return;
-        };
-        let detail = format_diagnostics(info);
-        let summary = info
-            .diagnostics
-            .as_ref()
-            .and_then(|d| d.report)
-            .filter(|s| s.size > 0);
-        let epoch = self.connection_epoch;
-        let buttons: &[&str] = if summary.is_some() && !self.locked() {
-            &["OK", "Copy", "Export Report…"]
-        } else if info.diagnostics.is_some() {
-            &["OK", "Copy"]
-        } else {
-            &["OK"]
-        };
-        let answer = w.prompt(PromptLevel::Info, "Diagnostics", Some(&detail), buttons, cx);
-        cx.spawn_in(w, async move |view, cx| match (answer.await, summary) {
-            (Ok(1), _) => {
-                let _ = cx.update(|_, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(detail));
-                });
-            }
-            (Ok(2), Some(summary)) => {
-                let _ = view.update_in(cx, |v, w, cx| {
-                    if epoch == v.connection_epoch {
-                        v.files(FileAction::Report(summary), w, cx);
-                    }
-                });
-            }
-            _ => {}
-        })
-        .detach();
-    }
     pub(super) fn reset(&mut self, erase: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.clear_local_error(cx);
         let command = if erase {
@@ -1282,53 +1249,4 @@ impl StickView {
             "Firmware Up to Date".into()
         }
     }
-}
-
-fn format_diagnostics(info: &host::usb::Info) -> String {
-    let Some(diagnostics) = &info.diagnostics else {
-        return "This firmware doesn’t provide diagnostics.".to_string();
-    };
-    let mut lines = Vec::new();
-    if let Some(s) = diagnostics.report {
-        lines.push(format!("Connect · {}", s.outcome()));
-        if s.size == 0 {
-            lines.push("Try Connect in the game, then come back here before restarting.".into());
-        } else {
-            lines.push(format!(
-                "{:.2} s · {} sends · {} bursts read · {} quiet · {} unreadable",
-                s.duration_us as f64 / 1e6,
-                s.sent,
-                s.received,
-                s.idle,
-                s.invalid
-            ));
-            lines.push(
-                "The HTML report opens offline and includes the packets and G5 readings.".into(),
-            );
-        }
-        lines.push(String::new());
-    } else if let Some(link) = &diagnostics.link {
-        lines.push(format!(
-            "Last connection: {} ({} packets received, {} damaged, last command 0x{:02X}).",
-            link.outcome, link.packets, link.damaged, link.last_command
-        ));
-    }
-    lines.push(format!("Unexpected restarts: {}", diagnostics.resets));
-    for reset in &diagnostics.recent {
-        lines.push(format!(
-            "  {} while {}, {} s after starting",
-            reset.cause, reset.activity, reset.uptime_s
-        ));
-    }
-    let power = if info.power != 0 {
-        "External power"
-    } else {
-        "Battery"
-    };
-    let build: String = info.build.chars().take(12).collect();
-    lines.push(format!(
-        "Stickwalker {} ({}) · {} {} mV",
-        info.version, build, power, info.millivolts
-    ));
-    lines.join("\n")
 }

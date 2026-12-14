@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="848" height="224" viewBox="0 0 424 112">
-  <title>BPV10NF flat side to G5, other lead to GND. Aim between the two lenses.</title>
-  <rect width="424" height="112" rx="9" fill="#dfebdf"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="224" viewBox="0 0 330 112">
+  <title>BPV10NF flat side to G5, other lead to GND.</title>
+  <rect width="330" height="112" rx="9" fill="#dfebdf"/>
   <!-- StickS3 top, emitter on the left -->
   <g stroke="#192933" stroke-width="3" stroke-linejoin="round">
     <rect x="170" y="14" width="145" height="87" rx="7" fill="#4e5c61"/>
@@ -35,25 +35,4 @@
     <path d="M120 28h-8v10h8v-4h-4m17-6h-8v5h8v5h-9" stroke="#70420e"/>
     <path d="M106 80h-8v10h8v-4h-4m9 5V80l8 10V79m5 1h5l3 3v4l-3 3h-5Z" stroke="#116261"/>
   </g>
-  <!-- Fitted, same view. The small lens is 2.64 mm across and
-       3.4 mm up. The arrow points halfway between the two rims. -->
-  <path d="M326 10V102" stroke="#b3c9bd" stroke-width="1.5"/>
-  <g stroke="#192933" stroke-width="2.5" stroke-linejoin="round">
-    <rect x="338" y="13" width="74" height="87" rx="7" fill="#4e5c61"/>
-    <path d="M348 13H402" stroke="#1e9ec4" stroke-width="4" stroke-linecap="round"/>
-    <rect x="372" y="26" width="32" height="20" rx="4" fill="#2e373e"/>
-    <circle cx="388" cy="36" r="7" fill="#f3f3cd" stroke-width="1.5"/>
-    <rect x="342" y="51" width="66" height="45" rx="3" fill="#33434c"/>
-    <path d="M389 56h13v13h-13zM389 78h13v13h-13z" fill="#111e22" stroke="none"/>
-    <path d="M349 51h26a25 25 0 1 1-26 0Z" fill="#47586a"/>
-    <circle cx="362" cy="70" r="21" fill="#253748"/>
-  </g>
-  <g stroke-linecap="round" fill="none">
-    <path d="M348 62q4-8 14-8" stroke="#8496a7" stroke-width="3"/>
-    <path d="M352 69v3m20-3v3" stroke="#f7f3e3" stroke-width="3.5"/>
-    <path d="M359 73q3 6 6 0" stroke="#f7f3e3" stroke-width="2"/>
-    <path d="M349 25L373 44M361 44H373L370 33" stroke="#192933" stroke-width="6" stroke-linejoin="round"/>
-    <path d="M349 25L373 44M361 44H373L370 33" stroke="#ffd078" stroke-width="3" stroke-linejoin="round"/>
-  </g>
-  <circle cx="380.5" cy="46.4" r="3" fill="#ffd078"/>
 </svg>

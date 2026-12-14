@@ -20,9 +20,9 @@ To install firmware from a file, drag a `.swfw` package onto the window, or choo
 
 Choose **Diode Guide** to see how the BPV10NF fits into the socket. The guide works before you plug in a Stick.
 
-After trying Connect in the game, choose **Diagnostics → Export Report…**. Do this before another attempt or a restart. The Stick keeps the latest attempt in memory, including during ordinary screen sleep. You can connect the USB cable after playing.
+Open **Device → Diagnostics** to see the last connection on the selected Stick. Choose **Export Report…** before another attempt or a restart. The Stick keeps the latest attempt in memory, including during ordinary screen sleep. You can connect the USB cable after playing.
 
-Open the HTML file in a browser. Pick a turn to inspect the packet, or zoom in on the retained G5 readings. To help investigate an [issue](https://github.com/lumirth/stickwalker/issues), include the report, what you were trying to do and what the other screen showed. **Copy** gives you a short summary including any unexpected restarts. See [reading a report](../../docs/reports.md) to replay it offline.
+Open the HTML file in a browser. Pick a turn to inspect the packet, or zoom in on the retained G5 readings. To help investigate an [issue](https://github.com/lumirth/stickwalker/issues), include the report, what you were trying to do and what the other screen showed. **Copy Details** gives you a short summary including any unexpected restarts. See [reading a report](../../docs/reports.md) to replay it offline.
 
 ## Windows
 

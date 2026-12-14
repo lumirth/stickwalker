@@ -116,7 +116,7 @@ static void check_report(void)
     ir_report_fault(IR_CLOCK);
     ir_report_end(start + 8000100, 2, PW_IR_UNCHANGED, 0, 0);
     assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID &&
-           "Open Diagnostics again after another exchange replaces the selected report");
+           "Reject stale report requests after the next exchange starts");
     assert(management_request(MANAGE_REPORT, page, 8, reply, &length) == MANAGE_INVALID);
     assert(ir_report_read(start + 8000000, 0, reply, sizeof(reply)) == 88 &&
            "Leave out stale socket observations");
