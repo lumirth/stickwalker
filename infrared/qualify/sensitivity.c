@@ -444,6 +444,44 @@ static void check_wait(void) {
     }
 }
 
+// Give the daylight cone a 1,000 lux source. Wait 7 ms between
+// calibration and the preflight check, then 65 ms for a short probe.
+// At this slope a hand can move the crossing by more than the full
+// delay range even if both initial readings are in the tracking band.
+static void window_light(void) {
+    for (double hz = 2; hz <= 2.5; hz += .25)
+        for (unsigned phase = 0; phase < 3; phase++) {
+            Source d = {.pad.board = specimen(0)};
+            Board *b = &d.pad.board;
+            b->diode.fixed_pf = 3.8;
+            b->diode.junction_scale = .98;
+            b->diode.supply = 3.12;
+            b->diode.sensitivity = .043;
+            b->pull_kohm = 41.4;
+            b->pull_up_kohm = 57.2;
+            b->threshold = 1.60;
+            b->physics.hysteresis = .28;
+            b->physics.nonlinear_pull = true;
+            b->background = 54 * b->diode.sensitivity;
+            d.pad.environment = (Disturbance){.ripple_ua = 21.5 * b->diode.sensitivity,
+                                              .hz = hz, .phase = 5.78, .trip_mv = 2, .seed = 501 + phase};
+            d.responses = responses(&d.pad, 240);
+            Sampler s = setup(&d, HEAVY);
+            s.phase = phase;
+            Receiver rx;
+            s.tick = 8000 * 240;
+            assert(ir_aim(&rx, IR_DISCOVERY, ask, &s));
+            s.tick = 15000 * 240;
+            ir_refresh(&rx, IR_DISCOVERY, ask, &s);
+            uint8_t wire[PW_IR_CAPACITY], input = 0x56;
+            transmit(&d.light, (Path){5, 1}, walker(36), s.tick / 240. + 65000, &input, 1);
+            int n = listen_radio(&s, &rx, 100000, wire);
+            assert(n == 1 && wire[0] == input &&
+                   "Keep enough travel for the first probe as a hand leaves the daylight cone");
+            free(d.responses);
+        }
+}
+
 // A short electrical path and high sensitivity let the lamp alone
 // discharge the pin early, even against the pull-up.
 static void check_early(void) {
@@ -478,6 +516,7 @@ static void check_early(void) {
 
 void check_radio(void) {
     check_wait();
+    window_light();
     check_early();
     check_fading();
     check_dark();

@@ -32,6 +32,7 @@ typedef struct {
     // Time in cycles scaled by DELAY_TEST to retain the fractional estimate.
     int price, base;
     int cost;
+    bool brightening;
     int min_stride; // spacing on a free slope, or PULL_ONLY
 } Search;
 
@@ -105,8 +106,11 @@ static int travel(const Search *s, Exposure e, int period)
 {
     if (e.start != DOWN) return period * DELAY_TEST / (4 * s->price);
     if (s->duty == IR_REPLY) return coarse(s) ? 24 : 48;
-    int unit = 6 * s->price;
-    return (period * DELAY_TEST + unit - 1) / unit;
+    // If the crossing has already moved earlier, price a 50% rise
+    // in current. Losing a third of two thirds costs 2/9 of a bank.
+    int unit = (s->brightening ? 9 : 6) * s->price;
+    int span = (s->brightening ? 2 : 1) * period * DELAY_TEST;
+    return (span + unit - 1) / unit;
 }
 
 static void consider(Search *s, Exposure e, Reading r)
@@ -384,9 +388,10 @@ static void center_float(Search *s)
         *r = (Receiver){e, shifted.period, TARGET, 0, 0, 0, s->duty};
 }
 
-bool ir_aim(Receiver *rx, IrDuty duty, Probe probe, void *context)
+static bool aim(Receiver *rx, IrDuty duty, Probe probe, void *context, bool brightening)
 {
-    Search s = {.duty = duty, .probe = probe, .ctx = context, .cost = NO_SOLUTION};
+    Search s = {.duty = duty, .probe = probe, .ctx = context,
+                .cost = NO_SOLUTION, .brightening = brightening};
     // The difference prices the delay instruction. The intercept includes
     // recharge, bookkeeping, branch cost and register transactions.
     int a = ask(&s, (Exposure){OPEN, OPEN, OPEN, 1, 1, 10, 1}).period;
@@ -495,6 +500,11 @@ bool ir_aim(Receiver *rx, IrDuty duty, Probe probe, void *context)
     return true;
 }
 
+bool ir_aim(Receiver *rx, IrDuty duty, Probe probe, void *context)
+{
+    return aim(rx, duty, probe, context, false);
+}
+
 // Check the landing point while we still own the turn. The handset or
 // a hand may have moved since the last exchange. A ten-bank query is
 // normally enough. Search again only if the old slope has lost its range.
@@ -505,9 +515,15 @@ IrCheck ir_refresh(Receiver *rx, IrDuty duty, Probe probe, void *context)
     IrCheck check = {r.low, r.high, IR_CENTERED};
     // A long wait favors travel. Reconsider the downward pull when
     // we take the turn, even if it still reads five in quiet.
-    if (r.low < 4 || r.high > 6 || (rx->duty != IR_EITHER && duty != rx->duty)) {
+    // A hand leaving the beam can consume the last few steps of
+    // advance while we wait for a probe. Compare the new range with
+    // the old center and spread before committing to a partial pull.
+    bool earlier = duty == IR_DISCOVERY && rx->gate.start == DOWN &&
+                   rx->gate.finish == OPEN &&
+                   (r.high < rx->quiet || r.low + rx->spread < rx->quiet);
+    if (earlier || r.low < 4 || r.high > 6 || (rx->duty != IR_EITHER && duty != rx->duty)) {
         Receiver candidate;
-        if (ir_aim(&candidate, duty, probe, context)) {
+        if (aim(&candidate, duty, probe, context, earlier)) {
             *rx = candidate;
             check.action = IR_RETUNED;
         } else {
