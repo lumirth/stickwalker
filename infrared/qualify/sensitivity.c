@@ -547,6 +547,35 @@ static void check_assist(void) {
     }
 }
 
+// A low falling threshold and a large hysteresis make it easy to
+// land on the rise but miss the preceding fall when the lamp dims.
+static void check_latch(void) {
+    for (int mv = 1175; mv <= 1215; mv += 5) {
+        Source d = {.pad.board = specimen(0)};
+        Board *b = &d.pad.board;
+        b->diode.fixed_pf = 5.6;
+        b->diode.supply = 3.43;
+        b->diode.sensitivity = .031;
+        b->diode.junction_scale = 1.014;
+        b->pull_kohm = 46.8;
+        b->pull_up_kohm = 50.3;
+        b->threshold = .001 * mv;
+        b->physics.hysteresis = .33;
+        b->physics.nonlinear_pull = true;
+        b->physics.tail_us = .03;
+        b->background = 3.1;
+        d.pad.environment = (Disturbance){.ripple_ua = .155, .hz = 100,
+                                          .trip_mv = 2, .seed = 501};
+        d.responses = responses(&d.pad, 240);
+        Sampler s = setup(&d, HEAVY);
+        Receiver rx;
+        assert(ir_aim(&rx, IR_DISCOVERY, ask, &s));
+        TrainScore a = send_train(&s, &rx, walker(72), 7400 * 240, examples, sizeof(examples));
+        assert(a.correct && "Keep enough discharge for a fall before every rising crossing");
+        free(d.responses);
+    }
+}
+
 // Start floating while light from the previous turn is still arriving.
 // A deliberately weak driver needs the voltage before the first bank.
 // The ordinary one can forget that voltage but still sees the carriers.
@@ -578,6 +607,7 @@ static void first_float(void) {
 
 void check_radio(void) {
     first_float();
+    check_latch();
     check_assist();
     check_wait();
     window_light();

@@ -326,8 +326,9 @@ static void trim(Search *s)
     Reading current = {0};
     int best = 8;
     // A rise is only visible after a fall through the lower trip.
-    // Spend at most one of the three steps of discharge margin
-    // bought by rising(). Keep the other two in case the light dims.
+    // When the search used its last slot, it never saw a low
+    // without the reserve added by rising(). Keep the whole pull.
+    if (e.finish == UP && e.during == 1) return;
     int first = e.finish == UP ? -1 : -3;
     for (int d = first; d <= 3; ++d) {
         Exposure next = e;
@@ -340,6 +341,8 @@ static void trim(Search *s)
         // Prefer a two-count step, then the closest candidate.
         // Keep the other half of the bus clock if it alone is quiet.
         int cost = distance(d - 1) + (drop < 2 ? 4 : 0);
+        // For equally good rising edges keep the deeper discharge.
+        if (d == 0 && e.finish == UP) ++cost;
         if (drop < 1 || previous.low != previous.high || previous.mean > 7 ||
             cost >= best) continue;
         --next.before;

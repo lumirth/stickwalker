@@ -215,7 +215,18 @@ while the pin floats. That makes a fall arrive earlier and a rise
 arrive later. **Both cost us highs.** On the slow clock we can try
 shortening the initial pull by one of the three extra delay steps
 spent getting below the falling threshold. The two slopes then
-involve different pulls, so we measure the change directly.
+involve different pulls, so we measure the change directly. On a tie
+keep the deeper discharge.
+
+There is a revealing exception. Suppose the search ends with just one
+delay step left for floating. It reached its last setting without seeing
+a low. A steady five after adding three extra discharge steps tells us
+the **rise** has a good landing. We needed some of those steps to fall
+at all. Keep all three. On a 1.19 V falling threshold with 330 mV of
+hysteresis, a 5% change about 3.1 µA can leave the latch high through
+the entire pull. The count then flips between eight and a low value as
+the lamp moves. [This experiment](qualify/sensitivity.c) puts the reply
+near the trough of a 100 Hz cycle.
 
 Consider a [short walker pulse](qualify/field.c) delivering
 22.2 µW/cm² against 20 µW/cm² of background. At 33.7 nA per µW/cm²
