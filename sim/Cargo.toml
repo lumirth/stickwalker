@@ -23,3 +23,8 @@ g5 = ["dep:cc"]
 name = "g5"
 path = "../infrared/lx7/main.rs"
 required-features = ["g5"]
+
+# The instruction loop crosses the core, bus and chip crates on every tick.
+[profile.release]
+lto = "fat"
+codegen-units = 1
