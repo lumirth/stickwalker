@@ -94,7 +94,7 @@ fn main() {
             preferences::start(cx);
             let keys = [
                 shortcut("secondary-w", CloseWindow, None, cx),
-                shortcut("escape", CloseWindow, Some("About"), cx),
+                shortcut("escape", CloseWindow, Some("About || DiodeGuide"), cx),
                 shortcut("secondary-e", EditPalette, Some("Stickwalker"), cx),
                 shortcut("secondary-q", Quit, None, cx),
                 shortcut("secondary-o", ImportEeprom, Some("Stickwalker"), cx),

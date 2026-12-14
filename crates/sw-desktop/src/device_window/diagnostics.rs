@@ -14,20 +14,7 @@ pub(super) fn open(cx: &mut App) {
     {
         return;
     }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(380.), px(230.)),
-            cx,
-        ))),
-        app_id: Some(APP_ID.into()),
-        is_resizable: false,
-        titlebar: Some(TitlebarOptions {
-            title: Some("Diagnostics".into()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
+    let options = menus::utility_options("Diagnostics", 380., 230., cx);
     match gpui_kit::open_window(options, cx, |w, cx| {
         cx.new(|cx| {
             preferences::apply(w, cx);

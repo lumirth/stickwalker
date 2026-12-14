@@ -140,9 +140,26 @@ works backwards to the response needed in each geometry. At a 5 cm
 tip gap in the example below, 9 µW/cm² needs only 0.374 mW/sr
 **after** spectral weighting, or 2.34% relative response at 16 mW/sr.
 
-## Aim the optics
+## Fitting the BPV10NF
 
-Look straight into the connector with the screen uppermost. The column
+**Leave about 6 mm of each leg for the first fit.** Measure from the
+black rim. The [assembly photos](https://kukas.me/stickwalker/) show
+roughly 5 mm after trimming. Starting a millimeter longer leaves room
+to adjust until the rim sits against the Stick.
+
+The little widening on each lead gives us a scale along the same axis
+as the cut. From the lens tip to the far edge of that widening,
+[Vishay’s drawing, p. 4](https://www.vishay.com/docs/81503/bpv10nf.pdf#page=4)
+gives 11.9 mm. The tip to the rim measures 8.6 mm. In the
+[before and after photo](https://media.kukas.me/i/86ce453f-3b54-4c68-8ef2-1995aecaccaf/image.webp),
+the trimmed part spans about 824 pixels, with 708 pixels to the far
+edge of the widening. That gives $11.9 × 824/708 - 8.6 ≈ 5.3$ mm
+of exposed leg. The [second view](https://media.kukas.me/i/2c3b518a-f29f-4037-b55b-12e98409768a/image.webp)
+gives $11.9 × 376/328 - 8.6 ≈ 5.0$ mm. Both drawing dimensions
+carry ±0.3 mm, so use the [seated diode](../../crates/sw-desktop/assets/diode-fit.webp)
+as the final check.
+
+Hold the Stick screen up with the holes facing you. The column
 at the emitter end holds G5 above GND. The **flat** on the BPV10NF
 marks the cathode. Put it toward the screen (G5). The longer uncut
 lead is the anode and goes to GND. Trim the legs and seat the diode.
@@ -150,6 +167,8 @@ The label in the [K150 guide, pp. 1 and 12](../../SOURCES.md#board)
 shows the same pair as G5 and GND, Hat2 positions 2 and 1. Use the
 signal names to cross to the schematic, which numbers CN2 from the
 other end. See [Vishay p. 4 and the K150 shell](../../SOURCES.md#board).
+
+## Aim the optics
 
 The shell is 24 mm wide. The 8-column header on 2.54 mm pitch puts
 the first column 8.89 mm from center. The emitter aperture runs

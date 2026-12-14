@@ -69,7 +69,7 @@ leaves ample room under the roughly 5 mA drive. A reversed diode
 conducts forward, holding the pin near ground. If both checks read low
 the Stick stops driving and the game reports a connection error. An empty socket
 can still charge. Use **Stick Settings → Diode guide** to check the
-[orientation](hardware/infrared.md#aim-the-optics).
+[orientation](hardware/infrared.md#fitting-the-bpv10nf).
 
 The plot identifies the exact turn you can replay. Usually that’s
 the final listen. If a failed reply sends the Stick back into discovery

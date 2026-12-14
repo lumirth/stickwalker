@@ -114,26 +114,30 @@ pub fn forward_device_actions(root: Div, owner: AnyWindowHandle) -> Div {
         ],
     )
 }
+pub fn utility_options(title: &'static str, width: f32, height: f32, cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(width), px(height)),
+            cx,
+        ))),
+        app_id: Some(APP_ID.into()),
+        is_resizable: false,
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 pub fn open_about(cx: &mut App) {
     if let Some(handle) = cx.global::<AppState>().about
         && handle.update(cx, |_, w, _| w.activate_window()).is_ok()
     {
         return;
     }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(284.), px(222.)),
-            cx,
-        ))),
-        app_id: Some(APP_ID.into()),
-        is_resizable: false,
-        titlebar: Some(TitlebarOptions {
-            title: Some("About Stickwalker".into()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
+    let options = utility_options("About Stickwalker", 284., 222., cx);
     if let Ok((handle, _)) = gpui_kit::open_window(options, cx, |w, cx| {
         cx.new(|cx| {
             preferences::apply(w, cx);

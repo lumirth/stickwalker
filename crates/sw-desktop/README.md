@@ -18,7 +18,7 @@ To install firmware from a file, drag a `.swfw` package onto the window, or choo
 
 ## Diagnostics
 
-Choose **Diode Guide** to see how the BPV10NF fits into the socket. The guide works before you plug in a Stick.
+Open **Diode Guide** before connecting the Stick. The three tabs show where to cut the legs, which holes to use and how the diode should fit. The [assembly photos](https://kukas.me/stickwalker/) are included in Desktop and work offline.
 
 Open **Device → Diagnostics** to see the last connection on the selected Stick. Choose **Export Report…** before another attempt or a restart. The Stick keeps the latest attempt in memory, including during ordinary screen sleep. You can connect the USB cable after playing.
 

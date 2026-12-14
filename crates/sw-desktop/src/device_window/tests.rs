@@ -573,3 +573,48 @@ fn diagnostics_opens_the_report_picker_for_the_selected_attempt(cx: &mut TestApp
     cx.dispatch_action(window, crate::ShowDiagnostics);
     click_diagnostics(cx, &view, "copy-details");
 }
+
+#[gpui_kit::test]
+fn guide_works_before_usb_setup_and_after_connecting(cx: &mut TestAppContext) {
+    use gpui_kit::VisualTestContext;
+    let (window, view) = open_device(cx);
+    let mut main = VisualTestContext::from_window(window, cx);
+    let click = |ui: &mut VisualTestContext, selector| {
+        ui.update(|w, cx| w.draw(cx).clear(cx));
+        let bounds = ui
+            .debug_bounds(selector)
+            .expect("Keep the guide controls accessible");
+        ui.simulate_click(bounds.center(), Default::default());
+        ui.run_until_parked();
+    };
+
+    for state in [1, 4] {
+        main.update(|w, cx| view.update(cx, |v, cx| v.show_state(state, w, cx)));
+        click(&mut main, "open-guide");
+        let guide = cx.update(|cx| view.read(cx).guide.expect("Open the diode guide"));
+        let mut ui = VisualTestContext::from_window(guide, cx);
+        assert!(
+            ui.debug_bounds("diode-trim.webp").is_some(),
+            "Start with the uncut diode"
+        );
+        for (tab, photo) in [
+            ("3. Check fit", "diode-fit.webp"),
+            ("2. Insert", "diode-insert.webp"),
+            ("1. Trim", "diode-trim.webp"),
+        ] {
+            click(&mut ui, tab);
+            let copy = ui
+                .debug_bounds(photo)
+                .expect("Show the photo and instructions for the selected step");
+            let size = ui.update(|w, _| w.viewport_size());
+            assert!(
+                copy.right() <= size.width && copy.bottom() <= size.height,
+                "Wrap the instructions beside the photo and leave room for the whole step"
+            );
+        }
+        click(&mut main, "open-guide");
+        assert_eq!(cx.windows().len(), 2, "Reuse the existing guide");
+        click(&mut ui, "guide-done");
+        assert_eq!(cx.windows(), vec![window], "Done closes only the guide");
+    }
+}

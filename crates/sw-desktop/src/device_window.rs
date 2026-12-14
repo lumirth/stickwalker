@@ -1,4 +1,5 @@
 mod diagnostics;
+mod guide;
 mod install;
 pub(crate) mod render;
 #[cfg(all(test, debug_assertions))]
@@ -58,7 +59,7 @@ pub struct StickView {
     pub(super) live_update: Option<AppUpdate>,
     exit: ExitState,
     local_error: Option<String>,
-    guide: bool,
+    guide: Option<AnyWindowHandle>,
     device_mac: Option<String>,
     connection_epoch: u64,
     next_revision: u64,
@@ -209,7 +210,7 @@ impl StickView {
             next_revision: 0,
             pending_revision: None,
             pending_install: None,
-            guide: false,
+            guide: None,
             latest_check: CheckFeedback::Firmware,
             updates,
             _subscriptions: subscriptions,

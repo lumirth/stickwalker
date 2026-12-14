@@ -75,72 +75,7 @@ impl StickView {
             .border_t_1()
             .border_color(cx.theme().border)
     }
-    fn guide_button(&self, cx: &Context<Self>) -> Button {
-        Button::new("diode-guide")
-            .label("Diode Guide")
-            .small()
-            .disabled(self.locked())
-            .on_click(cx.listener(|v, _, _, cx| {
-                v.guide = true;
-                cx.notify();
-            }))
-    }
-
-    fn guide_panel(&self, cx: &Context<Self>) -> AnyElement {
-        let steps = [
-            "Mark the longer leg near the base, then trim both legs. Leave them a little long at first.",
-            "Bend the legs slightly inward so they grip the sockets.",
-            "Insert the diode with the marked leg in GND and the flat edge on the G5 side. If the diode sticks out, trim a little more until it sits flat against the Stick. Don’t force it.",
-        ];
-        div()
-            .v_flex()
-            .gap_2()
-            .p_4()
-            .child(
-                div()
-                    .h_flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("Diode Guide"),
-                    )
-                    .child(
-                        Button::new("guide-back")
-                            .small()
-                            .label("Done")
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.guide = false;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_center()
-                    .child(img("diode.svg").w(px(330.)).h(px(112.))),
-            )
-            .children(steps.into_iter().enumerate().map(|(i, step)| {
-                div()
-                    .flex()
-                    .line_height(px(18.))
-                    .child(div().w_5().flex_shrink_0().child(format!("{}.", i + 1)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .debug_selector(move || format!("guide-step-{i}"))
-                            .child(step),
-                    )
-            }))
-            .into_any_element()
-    }
-
     fn device_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.guide && !self.locked() {
-            return self.guide_panel(cx);
-        }
         if let ConnectionState::Flashing {
             title,
             step,
@@ -600,28 +535,6 @@ mod tests {
         AppContext, Bounds, Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions,
         px, size,
     };
-
-    #[gpui_kit::test]
-    fn diode_instructions_wrap_at_minimum_width(cx: &mut TestAppContext) {
-        let (window, view) = crate::device_window::tests::open_device(cx);
-        let minimum = size(px(460.), px(370.));
-        cx.simulate_window_resize(window, minimum);
-        let mut ui = VisualTestContext::from_window(window, cx);
-        ui.update(|w, cx| {
-            view.update(cx, |v, cx| {
-                v.guide = true;
-                cx.notify();
-            });
-            w.draw(cx).clear(cx);
-        });
-        for step in ["guide-step-0", "guide-step-1", "guide-step-2"] {
-            let bounds = ui.debug_bounds(step).unwrap();
-            assert!(
-                bounds.right() <= minimum.width,
-                "Let the diode instructions wrap within the window. Set min_w_0 on the text column."
-            );
-        }
-    }
 
     #[gpui_kit::test]
     fn footer_prioritizes_firmware_activity_and_blocking_app_updates(cx: &mut TestAppContext) {
