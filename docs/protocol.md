@@ -24,6 +24,12 @@ See the walker [packet builder and receiver](../pokewalker/upstream/src/support/
 1. A walker's `IrBegin` sends the single byte `FC` (`56` on the wire).
    Both walkers probe. The one that hears the other's probe while probing
    answers `FA/02`. The DS normally listens and answers `FA/01`.
+   A probe arriving during the walker's random wait can sit in the UART.
+   The walker transmits its own `FC` before servicing that byte. In the
+   [late arrival case](../infrared/qualify/field.c) the two writes are
+   only 66 µs apart. During discovery the Stick accepts a lone `FC` or
+   the complete `FC` followed by a checksummed `FA/02` in one listen.
+   In the latter case the walker has already answered. Send `F8/02`.
 2. The probing walker answers either with `F8/02`. Each handshake packet
    carries the **sender's own** four token bytes. The walker starts from
    its PRNG state, the DS from the low word of `OS_GetTick`. Both use the

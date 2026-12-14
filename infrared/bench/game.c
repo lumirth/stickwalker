@@ -605,7 +605,41 @@ static void check_observer(void) {
     assert(transfer_error(NULL, IR_PHASE_INITIATOR, &t, NULL, tx, 5, rx, 3));
 }
 
+static bool expect_probe(void *arg, const uint8_t *wire, unsigned n) {
+    TrialGame *t = arg;
+    ++t->attempts;
+    assert(n == 1 && wire[0] == 0x56 && "Only answer a complete, intact walker reply after FC");
+    return true;
+}
+
+static int bad_opening(void *arg, uint8_t *wire, unsigned timeout) {
+    TrialGame *t = arg;
+    if (t->heard++)
+        return PW_IR_CANCELLED;
+    // A real probe followed by either the wrong speaker or a damaged reply.
+    memset(wire, 0xaa, 9);
+    wire[0] ^= 0xfc;
+    wire[1] ^= 0xfa;
+    wire[2] ^= t->fault == BAD_SUM ? 2 : 1;
+    reseal(wire + 1, 8);
+    if (t->fault == BAD_SUM)
+        wire[8] ^= 1;
+    return 9;
+}
+
+static void reject_joined_reply(Fault fault) {
+    TrialGame t;
+    init(&t, 33, 800);
+    t.fault = fault;
+    t.host.receive = bad_opening;
+    t.host.send = expect_probe;
+    enter(&t);
+    assert(t.attempts == 2 && t.host.outcome == PW_IR_UNCHANGED);
+}
+
 void check_game(void) {
+    reject_joined_reply(CLEAN);
+    reject_joined_reply(BAD_SUM);
     check_observer();
     const DsMode modes[] = {DS_SEND, DS_UPDATE, DS_COLLECT, DS_RETURN};
     for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {

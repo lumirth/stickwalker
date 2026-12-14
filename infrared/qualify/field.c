@@ -120,6 +120,24 @@ void cards(unsigned id, const char *cost, double noise_mv, bool lumped) {
     }
 }
 
+// The Stick joins while the walker is waiting to transmit again. The
+// walker sends its probe, then answers the one that arrived during that
+// wait. Both trains fall in one listen. Score from the Stick's arrival.
+void delayed_arrival(void) {
+    Fixture f = draw(52811298, true, false, false, 2);
+    f.path.stagger = 810000;
+    f.path.cm = 5;
+    f.path.lateral = f.path.height = f.path.yaw = 0;
+    f.path.drive[0] = f.path.drive[1] = 1;
+    f.intensity = fixture().intensity;
+    f.response = fixture().response;
+    uint8_t before[65536], after[65536];
+    start_walk(before, f.seed, 33);
+    Score o = play(&f, prices(GRID), 0, false, before, after);
+    assert(o.accepted && o.tx == 27 && !o.invalid && !o.wrong &&
+           "Recognize the complete walker reply beside its probe on the first shared turn");
+}
+
 static void heading(void) {
     puts("trial,mode,side,price,cm,x,y,yaw,window,dc,drift,version,width,filtered,original_rx,"
          "original_tx,g5,partner,original,original_extra,accepted,probes,role,invalid,wrong,tx,"

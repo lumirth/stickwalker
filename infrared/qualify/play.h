@@ -24,6 +24,7 @@ Score play(const Fixture *f, Service price, unsigned mode, bool refusal, const u
 typedef enum { FIELD, FRINGE, WEAK, GLARE, DISTANCE, BEARING, DOME, TILT, SHADE } Study;
 void field(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped,
            Study study);
+void delayed_arrival(void);
 void matches(void);
 void route(void);
 void trips(unsigned first, unsigned count, const char *timing, double noise_mv, bool lumped);

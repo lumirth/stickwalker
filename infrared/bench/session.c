@@ -25,6 +25,8 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
     assert(start >= e->tx_end && "Specify arbitration for overlapping writes from one unit");
     // Keep a second queued cartridge write in the same half-duplex interval.
     if (!append) {
+        e->previous_bytes = e->written;
+        e->previous_start = e->tx_start;
         e->output.count = e->signal.next = 0;
         e->tx_start = start;
         e->written = 0;

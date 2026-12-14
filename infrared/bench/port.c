@@ -312,14 +312,17 @@ unsigned port_result(Port *p) {
     return p->remote->cart ? p->cartridge.game.result
                            : (p->original.done ? (p->original.state.irResult ? 1 : 15) : 0);
 }
-bool port_matches(const Port *p, const uint8_t *wire, unsigned n) {
-    const Endpoint *remote = p->remote;
-    if (remote->written != n)
-        return false;
-    for (unsigned i = 0; i < n; ++i)
-        if (wire[i] != remote->ledger[i].data || remote->ledger[i].end > p->now)
-            return false;
-    return true;
+bool port_matches(const Port *p, uint64_t opened, const uint8_t *wire, unsigned n) {
+    const Endpoint *e = p->remote;
+    const Stream *out = &p->partner.sent;
+    double begin = opened / (240. * p->clock);
+    // Two peer writes can land inside one listen. Use their actual
+    // times and bytes, independently of what the game will accept.
+    unsigned published = e->written;
+    if (e->previous_start >= begin)
+        published += e->previous_bytes;
+    return e->tx_start >= begin && e->tx_end <= p->now && n == published && n <= out->len &&
+           !memcmp(wire, out->data + out->len - n, n);
 }
 
 unsigned port_probes(const Port *p) {

@@ -54,7 +54,7 @@ unsigned port_sample(Port *p, const Program *program);
 void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count);
 unsigned port_result(Port *p);
 // Compare a publication to the peer ledger after the receiver has decided.
-bool port_matches(const Port *, const uint8_t *wire, unsigned n);
+bool port_matches(const Port *, uint64_t opened, const uint8_t *wire, unsigned n);
 unsigned port_probes(const Port *);
 unsigned port_role(const Port *);
 double port_request(const Port *);

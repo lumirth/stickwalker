@@ -63,6 +63,8 @@ typedef struct {
         bool last, matched;
     } ledger[184];
     unsigned written, wrong, phantom, decoded;
+    unsigned previous_bytes;
+    double previous_start;
     Part part;
     Detector detector;
     Clock clock;

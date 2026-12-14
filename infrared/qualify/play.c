@@ -158,7 +158,7 @@ static int read_light(void *context, uint8_t *wire, unsigned timeout) {
             heard(p->other, begin, p->ready, wire, n);
         else {
             observe_bytes(&p->traffic->received, wire, n);
-            o->wrong += !port_matches(p->port, wire, n);
+            o->wrong += !port_matches(p->port, begin, wire, n);
         }
     } else if (n < 0)
         o->invalid++;

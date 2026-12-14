@@ -113,7 +113,7 @@ static bool closed_together(const Link *l, unsigned n)
   }
 }
 
-static int read_burst(Link *l, u32 wait_us)
+static int read_burst(Link *l, u32 wait_us, bool probing)
 {
   int n = pw_host_ir_receive(l->frame, wait_us);
   if (!l->finishing && pw_host_ir_cancel()) n = PW_IR_CANCELLED;
@@ -122,6 +122,14 @@ static int read_burst(Link *l, u32 wait_us)
   if (n > PW_IR_CAPACITY) return PW_IR_INVALID;
   for (int i = 0; i < n; ++i) l->frame[i] ^= PW_IR_TRANSPORT_XOR;
   if (n == 1 && l->frame[0] == PROBE) return n;
+  // A walker can receive our probe during its random wait. It sends
+  // its own probe before answering ours. Keep the complete FA/02 and
+  // validate it just like a standalone response.
+  if (probing && n == 1 + IR_HEADER_BYTES && l->frame[0] == PROBE &&
+      l->frame[1] == RESPONSE && l->frame[2] == IR_WALKER_PARAMETER) {
+    memmove(l->frame, l->frame + 1, IR_HEADER_BYTES);
+    n = IR_HEADER_BYTES;
+  }
   if (l->frame[0] == IR_CMD_PEER_ALREADY_RECORDED && n == 8 && intact(l->frame, n) &&
       !memcmp(l->frame + 4, &l->token, 4)) l->result = IR_RESULT_PEER_ALREADY_SEEN;
   if (closed_together(l, n)) n -= 8;
@@ -132,7 +140,7 @@ static int read_burst(Link *l, u32 wait_us)
 
 static bool receive(Link *l)
 {
-  return read_burst(l, WAIT_US) >= IR_HEADER_BYTES && !memcmp(l->frame + 4, &l->token, 4);
+  return read_burst(l, WAIT_US, false) >= IR_HEADER_BYTES && !memcmp(l->frame + 4, &l->token, 4);
 }
 
 static bool packet(const Link *l, u8 cmd, u8 arg, unsigned length)
@@ -456,12 +464,12 @@ static bool discover(Link *l)
     DisplaySelectBank(((pw_host_now_us() - l->start) / 500000) & 1);
     if (!pw_host_ir_send(&probe, 1)) return false;
     u32 backoff = attempt + 1 < ATTEMPTS ? ((phase >> 16) & 15u) * 96u : 0;
-    int n = read_burst(l, WAIT_US + (backoff * 1000000u >> 15));
+    int n = read_burst(l, WAIT_US + (backoff * 1000000u >> 15), true);
     if (n == PW_IR_CANCELLED) return false;
     if (n == 1) {
       heard = true;
       if (!reply(l, RESPONSE)) return false;
-      n = read_burst(l, WAIT_US);
+      n = read_burst(l, WAIT_US, false);
       if (n == PW_IR_CANCELLED) return false;
       if (n == 8 && packet(l, ACK, IR_WALKER_PARAMETER, 0)) {
         u32 theirs;
