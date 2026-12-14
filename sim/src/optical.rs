@@ -435,7 +435,7 @@ impl Drop for OpticalPeer {
 struct Timer {
     name: String,
     entry: u32,
-    back: Option<u32>,
+    back: Option<(u32, u32)>,
     start: u64,
     total: u64,
     peak: u64,
@@ -463,7 +463,10 @@ impl Timer {
             .collect()
     }
     fn visit(&mut self, pc: u32, cpu: &<S3 as Soc>::Core, tick: u64) {
-        if self.back == Some(pc) {
+        if self
+            .back
+            .is_some_and(|(addr, sp)| addr == pc && sp == cpu.get_ar(1))
+        {
             let elapsed = tick - self.start;
             self.calls += 1;
             if self.window != 0 {
@@ -477,10 +480,16 @@ impl Timer {
             self.back = None;
         }
         if pc == self.entry {
-            assert!(self.back.is_none(), "Time only nonrecursive functions");
             let link = cpu.get_ar(8);
             assert_eq!(link >> 30, 2, "Choose a CALL8 or CALLX8 callee");
-            self.back = Some((link & 0x3fff_ffff) | (pc & 0xc000_0000));
+            let caller = ((link & 0x3fff_ffff) | (pc & 0xc000_0000), cpu.get_ar(1));
+            // on_insn sees the PC before interrupt delivery. Returning to
+            // the same ENTRY with the same caller resumes its original bill.
+            if let Some(active) = self.back {
+                assert_eq!(active, caller, "Time only nonrecursive functions");
+                return;
+            }
+            self.back = Some(caller);
             self.start = tick;
             if self.name == "ir_decode" {
                 // Arguments three and four in the caller window are the
@@ -518,6 +527,23 @@ impl Timer {
             }
         );
     }
+}
+
+#[test]
+fn interrupt_before_entry_counts_once_and_costs_time() {
+    let mut cpu = <S3 as Soc>::Core::default();
+    cpu.set_ar(8, 0x8200_0300);
+    cpu.set_ar(1, 0x3fca_1000);
+    let mut timer = Timer {
+        entry: 0x4200_1000,
+        ..Timer::default()
+    };
+    timer.visit(timer.entry, &cpu, 100);
+    timer.visit(0x4037_0000, &cpu, 101);
+    timer.visit(timer.entry, &cpu, 140);
+    timer.visit(0x4200_0300, &cpu, 210);
+    assert_eq!((timer.calls, timer.total), (1, 110));
+    assert!(timer.back.is_none());
 }
 
 // Observe the same interval as the optical attachment. Boot and prior
