@@ -20,8 +20,10 @@ the margin around them. Do the substitution in both walker roles, then
 with two independently assembled Sticks. For the DS, first test the
 short refusal and then complete every action. Include both the ideal
 common sight line and the [actual spacing between the lenses](../docs/hardware/infrared.md).
-Give the Stick a trimmed diode. Aim the **gap** between the dome and
-the emitter at the other window.
+Give the Stick a trimmed diode. In `field`, align the gap between
+the diode and emitter with the other window. In `dome`, point the
+diode itself at that window as players do. Both must work wherever
+the original pair succeeds in the ordinary comparisons.
 
 Use the first clean attempt. A walker meeting needs one opening probe
 from each player, a DS transfer one from the walker. Keep the order of
@@ -48,7 +50,7 @@ succeed at the reference points. For joint variation keep the distance
 range, add up to 5.1 mm lateral and 3.4 mm vertical offset, and turn by
 up to 10°. Repeat with the turn in any direction and varied roll.
 Vary window transmission from 80 to 100% and the tip projection from
-8.6 to 11.9 mm. A separate comparison sights on the dome. This matters
+8.6 to 11.9 mm. The difference between the two aim points matters
 especially at short range where the angle between the two rays grows
 even as the light gets stronger.
 
@@ -183,12 +185,14 @@ sets on the 0.2.0 receiver, we count the two shared controls
 
 | Clean first attempts | Both | Original only | Stick only | Neither |
 | --- | ---: | ---: | ---: | ---: |
-| Ordinary comparisons | 24,059 | 0 | 15 | 3 |
-| Surrounding comparisons | 6,410 | 456 | 1,645 | 2,913 |
+| Ordinary comparisons | 26,747 | 0 | 15 | 3 |
+| Surrounding comparisons | 3,722 | 456 | 1,645 | 2,913 |
 
 The ordinary comparisons include 9,408 varied placements, 2,688 rotations,
 1,344 moving shadows, 3,500 meetings between two Sticks and **337 whole
-trips** of five actions each. All three joint misses came from a
+trips** of five actions each. Repeating 2,688 of the varied placements
+with the player aiming at the diode gave 2,688 clean first attempts
+on both sides. All three joint misses came from a
 0.9 mW/sr walker under `heavy`. They delivered 9.63–11.34 µW/cm²
 at G5 and 3.95–8.27 at the original. All 992 clean original visits at
 that intensity in the power sweep also worked first try on the Stick.
@@ -196,13 +200,13 @@ that intensity in the power sweep also worked first try on the Stick.
 We used thirteen sets during development. For a fresh test after
 packaging, take the first 32 bits of the application SHA-256, reduce
 modulo 99,000,000 and add one. Here `0x5b43ef16` starts the fourteenth
-set at assembly 46,178,775. All **1,714 new ordinary comparisons**
+set at assembly 46,178,775. All **1,906 new ordinary comparisons**
 worked first try on both sides. Outside that range the same set gave
-475 both, 35 original only, 101 Stick only and 205 neither.
+283 both, 35 original only, 101 Stick only and 205 neither.
 
-The surrounding comparisons include aiming at the dome (2,688 clean
-on both sides), lower drive, lower spectral gain and the outer parts
-of the distance, angle and power sweeps. Eighteen Stick substitutions
+The surrounding comparisons include lower drive, lower spectral
+gain and the outer parts of the distance, angle and power sweeps.
+Eighteen Stick substitutions
 finished after extra probes or imperfect reads. Another 3,351 did
 not finish. We checked retained outcomes throughout. There were no
 one-sided saves in these sweeps. To see one, try
@@ -240,17 +244,17 @@ saving it after the train.
 
 ### How long to hold still
 
-Medians in ms among the 24,059 matched first attempts. Measure from
+Medians in ms among the 26,747 matched first attempts. Measure from
 both players being on air to the last local outcome. The last column
 is the median of the **paired differences**. The [sender of FA](../docs/protocol.md)
 drives the walker transfer.
 
 | Action | Number | Originals | With Stick | Added time |
 | --- | ---: | ---: | ---: | ---: |
-| Stick sends FA | 7,054 | 652 | 851 | +181 |
-| Stick receives FA | 6,428 | 638 | 841 | +185 |
+| Stick sends FA | 7,980 | 652 | 850 | +180 |
+| Stick receives FA | 7,304 | 638 | 838 | +184 |
 | Two Sticks | 3,500 | 661 | 837 | +191 |
-| Game Card declines registration | 5,392 | 41 | 35 | −6 |
+| Game Card declines registration | 6,278 | 41 | 35 | −6 |
 | Pair and start a walk | 337 | 6,899 | 8,187 | +1,146 |
 | Meet during a walk | 337 | 772 | 936 | +173 |
 | Collect gifts | 337 | 1,495 | 1,682 | +179 |

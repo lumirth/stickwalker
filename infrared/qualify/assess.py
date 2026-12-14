@@ -100,10 +100,9 @@ def studies(full):
     ]:
         for clock in ("grid", "heavy"):
             yield Trial(name, deep if full else quick, clock)
+    # Repeat the same placements aiming at the visible diode as in the player guide.
+    yield Trial("dome", 192 if full else 32)
     if full:
-        # Repeat the field across other orientations and with a second
-        # aiming instruction. Keep the comparison to the diode visible.
-        yield Trial("dome", 192)
         yield Trial("tilt", 192)
         yield Trial("trips", 6, "grid")
         yield Trial("cards")
@@ -135,7 +134,7 @@ def verdict(name, row):
     elif name == "weak":
         required = float(row["source_mw_sr"]) >= 0.9
     else:
-        required = name not in ("fringe", "dome")
+        required = name != "fringe"
     return original, ok, required
 
 
@@ -285,7 +284,7 @@ def assess(trial, first, rows):
                         if k in r
                     )
                 )
-    if name not in ("fringe", "dome") and ordinary == 0:
+    if name != "fringe" and ordinary == 0:
         failures.append(
             "No successful original controls. Check the peer and placement."
         )

@@ -179,11 +179,13 @@ across the header and 3.4 mm in height. Use the center of the header
 opening for the diode axis. Its tip projects about 8.6–11.9 mm from
 the socket depending on seating. The silicon lies 4.4 mm behind the tip.
 
-**Use the gap between the two lenses as the center of the Stick's
-infrared window.** Line that spot up with the middle of the partner's
-window. Two people with Sticks can line up the gaps, screens up.
+**Aim the diode at the other infrared window.** With two Sticks, line
+up the diodes. At 5 cm, facing squarely, that gives each Stick 96% of
+the light it would receive with the gaps between lenses aligned. Center
+the cases instead and that falls to 21%. The diode gives players an
+easy landmark on the correct side of the case.
 
-Why does that little shift help? The lenses are 4.30 mm apart, with
+Why compare the gap as well? The lenses are 4.30 mm apart, with
 radii of 2.5 and 0.75 mm. The middle of the gap is 3.03 mm from the
 diode axis, toward the narrower beam. On the outgoing path the diode
 itself can shade the LED. Along the line between them, light from the
@@ -198,14 +200,16 @@ Run `infrared/run aiming`. Each entry below is incident µW/cm² per
 axial mW/sr from the left device, using a 10 mm tip projection, smooth
 component lobes and 90% transmission per original shell. Apply spectral
 response separately. Distance runs from the tip or window on one end
-to the tip or window on the other. Both screens face up.
+to the tip or window on the other. Both screens face up. The default
+aim point for this table is the gap on a Stick and the middle of the
+window on an original.
 
 | Facing pair | 2.5 cm gap | 5 cm | 10 cm |
 | --- | ---: | ---: | ---: |
 | Two originals | 129.6 | 32.40 | 8.10 |
 | Original to Stick | 92.50 | 29.38 | 8.18 |
 | Stick to original | 65.59 | 24.05 | 7.35 |
-| Two Sticks | 50.76 | 22.05 | 7.43 |
+| Two Sticks, gaps aligned | 50.76 | 22.05 | 7.43 |
 | Two Sticks, domes aligned | 45.55 | 21.17 | 7.33 |
 | Two Sticks, cases centered | 0.95 | 4.64 | 4.49 |
 

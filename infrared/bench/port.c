@@ -198,6 +198,8 @@ Port *port_new(const Fixture *f, unsigned mode) {
 
 Port *port_twin(const Setup *in, bool right) {
     Fixture f = mounted(in);
+    // Two Stick players line up the visible diode tips.
+    f.path.mount.sight = DIODES;
     f.right = right;
     return port_stick(&f);
 }

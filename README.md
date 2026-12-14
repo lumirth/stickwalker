@@ -16,7 +16,7 @@ Use **Connect** with a HeartGold or SoulSilver Game Card, an original Pokéwalke
 
 ![The lead beside the flat edge goes in G5. The longer lead, marked before trimming, goes in GND.](crates/sw-desktop/assets/diode.svg)
 
-Face the gap between the diode and the little onboard LED toward the other infrared window. Start about **5 cm** apart and hold still until both screens have finished. With two Sticks, line up the gaps.
+Point the diode at the Pokéwalker’s infrared window or the DS Game Card. With two Sticks, point the diodes at each other. Start about **5 cm** apart and hold still until both screens have finished.
 
 A little **×** beside the socket means the diode looks missing. **Arrows** mean to check for touching legs or a reversed diode. **Stick Settings → Diode guide** shows the wiring and checks it as you work.
 

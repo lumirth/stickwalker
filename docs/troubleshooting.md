@@ -2,10 +2,10 @@
 
 ## Connect
 
-**No response.** Point the top of the Stick at the infrared window.
-On a DS that window is in the Game Card. Start about 5 cm away.
-Aim the gap between the two lenses on the Stick. With a friend, press
-Center on **Connect** together and hold still until both screens finish.
+**No response.** Point the diode at the Pokéwalker’s infrared window
+or the DS Game Card from about 5 cm away. With two Sticks, line up
+the diodes. Keep the devices facing each other squarely. With a friend,
+press Center on **Connect** together and hold still until both screens finish.
 
 **Connection error.** Check the walk and gifts on both devices before
 trying again. A missed [final reply](protocol.md#what-a-timeout-can-tell-us)
@@ -23,8 +23,7 @@ what you tried and what both screens showed when [reporting a problem](https://g
 **If Connect works intermittently.** Turn the pair away from bright
 lamps or shade both devices. Some lamps flicker faster than you can
 see. Keep fingers clear of both windows and the space between them.
-With a Pokéwalker, try a little closer, about 4 cm, still aimed at the
-gap. [Why lighting and aim matter](../infrared/qualification.md#when-a-dim-walker-meets-a-bright-lamp)
+With a Pokéwalker, try moving a little closer, to about 4 cm. [Why lighting and aim matter](../infrared/qualification.md#when-a-dim-walker-meets-a-bright-lamp)
 
 **Check the diode.** Hold Power for 1.5 seconds with the screen on
 and select **Diode guide** in Stick Settings, or choose **Diode Guide**

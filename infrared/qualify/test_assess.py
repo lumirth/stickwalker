@@ -75,10 +75,13 @@ class Score(unittest.TestCase):
 
     def test_aim(self):
         miss = MEETING | {"accepted": "0"}
-        self.assertTrue(assess(Trial("tilt"), 601, [miss])[1])
-        summary, errors = assess(Trial("dome"), 601, [miss])
-        self.assertIn("original only 1", summary)
-        self.assertFalse(errors)
+        for study in ("tilt", "dome"):
+            with self.subTest(study=study):
+                summary, errors = assess(Trial(study), 601, [miss])
+                self.assertIn("original only 1", summary)
+                self.assertTrue(
+                    errors, "Require first-try matches when players aim at the diode"
+                )
 
     def test_both_players(self):
         pair = MEETING | {
@@ -197,6 +200,7 @@ class Score(unittest.TestCase):
         for full in (True, False):
             labels = [trial.label() for trial in studies(full)]
             self.assertEqual(len(labels), len(set(labels)))
+            self.assertIn("dome-grid", labels, "Check the aim taught in the player guide")
 
 
 class Studies(unittest.TestCase):
@@ -239,7 +243,7 @@ class Studies(unittest.TestCase):
         self.args.first += 2
         self.run_study("other")
         folder = self.root / "study"
-        with patch("qualify.review.studies", return_value=[self.trial]):
+        with patch(f"{__package__}.review.studies", return_value=[self.trial]):
             self.assertEqual(len(list(combine([folder]))), 1)
             with self.assertRaisesRegex(ValueError, "disjoint"):
                 list(combine([folder, folder]))
