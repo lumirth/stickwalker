@@ -64,6 +64,26 @@ static void settled(void) {
     }
 }
 
+// A smooth pulse can span adjacent banks. Inserting a recovery in the
+// middle takes away the evidence for a quiet count of five. A dip two
+// counts deep still carries data on the same moving background.
+static void quiet_between(void) {
+    unsigned p = 387, m = IR_RING - 1;
+    Receiver rx = {.period = p};
+    for (unsigned i = m - 8 - IR_HEAD; i < m + 100; i++)
+        put(i, p, 5);
+    put(m - 11, p, 2);
+    put(m - 6, p, 3);
+    put(m, p, 4);
+    put(m + 1, p, 4);
+    put(m + 2, p, 4);
+    assert(ir_decode(&rx, words, m - 8, m + 100, wire) == 1 && wire[0] == 0xfc &&
+           "Keep a continuous shallow valley across three banks");
+    put(m + 1, p, 5);
+    assert(ir_decode(&rx, words, m - 8, m + 100, wire) == 1 && wire[0] == 0xfe &&
+           "Use two valleys separated by one high to learn that quiet includes four");
+}
+
 // The light can move during our transmission. A read head centered
 // on five can come back to an entirely clipped pin. A flash has
 // a falling edge before the rise. Here we see only a rise.
@@ -134,6 +154,19 @@ static void adjacent(void) {
         put(40 + i, rx.period, pattern[i]);
     assert(ir_decode(&rx, words, 43, 100, wire) == 1 && wire[0] == 0xfe &&
            "Keep adjacent bright flashes separate across a tracking correction");
+
+    // The second shoulder follows a correction. Each three has
+    // five on both sides, yet the deeper minima are a whole bit apart.
+    rx.period = 393;
+    for (unsigned i = 0; i < 100; ++i)
+        put(i, rx.period, 5);
+    unsigned shoulder[] = {5, 4, 4, 4, 4, 0, 0, 4, 3, 3, 0, 0, 5, 4, 5};
+    for (unsigned i = 0; i < sizeof(shoulder) / sizeof(*shoulder); ++i)
+        put(31 + i, rx.period, shoulder[i]);
+    put(15, rx.period, 0);
+    put(16, rx.period, 0);
+    assert(ir_decode(&rx, words, 18, 100, wire) == 1 && wire[0] == 0xe7 &&
+           "Keep the two adjacent deep minima separate through an uneven recovery");
 }
 
 static void shallow(void) {
@@ -205,21 +238,31 @@ static void prefix(void) {
 static void separated(void) {
     const unsigned start = IR_RING + 19, period = 300;
     Receiver rx = {.period = period};
-    for (unsigned j = start - IR_HEAD; j < start + 100; ++j)
+    for (unsigned j = start - IR_HEAD; j < start + 560; ++j)
         put(j, period, 5);
-    put(start - IR_GAP / period - 2, period, 4);
+    // 1.25 µs per bank. No character bridges 300 µs of quiet.
+    put(start - 240, period, 4);
     put(start, period, 3);
     put(start + 7, period, 3);
     assert(ir_decode(&rx, words, start + 3, start + 100, wire) == 1 && wire[0] == 0xfe &&
-           "Apply the quiet interval to the leading hits before the trigger too");
+           "Ignore isolated jitter a whole packet gap before the trigger");
 
-    // The two earlier dips are nine banks apart. No data slot fits
-    // that spacing. A whole gap separates this noise from the reply.
-    put(start - IR_GAP / period - 23, period, 4);
-    put(start - IR_GAP / period - 14, period, 4);
+    // Nine banks between dips fit no data slot. Move this malformed
+    // prefix within 150 µs and it can belong to the same reply.
+    put(start - 249, period, 4);
     assert(ir_decode(&rx, words, start + 3, start + 100, wire) == 1 && wire[0] == 0xfe &&
            "Discard framing errors along with the hits before a complete packet gap");
-    put(start - IR_GAP / period + 12, period, 4);
+    put(start - 249, period, 5);
+    put(start - 240, period, 5);
+    put(start + 210, period, 4);
+    assert(ir_decode(&rx, words, start + 3, start + 331, wire) == 1 && wire[0] == 0xfe &&
+           "Isolated jitter in the closing silence cannot extend a packet");
+    put(start + 210, period, 3);
+    assert(ir_decode(&rx, words, start + 3, start + 540, wire) == 2 &&
+           wire[0] == 0xfe && wire[1] == 0xff &&
+           "Preserve a second triggered transmission inside the same listen");
+    put(start - 129, period, 4);
+    put(start - 120, period, 4);
     assert(ir_decode(&rx, words, start + 3, start + 100, wire) == PW_IR_INVALID &&
            "Keep the error when the malformed prefix belongs to the same reply");
 }
@@ -370,16 +413,25 @@ static void following_quiet(void) {
     assert(ir_decode(&rx, words, m + 3, m + 110, wire) == 1 && wire[0] == 0xff &&
            "One count of motion and one of rounding can explain a two-count rise");
 
+    put(m + 21, period, 4);
+    put(m + 24, period, 6);
+    assert(ir_decode(&rx, words, m + 3, m + 110, wire) == 1 && wire[0] == 0xfb &&
+           "The first four ends the correction and buys four readings to see a rebound");
+
     for (unsigned i = m; i < m + 110; ++i)
         put(i, period, 4);
     put(m, period, 2);
     put(m + 7, period, 3);
     put(m + 8, period, 3);
     put(m + 21, period, 2);
-    put(m + 60, period, 3);
-    put(m + 63, period, 3);
+    put(m + 90, period, 3);
+    put(m + 93, period, 3);
     assert(ir_decode(&rx, words, m + 3, m + 110, wire) == 1 && wire[0] == 0xfa &&
            "Both single and split flashes can establish the clock of an adjacent pair");
+    put(m + 60, period, 3);
+    put(m + 63, period, 3);
+    assert(ir_decode(&rx, words, m + 3, m + 110, wire) == 1 && wire[0] == 0xfb &&
+           "A similar dip halfway between the last data slot and stop contradicts flat quiet");
 
     // The tracker has just reached quiet. Only five samples of it
     // precede the first flash, which was too shallow to trigger.
@@ -394,8 +446,50 @@ static void following_quiet(void) {
            "Keep a whole bit before the triggering dip, including its left flank");
 }
 
+// With unit spacing an advance adds one high to an interior count.
+// Compare otherwise identical words when the adjustment was clipped,
+// when it actually took place and when the reads were wider apart.
+static void correction(void) {
+    const unsigned m = IR_RING - 20, period = 297;
+    Receiver rx = {.period = period, .gate.stride = 1};
+    for (unsigned i = m - IR_HEAD; i < m + 110; ++i)
+        put(i, period, i < m + 22 ? 4 : 5);
+    put(m, period, 2);
+    for (int i = 16; i < 21; i++) put(m + i, period, 3);
+    assert(ir_decode(&rx, words, m + 3, m + 110, wire) == 1 && wire[0] == 0xff &&
+           "Respect a two-count recovery when the requested move could have been clipped");
+    for (int i = 20; i < 110; ++i) {
+        unsigned index = (m + i) % IR_RING;
+        unsigned time = (m + i) * period - (i == 20 ? 2 : 4);
+        words[index] = (words[index] & 0xf000) | (time & IR_STAMP);
+    }
+    assert(ir_decode(&rx, words, m + 3, m + 110, wire) == 1 && wire[0] == 0xfb &&
+           "Three highs immediately after advancing mean two at the old delay");
+    rx.gate.stride = 2;
+    assert(ir_decode(&rx, words, m + 3, m + 110, wire) == 1 && wire[0] == 0xff &&
+           "A half-read step need not change the count");
+}
+
+static void isolated_start(void) {
+    const unsigned m = IR_RING - 1, p = 297;
+    Receiver rx = {.period = p};
+    for (unsigned i = m - IR_HEAD - 70; i < m + 240; ++i)
+        put(i, p, 4);
+    put(m - 70, p, 2);
+    put(m, p, 3);
+    put(m + 1, p, 3);
+    put(m + 70, p, 2);
+    put(m + 150, p, 3);
+    put(m + 153, p, 3);
+    assert(ir_decode(&rx, words, m - 67, m + 240, wire) == 3 &&
+           wire[0] == 0xff && wire[1] == 0xff && wire[2] == 0xff &&
+           "Use starts ten slots away to recognize a split start surrounded by darkness");
+}
+
 int main(void) {
     following_quiet();
+    correction();
+    isolated_start();
     moving_reference();
     split_flash();
     drift();
@@ -408,6 +502,7 @@ int main(void) {
     }
     arrival();
     settled();
+    quiet_between();
     adjacent();
     depth();
     shallow();

@@ -54,7 +54,7 @@ static unsigned highs(const uint16_t *ring, unsigned i) { return ring[i & (IR_RI
 // reference over the settled train. Tracking holds quiet in [4,6].
 // Allow the two shoulders to wander across that range. A depth of
 // five still leaves at least three counts of contrast.
-enum { FLANK = 8, LAG = 3 };
+enum { FLANK = 8, LAG = 3, CHARACTER_GAP = 200 * 240 };
 
 static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end, bool *broad)
 {
@@ -64,6 +64,16 @@ static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end, 
         if (q < floor) {
             unsigned p = highs(ring, j - LAG);
             if (p < floor) floor = q > p ? q : p;
+            // A valley, a recovery, then a second valley in three
+            // banks. Two flashes need a whole bit. A single smooth
+            // flash would also depress the bank in between. At least
+            // the shallower of these dips is plausible quiet.
+            if (q < floor) {
+                unsigned other = highs(ring, j - 2);
+                unsigned mid = highs(ring, j - 1);
+                if (other < floor && mid > q && mid > other)
+                    floor = q > other ? q : other;
+            }
         }
         // A split flash samples both sides of the recharge gap.
         // Three counts on one side and four on the other give at
@@ -139,6 +149,19 @@ static unsigned interval(const uint16_t *ring, unsigned i)
     return (ring[i & (IR_RING - 1)] - ring[(i - 1) & (IR_RING - 1)]) & IR_STAMP;
 }
 
+// Keep full-contrast traffic even across long gaps. In particular
+// two independent sends can meet in one buffer. Only scan for an
+// additional trigger when a late dip might be a separate burst.
+static bool triggered(const uint16_t *ring, unsigned i, unsigned end)
+{
+    for (; i + LAG < end; ++i) {
+        unsigned threshold = highs(ring, i) + IR_TRIGGER;
+        if (highs(ring, i - LAG) >= threshold && highs(ring, i + LAG) >= threshold)
+            return true;
+    }
+    return false;
+}
+
 // A shallow dip needs contrast at the same delay. A pair can
 // also borrow the bit clock from other flashes on a flat stretch.
 static bool shallow(const uint16_t *ring, unsigned start, unsigned i, unsigned end, unsigned q,
@@ -152,12 +175,17 @@ static bool shallow(const uint16_t *ring, unsigned start, unsigned i, unsigned e
         int last = 0;
         unsigned j = i + (step > 0 && pair);
         unsigned recent = 0xffff;
-        int reach = 2 * FLANK * period;
-        for (int dt = period; dt <= 11 * 6250 / 6; dt += period) {
+        int reach = 4 * FLANK * period;
+        // Include the neighboring starts even on a run of FFs.
+        // Two lows can fall on the clock by accident. Look for the
+        // same level between slots, where light cannot explain it.
+        for (int dt = period; dt <= 21 * 6250 / 6; dt += period) {
             j += step;
             if (j <= start || j >= end - 1 || interval(ring, j + (step < 0)) != (unsigned)period) {
-                // At least a bit and a half on each side.
-                if (dt * 2 < 6250) flat = false;
+                // Require quiet out to the midpoint of the adjacent
+                // slot on each side. Two confirming flashes can both
+                // come later if tracking just moved the reads.
+                if (6 * dt - 3 * period < 6250) flat = false;
                 break;
             }
             // One shoulder suffices to establish the second count of
@@ -191,6 +219,30 @@ static bool shallow(const uint16_t *ring, unsigned start, unsigned i, unsigned e
         }
     }
     return flat && matches >= 2;
+}
+
+// Four lows in a row can move the reads by one instruction per bank.
+// A flash during the adjustment can show up as a late recovery.
+static bool recovery(const Receiver *rx, const uint16_t *ring, unsigned i, uint32_t before,
+                     uint32_t right, unsigned q, uint32_t bias, bool broad)
+{
+    if (!(before & 0xccccccccu)) return false; // still climbing off a rail
+    if (q < 4 && !(before & 0xccc) && (right >> 28) >= q + 3)
+        return true; // even allowing one count for the adjustment
+    if (before & IR_EARLY) return false;
+    // At four or higher the next four banks cannot move toward
+    // more highs. A rise of two anywhere there is enough.
+    if (q >= 4) return (right + bias) & 0x88880000u;
+
+    // Did we actually move? At unit stride a three after an advance
+    // would have been a two at the old delay. Compare to the last
+    // quiet count before those four lows. Require a visible change
+    // of cadence in the right direction on the first correction.
+    unsigned old = (before >> 16) & 15;
+    if (broad || old < 4 || old >= 7 || rx->gate.stride != 1) return false;
+    int change = (int)interval(ring, i - 1) - (int)interval(ring, i);
+    int shift = change * ir_direction(rx->gate);
+    return shift == 1 || shift == 2;
 }
 
 int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, unsigned end,
@@ -250,12 +302,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
             if (q >= ceiling) continue;
             uint32_t bias = (6 - q) * ones;
             if (!((before + bias) & (ones << 3)) || !((right + bias) & (ones << 3))) {
-                // Four lows in a row move the reads toward more
-                // highs by at most one count. A jump of three back
-                // up from a dip still leaves two counts of contrast.
-                bool rebound = q < 4 && !(before & 0xccc) && (before & 0xccccc000u) &&
-                               (right >> 28) >= q + 3;
-                if (!rebound) {
+                if (!recovery(rx, ring, i, before, right, q, bias, broad)) {
                     unsigned next = right >> 28;
                     bool pair = next == q;
                     if (broad || q > 5 || (before & 15) <= q || next < q ||
@@ -266,13 +313,26 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
                 }
             }
         }
+        // In a strong train keep the local bottoms. Two banks to
+        // either side is under half a bit even at maximum cadence.
+        // A sloping shoulder can otherwise join two adjacent zeros.
+        if (broad && q >= 2) {
+            unsigned cut = q - 1;
+            if ((before & 15) < cut || ((before >> 4) & 15) < cut ||
+                (right >> 28) < cut || ((right >> 24) & 15) < cut)
+                continue;
+        }
         if (begin >= 0 && t - last > 960) {
-            // A shallow hit cannot extend the sampler's deadline. While
-            // looking back, discard the entire earlier burst at a full
-            // gap, including any framing error in those weak hits.
-            if (i <= first && t - last > IR_GAP) {
+            // Every character starts with light. Even 100 µs
+            // between cartridge writes plus one slow character
+            // leaves room for rounding within 200 µs. Separate
+            // weak activity outside the triggered burst at either end.
+            bool separate = t - last > CHARACTER_GAP;
+            if (separate && i <= first) {
                 train.n = 0;
                 invalid = false;
+            } else if (separate && !triggered(ring, i, end)) {
+                break;
             } else if (!invalid && !mark(&train, (begin + last) / 2)) {
                 if (i > first) return PW_IR_INVALID;
                 invalid = true;
