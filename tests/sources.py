@@ -4,6 +4,7 @@ import hashlib
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,33 @@ from tools import lint_text, sources
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_trim_drawing(self):
+        """Measure the two lead profiles in mm before the illustration is scaled."""
+        path = sources.ROOT / "crates/sw-desktop/assets/diode-trim.svg"
+        parts = {node.get("id"): node for node in ET.parse(path).iter()}
+        fix = "Use nominal BPV10NF dimensions from Vishay 81503 p. 4, including the asymmetric anode shoulder"
+        for lead, length, shoulder, center in (
+            ("cathode", 34.9 - 1.5, 1.0, -1.27),
+            ("anode", 34.9, 0.8, 1.27),
+        ):
+            points = [tuple(map(float, xy.split(","))) for xy in parts[lead].get("points").split()]
+            xs, ys = zip(*points)
+            self.assertAlmostEqual(min(xs), 8.6, msg=fix)
+            self.assertAlmostEqual(max(xs), length, msg=fix)
+            tip = [y for x, y in points if x == max(xs)]
+            self.assertAlmostEqual(max(tip) - min(tip), 0.63, msg=fix)
+            self.assertAlmostEqual((max(tip) + min(tip)) / 2, center, msg=fix)
+            self.assertAlmostEqual(max(ys) - min(ys), shoulder, msg=fix)
+            if lead == "anode":
+                self.assertAlmostEqual(max(ys), max(tip), msg=fix)
+
+        band = parts["first-cut"]
+        start = float(band.get("x")) - 8.6
+        end = start + float(band.get("width"))
+        fix = "Shade the full 6–7 mm first-cut range measured from the rim"
+        self.assertAlmostEqual(start, 6, msg=fix)
+        self.assertAlmostEqual(end, 7, msg=fix)
+
     def test_local_links(self):
         with tempfile.TemporaryDirectory() as directory:
             guide = Path(directory) / "guide.md"

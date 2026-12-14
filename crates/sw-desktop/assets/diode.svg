@@ -1,44 +1,66 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="304" viewBox="0 0 400 152">
-  <title>BPV10NF flat side to G5, marked leg to GND. Face the socket toward you with the screen facing up.</title>
-  <rect width="400" height="152" rx="9" fill="#dfebdf"/>
-  <!-- End view of the 24 x 15 mm StickS3 and side view of the diode, both at 8 units/mm. -->
-  <g transform="translate(193 15)" stroke="#192933" stroke-width="2.6" stroke-linejoin="round">
-    <rect width="192" height="120" rx="10" fill="#4e5c61"/>
-    <rect width="192" height="43" rx="9" fill="#6b7779"/>
-    <path d="M1 43H191"/>
-    <path d="M24 0H168" stroke="#1e9ec4" stroke-width="5" stroke-linecap="round"/>
-    <rect x="32.56" y="61.92" width="26.88" height="16.48" rx="2" fill="#2e373e"/>
-    <circle cx="46" cy="70.16" r="6" fill="#f3f3cd" stroke-width="1.5"/>
-    <rect x="134.16" y="61.92" width="26.88" height="16.48" rx="2" fill="#0c181d"/>
-    <path d="M80 56V68M96 56V68M112 56V68" stroke-width="7" stroke-linecap="round"/>
-    <rect x="14.72" y="77.1" width="162.56" height="40.64" rx="2" fill="#33434c"/>
-    <!-- Eight pairs on 2.54 mm centers. -->
-    <g transform="translate(24.88 87.26)" stroke="none" fill="#111e22">
-      <rect x="-6" y="-6" width="12" height="12" stroke="#ffd078" stroke-width="2.5"/>
-      <rect x="-6" y="14.32" width="12" height="12" stroke="#66e6e2" stroke-width="2.5"/>
-      <path d="M14.32 -6h12v12h-12zM34.64 -6h12v12h-12zM54.96 -6h12v12h-12zM75.28 -6h12v12h-12zM95.6 -6h12v12h-12zM115.92 -6h12v12h-12zM136.24 -6h12v12h-12z"/>
-      <path d="M14.32 14.32h12v12h-12zM34.64 14.32h12v12h-12zM54.96 14.32h12v12h-12zM75.28 14.32h12v12h-12zM95.6 14.32h12v12h-12zM115.92 14.32h12v12h-12zM136.24 14.32h12v12h-12z"/>
+  <title>BPV10NF lead ends and StickS3 socket. The leg beside the flat goes in G5, the marked leg in GND.</title>
+  <rect width="400" height="152" fill="#f5f7f9"/>
+  <path d="M200 13V139" stroke="#ccd4dc" stroke-width=".65"/>
+
+  <!-- Vishay 81503 p. 4. Enlarged lead end, in mm. The flat is tangent to the 5 mm barrel. -->
+  <g transform="translate(106 65) scale(16)">
+    <path d="M-2.5 -1.41973A2.875 2.875 0 1 1 -2.5 1.41973Z" stroke="#111c28" stroke-width=".065" fill="#253343"/>
+    <path d="M-2.5 -1.41973V1.41973" stroke="#c46900" stroke-width=".16"/>
+    <g fill="#e6ebf0" stroke-width=".13">
+      <rect x="-1.585" y="-.25" width=".63" height=".5" stroke="#ffb44c"/>
+      <rect x=".955" y="-.25" width=".63" height=".5" stroke="#66e5d8"/>
     </g>
   </g>
-  <g transform="translate(16 69) scale(.8)" stroke-linejoin="round" stroke-linecap="round">
-    <g fill="#647784">
-      <path d="M85 -16.7H108V-17.7H119V-15.85H146V-9.55H119V-7.7H108V-8.7H85Z"/>
-      <path d="M85 8.7H108V7.7H119V9.55H146V15.85H119V17.7H108V16.7H85Z"/>
-    </g>
-    <path d="M87 -14H145M87 11.5H145" stroke="#e5e9eb" stroke-width="1.9"/>
-    <path d="M96 8.7H102V16.7H96Z" fill="#101a24"/>
-    <!-- R2.45 lens, 5 mm barrel, 1 mm flange. Flat on the cathode side. -->
-    <path d="M86 -25H76L24.5 -24.5A24.5 24.5 0 0 0 24.5 24.5L76 25V28.75H86Z" fill="#253748"/>
-    <path d="M85 -24H76L24.5 -23.5A23.5 23.5 0 0 0 24.5 23.5L77 24V27.75H85Z" fill="none" stroke="#14262f" stroke-width="2"/>
-    <path d="M76 -24V24M69 -16V18H55" fill="none" stroke="#14262f" stroke-width="3"/>
-    <path d="M10 -12Q16 -19 26 -19H57" fill="none" stroke="#8496a7" stroke-width="4"/>
-    <path d="M21 -2V3M50 -2V3M31 4q4.5 7 9 0" fill="none" stroke="#f7f3e3" stroke-width="3.5"/>
+  <g fill="none" stroke="#925106">
+    <path aria-label="FLAT" transform="translate(18 60)" stroke-width="1.25"
+          d="M0 10V.6H6M0 5H5M9 0V9.4H15M17 10L20.5 .5H21.2L24.7 10M18.1 7H23.6M25 .6H33M29 .6V10"/>
+    <path d="M55 65H62"/>
   </g>
-  <g fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M81 22V41M75 35L81 41L87 35" stroke="#855119"/>
-    <path d="M134 58.84C163 58.84 163 102.26 210 102.26" stroke="#996018"/>
-    <path d="M134 79.16C157 79.16 163 122.58 210 122.58" stroke="#137270"/>
-    <path d="M148 36h-9v12h9v-5h-4m19-7h-9v6h9v6h-9" stroke="#70420e"/>
-    <path d="M124 102h-9v12h9v-5h-4m10 5v-12l9 12v-12m6 0h6l3 3v6l-3 3h-6Z" stroke="#116261"/>
+
+  <!-- K150 shell end, in mm, rotated to match the assembly photo. The clear window is beside G5. -->
+  <g transform="translate(245 122) rotate(-90) scale(4.7)" stroke="#344556" stroke-width=".19">
+    <rect x="6.25" y=".1" width="11.5" height="1.8" rx=".6" fill="#3194cc"/>
+    <rect y="1.25" width="24" height="13.75" rx="1.3" fill="#d2dae1"/>
+    <path d="M0 5.7H24" fill="none"/>
+    <g fill="#273746">
+      <rect x="4.07" y="7.74" width="3.36" height="2.06"/>
+      <circle cx="5.75" cy="8.77" r=".75" fill="#fff9dd"/>
+      <rect x="16.77" y="7.74" width="3.36" height="2.06"/>
+      <rect id="vent" x="9.44" y="6.74" width="1.12" height="2.12" rx=".56"/>
+      <use href="#vent" x="2"/>
+      <use href="#vent" x="4"/>
+    </g>
+    <rect x="1.84" y="9.64" width="20.32" height="5.08" fill="#495767"/>
+    <g transform="translate(3.11 10.91)" fill="#111c28" stroke-width=".36">
+      <rect x="-.8" y="-.8" width="1.6" height="1.6" stroke="#ffb44c"/>
+      <rect x="-.8" y="1.74" width="1.6" height="1.6" stroke="#66e5d8"/>
+      <g id="pair" stroke="#8592a1" stroke-width=".12">
+        <rect x="1.74" y="-.8" width="1.6" height="1.6"/>
+        <rect x="1.74" y="1.74" width="1.6" height="1.6"/>
+      </g>
+      <use href="#pair" x="2.54"/>
+      <use href="#pair" x="5.08"/>
+      <use href="#pair" x="7.62"/>
+      <use href="#pair" x="10.16"/>
+      <use href="#pair" x="12.7"/>
+      <use href="#pair" x="15.24"/>
+    </g>
+  </g>
+  <g fill="none">
+    <path d="M85.68 70V93L77.5 101.18M296.28 112V116L290.28 122" stroke="#ffb44c" stroke-width="1.25"/>
+    <path d="M77.5 101.18L76 102.68V127M290.28 122L284.28 128H272" stroke="#925106" stroke-width="1.1"/>
+    <path d="M126.32 70V93L134.5 101.18" stroke="#66e5d8" stroke-width="1.25"/>
+    <path d="M134.5 101.18L136 102.68V127" stroke="#006963" stroke-width="1.1"/>
+    <path d="M308.22 112V116L314.22 122" stroke="#66e5d8" stroke-width="1.25"/>
+    <path d="M314.22 122L320.22 128H332" stroke="#006963" stroke-width="1.1"/>
+    <g stroke-width="1.5">
+      <path id="g5" aria-label="G5" stroke="#925106" transform="translate(66 132)"
+            d="M8 2.4A3.9 3.9 0 0 0 .5 4V7A3.9 3.9 0 0 0 8.3 7V5.8H4.6M19 .65H12.5L12 5.6C14 3.65 19 3.7 19 7.5S13.4 12 11.8 9"/>
+      <path id="gnd" aria-label="GND" stroke="#006963" transform="translate(121 132)"
+            d="M8 2.4A3.9 3.9 0 0 0 .5 4V7A3.9 3.9 0 0 0 8.3 7V5.8H4.6M12 11V.6H12.5L19 10.4H19.5V0M23 .7H26.4Q30.5 .7 30.5 5.5T26.4 10.3H23Z"/>
+      <use href="#g5" x="196"/>
+      <use href="#gnd" x="196"/>
+    </g>
   </g>
 </svg>

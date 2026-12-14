@@ -14,7 +14,7 @@ Use **Connect** with a HeartGold or SoulSilver Game Card, an original Pokéwalke
 
 ## Connect
 
-![Looking into the top of the Stick with the screen up, connect the flat side to the top left socket and the other lead directly below it.](crates/sw-desktop/assets/diode.svg)
+![The lead beside the flat edge goes in G5. The longer lead, marked before trimming, goes in GND.](crates/sw-desktop/assets/diode.svg)
 
 Face the gap between the diode and the little onboard LED toward the other infrared window. Start about **5 cm** apart and hold still until both screens have finished. With two Sticks, line up the gaps.
 

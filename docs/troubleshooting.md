@@ -28,10 +28,10 @@ gap. [Why lighting and aim matter](../infrared/qualification.md#when-a-dim-walke
 
 **Check the diode.** Hold Power for 1.5 seconds with the screen on
 and select **Diode guide** in Stick Settings, or choose **Diode Guide**
-in Desktop. With the display up and the socket facing you, the flat
-side of the BPV10NF goes to G5 in the upper left corner. The other
-lead goes into GND directly below. Trim the leads so the lens sits
-close to the socket. Leave a gap between the leads.
+in Desktop. Look for G5 and GND on the back of the Stick. The lead
+beside the flat edge of the BPV10NF goes in G5. The other goes in
+GND. The rim should sit against the socket and the leads should
+stay apart.
 
 Watch the little diode in the margin beside the socket when Connect
 is selected. A small **×** means the Stick sees an empty contact. Push

@@ -77,16 +77,16 @@ impl Render for Guide {
                 "diode-trim.webp",
                 [
                     "Use a permanent marker to put a dot on the longer leg, close to the black rim.",
-                    "Cut both legs about 6 mm from the rim, past the wider section of each leg.",
+                    "Cut both legs 6–7 mm from the rim. This leaves a little extra so you can try the fit before trimming more.",
                 ].as_slice()
             ),
             Step::Insert => (
                 Some(("diode.svg", 222.)),
                 "diode-insert.webp",
                 [
-                    "Hold the Stick with the screen facing up and the holes facing you.",
-                    "Put the leg beside the flat edge in the top left hole (G5) and the marked leg directly below it (GND).",
-                    "The pin labels are on the back.",
+                    "Use the pair of holes labeled G5 and GND on the back of the Stick.",
+                    "Line up the marked leg with GND and the leg beside the flat edge with G5.",
+                    "Push both legs in together.",
                 ].as_slice()
             ),
             Step::Fit => (
@@ -94,7 +94,7 @@ impl Render for Guide {
                 "diode-fit.webp",
                 [
                     "The rim should sit flat against the Stick with no bare legs showing.",
-                    "If there’s a gap, pull the diode out and trim a little more off both legs.",
+                    "If the legs go all the way in and there’s still a gap, pull the diode out and trim a little off both legs.",
                     "If it feels loose, pull it out and pinch the legs slightly inward.",
                 ].as_slice()
             ),

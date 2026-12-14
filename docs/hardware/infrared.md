@@ -142,10 +142,11 @@ tip gap in the example below, 9 µW/cm² needs only 0.374 mW/sr
 
 ## Fitting the BPV10NF
 
-**Leave about 6 mm of each leg for the first fit.** Measure from the
-black rim. The [assembly photos](https://kukas.me/stickwalker/) show
-roughly 5 mm after trimming. Starting a millimeter longer leaves room
-to adjust until the rim sits against the Stick.
+Mark the longer leg near the black rim before cutting. **Leave 6–7 mm
+of each leg for the first fit.** Measure from the rim. The
+[assembly photos](https://kukas.me/stickwalker/) show roughly 5 mm
+after trimming. The extra length leaves room to adjust until the rim
+sits against the Stick.
 
 The little widening on each lead gives us a scale along the same axis
 as the cut. From the lens tip to the far edge of that widening,
@@ -159,10 +160,10 @@ gives $11.9 × 376/328 - 8.6 ≈ 5.0$ mm. Both drawing dimensions
 carry ±0.3 mm, so use the [seated diode](../../crates/sw-desktop/assets/diode-fit.webp)
 as the final check.
 
-Hold the Stick screen up with the holes facing you. The column
-at the emitter end holds G5 above GND. The **flat** on the BPV10NF
-marks the cathode. Put it toward the screen (G5). The longer uncut
-lead is the anode and goes to GND. Trim the legs and seat the diode.
+Use the outermost pair at the clear emitter end of the socket.
+The **flat** on the BPV10NF rim identifies the cathode. It goes in
+G5, the hole on the screen side of that pair. The marked leg is the
+anode and goes in GND, on the back label side.
 The label in the [K150 guide, pp. 1 and 12](../../SOURCES.md#board)
 shows the same pair as G5 and GND, Hat2 positions 2 and 1. Use the
 signal names to cross to the schematic, which numbers CN2 from the

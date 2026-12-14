@@ -144,8 +144,7 @@ static uint64_t check_diode(uint64_t now)
     return show ? ui.probe_at : UINT64_MAX;
 }
 
-// Side of the BPV10NF, flat on top, and a head-on view of the
-// connector. The highlighted column sits beside the onboard emitter.
+// Lead and socket ends, in the same orientation as the Desktop guide.
 static void diode(void)
 {
     display_fill(0);
@@ -154,40 +153,44 @@ static void diode(void)
     display_text(9, 4, "BPV10NF", 0);
     icon(130, 0, ui.diode, 0, 3);
     display_text(152, 4, advice[ui.diode], 0);
-    display_text(9, 23, "Screen up. Use the leftmost pair.", 3);
-
-    display_rect(18, 51, 43, 22, 3);
-    display_rect(15, 54, 3, 16, 3);
-    display_rect(13, 57, 2, 10, 3);
-    display_rect(56, 73, 5, 3, 3);
-    display_rect(20, 53, 17, 2, 1);
-    display_rect(24, 60, 2, 4, 0);
-    display_rect(41, 60, 2, 4, 0);
-    display_rect(30, 64, 2, 2, 0);
-    display_rect(35, 64, 2, 2, 0);
-    display_rect(32, 66, 3, 2, 0);
-    display_rect(58, 38, 2, 10, 3);
-    for (int i = 0; i < 4; ++i) display_rect(55 + i, 43 + i, 8 - 2 * i, 2, 3);
-    display_text(79, 51, "G5", 3);
-    display_text(76, 68, "GND", 3);
-
-    display_rect(123, 39, 106, 52, 3);
-    display_rect(125, 41, 102, 48, 1);
-    display_rect(125, 49, 102, 2, 3);
-    display_rect(142, 54, 9, 5, 3);
-    display_rect(145, 55, 3, 3, 0);
-    display_rect(130, 62, 92, 23, 3);
-    for (int j = 0; j < 2; ++j) {
-        for (int i = 0; i < 8; ++i)
-            display_rect(134 + i * 11, 65 + j * 11, 7, 6, 0);
-        int y = 55 + j * 16;
-        display_rect(61, y, 12, 2, 3);
-        display_rect(97, y, 11, 2, 3);
-        display_rect(108, y, 2, 14 - j * 5, 3);
-        display_rect(110, 67 + j * 11, 24, 2, 3);
-        display_rect(136, 66 + j * 11, 3, 4, 2);
+    // BPV10NF at 9 px/mm. Clip the 5.75 mm rim at the 5 mm barrel.
+    enum { radius = 26, flat = 22 };
+    int half_width = radius;
+    for (int y = 0; y <= radius; ++y) {
+        // Include pixel centers within half a pixel of the outline.
+        while (half_width * half_width + y * y > radius * (radius + 1)) --half_width;
+        int left = half_width > flat ? flat : half_width;
+        display_rect(65 - left, 49 - y, left + half_width + 1, 1, 3);
+        if (y) display_rect(65 - left, 49 + y, left + half_width + 1, 1, 3);
     }
-    display_text(9, 100, "Flat edge to G5. Other leg to GND.", 3);
+    display_text(9, 46, "Flat", 3);
+    display_rect(35, 49, 6, 1, 3);
+
+    // Stick end at 2.75 px/mm, with 7 px between pins.
+    display_rect(143, 36, 4, 32, 2);
+    display_rect(146, 19, 38, 66, 3);
+    display_rect(147, 20, 36, 64, 1);
+    display_rect(158, 20, 1, 64, 3);
+    display_rect(163, 65, 6, 9, 3);
+    display_rect(164, 68, 4, 4, 0);
+    display_rect(163, 30, 6, 9, 3);
+    for (int i = 0; i < 3; ++i) display_rect(161, 45 + 5 * i, 6, 3, 3);
+    display_rect(169, 24, 15, 56, 3);
+    for (int i = 0; i < 2; ++i) {
+        int leg = 54 + 22 * i;
+        int pin = 173 + 7 * i;
+        display_rect(leg - 3, 47, 6, 5, 0);
+        display_rect(leg, 52, 1, 36, 2);
+        for (int j = 0; j < 8; ++j)
+            display_rect(pin - 2, 74 - j * 7, 4, 4, j ? 1 : 0);
+        display_rect(pin, 78, 1, 9, 2);
+        display_rect(i ? pin : pin - 9, 86, 10, 1, 2);
+    }
+    display_text(48, 90, "G5", 3);
+    display_text(68, 90, "GND", 3);
+    display_text(155, 90, "G5", 3);
+    display_text(181, 90, "GND", 3);
+    display_text(9, 103, "Flat edge to G5. Other leg to GND.", 3);
     display_text(9, 116, ui.diode == DIODE_REVERSED ? "Separate the legs or turn it over." :
                                                    "Aim between diode and LED at 5 cm.", 3);
 }
