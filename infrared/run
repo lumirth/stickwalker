@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from artifacts import foreground, product
 from native import native
 
 LAB = Path(__file__).resolve().parent
@@ -75,13 +76,24 @@ def compile_lab(tree, suite, sanitize):
     flags = options(sanitize)
     flags += ["-Wformat", "-Werror=format"]
     groups = ["physics", "peers"]
+    inputs = []
     if suite == "peers":
-        flags.extend(native(tree, flags))
-        flags.append("-pthread")
+        inputs += [*foreground(), ROOT / "tests/game.h", ROOT / "main/infrared"]
         groups += ["bench", "reader", "instrument", "qualify"]
     else:
         flags += ["-Wall", "-Wextra", "-Werror", "-Wpedantic"]
         groups += ["checks"] if suite == "optics" else ["reader", "studies"]
+    inputs.extend(LAB / group for group in groups)
+    product(
+        binary, flags, inputs, lambda: link(tree, binary, suite, groups, flags.copy())
+    )
+    return binary
+
+
+def link(tree, binary, suite, groups, flags):
+    if suite == "peers":
+        flags.extend(native(tree, flags))
+        flags.append("-pthread")
     sources = [
         f
         for g in groups
@@ -107,7 +119,6 @@ def compile_lab(tree, suite, sanitize):
         cwd=ROOT,
         check=True,
     )
-    return binary
 
 
 def players(tree, sanitize=False, pair=False):
@@ -115,7 +126,16 @@ def players(tree, sanitize=False, pair=False):
         sys.path.insert(0, str(ROOT / "tests"))
         from host import game
 
-        game(tree, options(sanitize))
+        flags = options(sanitize)
+        inputs = [
+            *foreground(),
+            ROOT / "main/save.c",
+            ROOT / "main/save.h",
+            ROOT / "tests/host.py",
+            ROOT / "tests/game.c",
+            ROOT / "tests/game.h",
+        ]
+        product(tree / "game.so", flags, inputs, lambda: game(tree, flags))
     if pair and not (tree / "other.so").exists():
         shutil.copyfile(tree / "game.so", tree / "other.so")
 
@@ -197,7 +217,7 @@ def main():
         parser.error(f"Unknown study {sorted(unknown)}. See infrared/run -h")
     if "check" in names:
         subprocess.run(
-            [sys.executable, "-m", "unittest", "qualify.test_assess"],
+            [sys.executable, "-m", "unittest", "test_artifacts", "qualify.test_assess"],
             cwd=LAB,
             check=True,
         )

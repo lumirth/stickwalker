@@ -43,9 +43,16 @@ for the evidence behind the models.
 ## Follow one exchange
 
 Run these from the repository root with Python 3, Git and a C11 compiler
-with address and undefined-behavior sanitizers. The lab builds in a
-temporary directory. Study names go to stderr. Give several names to
-share a build, or add `--sanitize` to instrument a longer C study.
+with address and undefined-behavior sanitizers. Give several study names
+together, or add `--sanitize` to instrument a longer C study. Study
+names go to stderr.
+
+Each run gets a private directory and fresh games. The lab reuses only
+[compiled binaries](artifacts.py), keyed by source contents, build scripts,
+compiler and options. Change a circuit and it rebuilds the bench. Vary
+a clock or assembly number and it goes straight to the experiment.
+Remove `build/infrared/` to force a rebuild after a system header change.
+The campaign always recomputes all trials.
 
 ```sh
 infrared/run
