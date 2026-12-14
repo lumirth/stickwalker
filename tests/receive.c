@@ -141,6 +141,24 @@ static void depth(void) {
     put(88, rx.period, 3);
     assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xfe &&
            "An isolated zero at depth four still allows a one-count data flash");
+    put(95, rx.period, 0);
+    assert(ir_decode(&rx, words, 84, 184, wire) == 1 && wire[0] == 0xfd &&
+           "After repeated depth four, require more than one isolated step even on the clock");
+
+    // At 309 cycles a slot is 6.74 banks. The lows at 80 and 81
+    // borrow the clock from the other marks. The nearer edge at
+    // 93 lies 0.98 bank from its slot, the center only 0.48.
+    rx.period = 309;
+    for (unsigned i = 0; i < 184; ++i)
+        put(i, rx.period, 4);
+    put(60, rx.period, 0);
+    put(67, rx.period, 0);
+    put(80, rx.period, 3);
+    put(81, rx.period, 3);
+    put(93, rx.period, 3);
+    put(94, rx.period, 2);
+    assert(ir_decode(&rx, words, 63, 184, wire) == 1 && wire[0] == 0xea &&
+           "Locate an uneven split by the shared center when its deeper bank is on time");
 }
 
 // Two bright flashes, nine banks apart. A high of seven shifts the

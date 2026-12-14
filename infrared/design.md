@@ -14,10 +14,10 @@ to make repeatable.
 ## A bank of eight reads
 
 Take a look at [the whole loop](../main/infrared/measure.S).
-A bank consists of a recharge, three choices of load, and eight reads.
-We use three settings, each selected with one register write. Leave G5 open, enable the internal pull-down, or enable the
-pull-up. We often write the same setting twice. This gives calibration
-and reception exactly the same sequence of bus transactions.
+The general bank consists of a recharge, three choices of load and
+eight reads. Each choice takes one register write. Leave G5 open,
+enable the internal pull-down or enable the pull-up. We often write
+the same setting twice. Calibration and reception run the same code.
 
 | Start | Middle | Finish | Why |
 | --- | --- | --- | --- |
@@ -26,6 +26,12 @@ and reception exactly the same sequence of bus transactions.
 | Down | Open | Down | In darkness the last pull supplies a clock even on a perfect float. |
 | Down | Open | Up | Cross through low and read on the way back. The gentler edge can give more counts per flash. |
 | Up | Up or open | Open | Delay discharge under strong background. Release the pull-up to get a definite crossing. |
+
+There is a shorter bank hiding in the first row. When ambient light
+can do all the work, clear both pulls **once** before listening.
+Each pass needs just the driver, a read to order the store, and release.
+With expensive instructions we can now sample a crossing that would
+have passed while writing the same load three times.
 
 For a falling edge, more light means an earlier crossing. For a rising
 edge it means a later one. **Both give fewer high reads.** This makes
@@ -113,12 +119,45 @@ widely spaced reads. At 9.2 µA with 5% modulation at 120 Hz the
 against all three bus phases. A setting that uses up its delay at
 calibration can lose data halfway through the packet.
 
+### Leave room in the right direction
+
+A handheld instrument has two different jobs. During a reply we
+can check the setting on every turn. During discovery a partner
+might stay quiet for tens of milliseconds while the player adjusts
+their grip. A hand can uncover a window in that time.
+
+The inverse relation $T=Q/I$ makes the adjustment asymmetric.
+Moving from the crest of a 5% ripple to its trough takes
+$1.05/0.95 - 1 = 2/19$ more time. The short floating bank needs
+that much room on **both** sides before it wins. A bank near 460
+cycles with a perfect count of five has only eight cycles left to
+move later. A less tidy landing near 330 can follow the lamp.
+
+In discovery, a third more background current can bring a crossing
+forward by a quarter of its integration time. After a partial
+discharge the useful exposure occupies roughly two thirds of the
+bank. Budget a sixth of the bank. We also get a second look just
+before sending. If the whole range has fallen below the first
+center or its low end has moved down by more than the initial
+spread, price a half more current. That brings the reserve to
+$(1-1/1.5) × 2/3 = 2/9$. This can favor reading on the return.
+
+Look at the [daylight example](qualify/sensitivity.c). The light
+varies between 32.5 and 75.5 µW/cm². With this diode those are
+1.40 and 3.25 µA. After 7 ms the count has slipped from five to
+four, still within the tracking band. Give the other player 65 ms
+to speak. At 2 Hz the original setting still sees the probe. At
+2.25 and 2.5 Hz it runs out of advance at every bus phase. Let
+the second look influence the choice and the Stick hears all nine
+probes. Reserving the extra travel everywhere gives up useful
+sensitivity to a short, weak flash under steady light.
+
 When driving the last fall with a 35 µA pull it takes only 23 ns to make
 up the same charge. There we favor a short final pull and spend more of
 the pulse integrating. [Change the lamp](qualify/sensitivity.c) across
 a simulated transmission, then repeat at each bus phase.
 
-The rising edge also offers an escape when the weakest downward
+A rising edge also offers an escape when the weakest downward
 pulse we can issue has already taken the count below four. Fall
 through the lower trip, coast with both pulls off and read the return
 under the pull-up. On the slower schedule aim for 384 cycles
@@ -164,11 +203,45 @@ the time. The trial itself needs no estimate of that probability.
 twelve launch times across three clock rates. All twelve 136-byte
 trains arrive intact.
 
+A steady five can still sit very near a boundary. Lengthen and
+shorten the float by about a tenth of the period in whole bus
+clocks. This preserves both pulls and asks the background to do
+a little more or less work. If only one direction crosses a
+boundary, try moving halfway into the quiet side and check for
+stability again.
+
 On the rising return we use the same measured preference for a large
 change. The two slopes then involve different pulls, so the half-read
 calculation belongs specifically to the falling case. In daylight
 the open slope itself gives us gain. Quiet moving between four and six
 is often worth accepting to keep that slope.
+
+### Use the pull-up as a fine adjustment
+
+In bright light the diode can discharge the node even with the pull-up
+on. As the voltage falls the pull supplies more current, so the **net**
+discharge gets slower. Leave the pull on a little longer, then give the
+diode exactly the same time alone. The quiet crossing comes a fraction
+of a read earlier **relative to release of the pull**. That fraction is
+charge a weak flash can save.
+
+At 490 µW/cm² with 0.060 µA per µW/cm² the background draws 29.4 µA.
+A two-cycle read spacing on the open slope costs 0.245 pC. If the
+pull supplies 24 µA just before release, another 25 ns under it costs
+only about 0.135 pC. We can move a little over half a read while
+preserving bus phase. Keep the extra two bus clocks if the same five
+highs survive the stability check. The Stick never needs to know
+either current.
+
+Try [`check_assist`](qualify/sensitivity.c) with a short 14 µW/cm²
+walker pulse. Sweep the falling threshold from 1.50 to 1.60 V by
+10 mV and vary the arrival through the whole bank. On the slow
+clock the weak pulse can take five highs to four in one placement
+and to three in another. The second placement can start a packet
+on its own. All 132 short messages come through. Sweeping farther
+shows why we keep the distinction between **measuring** a one-count
+change and **triggering** on it. The same change can be ordinary
+quiet motion.
 
 ## Hold the bus phase still
 
@@ -207,7 +280,19 @@ $$
 Here $b,d,a$ are the three delay counts and $p$ is the unique choice
 among 1, 2 and 3 that makes the period a multiple of three for $c=1$
 or $2$. The four hardware loops include alignment. The final three
-cycles outside the parentheses pay for the jump. [Check this count
+cycles outside the parentheses pay for the jump. Clearing both pulls
+once and using the short floating bank leaves
+
+$$
+3 M + 2 × 5 + 3 + c (73 + 7 + a + p).
+$$
+
+At $M=9$, $c=2$, $a=40$, the aligned interval is 282 cycles.
+The [independent LX7 comparison](lx7/schedule.rs) checks the writes,
+reads, timestamps, branch out of the loop and time of return. It
+also checks the first bank, which has no preceding count to store.
+
+[Check the steady count
 against the 240 MHz timestamps](../sim/src/optical.rs) returned over
 USB with `sim/run --service contrast`. Measuring only whether a
 packet passed would miss a change in timing that calibration absorbed.
@@ -230,8 +315,8 @@ advance 76 ticks and still take a bank every 1.33 µs.
 Use the slope of the measured delay cost to convert the available
 time on either side into steps. Limit the last delay to at least
 one instruction and the change to the signed byte recorded with
-each listen. Aim initially between 225 and 468 cycles. Tracking
-can shorten that to 204. Even allowing a bus clock of rounding we
+each listen. Use the same 204–468 cycle range for the
+initial measurement and for tracking. Even allowing a bus clock of rounding we
 have $(16384-512) × 201 / 240 = 13292.8$ µs after detection.
 A continuous 144-byte reply at the slow end of the clock range
 takes 12,750 µs and needs 400 µs of silence. In
@@ -247,13 +332,23 @@ A drift that took several steps to leave a rail on entry also has a
 recognizable history. Begin the quiet estimate after those corrections,
 but protect a drop from four or more to two or less first. That can be
 the real start of the train even if the light changes again before the
-trigger. If a complete 400 µs gap separates an earlier burst from the
-first deep hit, start fresh. Carrying a framing error across the same
-gap that ends a good packet would lose the next reply.
+trigger.
+
+The 400 µs timer decides how long to keep **listening**. There is
+a tighter bound on which weak dips belong to a transmission.
+At 115,200 baud a character takes 86.8 µs. Even a modeled 100 µs
+gap between Game Card writes leaves room for clock error and
+bank rounding within 200 µs. After a longer gap, discard a weak
+prefix before the trigger or end a train before an unconfirmed
+suffix. Keep a second fully triggered send. Two walkers can
+probe and answer during the same listen.
 
 For a short flash, at least one of two samples separated by three banks
 usually represents quiet. Take the larger of each pair. The smallest
 of these maxima is evidence for how low quiet itself could have gone.
+Also consider `4 5 4`. Two flashes would need a whole bit of
+separation. One smooth flash strong enough to lower both sides
+would lower the middle too. Allow four as a quiet observation.
 A single step below that level can carry a bit. Also look for a dip
 of two counts relative to shoulders within eight banks on either side.
 This local comparison still works on a brighter stretch of the train.
@@ -264,19 +359,29 @@ the same monotone voltage curve, advancing the reads one step can add
 **at most one high**. At the final rise, two counts remain even after
 paying for the tracker's motion. That tells us about a flash at the
 tail of the threes. A rise only to five could come from the adjustment
-and rounding. Leave it quiet.
+and rounding. With unit spacing we get a second clue. If the
+interval visibly shortens on a falling edge, a three **despite**
+one step of advance would have been a two at the old delay. The
+timestamps distinguish that case from a move hidden by a bus edge.
 
 Sometimes the train shows us enough light to insist on local contrast
 throughout. A drop of five counts is strong evidence. So is a split
 across adjacent banks with depths of at least three and four. On a
 repeatable crossing the latter gives over five steps of total motion
 after allowing one step of quantization on each side. It also samples
-both sides of a recharge. With a two-plus-three split, allow a quiet level anywhere in the
-tracking band and one count below these shoulders. We can still
-use timing to distinguish a pair of shallow counts from drift.
-A single drop of four gives less information.
-In [the counterexample](../tests/receive.c) the next data bit depends on
-one count. These are engineering choices about repeatability. The
+both sides of a recharge. A broad flash justifies keeping only
+the bottom of each dip and the counts within one of it. At 468 cycles,
+two banks either way are still under half a bit. This separates adjacent
+zeros whose shoulders would otherwise touch.
+
+A single drop of four gives less information. In the
+[counterexample](../tests/receive.c) the next data bit depends on
+one count. Once we see repeated drops of four, or a two-plus-three
+split, we treat a one-count dip at the lower edge of the tracking
+band as possible quiet. We can still use timing to distinguish a pair
+of shallow counts from drift. A deep isolated flash can split into
+`6 5 5 6` at another phase. These are engineering choices about
+repeatability. The
 [visibility calculation](inference.md) explains what can actually
 be proved from widths and depths under a specified response law.
 
@@ -288,7 +393,7 @@ we appear to be one count short of the evidence we need. Look at
 both the readings **and their timestamps**.
 
 * A five nearby, even on just one side, gives a second count of
-  contrast. This also works for a lone three. Look out to sixteen
+  contrast. This also works for a lone three. Look out to 32
   banks at the same cadence. Remember which adjustments we
   requested, too. A register write can absorb a step at the bus
   boundary. Looking back, stop borrowing contrast at a seven or
@@ -300,12 +405,23 @@ both the readings **and their timestamps**.
   Other flashes a bit away on either side put the center of our
   pair right where light belongs. And we have many readings where
   **light cannot belong**. Do they all stay above three? The
-  [reader](../main/infrared/read.c) looks up to five slots in each
-  direction on the same delay. Every low must fall within two
-  thirds of a bank plus 2% of its separation from the pair, measured
-  against the closest slot. Insist on at least two other slots with
+  [reader](../main/infrared/read.c) looks out to 10½ slots on either
+  side, far enough for the neighboring starts in a run of `FF`.
+  Require quiet to at least the midpoint toward the next slot
+  on each side. All the supporting flashes can come later. Allow two
+  thirds of a bank plus 2% of the separation from the pair, measured
+  against the closest slot. An outer edge up to half a bank farther
+  away can still fit if its neighbor toward the slot is deeper.
+  At 309 cycles a bit lasts 6.74 banks. Consider a shallow pair
+  centered on bank 80½. Two bits later we expect light at 93.98.
+  Readings of three at 93 and two at 94 fit beautifully together.
+  Judging the three alone would throw the first pair away.
+  Insist on at least two other slots with
   dips two counts deep or two banks wide. An unexplained dip halfway
-  between slots defeats this interpretation.
+  between slots defeats this interpretation. Before the first
+  trigger an isolated dip of the same depth in the preceding
+  quiet can also explain the pair as jitter. Once the train is
+  underway, such a dip can itself be data.
 
 This lets the circuit and the transmitter qualify each other's
 evidence. A strong, broad flash switches the whole comparison off.

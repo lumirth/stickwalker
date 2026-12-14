@@ -514,7 +514,41 @@ static void check_early(void) {
         }
 }
 
+// A 14 µW/cm² pulse against 490 µW/cm² of steady background
+// moves a fast crossing by only a few reads. Sweep a hundred mV
+// of threshold and launch throughout a bank on the slow clock.
+static void check_assist(void) {
+    Part source = koi6002a;
+    pulse_limit(&source, -1);
+    source.tx.intensity = .025 * 14;
+    source.tx.baud *= 1.007 / .993;
+    for (int mv = 1500; mv <= 1600; mv += 10) {
+        Source d = {.pad.board = specimen(0)};
+        Board *b = &d.pad.board;
+        b->diode.fixed_pf = 3.3;
+        b->diode.sensitivity = .06;
+        b->diode.junction_scale = .92;
+        b->threshold = mv * .001;
+        b->pull_up_kohm = 43;
+        b->physics.nonlinear_pull = true;
+        b->physics.tail_us = .03;
+        b->background = 490 * b->diode.sensitivity;
+        d.pad.environment = (Disturbance){.trip_mv = 2., .seed = 0x184b23};
+        d.responses = responses(&d.pad, 240);
+        Sampler s = setup(&d, HEAVY);
+        Receiver rx;
+        assert(ir_aim(&rx, IR_DISCOVERY, ask, &s));
+        for (unsigned j = 0; j < 12; ++j) {
+            TrainScore a = send_train(&s, &rx, source.tx, 24000 + j * 25, examples, sizeof(examples));
+            assert(a.correct &&
+                   "Use the last fraction of a quiet count for a short flash in daylight");
+        }
+        free(d.responses);
+    }
+}
+
 void check_radio(void) {
+    check_assist();
     check_wait();
     window_light();
     check_early();

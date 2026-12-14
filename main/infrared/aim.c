@@ -388,6 +388,26 @@ static void center_float(Search *s)
         *r = (Receiver){e, shifted.period, TARGET, 0, 0, 0, s->duty};
 }
 
+// In bright light the diode can still discharge against UP.
+// Keep the final open time fixed and extend the assist by two
+// bus clocks. Any extra discharge eats into the fraction of a
+// count that a weak flash would have to supply. Take the gain
+// only if the quiet count holds, including on individual banks.
+static void extend_assist(Search *s)
+{
+    Receiver *r = &s->best;
+    Exposure hold = r->gate;
+    if (!coarse(s) || hold.middle != UP || hold.finish != OPEN ||
+        r->quiet != TARGET || r->spread) return;
+    hold.during += 3;
+    Reading extra = ask(s, hold);
+    if (extra.high == TARGET && extra.low == TARGET && extra.period <= IR_PERIOD_MAX &&
+        steady(s, hold)) {
+        r->gate = hold;
+        r->period = extra.period;
+    }
+}
+
 static bool aim(Receiver *rx, IrDuty duty, Probe probe, void *context, bool brightening)
 {
     Search s = {.duty = duty, .probe = probe, .ctx = context,
@@ -478,6 +498,7 @@ static bool aim(Receiver *rx, IrDuty duty, Probe probe, void *context, bool brig
             center(&s, late, ask(&s, late));
         }
     }
+    extend_assist(&s);
     trim(&s);
     center_float(&s);
     *rx = s.best;

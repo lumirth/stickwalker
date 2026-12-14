@@ -59,6 +59,7 @@ enum { FLANK = 8, LAG = 3, CHARACTER_GAP = 200 * 240 };
 static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end, bool *broad)
 {
     unsigned floor = IR_READS;
+    bool deep = false;
     for (unsigned j = begin + LAG; j < end; ++j) {
         unsigned q = highs(ring, j);
         if (q < floor) {
@@ -93,7 +94,11 @@ static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end, 
             // A two-plus-three split still buys room to treat the
             // tracking band (4..6) and one step below the shoulders
             // as possible quiet. Keep the timing test for shallow pairs.
-            if (q + 2 <= h && p + 2 <= h && sum + 5 <= 2 * h) {
+            // Two dips of four give comparable evidence. Keep a
+            // lone one-count mark when only the start was deep.
+            bool repeat = deep && q + 4 <= h;
+            if (q + 4 <= h) deep = true;
+            if (repeat || (q + 2 <= h && p + 2 <= h && sum + 5 <= 2 * h)) {
                 unsigned level = h > 4 ? 4 : h - 1;
                 if (level < floor) floor = level;
             }
@@ -213,7 +218,16 @@ static bool shallow(const uint16_t *ring, unsigned start, unsigned i, unsigned e
             // to arrive on that clock. Once on air it can be data.
             bool jitter = leading && step < 0 && x == q &&
                           highs(ring, j - 1) > q && highs(ring, j + 1) > q;
-            if (jitter || !slot || abs(offset - slot * 12500) > 4 * period + slot * 250) {
+            int error = offset - slot * 12500;
+            int allowance = 4 * period + slot * 250;
+            if (jitter || !slot || abs(error) > allowance) {
+                // The edge of a neighboring split can be a half
+                // bank farther away than its center. Require the
+                // deeper reading on the side toward the slot.
+                int toward = error > 0 ? -step : step;
+                if (x == q && abs(error) <= allowance + 3 * period &&
+                    highs(ring, j + toward) < q)
+                    continue;
                 flat = false;
                 continue;
             }
