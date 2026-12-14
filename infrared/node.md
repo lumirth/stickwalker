@@ -304,26 +304,61 @@ change and read. The resulting eight boundaries answer the question for
 **every** trip point. Keep them for this circuit, these timings and this
 background. Draw the switching displacement afresh each time.
 
-There are two useful ways to use the answer when illumination changes.
+### A changing lamp
 
-* **Small differences.** Approximate a moving background by a nearby
-  constant. Bound the current error by the midpoint discrepancy plus
-  the maximum slew times half the interval. A passive circuit contracts
-  differences in charge, so even a fully floating pin can lose at most
-  $\max|\delta I|\,t/C_{\min}$ in voltage margin. A residual carrier
-  response of $F$ contributes at most $F\tau$ more fluence. The latch
-  update above can never enlarge a voltage error. Use the answer only
-  while each trip lies outside its error band.
-* **Large differences.** Sometimes even a fraction of a pulse guarantees
-  eight lows. Count only light arriving between release and two carrier
-  time constants before the first read. At least $1-e^{-2}$ of that
-  charge has arrived by the read. To give it every chance to leak away,
-  apply the full interval's attenuation
-  $\exp(-\sum G_{\max}\Delta t/C_{\min})$ to all of it. Cap the starting
-  deficit at the smallest dark charge above zero, since a forward-biased
-  node must come back through zero. Divide by $C_{\max}$ to get a
-  minimum voltage drop. Check both the fall and the possibility of
-  rising again through the last read.
+A passive load contracts differences in charge. If a lamp is brighter
+than the one we used for the calculation by $\delta I$, that can only
+move the boundary **down**, and at most $\delta I\,t/C_{\min}$ in
+$t$ microseconds. A dimmer lamp gives the reverse inequality. This
+lets one curve answer questions about a whole neighborhood of currents.
+The latch update above never enlarges a voltage error.
+
+Use the sine at the center of the bank to select a nearby constant
+current from a table. Keep the sign of that discrepancy. For the
+time-varying part, let $S$ be the largest slew in µA/µs. The integrated
+departure from the midpoint is bounded by
+
+$$
+\int_0^t S\,|u-t/2|\,du = S\,t^2/4.
+$$
+
+Divide by $C_{\min}$ to allow for a floating pin the entire time.
+For a 1.2 µs bank, 7 pF, and 1 µA of ripple at 120 Hz, the sine
+contributes at most 39 µV. A 1 nA error in the chosen level can cost
+171 µV, all on one side. Spacing the levels about 4 nA apart works
+well. Coarser levels save table entries but force more direct solves
+near the comparator.
+
+### A flash in the aperture
+
+A flash can guarantee eight lows without knowing its precise effect
+on voltage. The carrier pole obeys $\tau\dot F=L-F$ where $L$ is the
+incident light and $F$ the delayed response. Hence the fluence that
+actually drives the diode in an interval is
+
+$$
+\int_a^b F\,dt=\int_a^b L\,dt+\tau(F(a)-F(b)).
+$$
+
+The last term can be either sign. A flash ending during recharge can
+still supply carriers after release. A new flash may have delivered
+only a fraction of its charge by the time of the first read.
+
+Split at the first change of pull after release. Multiply each dose
+by responsivity to get pC. Even if it all arrived at the beginning of
+its interval, at least $\exp(-\sum G_{\max}\Delta t/C_{\min})$ of
+the charge difference survives to the last read in reverse bias.
+Later light escapes the first shunt entirely. Cap the bound at the
+smallest dark charge above zero, attenuated from release. A forward
+excursion must come back through zero to approach the comparator.
+
+Compare directly in pC. With a dark voltage $V$ above trip $x$,
+$C(x)(V-x)$ suffices to reach $x$ because capacitance decreases with
+reverse bias. Show that the latch has fallen by the first read, then
+use the higher trip and the larger of the two endpoint voltages to
+exclude a rise anywhere in the eight reads. All additional light helps.
+The code allows 0.1 mV for the moving background calculation and a
+further 0.5 mV when comparing pulse responses.
 
 Near a boundary, solve the circuit directly. A conclusive answer lets
 us postpone computing the terminal voltage. Retain the exact stimulus,

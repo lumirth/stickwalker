@@ -434,21 +434,36 @@ static void marginal_read(void) {
         .block = {.t = {0, 45, 60, 105, 256, 270}, .pin = {4, 5, 1, 0, 0}, .stride = 2}};
     Pad x = {.board = specimen(0)};
     x.board.background = 1;
-    Pad ref = x;
-    Light quiet = {0};
-    for (unsigned i = 0; i < PIN_WRITES; ++i) {
-        pad_until(&ref, &quiet, p.block.t[i] / 240.);
-        pad_load_at(&ref, p.block.pin[i]);
-    }
-    pad_until(&ref, &quiet, 276 / 240.);
-    for (int sign = -1; sign <= 1; sign += 2) {
-        Pad y = x;
-        y.board.threshold = ref.state.volts + sign * 1e-7;
-        Responses *table = responses(&y, 240);
-        unsigned bits = read_pin(table, &y, &quiet, &p);
-        assert(bits == (sign < 0 ? 15 : 7) &&
-               "Recompute the pin when a comparator boundary lies inside the error bound");
-        free(table);
+    for (unsigned mode = 0; mode < 5; ++mode) {
+        Light light = {0};
+        if (mode) {
+            x.environment = (Disturbance){.ripple_ua = .8,
+                                          .hz = 120,
+                                          .phase = mode & 1 ? .5 : -.5};
+            // Light starts on the rail and spans both the downward
+            // pull and the open pin. The last carriers arrive after
+            // the pulse. Compare the two signs of a lamp displacement.
+            x.board.physics.tail_us = mode > 2 ? .04 : 0;
+            illuminate(&light, (Span){.16, .27, 0, 62});
+            illuminate(&light, (Span){.27, .71, 62, 0});
+        }
+        Pad ref = x;
+        for (unsigned i = 0; i < PIN_WRITES; ++i) {
+            pad_until(&ref, &light, p.block.t[i] / 240.);
+            pad_load_at(&ref, p.block.pin[i]);
+        }
+        for (unsigned j = 0; j < PIN_READS; ++j) {
+            pad_until(&ref, &light, (270 + 2 * j) / 240.);
+            for (int sign = -1; sign <= 1; sign += 2) {
+                Pad y = x;
+                y.board.threshold = ref.state.volts + sign * 1e-7;
+                Responses *table = responses(&y, 240);
+                unsigned bits = read_pin(table, &y, &light, &p);
+                assert(bits == (1u << (j + (sign < 0))) - 1 &&
+                       "Recompute a comparator inside the margin, including light left at release");
+                free(table);
+            }
+        }
     }
 }
 

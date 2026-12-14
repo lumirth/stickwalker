@@ -10,11 +10,12 @@ typedef struct {
     Block block;
     double background;
     double boundary[PIN_READS];
-    double first, last, minimum, turn, decay;
+    double first, last, minimum, turn, decay, late;
 } Curve;
 
 struct Responses {
-    double minimum_cap, reset[4], rate, w, gain, relaxation[4], ceiling[4], zero;
+    double minimum_cap, reset[4], rate, w, gain, relaxation[4], ceiling[4];
+    unsigned levels;
     Light saved;
     double initial;
     bool verify, pending, rapid;
@@ -37,7 +38,9 @@ Responses *responses(const Pad *pad, double rate) {
     double rail = b.diode.supply;
     double zero = capacitance(b, 0);
     r->minimum_cap = capacitance(b, rail + .1);
-    r->zero = zero;
+    // Small ripples need fewer levels. The margin test below accounts
+    // for the full current discrepancy, whatever spacing we choose.
+    r->levels = (unsigned)fmin(2048, fmax(32, ceil(512 * fabs(pad->environment.ripple_ua))));
     r->gain = b.diode.sensitivity * (b.physics.gain_scale ? b.physics.gain_scale : 1);
     // All possible entry states down to -1 V must get the same loaded
     // voltage and the same latch from the steady driver calculation.
@@ -100,9 +103,10 @@ static void evaluate(Pad *pad, const Program *p, double rate, Curve *curve) {
         if (i == PIN_WRITES)
             curve->first = v;
         curve->last = v;
-        if (i < PIN_WRITES)
+        if (i < PIN_WRITES) {
             pad_load_at(pad, b->pin[i]);
-        else
+            curve->minimum = fmin(curve->minimum, pad->state.volts);
+        } else
             curve->boundary[i - PIN_WRITES] = threshold;
     }
 }
@@ -137,13 +141,14 @@ static unsigned index_of(const Block *b, unsigned bin) {
 // A unit of differential charge can leak away through conductance G
 // no faster than G / min C. An excursion into forward bias must pass
 // through zero again to approach the comparator.
-static double survival(const Responses *r, const Block *b) {
-    double total = 0;
-    for (unsigned j = 2; j < PIN_WRITES; j++) {
-        unsigned end = j == 4 ? b->t[5] + (PIN_READS - 1) * b->stride : b->t[j + 1];
-        total += r->relaxation[b->pin[j]] * (end - b->t[j]);
-    }
-    return exp(-total);
+static void survival(const Responses *r, const Block *b, Curve *c) {
+    unsigned end = b->t[5] + (PIN_READS - 1) * b->stride;
+    // Give each portion of the pulse the longest possible time to decay.
+    double tail = r->relaxation[b->pin[4]] * (end - b->t[4]);
+    double middle = r->relaxation[b->pin[3]] * (b->t[4] - b->t[3]);
+    double first = r->relaxation[b->pin[2]] * (b->t[3] - b->t[2]);
+    c->late = exp(-tail - middle);
+    c->decay = c->late * exp(-first);
 }
 
 static double carrier(const Light *light, unsigned i, double time, double flux, double end,
@@ -167,23 +172,32 @@ static double carrier(const Light *light, unsigned i, double time, double flux, 
     return flux * exp((time - end) / tau);
 }
 
-// Count only photons arriving between release and two carrier
-// lifetimes before the first read. All other light can only help.
-static double absorbed(const Responses *r, const Pad *pad, const Light *input, const Program *p) {
+// The carrier pole stores tau * flux. Integrated current is the light
+// arriving in an interval plus the decrease in that store. Split at
+// the first change of pull. Later photons escape the initial shunt.
+static double absorbed(const Responses *r, const Pad *pad, const Light *input, const Program *p,
+                       const Curve *c) {
     double tau = pad->board.physics.tail_us;
-    double end = (p->start + p->block.t[5]) / r->rate - 2 * tau;
     double start = (p->start + p->block.t[2]) / r->rate;
-    double sum = 0;
-    for (unsigned i = pad->state.span; i < input->count && input->spans[i].start < end; i++) {
+    double split = (p->start + p->block.t[3]) / r->rate;
+    double end = (p->start + p->block.t[5]) / r->rate;
+    unsigned i = pad->state.span;
+    double a = carrier(input, i, pad->state.time, pad->state.flux, start, tau);
+    double b = carrier(input, i, start, a, split, tau);
+    double d = carrier(input, i, split, b, end, tau);
+    double early = (a - b) * tau, late = (b - d) * tau;
+    for (; i < input->count && input->spans[i].start < end; ++i) {
         Span s = input->spans[i];
-        double a = fmax(start, s.start), b = fmin(end, s.end);
-        if (a < b) {
-            double mean =
-                s.from + (s.to - s.from) * ((a - s.start + b - s.start) * .5 / (s.end - s.start));
-            sum += (b - a) * mean;
-        }
+        double lo = fmax(s.start, start), hi = fmin(s.end, end);
+        if (lo >= hi)
+            continue;
+        double mid = fmin(hi, fmax(lo, split));
+        double slope = (s.to - s.from) / (s.end - s.start);
+        double center = s.from + slope * (mid - s.start);
+        early += (mid - lo) * (center - .5 * slope * (mid - lo));
+        late += (hi - mid) * (center + .5 * slope * (hi - mid));
     }
-    return sum * r->gain * (tau ? -expm1(-2) : 1);
+    return r->gain * (c->decay * early + c->late * late);
 }
 
 static bool predict(Responses *r, Pad *pad, const Light *input, const Program *p, unsigned *bits) {
@@ -191,19 +205,20 @@ static bool predict(Responses *r, Pad *pad, const Light *input, const Program *p
     double duration = (last_read(p) - p->start) / r->rate;
     double current = pad->board.background;
     double error = .00000025; // sub-tick rounding in absolute wall times
+    double shift = 0;
     unsigned bin = 0;
     Disturbance d = pad->environment;
-    // Bound every point on the sine by distance from the chosen level
-    // plus maximum slew times half the duration. Differences in charge
-    // contract. A current error dI can cost at most dI dt / min C.
+    // A brighter constant can only lower the boundary. Keep that sign.
+    // The remaining sine error integrates to at most the maximum slew
+    // times the area under |t - midpoint| over the program.
     if (d.ripple_ua) {
         double center = p->start / r->rate + .5 * duration;
         double level = sin(r->w * center + d.phase);
-        bin = (unsigned)(512 * (1 + level));
-        double chosen = (bin + .5) / 512 - 1;
+        bin = (unsigned)(.5 * r->levels * (1 + level));
+        double chosen = fmin(1, (2. * bin + 1) / r->levels - 1);
         current += chosen * d.ripple_ua;
-        double diff = fabs(d.ripple_ua) * (fabs(level - chosen) + .5 * duration * r->w);
-        error += diff * duration / r->minimum_cap + .0001;
+        shift = d.ripple_ua * (level - chosen) * duration / r->minimum_cap;
+        error += .25 * fabs(d.ripple_ua) * duration * duration * r->w / r->minimum_cap + .0001;
     }
     Curve *c = &r->data[index_of(b, bin)];
     if (c->background != current || memcmp(&c->block, b, sizeof(Block))) {
@@ -212,7 +227,7 @@ static bool predict(Responses *r, Pad *pad, const Light *input, const Program *p
         Pad model = {.board = pad->board, .environment.release_fc = d.release_fc};
         model.board.background = current;
         evaluate(&model, &(Program){.block = *b}, r->rate, c);
-        c->decay = survival(r, b);
+        survival(r, b, c);
     }
     Pad trial = *pad;
     pad_load_at(&trial, b->pin[0]);
@@ -227,13 +242,14 @@ static bool predict(Responses *r, Pad *pad, const Light *input, const Program *p
         // the first read, or the light forces it low by then. No rising
         // crossing can occur between the first and last reads.
         double h = pad->board.physics.hysteresis;
-        error += .0005;
-        double drop = c->decay *
-                      fmin(absorbed(r, pad, input, p), (c->minimum - error) * r->minimum_cap) /
-                      r->zero;
+        error += .0005 - fmin(shift, 0);
+        double drop =
+            fmin(absorbed(r, pad, input, p, c), c->decay * (c->minimum - error) * r->minimum_cap);
+        // The capacitance at a trip is an upper bound all the way
+        // from there to the dark voltage. Compare directly in pC.
         bool held = c->turn + error <= trip && c->first + error <= trip + h;
-        if ((!held && c->first + error - drop > trip) ||
-            fmax(c->first, c->last) + error - drop > trip + h)
+        if ((!held && (c->first + error - trip) * capacitance(pad->board, trip) > drop) ||
+            (fmax(c->first, c->last) + error - trip - h) * capacitance(pad->board, trip + h) > drop)
             return false;
     } else {
         // The pole contains flux * tau more light. Even if every
@@ -243,9 +259,11 @@ static bool predict(Responses *r, Pad *pad, const Light *input, const Program *p
                 .0005 + r->gain * pad->state.flux * pad->board.physics.tail_us / r->minimum_cap;
         for (unsigned j = 0; j < PIN_READS; ++j) {
             double margin = c->boundary[j] - trip;
-            if (fabs(margin) <= error)
+            if (margin < -error + fmin(shift, 0))
+                continue;
+            if (margin <= error + fmax(shift, 0))
                 return false;
-            mask |= (unsigned)(margin > 0) << j;
+            mask |= 1u << j;
         }
     }
     r->initial = pad->state.flux;
