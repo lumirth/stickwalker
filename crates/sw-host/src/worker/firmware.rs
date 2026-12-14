@@ -170,7 +170,10 @@ impl FirmwareUpdates {
                 if let Some(dir) = cache.as_deref()
                     && let Err(error) = pkg.store(dir)
                 {
-                    eprintln!("Couldn’t cache firmware {}: {error:#}", pkg.manifest.version);
+                    eprintln!(
+                        "Couldn’t cache firmware {}: {error:#}",
+                        pkg.manifest.version
+                    );
                 }
                 Ok::<Package, anyhow::Error>(pkg)
             }))

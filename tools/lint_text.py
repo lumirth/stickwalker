@@ -76,7 +76,9 @@ def problems(path: Path, rel: str) -> list[str]:
     if path.suffix == ".md":
         found.extend(links(path, rel, text))
         for line, title in enumerate(text.splitlines(), 1):
-            if re.fullmatch(r"#{1,6}\s+restor(?:e|ing)\s+Connect\s*", title, re.I):
+            if re.fullmatch(
+                r"#{1,6}\s+restor(?:e|ing)\s+Connect\s*", title, re.IGNORECASE
+            ):
                 found.append(
                     f"{rel}:{line}: Describe the Connect experience players should have, "
                     "such as easy aiming or safe recovery after interruption."

@@ -6,7 +6,16 @@ from pathlib import Path
 from statistics import median
 
 from .assess import (
-    ITINERARIES, STRIPS, assess, exact, finished, gaps, mark, one_sided, studies, verdict,
+    ITINERARIES,
+    STRIPS,
+    assess,
+    exact,
+    finished,
+    gaps,
+    mark,
+    one_sided,
+    studies,
+    verdict,
 )
 from .evidence import Batch
 
@@ -115,8 +124,10 @@ def report(batches):
 
     print("\nFirst attempts and endings of the substitutions that missed")
     for title, table in [("Range", totals), ("Study", studies), ("Sweep", counts)]:
-        print(f"\n{title:18}   both    original only    Stick only    neither"
-              "    imperfect    unfinished    one-sided saves")
+        print(
+            f"\n{title:18}   both    original only    Stick only    neither"
+            "    imperfect    unfinished    one-sided saves"
+        )
         for key, c in table.items():
             print(
                 f"{key:18} {c[1, 1]:6} {c[1, 0]:16} {c[0, 1]:13} {c[0, 0]:10}"
@@ -130,7 +141,9 @@ def report(batches):
     for label, rows in sorted(actions.items()):
         old = [float(r["original_ms"]) for r in rows]
         new = [float(r["elapsed_ms"]) for r in rows]
-        request = [float(r["request_ms"]) - float(r["original_request_ms"]) for r in rows]
+        request = [
+            float(r["request_ms"]) - float(r["original_request_ms"]) for r in rows
+        ]
         longest = max(int(r["reply_us"]) for r in rows)
         print(
             f"{label:18} {len(rows):5}   original {spread(old)}   Stick {spread(new)}"

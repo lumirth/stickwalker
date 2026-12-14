@@ -102,7 +102,11 @@ fn lru_cache_retains_up_to_five_swfw_versions_and_supports_catalog_feed() {
         panic!("accepted a damaged firmware image");
     };
     assert!(error.to_string().contains("stickwalker.bin"));
-    assert!(updates.selection().is_some_and(|f| f.version == cached.manifest.version));
+    assert!(
+        updates
+            .selection()
+            .is_some_and(|f| f.version == cached.manifest.version)
+    );
     assert_eq!(names(), ["0.1.10.swfw", "0.1.9.swfw"]);
 
     for version in ["0.1.11", "0.1.12", "0.1.13", "0.1.14"] {
@@ -150,13 +154,16 @@ fn lru_cache_retains_up_to_five_swfw_versions_and_supports_catalog_feed() {
     });
     inbox.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(matches!(updates.finish(), Some((true, Ok(())))));
-    assert_eq!(
-        updates.selection().unwrap().version,
-        Version::new(0, 1, 15)
-    );
+    assert_eq!(updates.selection().unwrap().version, Version::new(0, 1, 15));
     let view = updates.catalog_view();
-    assert!(view.iter().any(|v| v.version == Version::new(0, 1, 15) && v.is_latest && v.cached));
-    assert!(view.iter().any(|v| v.version == Version::new(0, 1, 14) && v.yanked && v.cached));
+    assert!(
+        view.iter()
+            .any(|v| v.version == Version::new(0, 1, 15) && v.is_latest && v.cached)
+    );
+    assert!(
+        view.iter()
+            .any(|v| v.version == Version::new(0, 1, 14) && v.yanked && v.cached)
+    );
 
     fs::write(cache.join("0.1.15.swfw"), b"partial").unwrap();
     assert!(Package::open_cached(cache, &Version::new(0, 1, 15)).is_none());
@@ -258,9 +265,9 @@ fn download_feedback_depends_on_who_requested_it() {
     assert!(result.recv_blocking().is_err());
 
     let (reply, result) = async_channel::bounded(1);
-    worker
-        .firmware
-        .request(Request::Background, &wake, |_| Ok((None, Some(release("0.1.0")))));
+    worker.firmware.request(Request::Background, &wake, |_| {
+        Ok((None, Some(release("0.1.0"))))
+    });
     worker.execute(Command::DownloadFirmware(reply)).unwrap();
     inbox.recv_timeout(Duration::from_secs(5)).unwrap();
     worker.firmware_ready();

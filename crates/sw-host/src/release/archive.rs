@@ -76,8 +76,7 @@ pub fn read_swfw(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
 
     for _ in 0..entries_total {
         ensure!(
-            pos.checked_add(46).is_some_and(|end| end <= cd_end)
-                && u32le(bytes, pos)? == CD_SIG,
+            pos.checked_add(46).is_some_and(|end| end <= cd_end) && u32le(bytes, pos)? == CD_SIG,
             INVALID_PACKAGE
         );
         let flags = u16le(bytes, pos + 8)?;
@@ -134,7 +133,10 @@ pub fn read_swfw(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         };
         let uncomp_len = uncomp_size as usize;
         let comp_len = comp_size as usize;
-        ensure!(uncomp_len <= limit && comp_len <= SWFW_MAX_BYTES, INVALID_PACKAGE);
+        ensure!(
+            uncomp_len <= limit && comp_len <= SWFW_MAX_BYTES,
+            INVALID_PACKAGE
+        );
 
         let lh = local_offset as usize;
         ensure!(
@@ -177,7 +179,10 @@ pub fn read_swfw(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
                 decoder
                     .read_to_end(&mut out)
                     .map_err(|_| anyhow::anyhow!(INVALID_PACKAGE))?;
-                ensure!(out.len() == uncomp_len && out.len() <= limit, INVALID_PACKAGE);
+                ensure!(
+                    out.len() == uncomp_len && out.len() <= limit,
+                    INVALID_PACKAGE
+                );
                 out
             }
             _ => bail!(INVALID_PACKAGE),
@@ -195,7 +200,10 @@ pub fn read_swfw(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         ensure!(start == cursor, INVALID_PACKAGE);
         cursor = end;
     }
-    ensure!(cursor == cd_start && entries.contains_key("firmware.json"), INVALID_PACKAGE);
+    ensure!(
+        cursor == cd_start && entries.contains_key("firmware.json"),
+        INVALID_PACKAGE
+    );
     Ok(entries)
 }
 
@@ -218,7 +226,8 @@ pub fn write_swfw(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
         let compressed = encoder.finish()?;
         ensure!(compressed.len() <= u32::MAX as usize, INVALID_PACKAGE);
 
-        let local_offset = u32::try_from(out.len()).map_err(|_| anyhow::anyhow!(INVALID_PACKAGE))?;
+        let local_offset =
+            u32::try_from(out.len()).map_err(|_| anyhow::anyhow!(INVALID_PACKAGE))?;
         let comp_len = compressed.len() as u32;
         let uncomp_len = data.len() as u32;
         let name_len = name_bytes.len() as u16;

@@ -1,7 +1,8 @@
 //! Decode a partition image without running the firmware or prompting a new save.
 //! Used by Desktop and by observers of a simulated power cut.
 
-use anyhow::{Result, bail, ensure};
+use anyhow::Result;
+use anyhow::{bail, ensure};
 
 pub const EEPROM: usize = 65536;
 const BANK: usize = 0xe0000;

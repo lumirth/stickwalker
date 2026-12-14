@@ -49,7 +49,10 @@ build/dmg-tools/bin/python tools/package.py desktop
 ## Checks
 
 ```sh
+cargo fmt --all -- --check
+cargo fmt --manifest-path sim/Cargo.toml --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --release --manifest-path sim/Cargo.toml --features g5 --all-targets -- -D warnings
 cargo test --locked --workspace
 python3 tests/sources.py
 python3 tests/port.py

@@ -1,4 +1,6 @@
-use crate::{APP_ID, AppearanceDark, AppearanceLight, AppearanceSystem, CloseWindow, menus, preferences};
+use crate::{
+    APP_ID, AppearanceDark, AppearanceLight, AppearanceSystem, CloseWindow, menus, preferences,
+};
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Sizable, TitleBar,

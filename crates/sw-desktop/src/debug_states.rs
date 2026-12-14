@@ -111,8 +111,7 @@ impl StickView {
                 path: "Second preview StickS3".into(),
                 serial: "70:04:1D:DC:8B:04".into(),
             });
-            state.error =
-                Some("Export interrupted. Reconnect your Stick and try again.".into());
+            state.error = Some("Export interrupted. Reconnect your Stick and try again.".into());
         }
         self.present(state, w, cx);
     }

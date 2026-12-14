@@ -51,7 +51,11 @@ class Score(unittest.TestCase):
         ):
             self.assertEqual(verdict("field", MEETING | change), (True, False, True))
         cartridge = MEETING | {
-            "mode": "32", "probes": "1", "role": "0", "local": "3", "remote": "4"
+            "mode": "32",
+            "probes": "1",
+            "role": "0",
+            "local": "3",
+            "remote": "4",
         }
         with self.assertRaisesRegex(ValueError, "Check both participants"):
             verdict("field", MEETING | {"remote": "1"})

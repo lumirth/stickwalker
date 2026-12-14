@@ -224,9 +224,7 @@ impl Package {
         let mut files = archive::read_swfw(bytes)?;
         let manifest_bytes = files.remove("firmware.json").context(INVALID_PACKAGE)?;
         let manifest = Manifest::parse(&manifest_bytes)?;
-        let pkg = Self::load(manifest, |name| {
-            files.remove(name).context(INVALID_PACKAGE)
-        })?;
+        let pkg = Self::load(manifest, |name| files.remove(name).context(INVALID_PACKAGE))?;
         ensure!(files.is_empty(), INVALID_PACKAGE);
         Ok(pkg)
     }
@@ -684,7 +682,11 @@ mod tests {
         assert_eq!(from_legacy.manifest.artwork.as_deref(), Some("rom"));
 
         let swfw_bytes = from_legacy.to_swfw_bytes().unwrap();
-        assert_eq!(swfw_bytes, from_legacy.to_swfw_bytes().unwrap(), "must be deterministic");
+        assert_eq!(
+            swfw_bytes,
+            from_legacy.to_swfw_bytes().unwrap(),
+            "must be deterministic"
+        );
         let swfw_path = dir.path().join("stickwalker-0.2.0.swfw");
         fs::write(&swfw_path, &swfw_bytes).unwrap();
         let from_swfw = Package::open(&swfw_path).unwrap();
@@ -719,7 +721,10 @@ mod tests {
         };
 
         let valid = build_raw_zip(&[
-            RawEntry { method: 0, ..entry("bootloader.bin", bl) },
+            RawEntry {
+                method: 0,
+                ..entry("bootloader.bin", bl)
+            },
             entry("firmware.json", fw),
             entry("partition-table.bin", pt),
             entry("stickwalker.bin", app),
@@ -741,7 +746,10 @@ mod tests {
         assert!(Package::from_swfw_bytes(&traversal).is_err());
 
         let symlink = build_raw_zip(&[
-            RawEntry { ext_attr: 0o120777u32 << 16, ..entry("bootloader.bin", bl) },
+            RawEntry {
+                ext_attr: 0o120777u32 << 16,
+                ..entry("bootloader.bin", bl)
+            },
             entry("firmware.json", fw),
             entry("partition-table.bin", pt),
             entry("stickwalker.bin", app),
@@ -766,7 +774,10 @@ mod tests {
         assert!(Package::from_swfw_bytes(&extra).is_err());
 
         let bad_crc = build_raw_zip(&[
-            RawEntry { override_crc: Some(0xdead_beef), ..entry("bootloader.bin", bl) },
+            RawEntry {
+                override_crc: Some(0xdead_beef),
+                ..entry("bootloader.bin", bl)
+            },
             entry("firmware.json", fw),
             entry("partition-table.bin", pt),
             entry("stickwalker.bin", app),
@@ -776,7 +787,10 @@ mod tests {
         let bomb_data = vec![b' '; MANIFEST_LIMIT + 4096];
         let bomb = build_raw_zip(&[
             entry("bootloader.bin", bl),
-            RawEntry { override_uncomp: Some(1024), ..entry("firmware.json", &bomb_data) },
+            RawEntry {
+                override_uncomp: Some(1024),
+                ..entry("firmware.json", &bomb_data)
+            },
             entry("partition-table.bin", pt),
             entry("stickwalker.bin", app),
         ]);

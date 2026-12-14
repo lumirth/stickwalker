@@ -512,11 +512,29 @@ mod tests {
         assert!(!is_downgrade("0.2.0", &Version::new(0, 2, 0)));
         assert!(!is_downgrade("0.1.9", &Version::new(0, 2, 0)));
         assert!(!is_downgrade("0.2.0-dev+g1234", &Version::new(0, 2, 0)));
-        assert!(!is_downgrade("candidate-2026-10-30", &Version::new(0, 2, 0)));
+        assert!(!is_downgrade(
+            "candidate-2026-10-30",
+            &Version::new(0, 2, 0)
+        ));
 
-        assert!(should_write_app_only(&InstallStorage::Current, true, false, true));
-        assert!(!should_write_app_only(&InstallStorage::Current, true, true, true));
-        assert!(!should_write_app_only(&InstallStorage::NativeBanks, true, false, true));
+        assert!(should_write_app_only(
+            &InstallStorage::Current,
+            true,
+            false,
+            true
+        ));
+        assert!(!should_write_app_only(
+            &InstallStorage::Current,
+            true,
+            true,
+            true
+        ));
+        assert!(!should_write_app_only(
+            &InstallStorage::NativeBanks,
+            true,
+            false,
+            true
+        ));
     }
 
     #[test]

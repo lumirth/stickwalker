@@ -1,5 +1,6 @@
 //! SWIR v1, shared between Desktop and the compiled firmware observer.
-use anyhow::{Context, Result, ensure};
+use anyhow::ensure;
+use anyhow::{Context, Result};
 
 pub const MAX_BYTES: usize = 88 + 16 + 192 * 30 + 65536 + 16384 * 2;
 pub const SHORT: &str = "The Connect report is incomplete. Export it again from Diagnostics.";

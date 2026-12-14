@@ -48,6 +48,11 @@ jobs:
             clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev \
             libx11-xcb-dev libssl-dev libzstd-dev libasound2-dev libudev-dev zlib1g-dev
       - uses: Swatinem/rust-cache@v2
+      - name: Check Rust formatting across shared Desktop and simulator sources
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path sim/Cargo.toml --all -- --check
       - name: Check the game port and simulation runner
         if: runner.os == 'Linux'
         run: |

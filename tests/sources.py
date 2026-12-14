@@ -29,7 +29,9 @@ class ReferenceTests(unittest.TestCase):
     def test_connect_goal(self):
         with tempfile.TemporaryDirectory() as directory:
             plan = Path(directory) / "plan.md"
-            plan.write_text("# Restore Connect\n\n## Restore Connect settings from a backup\n")
+            plan.write_text(
+                "# Restore Connect\n\n## Restore Connect settings from a backup\n"
+            )
             problems = lint_text.problems(plan, plan.name)
             self.assertEqual(len(problems), 1)
             self.assertIn("Describe the Connect experience", problems[0])

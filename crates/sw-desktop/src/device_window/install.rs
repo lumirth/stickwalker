@@ -30,7 +30,10 @@ impl StickView {
             self.confirm(
                 &format!("Install Stickwalker on {}?", self.device_label()),
                 super::REPLACES_SOFTWARE,
-                "Install", Command::Update, w, cx,
+                "Install",
+                Command::Update,
+                w,
+                cx,
             );
             return;
         }
