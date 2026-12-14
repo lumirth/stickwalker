@@ -34,6 +34,22 @@ includes failed sends.
   [peer's view of that turn](protocol.md) alongside what the player saw.
   In particular, an outgoing receipt alone cannot tell us who heard it.
 
+### How can a failed transfer have an empty Issues list?
+
+Look at the last three turns of [`collection`](../sim/README.md#what-each-case-observes).
+The Game Card sends `24` (Ping), the Stick answers `26` (Pong) and
+the next thing it hears is `F4` (Close). All three packets are valid.
+All 75 listens produced readable bytes. The missing piece is the
+[`66` command](protocol.md#what-the-game-asks-the-walker-to-save)
+that tells the walker to finish collection. The close arrived during
+that same listen.
+
+The Stick kept the gifts. The Game Card had already read them.
+That's why the report says **Check the other device**. A replay
+can reproduce the close perfectly without telling us whether the
+other player saved. To investigate this sort of failure, read
+**All turns** around the decision.
+
 ## Read the instrument
 
 Expand **Diode** to see what the three contacts did just before
@@ -121,14 +137,14 @@ Replay can give that file to the Desktop renderer in a temporary
 directory. This path also needs the [Rust build tools](building.md).
 
 ```sh
-sim/run connect
-python3 tools/replay.py build/sim/refused.swir
+sim/run collection
+python3 tools/replay.py build/sim/collection.swir
 ```
 
 To open that same example in a browser, keep a copy of the page.
 
 ```sh
-cargo run --locked -p sw-host --example device -- report build/sim/refused.swir build/sim/refused.html
+cargo run --locked -p sw-host --example device -- report build/sim/collection.swir build/sim/collection.html
 ```
 
 ## Where the bytes live
