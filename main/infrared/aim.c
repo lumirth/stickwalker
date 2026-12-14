@@ -146,10 +146,12 @@ static void consider(Search *s, Exposure e, Reading r)
         Exposure test = e;
         test.before += 3;
         test.after += 3;
-        // A fall already below the tracking band needs more room
-        // even if a steeper return costs a little signal.
-        if (s->best.gate.start == DOWN && s->best.gate.after > 1 &&
-            s->best.quiet >= 4 && ask(s, test).mean > r.mean) return;
+        // At the earliest delay five quiet highs already buy one
+        // count of travel. Keep that fall over a steeper return.
+        // Four highs with no room to advance need the other edge.
+        if (s->best.gate.start == DOWN && s->best.quiet >= 4 &&
+            (s->best.gate.after > 1 || s->best.quiet >= TARGET) &&
+            ask(s, test).mean > r.mean) return;
         cost += 5;
     } else if (e.finish == DOWN) {
         int margin = finish_time(s);

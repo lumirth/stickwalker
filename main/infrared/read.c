@@ -165,7 +165,7 @@ static bool triggered(const uint16_t *ring, unsigned i, unsigned end)
 // A shallow dip needs contrast at the same delay. A pair can
 // also borrow the bit clock from other flashes on a flat stretch.
 static bool shallow(const uint16_t *ring, unsigned start, unsigned i, unsigned end, unsigned q,
-                    bool pair)
+                    bool pair, bool leading)
 {
     int period = interval(ring, i + 1);
     if (period % 3 || period < IR_PERIOD_MIN / 2) return false;
@@ -208,7 +208,12 @@ static bool shallow(const uint16_t *ring, unsigned start, unsigned i, unsigned e
             // thirds of a bank plus the same 2% as the byte clock.
             int offset = 6 * dt + 3 * period;
             int slot = (offset + 6250) / 12500;
-            if (!slot || abs(offset - slot * 12500) > 4 * period + slot * 250) {
+            // Before the first trigger a lone dip in the preceding
+            // quiet is evidence of jitter even if the sender happens
+            // to arrive on that clock. Once on air it can be data.
+            bool jitter = leading && step < 0 && x == q &&
+                          highs(ring, j - 1) > q && highs(ring, j + 1) > q;
+            if (jitter || !slot || abs(offset - slot * 12500) > 4 * period + slot * 250) {
                 flat = false;
                 continue;
             }
@@ -238,8 +243,13 @@ static bool recovery(const Receiver *rx, const uint16_t *ring, unsigned i, uint3
     // would have been a two at the old delay. Compare to the last
     // quiet count before those four lows. Require a visible change
     // of cadence in the right direction on the first correction.
+    if (rx->gate.stride != 1) return false;
+    // On the second correction even a bright split can hold the
+    // count down. Both intervals must show motion off the APB grid.
+    if (!(before & 0xccccc) && (right >> 28) >= q + 2 &&
+        interval(ring, i) % 3 && interval(ring, i - 1) % 3) return true;
     unsigned old = (before >> 16) & 15;
-    if (broad || old < 4 || old >= 7 || rx->gate.stride != 1) return false;
+    if (broad || old < 4 || old >= 7) return false;
     int change = (int)interval(ring, i - 1) - (int)interval(ring, i);
     int shift = change * ir_direction(rx->gate);
     return shift == 1 || shift == 2;
@@ -259,10 +269,9 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     unsigned floor = quiet_floor(ring, i + FLANK, end, &broad);
     unsigned early = leading_floor(ring, i + FLANK, first, floor);
     // A seven or eight moves the read head toward a lower count.
-    // On a high-contrast train, treating the resulting return to five
-    // as another dip can bridge adjacent zeros. Use settled shoulders
-    // up to six. Keep the full range for shallow contrasts.
-    unsigned ceiling = floor ? 7 : 5;
+    // A broad flash has enough contrast to exclude the return to
+    // five. An isolated deep flash can still split into 6-5-5-6.
+    unsigned ceiling = broad ? 5 : floor ? 7 : 6;
     Train train = {.wire = wire, .tolerance = (3 * period + 1) / 2};
     int begin = -1, last = 0;
     // Eight counts per register. For q <= 6, x + (6 - q) has bit
@@ -295,7 +304,8 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
         uint32_t before = left;
         left = (left << 4) | q;
         right = (right << 4) | highs(ring, i + FLANK);
-        unsigned quiet = i + 2 * LAG < first ? early : floor;
+        bool leading = i + 2 * LAG < first;
+        unsigned quiet = leading ? early : floor;
         if (second) {
             second = false;
         } else if (q >= quiet) {
@@ -307,7 +317,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
                     bool pair = next == q;
                     if (broad || q > 5 || (before & 15) <= q || next < q ||
                         (pair && ((right >> 24) & 15) <= q) ||
-                        !shallow(ring, start, i, end, q, pair))
+                        !shallow(ring, start, i, end, q, pair, leading))
                         continue;
                     second = pair;
                 }

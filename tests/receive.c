@@ -470,6 +470,73 @@ static void correction(void) {
            "A half-read step need not change the count");
 }
 
+// A lone four before a pair can be a quiet reading. Even if the
+// device starts transmitting on the very same grid a few bits later,
+// that coincidence cannot promote the pair to a start of its own.
+static void early_jitter(void) {
+    const unsigned m = IR_RING - 40, p = 297;
+    Receiver rx = {.period = p};
+    for (unsigned i = m - IR_HEAD; i < m + 150; ++i)
+        put(i, p, 5);
+    put(m, p, 4);
+    put(m + 1, p, 4);
+    put(m + 28, p, 2);
+    put(m + 35, p, 2);
+    put(m + 100, p, 4);
+    put(m + 103, p, 4);
+    assert(ir_decode(&rx, words, m + 31, m + 150, wire) == 1 && wire[0] == 0xe7 &&
+           "Keep a leading split when the earlier readings are quiet");
+    put(m - 7, p, 4);
+    assert(ir_decode(&rx, words, m + 31, m + 150, wire) == 1 && wire[0] == 0xfe &&
+           "Do not borrow a later bit clock through earlier one-count jitter");
+}
+
+// The first flash also tests what we can conclude from its depth.
+// An unsplit depth of five still permits a 6-5-5-6 on the bit clock.
+// With the same two lows off the clock the reader must stay quiet.
+static void bright_split(void) {
+    const unsigned m = IR_RING - 11, p = 381;
+    Receiver rx = {.period = p, .gate.stride = 1};
+    for (unsigned i = m - IR_HEAD; i < m + 100; ++i)
+        put(i, p, 6);
+    put(m, p, 1);
+    put(m + 5, p, 5);
+    put(m + 6, p, 5);
+    put(m + 11, p, 2);
+    assert(ir_decode(&rx, words, m + 3, m + 100, wire) == 1 && wire[0] == 0xfc &&
+           "Keep a shallow split between two aligned flashes on a high plateau");
+    put(m + 5, p, 6);
+    put(m + 6, p, 6);
+    put(m + 8, p, 5);
+    put(m + 9, p, 5);
+    assert(ir_decode(&rx, words, m + 3, m + 100, wire) == 1 && wire[0] == 0xfd &&
+           "Reject the same shallow pair halfway between slots");
+}
+
+// Bright pulses normally give two counts of local contrast. As the
+// read head advances twice, even a strong split can leave six threes.
+// In a fixed phase of the peripheral bus, only actual movements take
+// the period off its three-cycle grid.
+static void advancing_split(void) {
+    const unsigned m = IR_RING - 17, p = 222;
+    Receiver rx = {.period = p, .gate.stride = 1};
+    for (unsigned i = m - IR_HEAD; i < m + 155; ++i)
+        put(i, p, i < m + 20 ? 4 : 5);
+    put(m, p, 0);
+    put(m + 1, p, 1);
+    for (int i = 14; i < 20; ++i) put(m + i, p, 3);
+    assert(ir_decode(&rx, words, m + 3, m + 155, wire) == 1 && wire[0] == 0xff &&
+           "Without a measured advance allow one count of drift on each side");
+    unsigned t = p * (m + 17);
+    for (int i = 18; i < 155; ++i) {
+        unsigned j = (m + i) % IR_RING;
+        t += i < 20 ? 221 : 219;
+        words[j] = (words[j] & 0xf000) | (t & IR_STAMP);
+    }
+    assert(ir_decode(&rx, words, m + 3, m + 155, wire) == 1 && wire[0] == 0xfd &&
+           "Count a late recovery after two observed one-read advances");
+}
+
 static void isolated_start(void) {
     const unsigned m = IR_RING - 1, p = 297;
     Receiver rx = {.period = p};
@@ -489,6 +556,9 @@ static void isolated_start(void) {
 int main(void) {
     following_quiet();
     correction();
+    early_jitter();
+    bright_split();
+    advancing_split();
     isolated_start();
     moving_reference();
     split_flash();
