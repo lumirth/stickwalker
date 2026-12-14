@@ -8,7 +8,7 @@
 _Static_assert(9 * IR_PERIOD_MAX + 2 * 8 * 125 < 6250, "Shorten banks for 115200 baud");
 // Budget the whole packet at 2% slow, followed by the silence
 // needed to end it. Allow one APB clock for delay quantization.
-_Static_assert((IR_RING - IR_HEAD) * (IR_TRACK_MIN - 3) >
+_Static_assert((IR_RING - IR_HEAD) * (IR_PERIOD_MIN - 3) >
                    PW_IR_CAPACITY * 10 * 2125 + IR_GAP,
                "Leave enough banks after the trigger for a full packet and gap");
 typedef struct {
@@ -281,7 +281,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     i += FLANK;
     int t = ring[(i - 1) & (IR_RING - 1)] & IR_STAMP;
     unsigned previous = (t - ring[(i - 2) & (IR_RING - 1)]) & IR_STAMP;
-    unsigned low = IR_TRACK_MIN - 3, range = IR_PERIOD_MAX + 3 - low;
+    unsigned low = IR_PERIOD_MIN - 3, range = IR_PERIOD_MAX + 3 - low;
     for (; i + FLANK < end; i++) {
         unsigned word = ring[i & (IR_RING - 1)];
         unsigned dt = (word - t) & IR_STAMP;

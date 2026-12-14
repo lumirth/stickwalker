@@ -83,7 +83,7 @@ static bool open_radio(void *context) {
     // the entire interval from the player's button press instead.
     if (p->first)
         p->sampler.tick = p->first - 16000 * 240;
-    if (!ir_aim(&p->rx, query, &p->sampler))
+    if (!ir_aim(&p->rx, IR_DISCOVERY, query, &p->sampler))
         return false;
     update_time(p);
     p->earliest = now(p) + 5000 * 240;
@@ -105,7 +105,7 @@ static bool light(void *context, const uint8_t *wire, unsigned n) {
     if (s->tick < p->earliest)
         s->tick = p->earliest;
     s->tick += p->cost.dispatch_us * 240;
-    ir_refresh(&p->rx, query, s);
+    ir_refresh(&p->rx, n == 1 ? IR_DISCOVERY : IR_REPLY, query, s);
     s->tick += (4000 + 140 * n) * s->price.issue;
     if (!p->observer.tx && p->first) {
         assert(s->tick <= p->first && "Allow enough time for setup before aligning the probes");

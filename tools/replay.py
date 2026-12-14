@@ -34,6 +34,7 @@ class Receiver(c.Structure):
         ("spread", c.c_uint),
         ("min_after", c.c_int),
         ("max_after", c.c_int),
+        ("duty", c.c_int),
     ]
 
     def values(self):
@@ -52,7 +53,7 @@ def reader(folder):
     )
     radio = c.CDLL(str(lib))
     radio.diode_state.argtypes = [c.POINTER(DiodeReading)]
-    radio.ir_aim.argtypes = [c.POINTER(Receiver), Probe, c.c_void_p]
+    radio.ir_aim.argtypes = [c.POINTER(Receiver), c.c_int, Probe, c.c_void_p]
     radio.ir_aim.restype = c.c_bool
     radio.ir_decode.argtypes = [c.POINTER(Receiver), c.POINTER(c.c_uint16), c.c_uint, c.c_uint,
                                 c.POINTER(c.c_uint8)]
@@ -105,7 +106,7 @@ def aim(radio, report):
             c.memset(out, 0, 20)
 
     rx = Receiver()
-    ok = radio.ir_aim(c.byref(rx), ask, None)
+    ok = radio.ir_aim(c.byref(rx), 0, ask, None)  # initial search during discovery
     for i, (made, stored) in enumerate(zip(gates, queries), 1):
         check(made == stored["gate"], f"Calibration diverged at query {i}. Try the reported build.")
     check(len(gates) == len(queries), "Different calibration query count. Try the reported build.")

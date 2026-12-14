@@ -60,7 +60,7 @@ static void check_report(void)
     assert(management_request(MANAGE_REPORT, page, sizeof(page), reply, &length) == MANAGE_INVALID);
     static uint16_t ring[IR_RING];
     for (unsigned i = 0; i < IR_RING; i++) ring[i] = (5 << 12) | ((i * 309) & IR_STAMP);
-    Receiver aim = {{OPEN, OPEN, OPEN, 1, 1, 107, 1}, 309, 5, 0, 2, 234};
+    Receiver aim = {{OPEN, OPEN, OPEN, 1, 1, 107, 1}, 309, 5, 0, 2, 234, IR_DISCOVERY};
     // An independent linear clock. 200 fixed cycles plus the three
     // delays, with a quiet landing of five highs in all three queries.
     uint16_t samples[IR_CAL];
@@ -140,7 +140,7 @@ static void check_report(void)
         ir_report_send(when + 16000, when + 16100, wire, 1, 5, IR_READY,
                        (IrCheck){0, 2, IR_RETUNED});
         memset(ring, 0, sizeof(ring));
-        Receiver short_gate = {{DOWN, OPEN, UP, 14, 71, 3, 5}, 315, 5, 0, 1, 79};
+        Receiver short_gate = {{DOWN, OPEN, UP, 14, 71, 3, 5}, 315, 5, 0, 1, 79, IR_REPLY};
         ir_report_listen(when + 16110, when + 116110, NULL, 0, &short_gate, 1, INT32_MAX, 76000, ring);
         ir_report_resume_discovery();
         ir_report_send(when + 117000, when + 117100, wire, 1, 5, IR_READY,

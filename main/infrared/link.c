@@ -120,7 +120,7 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count)
     }
     int64_t wait = earliest - esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS((wait > 0 ? wait / 1000 : 0) + 1));
-    IrCheck check = receiver_prepare();
+    IrCheck check = receiver_prepare(count == 1 ? IR_DISCOVERY : IR_REPLY);
     // A delay can start just before the tick edge. Finish any fractional
     // tick against the same wall clock that charged the preceding train.
     wait = earliest - esp_timer_get_time();

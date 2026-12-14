@@ -81,7 +81,7 @@ static void check_turn(void) {
         d.pad.board.background = 3.975;
         Sampler s = setup(&d, FAST);
         Receiver r;
-        assert(ir_aim(&r, ask, &s));
+        assert(ir_aim(&r, IR_REPLY, ask, &s));
         d.pad.board.background += .1 * j;
         s.tick += 11806 * 240;
         TrainScore v = send_train(&s, &r, walker(36), 1250 * 240, examples, sizeof(examples));
@@ -114,7 +114,7 @@ static void check_tracking(void) {
         d.pad.board.background = base[i];
         Sampler s = setup(&d, APB);
         Receiver rx;
-        assert(ir_aim(&rx, ask, &s));
+        assert(ir_aim(&rx, IR_REPLY, ask, &s));
         edges |= ir_direction(rx.gate) > 0 ? 1 : 2;
         for (int change = -1; change <= 1; ++change) {
             d.pad.board.background = base[i] + .35 * change;
@@ -138,7 +138,7 @@ static void check_shadow(void) {
             d.pad.board.background = i;
             Sampler s = setup(&d, GRID);
             Receiver r;
-            assert(ir_aim(&r, ask, &s));
+            assert(ir_aim(&r, IR_REPLY, ask, &s));
             d.pad.board.background += 3 * direction;
             TrainScore v = send_train(&s, &r, walker(36), 2400 * 240, bytes, sizeof(bytes));
             assert(v.correct &&
@@ -159,7 +159,7 @@ static void check_headroom(void) {
             .ripple_ua = .4, .hz = 120, .phase = i * .785398, .trip_mv = 1., .seed = 0x172135 + i};
         Sampler s = setup(&d, APB);
         Receiver rx;
-        assert(ir_aim(&rx, ask, &s));
+        assert(ir_aim(&rx, IR_REPLY, ask, &s));
         s.tick += 1200000;
         TrainScore v = send_train(&s, &rx, walker(36), 5000 * 240, examples, sizeof(examples));
         assert(v.correct && "Keep room to advance the reads when the ambient current rises");
@@ -182,7 +182,7 @@ static void check_balance(void) {
         d.pad.environment = (Disturbance){.trip_mv = 2., .seed = 0x780e5519};
         Sampler s = setup(&d, i ? BUSY : APB);
         Receiver rx;
-        assert(ir_aim(&rx, ask, &s) && "Place a read even when illumination drives the crossing");
+        assert(ir_aim(&rx, IR_REPLY, ask, &s) && "Place a read even when illumination drives the crossing");
         for (int k = 0; k < 4; ++k) {
             TrainScore v = send_train(&s, &rx, walker(36), 240000 + k * 70, examples, sizeof(examples));
             assert(v.correct &&
@@ -248,7 +248,7 @@ static void check_dark(void) {
     Sampler s = setup(&d, HEAVY);
     s.phase = 1;
     Receiver rx;
-    assert(ir_aim(&rx, ask, &s));
+    assert(ir_aim(&rx, IR_REPLY, ask, &s));
     uint8_t bytes[136];
     payload(bytes, 23);
     for (unsigned i = 0; i < 12; i++) {
@@ -289,7 +289,7 @@ static void check_short_pulses(void) {
                 s.price.write = mmio;
                 s.phase = phase;
                 Receiver rx;
-                assert(ir_aim(&rx, ask, &s));
+                assert(ir_aim(&rx, IR_REPLY, ask, &s));
                 s.tick += 10000 * 240;
                 TrainScore v = send_train(&s, &rx, source.tx, 5000 * 240, bytes, sizeof(bytes));
                 assert(v.correct &&
@@ -307,7 +307,7 @@ static void check_contrast(void) {
     d.pad.environment = (Disturbance){.trip_mv = 2, .seed = 0x581bdf32};
     Sampler s = setup(&d, GRID);
     Receiver rx;
-    assert(ir_aim(&rx, ask, &s));
+    assert(ir_aim(&rx, IR_REPLY, ask, &s));
     uint8_t bytes[136];
     payload(bytes, 17);
     for (unsigned phase = 0; phase < rx.period; phase += 71) {
@@ -344,7 +344,7 @@ static void check_spacing(void) {
                 Sampler s = setup(&d, issue == 2 ? HEAVY : GRID);
                 s.phase = phase;
                 Receiver rx;
-                assert(ir_aim(&rx, ask, &s));
+                assert(ir_aim(&rx, IR_REPLY, ask, &s));
                 TrainScore v = send_train(&s, &rx, source.tx, 24000 + 39 * i, bytes, sizeof(bytes));
                 assert(v.correct &&
                        "Preserve a weak train through a full lamp cycle on each bus phase");
@@ -373,7 +373,7 @@ static void check_lamp(void) {
                 s.price.write = 6 + 3 * bus;
                 s.phase = phase;
                 Receiver rx;
-                assert(ir_aim(&rx, ask, &s));
+                assert(ir_aim(&rx, IR_REPLY, ask, &s));
                 s.tick += 1000 * 240;
                 TrainScore v = send_train(&s, &rx, walker(30), 3000 * 240, bytes, 16);
                 assert(v.correct && "Reserve time for an earlier crossing on open slopes");
@@ -409,15 +409,77 @@ static void check_fading(void) {
             Sampler s = setup(&d, HEAVY);
             s.phase = phase;
             Receiver rx;
-            assert(ir_aim(&rx, ask, &s));
+            assert(ir_aim(&rx, IR_REPLY, ask, &s));
             TrainScore v = send_train(&s, &rx, source.tx, 24000, bytes, sizeof(bytes));
             assert(v.correct && "Keep the crossing within reach as the lamp dims");
         }
 }
 
-void check_radio(void) {
-    check_fading();
+// We may start listening before a hand moves out of the way. A 2.5 Hz
+// cycle changes current slowly within one train but noticeably over the
+// time to the other player's probe. Keep listening on the same circuit.
+static void check_wait(void) {
+    uint8_t bytes[136];
+    payload(bytes, 91);
+    for (int current = 2; current <= 10; current += 2) {
+        for (unsigned phase = 0; phase < 3; phase++) {
+            Source d = {.pad.board = specimen(0)};
+            d.pad.board.background = current;
+            d.pad.environment = (Disturbance){.ripple_ua = .4 * current,
+                                              .hz = 2.5,
+                                              .trip_mv = 2.,
+                                              .seed = 0x4ad71 + phase};
+            d.responses = responses(&d.pad, 240);
+            Sampler s = setup(&d, HEAVY);
+            s.phase = phase;
+            Receiver rx;
+            assert(ir_aim(&rx, IR_DISCOVERY, ask, &s));
+            TrainScore a = send_train(&s, &rx, walker(36), 35000 * 240, examples, sizeof(examples));
+            assert(a.correct && "Leave room for a hand to move before the other player answers");
+            ir_refresh(&rx, IR_REPLY, ask, &s);
+            TrainScore b = send_train(&s, &rx, walker(18), 800 * 240, bytes, sizeof(bytes));
+            assert(b.correct && "Resolve a dim train under the same moving shadow");
+            free(d.responses);
+        }
+    }
+}
 
+// A short electrical path and high sensitivity let the lamp alone
+// discharge the pin early, even against the pull-up.
+static void check_early(void) {
+    uint8_t bytes[136];
+    payload(bytes, 23);
+    const Timing clocks[] = {GRID, HEAVY, APB, BUSY};
+    for (unsigned c = 0; c < sizeof(clocks) / sizeof(*clocks); c++)
+        for (unsigned phase = 0; phase < 8; phase++) {
+            Source d = {.pad.board = specimen(0)};
+            Board *b = &d.pad.board;
+            b->diode.fixed_pf = 2.4;
+            b->diode.sensitivity = .060;
+            b->threshold = 1.85;
+            b->pull_up_kohm = 55;
+            b->physics.hysteresis = .2;
+            b->background = 490 * b->diode.sensitivity;
+            d.pad.environment = (Disturbance){.ripple_ua = .05 * b->background,
+                                              .hz = 120,
+                                              .phase = .7853981634 * phase,
+                                              .trip_mv = 2.,
+                                              .seed = 0x30175 + phase};
+            d.responses = responses(&d.pad, 240);
+            Sampler s = setup(&d, clocks[c]);
+            s.phase = phase % 3;
+            Receiver rx;
+            assert(ir_aim(&rx, IR_REPLY, ask, &s));
+            TrainScore a = send_train(&s, &rx, walker(36), 24000, bytes, sizeof(bytes));
+            assert(a.correct && "Keep the crossing in reach through a full bright lamp cycle");
+            free(d.responses);
+        }
+}
+
+void check_radio(void) {
+    check_wait();
+    check_early();
+    check_fading();
     check_dark();
     check_lamp();
     check_spacing();
@@ -434,10 +496,10 @@ void check_radio(void) {
         Source d = {.pad.board = specimen(unit)};
         Sampler s = setup(&d, APB);
         Receiver rx;
-        assert(ir_aim(&rx, ask, &s) && "Calibrate the actual G5 specimen");
+        assert(ir_aim(&rx, IR_DISCOVERY, ask, &s) && "Calibrate the actual G5 specimen");
         for (int j = 0; j < 3; ++j) {
             d.pad.board.background = (double[]){.3, 22, 1}[j];
-            ir_refresh(&rx, ask, &s);
+            ir_refresh(&rx, j ? IR_REPLY : IR_DISCOVERY, ask, &s);
             // Delay long enough to overwrite the ring in pre-roll. Losing
             // the first index to a delay clamp would terminate before light.
             TrainScore v = send_train(&s, &rx, walker(36), j == 0 ? 30000 * 240u : 24000u, examples,
@@ -462,7 +524,7 @@ void sensitivity(bool deep) {
                 d.pad.board.background = currents[k];
                 Sampler s = setup(&d, c);
                 Receiver r = {0};
-                bool aim = ir_aim(&r, ask, &s);
+                bool aim = ir_aim(&r, IR_REPLY, ask, &s);
                 Exposure e = r.gate;
                 printf("%c,%s,%g,%u,%u,%u,%u,%u,%d,%d,%d,%d,%u,%u", 'A' + dev, timing[c],
                        currents[k], s.calls, r.period, e.start, e.middle, e.finish, e.stride,
@@ -518,7 +580,7 @@ void stability(void) {
                                                           .seed = 0x523a761f + j * 37263};
                         Sampler s = setup(&d, APB);
                         Receiver r;
-                        if (!ir_aim(&r, ask, &s))
+                        if (!ir_aim(&r, IR_REPLY, ask, &s))
                             continue;
                         aimed++;
                         TrainScore v = send_train(&s, &r, walker(peak), 600000 + (103 * j) % r.period,
@@ -562,7 +624,7 @@ void diversity(unsigned first, unsigned count, const char *cost, double noise_mv
         Sampler s = setup(&d, c);
         s.phase = (i * 0x9e3779b9u) % 3;
         Receiver r = {0};
-        ir_aim(&r, ask, &s);
+        ir_aim(&r, IR_REPLY, ask, &s);
         Exposure e = r.gate;
         // Hold calibration, electrical memory, launch phase and ambient
         // waveform fixed as the peer's radiant intensity changes. In

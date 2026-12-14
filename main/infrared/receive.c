@@ -121,18 +121,18 @@ IrFault receiver_open(void)
     REG_WRITE(GPIO_PIN5_REG, 0); // bypass both synchronizers, push-pull on drive
     if (!diode_charges(mask)) return IR_CLAMPED;
     align_clock();
-    if (!ir_aim(&radio, probe, &radio)) return IR_AIM;
+    if (!ir_aim(&radio, IR_DISCOVERY, probe, &radio)) return IR_AIM;
     ir_report_aim(&radio);
     return IR_READY;
 }
 
-IrCheck receiver_prepare(void)
+IrCheck receiver_prepare(IrDuty duty)
 {
     // A final receipt can follow the last listen. Its calibration uses
     // slots 0..9 and the dummy predecessor. Keep that decision replayable.
     uint16_t first[IR_CAL], predecessor = records[IR_RING - 1];
     memcpy(first, records, sizeof(first));
-    IrCheck check = ir_refresh(&radio, probe, NULL);
+    IrCheck check = ir_refresh(&radio, duty, probe, NULL);
     memcpy(records, first, sizeof(first));
     records[IR_RING - 1] = predecessor;
     return check;

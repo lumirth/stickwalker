@@ -25,6 +25,7 @@ enum {
 };
 
 typedef struct {
+    IrDuty duty;
     Probe probe;
     void *ctx;
     Receiver best;
@@ -91,26 +92,44 @@ static int finish_time(const Search *s)
 
 static int advance(const Search *s, int period)
 {
-    return (period - IR_TRACK_MIN) * DELAY_TEST / s->price;
+    return (period - IR_PERIOD_MIN) * DELAY_TEST / s->price;
+}
+
+// A third more current brings an open crossing forward by a
+// quarter of the integration time. Reserve that much travel on
+// bright backgrounds. With an initial pull-down the useful exposure
+// is about two thirds of the bank. Allow for a hand moving during
+// discovery. Once exchanging, we can check quiet on every turn and
+// budget 200 ns for a change within one turn.
+static int travel(const Search *s, Exposure e, int period)
+{
+    if (e.start != DOWN) return period * DELAY_TEST / (4 * s->price);
+    if (s->duty == IR_REPLY) return coarse(s) ? 24 : 48;
+    int unit = 6 * s->price;
+    return (period * DELAY_TEST + unit - 1) / unit;
 }
 
 static void consider(Search *s, Exposure e, Reading r)
 {
     if (r.low < 3 || r.high > 7 || r.period < IR_PERIOD_MIN ||
         r.period > IR_PERIOD_MAX) return;
+    // A 5% lamp can lengthen a free discharge by 10/95 from
+    // crest to trough. The full bank bounds the discharge time.
+    int reserve = (r.period * 2 + 18) / 19;
     if (!e.before) {
-        // A 5% lamp can lengthen a free discharge by 10/95 from
-        // crest to trough. Reserve that much room to follow it in
-        // both directions. The full bank bounds the discharge time.
-        int reserve = (r.period * 2 + 18) / 19;
         if ((e.after - 1) * s->price >= reserve * DELAY_TEST &&
-            r.period - IR_TRACK_MIN >= reserve && IR_PERIOD_MAX - r.period >= reserve &&
+            r.period - IR_PERIOD_MIN >= reserve && IR_PERIOD_MAX - r.period >= reserve &&
             r.low >= 4 && r.high <= 6) {
-            s->best = (Receiver){e, r.period, r.mean, r.high - r.low, 0, 0};
+            s->best = (Receiver){e, r.period, r.mean, r.high - r.low, 0, 0, s->duty};
             s->cost = 0;
         }
         return;
     }
+    // Near balance a sustained pull-up can amplify that change.
+    // Keep a usable open finish if even this much travel won't fit.
+    if (e.start == UP && e.finish == UP && s->best.quiet >= 4 &&
+        IR_PERIOD_MAX - r.period < reserve) return;
+
     // A controlled final slope and expensive reads can spend most of a
     // short flash on a single count. Integrate for more of the pulse.
     int cost = distance(TARGET - r.mean) * 4 + (r.high - r.low) * 5;
@@ -138,10 +157,7 @@ static void consider(Search *s, Exposure e, Reading r)
         if (e.after < margin) cost += 2 * (margin - e.after);
         if (e.start == OPEN) cost += 4;
     } else {
-        // Even an ordinary lamp can move the crossing substantially.
-        // Allow about 200 ns of advance. At 4 µA, an extra 0.8 µA
-        // over 1 µs costs that much room if the pad finishes open.
-        int reserve = coarse(s) ? 24 : 48;
+        int target_time = travel(s, e, r.period);
         // Count the delay we can remove before falling below four
         // highs. On a widely spaced bank one more high buys five steps.
         int time = advance(s, r.period);
@@ -152,13 +168,13 @@ static void consider(Search *s, Exposure e, Reading r)
         // the early side a bank of lows is blind.
         int later = (IR_PERIOD_MAX - r.period) * DELAY_TEST / s->price +
                     (6 - r.mean) * e.stride;
-        if (room < reserve) cost += reserve - room;
-        if (later < reserve) cost += (reserve - later) / e.stride;
+        if (room < target_time) cost += target_time - room;
+        if (later < target_time) cost += (target_time - later) / e.stride;
         if (e.stride > 1) cost += 2;
         if (e.start != UP && e.stride < s->min_stride) return;
     }
     if (cost < s->cost) {
-        s->best = (Receiver){e, r.period, r.mean, r.high - r.low, 0, 0};
+        s->best = (Receiver){e, r.period, r.mean, r.high - r.low, 0, 0, s->duty};
         s->cost = cost;
     }
 }
@@ -330,15 +346,45 @@ static void trim(Search *s)
         if (check.low != TARGET || check.high != TARGET ||
             check.period < IR_PERIOD_MIN || check.period > IR_PERIOD_MAX) continue;
         if (steady(s, next)) {
-            s->best = (Receiver){next, check.period, TARGET, 0, 0, 0};
+            s->best = (Receiver){next, check.period, TARGET, 0, 0, 0, s->duty};
             best = cost;
         }
     }
 }
 
-bool ir_aim(Receiver *rx, Probe probe, void *context)
+// A stable five can be very close to a boundary. Vary the open
+// interval by about a tenth of a bank to ask what a change of light
+// would do. Multiples of three preserve APB phase and both pulls.
+// If only one end crosses a boundary, move halfway toward the other
+// end. Require a stable five there too.
+static void center_float(Search *s)
 {
-    Search s = {.probe = probe, .ctx = context, .cost = NO_SOLUTION};
+    Receiver *r = &s->best;
+    Exposure e = r->gate;
+    if (e.start != DOWN || e.finish != DOWN || r->quiet != TARGET) return;
+    int extension = 3 * ((int)r->period * DELAY_TEST / (60 * s->price));
+    if (e.during <= 2 * extension) return;
+    Exposure short_gate = e, long_gate = e;
+    short_gate.during -= 2 * extension;
+    long_gate.during += 2 * extension;
+    Reading a = ask(s, short_gate), b = ask(s, long_gate);
+    if (a.high > TARGET && b.low >= TARGET)
+        e.during += extension;
+    else if (b.low < TARGET && a.high <= TARGET)
+        e.during -= extension;
+    else
+        return;
+
+    Reading shifted = ask(s, e);
+    if (shifted.period < IR_PERIOD_MIN || shifted.period > IR_PERIOD_MAX ||
+        shifted.low != TARGET || shifted.high != TARGET) return;
+    if (steady(s, e))
+        *r = (Receiver){e, shifted.period, TARGET, 0, 0, 0, s->duty};
+}
+
+bool ir_aim(Receiver *rx, IrDuty duty, Probe probe, void *context)
+{
+    Search s = {.duty = duty, .probe = probe, .ctx = context, .cost = NO_SOLUTION};
     // The difference prices the delay instruction. The intercept includes
     // recharge, bookkeeping, branch cost and register transactions.
     int a = ask(&s, (Exposure){OPEN, OPEN, OPEN, 1, 1, 10, 1}).period;
@@ -375,9 +421,9 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
             center(&s, brief, ask(&s, brief));
         }
         if (s.cost >= 10) {
-            // Leave the assist before it can nearly balance the diode.
-            // At 225 cycles even 144 characters + 400 us fit after the trigger.
-            int short_bank = loops(&s, 233);
+            // Leave the assist before it can nearly balance the
+            // diode. Budget ten cycles of trim above the storage limit.
+            int short_bank = loops(&s, IR_PERIOD_MIN + 10);
             balance(&s, (Exposure){UP, UP, OPEN, 1, 1, short_bank - 2, 1});
             if (s.cost >= 10) {
                 Exposure edge = {UP, UP, OPEN, 1, short_bank - 10, 9, 1};
@@ -388,9 +434,12 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
             Exposure quick = {UP, UP, OPEN, 1, 1, 1, 1};
             center(&s, quick, ask(&s, quick));
         }
-        if (s.cost == NO_SOLUTION) {
-            // Near balance, buy voltage per count by spreading the reads.
-            Exposure held = {UP, UP, UP, 1, 1, n - 2, 3};
+        if (s.cost == NO_SOLUTION || s.best.quiet < 4 ||
+            (s.best.gate.after == 1 && s.best.quiet < TARGET)) {
+            // Even the earliest release from UP can leave us reading
+            // too late. Try holding it through the crossing. Near balance
+            // the voltage changes slowly, so spread the reads first.
+            Exposure held = {UP, UP, UP, 1, 1, n - 2, 5};
             center(&s, held, ask(&s, held));
             if (s.cost == NO_SOLUTION) {
                 held.stride = 1;
@@ -423,8 +472,14 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
         }
     }
     trim(&s);
+    center_float(&s);
     *rx = s.best;
     if (s.cost == NO_SOLUTION) return false;
+
+    // Only a partial discharge followed by an open finish scores
+    // differently on discovery. Keep a good setting in darkness
+    // where a pull must supply the final slope for either purpose.
+    if (s.min_stride == PULL_ONLY || rx->gate.start != DOWN) rx->duty = IR_EITHER;
 
     // While waiting for a partner the background can move a long way.
     // Spend the actual time between this landing and each cadence limit.
@@ -441,14 +496,16 @@ bool ir_aim(Receiver *rx, Probe probe, void *context)
 // Check the landing point while we still own the turn. The handset or
 // a hand may have moved since the last exchange. A ten-bank query is
 // normally enough. Search again only if the old slope has lost its range.
-IrCheck ir_refresh(Receiver *rx, Probe probe, void *context)
+IrCheck ir_refresh(Receiver *rx, IrDuty duty, Probe probe, void *context)
 {
-    Search s = {.probe = probe, .ctx = context};
+    Search s = {.duty = duty, .probe = probe, .ctx = context};
     Reading r = ask(&s, rx->gate);
     IrCheck check = {r.low, r.high, IR_CENTERED};
-    if (r.low < 4 || r.high > 6) {
+    // A long wait favors travel. Reconsider the downward pull when
+    // we take the turn, even if it still reads five in quiet.
+    if (r.low < 4 || r.high > 6 || (rx->duty != IR_EITHER && duty != rx->duty)) {
         Receiver candidate;
-        if (ir_aim(&candidate, probe, context)) {
+        if (ir_aim(&candidate, duty, probe, context)) {
             *rx = candidate;
             check.action = IR_RETUNED;
         } else {
