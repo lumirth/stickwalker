@@ -32,7 +32,10 @@ static void write_pin(Sampler *s, Program *p, unsigned i, unsigned load) {
             p->start = edge;
         p->block.t[i] = edge - p->start;
         p->block.pin[i] = load;
-    } else {
+    } else if (!s->sample || load != s->pin_load) {
+        // The float prologue clears both pulls. When they're already
+        // open the store still costs time but creates no electrical
+        // edge. Let the next program account for the entire interval.
         s->step(s->pin, edge, load);
     }
     if (s->price.bus == SYNCHRONOUS)

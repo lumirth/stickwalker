@@ -547,7 +547,37 @@ static void check_assist(void) {
     }
 }
 
+// Start floating while light from the previous turn is still arriving.
+// A deliberately weak driver needs the voltage before the first bank.
+// The ordinary one can forget that voltage but still sees the carriers.
+static void first_float(void) {
+    Exposure open = {OPEN, OPEN, OPEN, 0, 0, 43, 1};
+    for (unsigned strength = 0; strength < 2; ++strength)
+        for (unsigned load = OPEN; load <= UP; ++load) {
+            Source a = {.pad = {.board = specimen(0), .load = load}};
+            a.pad.board.strength = strength ? 1 : .04;
+            a.pad.board.physics.tail_us = .04;
+            a.pad.board.background = 18;
+            a.pad.environment = (Disturbance){.seed = 717, .trip_mv = 2, .release_fc = 19};
+            illuminate(&a.light, (Span){3, 5, 150, 0});
+            illuminate(&a.light, (Span){9.5, 10.2, 0, 900});
+            Source b = a;
+            b.responses = responses(&b.pad, 240);
+            Sampler direct = setup(&a, HEAVY), grouped = setup(&b, HEAVY);
+            direct.pin_load = grouped.pin_load = load;
+            direct.tick = grouped.tick = 2400;
+            uint16_t x[IR_CAL], y[IR_CAL];
+            ask(&direct, open, x);
+            ask(&grouped, open, y);
+            assert(direct.tick == grouped.tick && !memcmp(x, y, sizeof(x)) &&
+                   a.pad.environment.seed == b.pad.environment.seed &&
+                   "Preserve the load, clock and previous light at entry to a floating bank");
+            free(b.responses);
+        }
+}
+
 void check_radio(void) {
+    first_float();
     check_assist();
     check_wait();
     window_light();

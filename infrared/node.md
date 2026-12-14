@@ -288,6 +288,15 @@ the CPU uses the answer only afterwards. The [peer](bench/session.c) has
 its own events. A read of G5 leaves the other device's light, filter,
 UART and clock alone.
 
+Consider the first write on return from a long transmission. The
+floating loop disconnects the pulls. If both were already disconnected,
+the CPU still spends time on that store but the circuit sees no
+change. We can take all the reflected light up to the next drive
+as one history. The reset calculation then decides how much of it
+matters. A short drive can force us to compute the entire trajectory.
+Even with a complete recharge, carriers from the last flash can reach
+past release.
+
 Take a repeated sequence of loads with constant background. After a
 sufficient recharge it has one trajectory, even when the trip point
 changes on every drive. On each interval the circuit moves monotonically
