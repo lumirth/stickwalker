@@ -22,7 +22,7 @@ jobs:
       - name: Play through the packaged firmware on the K150
         run: sim/run --firmware dist/firmware/*.swfw --jobs 2
       - name: Check substitutions, retained data and operating margins
-        run: infrared/run qualify --jobs 2
+        run: infrared/run qualify --full --jobs 2
       - uses: actions/upload-artifact@v4
         with:
           name: firmware

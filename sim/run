@@ -116,25 +116,77 @@ def segments(output, bundle):
         yield int(address, 0), (firmware / name).read_bytes()
 
 
-def scenarios(executable, output, selected, jobs, env, summary):
+def fingerprint(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def intact(path, inputs):
+    try:
+        saved = json.loads(path.read_text())
+        if not isinstance(saved, dict) or saved.get("inputs") != inputs:
+            return False
+        files = saved.get("files")
+        return (
+            isinstance(files, dict)
+            and "run.log" in files
+            and all(
+                Path(name).name == name and fingerprint(path.parent / name) == digest
+                for name, digest in files.items()
+            )
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def scenarios(executable, output, selected, jobs, env, summary, *, resume=False):
+    # Only the executable, ROM, flash and explicit machine settings
+    # enter a scenario. Output and temporary paths vary on every run.
+    config = {
+        key: value
+        for key, value in env.items()
+        if key.startswith("STICK_SIM_")
+        and key not in ("STICK_SIM_ROM", "STICK_SIM_IMAGE")
+    }
+    config["runner"] = fingerprint(executable)
+    config["flash"] = fingerprint(Path(env["STICK_SIM_IMAGE"]))
+    config["rom"] = fingerprint(Path(env["STICK_SIM_ROM"]))
+
     def run(name):
         # A pair and a full journey can both produce a 'paired' screen.
         # Give each case its own files and its own native peer state.
         folder = output / name if len(selected) > 1 else output
         folder.mkdir(parents=True, exist_ok=True)
         log = folder / "run.log"
+        receipt = folder / "stick-sim.json"
+        inputs = config | {"case": name}
+        if resume and intact(receipt, inputs):
+            line = f"Resumed {name} · verified saved run in {folder}"
+            print(line, flush=True)
+            return name, 0, line
+        # A failed or interrupted rerun can never inherit an older pass.
+        receipt.unlink(missing_ok=True)
         start = time.monotonic()
         print(f"Running {name} · {log}", flush=True)
-        with log.open("wb") as stream:
+        with TemporaryDirectory(dir=folder) as work, log.open("wb") as stream:
             result = subprocess.run(
                 [executable, name],
                 cwd=ROOT / "sim",
-                env=env | {"STICK_SIM_OUT": str(folder)},
+                env=env | {"STICK_SIM_OUT": work},
                 stdout=stream,
                 check=False,
                 stderr=subprocess.STDOUT,
             )
+            # Record only artifacts produced by this invocation.
+            files = [log] + [
+                p.replace(folder / p.name) for p in sorted(Path(work).iterdir())
+            ]
         elapsed = time.monotonic() - start
+        if not result.returncode:
+            record = {
+                "inputs": inputs,
+                "files": {p.name: fingerprint(p) for p in files},
+            }
+            receipt.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
         if result.returncode or len(selected) == 1:
             print(log.read_text(errors="replace"), end="", flush=True)
         line = f"{'Failed' if result.returncode else 'Passed'} {name} ({elapsed:.2f}s)"
@@ -160,6 +212,11 @@ def main():
         default=BUILD,
         metavar="DIR",
         help="keep this run’s firmware, screens and reports together (default build/sim)",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="keep completed scenarios with identical inputs and intact reports",
     )
     parser.add_argument(
         "--esp32sim", type=Path, metavar="DIR", help="use a local esp32sim checkout"
@@ -290,7 +347,15 @@ def main():
         shutil.copyfile(flash, output / "firmware.bin")
         environment["STICK_SIM_IMAGE"] = str(flash)
         print(f"Flash SHA-256 {digest}", settings, file=summary, flush=True)
-        scenarios(runner, output, selected, args.jobs, environment, summary)
+        scenarios(
+            runner,
+            output,
+            selected,
+            args.jobs,
+            environment,
+            summary,
+            resume=args.resume,
+        )
 
 
 if __name__ == "__main__":

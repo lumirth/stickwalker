@@ -1,0 +1,59 @@
+"""Exercise sim/run's completion records without booting a chip."""
+
+import io
+import runpy
+import subprocess
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+scenarios = runpy.run_path(str(Path(__file__).resolve().parents[1] / "sim/run"))[
+    "scenarios"
+]
+
+
+class ResumeTests(unittest.TestCase):
+    def test_only_intact_successes_on_the_same_machine_are_reused(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            runner, rom, flash = (root / f for f in ("runner", "rom", "flash"))
+            for f in (runner, rom, flash):
+                f.write_bytes(b"first build")
+            env = {"STICK_SIM_ROM": str(rom), "STICK_SIM_IMAGE": str(flash)}
+            cases = ["lead", "journey"]
+
+            def play(*, resume=True, fail=None):
+                ran = []
+
+                def boot(cmd, env, stdout, **kwargs):
+                    case = cmd[-1]
+                    ran.append(case)
+                    stdout.write(b"booted")
+                    (Path(env["STICK_SIM_OUT"]) / "play.swir").write_text(case)
+                    return subprocess.CompletedProcess(cmd, int(case == fail))
+
+                with patch("subprocess.run", side_effect=boot):
+                    scenarios(runner, root, cases, 1, env, io.StringIO(), resume=resume)
+                return ran
+
+            self.assertEqual(play(), cases)
+            self.assertEqual(play(), [])
+            (root / "journey/play.swir").write_text("truncated")
+            self.assertEqual(play(), ["journey"])
+            (root / "lead/run.log").unlink()
+            self.assertEqual(play(), ["lead"])
+            for f in (runner, rom, flash):
+                f.write_bytes(b"next build")
+                self.assertEqual(play(), cases)
+            env["STICK_SIM_CPI"] = "2"
+            self.assertEqual(play(), cases)
+            # Even byte-identical output cannot rescue a failed rerun.
+            with self.assertRaisesRegex(SystemExit, "journey"):
+                play(resume=False, fail="journey")
+            self.assertEqual(play(), ["journey"])
+
+
+if __name__ == "__main__":
+    unittest.main()

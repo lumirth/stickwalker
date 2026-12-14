@@ -30,6 +30,14 @@ processes can run concurrently, up to four by default. Use `--jobs 1`
 for a sequential run. The executable and flash image stay fixed across
 the run, even during a subsequent build.
 
+For a fresh experiment run the command as written. To finish one you
+interrupted, repeat it with `--resume`. The runner checks each case’s
+`stick-sim.json` against the executable, ROM, full flash image, timing
+settings, case name and every saved output. It reports a match as
+`Resumed`. A missing screen, changed bus price or failed attempt sends
+the case back through boot. Keep the same output path and selection.
+You can change the number of jobs.
+
 ## Two views of a conversation
 
 [The K150 model](https://github.com/lumirth/esp32sim/blob/6ea7b81b4188e27cfa527f2cf06c6a7a3e852b2a/esp32s3/src/board/k150/mod.rs)
@@ -151,6 +159,22 @@ compiler, run `infrared/run compiled`. The [LX7 loop](../infrared/lx7/sample.S)
 samples a simulated photodiode and stores the results in guest memory.
 The [host](../infrared/g5.md) checks timing and reads the words. This
 experiment needs neither the game nor the ROM.
+
+To check the fast model of the **production** loop, run
+
+```sh
+cargo test --locked --release --manifest-path sim/Cargo.toml --features g5 native_schedule_matches_the_lx7
+```
+
+Give [the two machines](../infrared/lx7/schedule.rs) the same sequence of
+pin levels. One executes [the assembly](../main/infrared/measure.S).
+The other [computes the event times](../infrared/qualify/sampler.c).
+Compare load changes, every read, stored counts and times, trigger
+index, bank count and return time. Five load patterns, two instruction
+prices, three MMIO prices, three bus phases and three exits give 270
+comparisons. A final one fills the buffer. The clock runs through
+CCOUNT wrap. Agreement here lets the optical studies ask a separate
+question about the voltage at each of those instants.
 
 Use `infrared/run assembly placement ambient turn` for the extended
 controls. The [lab guide](../infrared/README.md#choose-a-question) covers
