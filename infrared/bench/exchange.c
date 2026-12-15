@@ -367,7 +367,7 @@ int main(int argc, char **argv) {
         [FIELD] = "--field", [FRINGE] = "--fringe", [WEAK] = "--weak", [GLARE] = "--glare",
         [DISTANCE] = "--distance", [BEARING] = "--bearing",
         [DOME] = "--dome", [TILT] = "--tilt", [SHADE] = "--shade"};
-    if (argc == 11) {
+    if (argc == 11 || argc == 12) {
         unsigned first = atoi(argv[2]), count = atoi(argv[3]);
         const char *name = argv[1], *price = argv[4];
         Conditions scene = {.noise_mv = atof(argv[5]), .lumped = atoi(argv[6]),
@@ -375,7 +375,8 @@ int main(int argc, char **argv) {
                             .scheduled = strcmp(argv[9], "draw") != 0,
                             .stagger_ms = atof(argv[9]),
                             .moving = strcmp(argv[10], "still") != 0,
-                            .turn_ms = atof(argv[10])};
+                            .turn_ms = atof(argv[10]),
+                            .tip_mm = argc == 12 ? atof(argv[11]) : 0};
         for (unsigned i = 0; i < sizeof(studies) / sizeof(*studies); ++i) {
             if (!strcmp(name, studies[i])) {
                 field(first, count, price, scene, i);

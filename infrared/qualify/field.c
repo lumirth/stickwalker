@@ -42,6 +42,8 @@ Fixture draw(unsigned i, bool right, bool fringe, Conditions scene) {
     f.seed ^= i * 0x9e3779b9u;
     f.path = draw_position(i, fringe);
     Trial *t = &f.path;
+    if (scene.tip_mm)
+        t->mount.tip[0] = t->mount.tip[1] = scene.tip_mm / 10;
     t->program_us = 1000 + (unsigned)(4000 * draw_unit(i, DRAW_EEPROM));
     if (scene.moving)
         t->turn = (Turn){f.launch + 1000 * scene.turn_ms, draw_unit(i, DRAW_TURN) < .5 ? 65 : -65};
@@ -173,6 +175,14 @@ void check_meetings(void) {
     o = meet(dim, HEAVY);
     assert(o.accepted && o.probes == 2 && o.tx == 27 && !o.invalid && !o.wrong &&
            "Leave room for lamp ripple on the return edge before meeting a dim walker");
+
+    // A half-power walker and a low-response diode. On a slow pull
+    // the last few steps can drain enough signal to lose whole bits.
+    Fixture faint = at_five_cm(2100450, false, (Conditions){.noise_mv = 2});
+    faint.path.drive[1] = .5;
+    o = meet(faint, BUSY);
+    assert(o.accepted && o.probes == 2 && o.tx == 27 && !o.invalid && !o.wrong &&
+           "Move more discharge ahead of the float to keep weak flashes on a slow pull");
 }
 
 static void heading(void) {

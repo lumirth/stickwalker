@@ -214,6 +214,11 @@ def main():
         "--step-mv", type=float, default=0, help="trip shift during the switched load"
     )
     survey.add_argument(
+        "--tip-mm",
+        type=float,
+        help="fix the projection of each BPV10NF above the socket (8.6 mm seated)",
+    )
+    survey.add_argument(
         "--stagger-ms",
         type=float,
         help="partner starts this many ms after the Stick (negative starts earlier)",
@@ -248,6 +253,12 @@ def main():
     ):
         parser.error(
             "Use 0–1000 fC, 0–100 mV up to ±3000 ms between starts and 0–3000 ms before turning."
+        )
+    if args.tip_mm is not None and (
+        not 8.6 <= args.tip_mm <= 11.9 or set(names) - (set(PLACES) - {"twins", "cards"})
+    ):
+        parser.error(
+            "Use --tip-mm 8.6–11.9 with drawn placements, e.g. dome, tilt or visits."
         )
     if (args.edge_fc or args.step_mv) and set(names) - set(PLACES):
         parser.error(
@@ -331,6 +342,7 @@ def main():
                         args.stagger_ms,
                         args.turn_ms,
                         args.noise_mv,
+                        args.tip_mm,
                     )
                     params = trial.command(binary, args.first)[1:]
                 subprocess.run(

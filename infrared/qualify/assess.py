@@ -59,6 +59,7 @@ class Trial:
     stagger_ms: float | None = None
     turn_ms: float | None = None
     noise_mv: float = 2
+    tip_mm: float | None = None
 
     @property
     def searching(self):
@@ -81,6 +82,8 @@ class Trial:
             yield "stagger-ms", self.stagger_ms
         if self.turn_ms is not None:
             yield "turn-ms", self.turn_ms
+        if self.tip_mm is not None:
+            yield "tip-mm", self.tip_mm
 
     def command(self, binary, first):
         cmd = [binary, f"--{self.name}"]
@@ -103,6 +106,8 @@ class Trial:
                         "still" if self.turn_ms is None else str(self.turn_ms),
                     ]
                 )
+                if self.tip_mm is not None:
+                    cmd.append(str(self.tip_mm))
         return cmd
 
     def repeat(self, first):

@@ -214,6 +214,16 @@ class Score(unittest.TestCase):
         self.assertIn("--stagger-ms 0 --turn-ms 0", zero.repeat(17))
         self.assertNotEqual(random.label(), zero.label())
 
+    def test_reseat_the_same_pair(self):
+        raised = Trial("dome", count=2)
+        seated = Trial("dome", count=2, tip_mm=8.6)
+        self.assertEqual(
+            seated.command("peers", 17), [*raised.command("peers", 17), "8.6"],
+            "Change only the projection when comparing the same two grips",
+        )
+        self.assertIn("--tip-mm 8.6", seated.repeat(17))
+        self.assertNotEqual(raised.label(), seated.label())
+
     def test_parallel_outputs(self):
         for full in (True, False):
             labels = [trial.label() for trial in studies(full)]

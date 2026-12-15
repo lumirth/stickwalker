@@ -28,6 +28,7 @@ typedef struct {
     bool scheduled, moving;
     double stagger_ms; // Partner minus local activation (left is local for visits)
     double turn_ms;    // Time from the earlier activation to the start of the turn
+    double tip_mm;     // Diode projection from the header, zero draws each assembly
 } Conditions;
 typedef enum { FIELD, FRINGE, WEAK, GLARE, DISTANCE, BEARING, DOME, TILT, SHADE } Study;
 void field(unsigned first, unsigned count, const char *cost, Conditions scene,
