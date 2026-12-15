@@ -53,6 +53,9 @@ G46's pulse levels and durations. Propagate that light through the
 external diode through each load change and dedicated input read.
 Only the resulting pad level reaches the processor. A second Stick
 runs a second machine. The two clocks synchronize to exchange light.
+In `approach` both machines keep running while the aim changes.
+Each flash travels along the ray for its own launch time. A probe
+can arrive while its answer still falls short.
 
 [The observer](../infrared/bench/observer.c) has a different job.
 What did each end deliver, what does the display say, and what remains
@@ -124,14 +127,15 @@ words tell us which result the game chose.
 | `shade` | Move a shadow across the [thermal source](../infrared/illumination.md) at 2 Hz. Check all turns while the background current swings between 9.96 and 23.15 µA. |
 | `twins` | Line up the diode tips on independently booted Sticks, meet, check reciprocal records and gifts, reboot and reverse roles. The other player's record must prevent a second gift. |
 | `simultaneous` | Match the two assemblies and press at the same instant. Check the initial collision and discovery under different identities. |
+| `approach` | Start 175 ms apart, turn into view from 65° off aim and correct a small overshoot. Compare both reports from the successful handshake through the last receipt. Reboot both devices and check the records and gifts. |
 | `interrupted` | Block the last walker confirmation. Check the original's reward, the Stick's unchanged save and the game's connection error. |
 | `collection` | Block the Game Card’s gift commit, deliver the following close, and check its receipt of the inventory, Watts and visitor records against the unchanged Stick, the game's result and the exported report. |
 | `receipt` | Replay every actual flash write. A gift and the rest of the visit must appear together, before the final optical receipt. Boot on both sides of publication. |
 | `socket` | Remove, reverse and refit the diode on the Connect menu. Flip the screen and change the palette. The warnings should face the player and stay next to the physical socket. Try darkness and light strong enough to defeat the pull-up. |
 | `wiring` | Clamp G5 during recharge, read the original connection error, remove the diode, then download the pre-attempt inspection. Correct the wiring and try again under bright light. |
-| `blank` | Boot erased storage, see the unpaired screen, cancel a transfer, export and reboot. Check the signature, mirrors and unpaired state. |
+| `blank` | Boot erased storage and cancel during the course upload. The Stick should stay unpaired and the cartridge should time out after its unanswered page. Verify the save before and after reboot. |
 | `cancel` | Send complete 40 ms Side and Front taps inside the masked listen, check the unchanged save and try again. |
-| `silent`, `empty` | Let all twenty probes go unanswered, with a seated diode and with a bare contact. Check the report, the game’s no-partner message and the return to play. |
+| `silent`, `empty` | Let all twenty probes go unanswered, with a seated diode and with a bare contact. Check the report, the game's no-partner message and the return to play. With the diode fitted, switch a load every millisecond during the search, then reopen Connect under brighter light and reach the cartridge on the first probe. |
 | `connect` | Open the paired menu with Front. Read the Connect label, press again, read both lines of the refusal while the continue cursor blinks, dismiss it, see the original course, reopen the menu and compare the save. |
 | `settings` | Hold Power, navigate with Side and Front, change the palette, try each wiring state in the diode guide and restart. Read back the setting and check the changed pixels. Send a palette-only update with invalid mapping bytes and confirm the controls survive. |
 | `motion` | Hold still, then apply a 2 Hz vertical acceleration. Check that the in-game step counter advances only with motion and survives a restart. |
@@ -233,6 +237,10 @@ Read the logs and replay the reports under `build/sim/faults/`.
 | Publish after confirming the visit | The same gift survives a reboot, but `receipt` discovers that the last transmission started too early. |
 | Remove the first 450 µs wait after clearing power save | The BMI270 reports an early initialization attempt. The resulting device behavior is undocumented. |
 | Force G38 PWM duty to zero | The panel is enabled but has no illumination. |
+| Leave a single low tick per backlight period | The observer sees G38 still switching while G5 is listening. |
+| Skip brightness compensation | The displayed palette gets brighter during Connect. |
+| Drive the spare input bits high | Check the GPIO matrix before summing the eight dedicated reads. |
+| Let one dip open a burst | A periodic electrical disturbance spoils the quiet search in `silent`. |
 | Hold the unfinished import for another minute | Identify still reports busy after reconnect. |
 | Flip one bit of the embedded BMI270 image | The board compares the uploaded bytes with its independently sourced Bosch profile. |
 

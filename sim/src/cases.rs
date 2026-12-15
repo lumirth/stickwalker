@@ -253,7 +253,9 @@ fn silent(empty: bool) {
             coupling: optical::Coupling {
                 first_us: 37.,
                 period_us: 1000.,
-                width_us: 16.,
+                // A short load hits the center of a valley and leaves
+                // the reference banks on either side undisturbed.
+                width_us: 2.,
                 edge_fc: -100.,
                 level_mv: 10.,
             },

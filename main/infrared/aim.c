@@ -364,6 +364,14 @@ static void trim(Search *s)
     }
 }
 
+static void try_stable(Search *s, Exposure e)
+{
+    Reading r = ask(s, e);
+    if (r.period >= IR_PERIOD_MIN && r.period <= IR_PERIOD_MAX &&
+        r.low == TARGET && r.high == TARGET && steady(s, e))
+        s->best = (Receiver){e, r.period, TARGET, 0, 0, 0, s->duty};
+}
+
 // A stable five can be very close to a boundary. Vary the open
 // interval by about a tenth of a bank to ask what a change of light
 // would do. Multiples of three preserve APB phase and both pulls.
@@ -389,11 +397,25 @@ static void center_float(Search *s)
     else
         return;
 
-    Reading shifted = ask(s, e);
-    if (shifted.period < IR_PERIOD_MIN || shifted.period > IR_PERIOD_MAX ||
-        shifted.low != TARGET || shifted.high != TARGET) return;
-    if (steady(s, e))
-        *r = (Receiver){e, shifted.period, TARGET, 0, 0, 0, s->duty};
+    try_stable(s, e);
+}
+
+// In the dark, the final pull also drains part of the flash. When
+// it takes at least a third of the programmed pull time, trade some
+// travel for gain. Move whole groups of three steps to preserve bus
+// phase. Keep one step of advance and extend the float by one group
+// (25 ns at two cycles per step). Keep the old timing if quiet moves.
+static void shorten_tail(Search *s)
+{
+    Exposure e = s->best.gate;
+    if (s->min_stride != PULL_ONLY || !coarse(s) ||
+        e.start != DOWN || e.finish != DOWN || e.after < 5 ||
+        e.before > 2 * e.after) return;
+    int move = (e.after - 2) / 3 * 3;
+    e.before += move;
+    e.after -= move;
+    e.during += 3;
+    try_stable(s, e);
 }
 
 // In bright light the diode can still discharge against UP.
@@ -512,6 +534,7 @@ static bool aim(Receiver *rx, IrDuty duty, Probe probe, void *context, bool brig
     extend_assist(&s);
     trim(&s);
     center_float(&s);
+    shorten_tail(&s);
     *rx = s.best;
     if (s.cost == NO_SOLUTION) return false;
 

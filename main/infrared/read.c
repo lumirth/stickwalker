@@ -58,9 +58,9 @@ enum { FLANK = 8, LAG = 3, CHARACTER_GAP = 200 * 240 };
 
 // If a flash can cross before the first read in two consecutive
 // banks, the interval of phases giving zero highs spans a full bank.
-// Ask for two such flashes. A split bottom at one high on each side
-// of recharge is evidence against transferring that depth across the
-// train, for instance when the background changes during the reply.
+// Ask for two such flashes. A split bottom at one or two highs
+// on both sides of recharge contradicts transferring that depth to
+// the whole train. A changing background can shift the landing.
 static unsigned saturation_limit(const uint16_t *ring, unsigned begin, unsigned end)
 {
     unsigned runs = 0, doubles = 0;
@@ -70,8 +70,8 @@ static unsigned saturation_limit(const uint16_t *ring, unsigned begin, unsigned 
             if (!highs(ring, j - 1)) continue;
             ++runs;
             if (!highs(ring, j + 1)) ++doubles;
-        } else if (q == 1 && highs(ring, j + 1) == 1 &&
-                   highs(ring, j - 1) && highs(ring, j + 2)) {
+        } else if (q <= 2 && highs(ring, j + 1) == q &&
+                   highs(ring, j - 1) >= q && highs(ring, j + 2) >= q) {
             return 0;
         }
     }

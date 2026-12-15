@@ -78,8 +78,10 @@ it keeps the failed decision. It parks that window in unused space at
 the end of the turn log before listening again or sending a new probe.
 The next burst takes its place and frees the space for the transfer.
 Each step counts how many of eight reads returned high. Under light the
-count falls on either slope. The orange line marks when the trigger
-fired, three samples after the dip that satisfied it. The reader can
+count falls on either slope. The orange line marks confirmation,
+three samples after the second [qualifying dip](../infrared/design.md).
+Look just to its left for the first flash. An isolated dip can appear
+in a quiet listen without opening a packet. The reader can
 look back through 512 earlier samples. Choose **Fit** to see the whole
 retained window, then zoom and pan. In a long quiet listen this is the
 last 16,384 samples.

@@ -128,8 +128,26 @@ For the complete comparison use `infrared/run qualify --full`. To
 revisit one [assembly](qualify/assembly.c) and [placement](qualify/field.c)
 pass `--first N --count 1` to a field study. Vary `--timing` or use
 `--lumped` to compare constant capacitance. `--noise-mv 2` applies
-a new threshold displacement up to 2 mV each recharge. The compiled
+a new threshold displacement up to 2 mV each recharge. Combine it with
+`--edge-fc 50 --step-mv 4` for a [switching load](node.md#a-neighbour-with-its-own-clock)
+with its own phase, period and duty. The compiled
 studies use Cargo and the [Xtensa toolchain](../docs/building.md#firmware).
+
+Try a moving pair. The first command starts two Sticks together.
+The second gives the original peer a 450 ms head start. Aim begins
+to change 500 ms after the first device starts searching.
+
+```sh
+infrared/run visits --first 3912873 --count 1 --stagger-ms 0
+infrared/run field --first 3912875 --count 1 --stagger-ms -450 --turn-ms 500 \
+    --noise-mv 2 --edge-fc 50 --step-mv 4
+```
+
+In `field`, positive stagger starts the partner later. In `visits`
+it starts the right Stick later. Omitting the option draws a start
+separation for the ordinary first-probe comparison. An explicit
+zero asks how [one selection](qualification.md#finding-each-other) goes
+when both devices start together.
 
 | Studies under `infrared/run` | Question |
 | --- | --- |

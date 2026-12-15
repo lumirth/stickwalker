@@ -586,6 +586,25 @@ static void advancing_split(void) {
            "Count a late recovery after two observed one-read advances");
 }
 
+// Earlier flashes saturate two banks. A change of light later in the
+// message lifts the bottom of a split start to two highs on both sides.
+static void split_after_saturation(void) {
+    const unsigned m = IR_RING - 3, p = 297;
+    Receiver rx = {.period = p};
+    for (unsigned i = m - IR_HEAD; i < m + 250; ++i)
+        put(i, p, i < m + 100 ? 5 : 6);
+    put(m, p, 0);
+    put(m + 1, p, 0);
+    put(m + 70, p, 0);
+    put(m + 71, p, 0);
+    put(m + 140, p, 2);
+    put(m + 141, p, 2);
+    put(m + 147, p, 0);
+    assert(ir_decode(&rx, words, m + 73, m + 250, wire) == 3 &&
+           wire[0] == 0xff && wire[1] == 0xff && wire[2] == 0xfe &&
+           "Use the local contrast of a split start when earlier flashes saturated");
+}
+
 static void isolated_start(void) {
     const unsigned m = IR_RING - 1, p = 297;
     Receiver rx = {.period = p};
@@ -637,6 +656,7 @@ int main(void) {
     closing_quiet();
     bright_split();
     advancing_split();
+    split_after_saturation();
     isolated_start();
     confirmation();
     moving_reference();

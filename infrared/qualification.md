@@ -25,7 +25,8 @@ the diode and emitter with the other window. In `dome`, point the
 diode itself at that window as players do. Both must work wherever
 the original pair succeeds in the ordinary comparisons.
 
-Use the first clean attempt. A walker meeting needs one opening probe
+When the pair is already aligned, require the first clean attempt.
+A walker meeting needs one opening probe
 from each player, a DS transfer one from the walker. Keep the order of
 the speakers. Check the bytes even before the checksum, every turn
 and both retained outcomes. Record useful retries separately. This
@@ -40,6 +41,36 @@ highlights losses bracketed by successes even beyond the last working
 original. A thin hole can indicate an unfortunate phase or load
 transition. A broad decline with distance suggests checking signal
 power first.
+
+## Finding each other
+
+When two people are still aiming, count **one selection of Connect**.
+The air can carry several probes before the first full exchange. A
+second button press starts another attempt. Count stray reads and
+rejected bursts separately. Check both participants, the last handshake
+and all subsequent game traffic. [The observer](bench/port.c) locates
+that handshake in the sender's bytes, independently of the reader.
+
+Start the partners together, 450 ms early, 710 ms late or 1.5 s late.
+For the two middle cases, begin turning 500 or 820 ms after the earlier
+start. The [right device](bench/path.c) swings from 65° off its final
+aim past the target by 3.25° over 300 ms, then settles over 150 ms.
+The fastest part covers about 357°/s. Over a 2 µs flash that's 0.0007°.
+Over a 136-byte train it's more than 4°. Recompute the outward and
+return paths at each flash, keeping the charge and both games running.
+
+In the [two-board example](../sim/src/cases.rs), the second player
+starts 175 ms later. The first Stick's probe at 335.7 ms reaches its
+partner. The reply at 338.7 ms misses. The second player's probe at
+470.7 ms gets an answer at 486.7 ms, an acknowledgment at 502.7 ms
+and a status request at 504.8 ms. Both games keep the visit on reboot.
+The first glimpse of a peer tells us surprisingly little about whether
+it can hear us. Give [both directions time to open](../docs/protocol.md#the-first-sighting).
+
+For the original control, exact simultaneity brings two watch clocks,
+identical game timing and repeated random draws into alignment. A whole
+run of collisions under that condition tells us why independent backoff
+matters. Human button presses have much more timing variation.
 
 ## A room and two instruments
 
@@ -61,6 +92,7 @@ even as the light gets stronger.
 | Sender and receiver | Use [A or A(E) walker and BT cartridge](../docs/hardware/peers.md#which-kodenshi-sheet-applies), short to long flashes, opposing clocks up to ±0.87%, direct or filtered reception. Vary original intensity from 3.6 to 28.8 or 32.4 mW/sr by side. For G46 try 16–144 mW/sr and 0.35–0.90 relative response at 940 nm. See [spectral leverage](standard.md#spectral-leverage). |
 | Assembly | [Space out the circuit coordinates](qualify/assembly.c) across 2–6 pF in addition to the junction, independent 32–58 kΩ pulls and 1.15–1.89 V falling threshold at 3.3 V. Choose the second board and the player's role independently. |
 | Circuit history | In the [game comparisons](qualify/field.c), scale the threshold with a 3.1–3.5 V rail, vary hysteresis by unit from 80–340 mV, vary junction capacitance by ±15% and follow [charge through each switch](node.md). Try a finite carrier tail, curved pulls and an alternative capacitance law. Keep the chosen driver strength, return path and release charge (up to ±30 fC) on that assembly. Vary the crossing by up to ±2 mV **per recharge**. |
+| Switching elsewhere on the board | [Give a load its own clock](node.md#a-neighbour-with-its-own-clock). Try periods from 125 µs to 4 ms and durations from 0.25 µs to half the period. Move 50 fC at each edge and shift the reference by 4 mV during the load. Draw the two polarities independently. On 10 pF the first term is 5 mV and lasts until recharge. The reference shift can span many recharges. |
 | Game history | Give the two participants their own images. Hold their clocks and board parameters through a transfer. Carry each updated game into the next action, with a new lamp phase. Vary an original page program from 1 to 5 ms and a Stick program from 0.8 to 5 ms on the longer trips. |
 
 These are physical and engineering ranges. The proportion of visits

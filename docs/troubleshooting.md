@@ -4,8 +4,9 @@
 
 **No response.** Point the diode at the Pokéwalker’s infrared window
 or the DS Game Card from about 5 cm away. With two Sticks, line up
-the diodes. Keep the devices facing each other squarely. With a friend,
-press Center on **Connect** together and hold still until both screens finish.
+the diodes. With a friend, select **Connect** within a second of each
+other. You have about two seconds to line up. Hold still until both
+screens finish.
 
 **Connection error.** Check the walk and gifts on both devices before
 trying again. A missed [final reply](protocol.md#what-a-timeout-can-tell-us)
