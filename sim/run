@@ -273,6 +273,12 @@ def main():
         help="count calls and inclusive time of an LX7 windowed function during IR",
     )
     parser.add_argument(
+        "--elf",
+        type=Path,
+        metavar="FILE.elf",
+        help="use symbols from a separate build with --time (must match the firmware)",
+    )
+    parser.add_argument(
         "--jobs",
         type=int,
         default=min(4, os.cpu_count() or 1),
@@ -289,6 +295,8 @@ def main():
     )
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
+    if args.elf and not args.time:
+        parser.error("Use --elf with --time FUNCTION to measure code in the matching firmware.")
     if args.jobs < 1:
         parser.error("Choose at least one simulation job")
     if not args.service and (args.mmio != 9 or args.apb_phase is not None):
@@ -326,7 +334,7 @@ def main():
             application = data
     digest = hashlib.sha256(image).hexdigest()
     print(f"Flash SHA-256 {digest} · {output}", flush=True)
-    elf = ROOT / "build/firmware/stickwalker.elf"
+    elf = args.elf or ROOT / "build/firmware/stickwalker.elf"
     environment = {
         k: v for k, v in os.environ.items() if not k.startswith("STICK_SIM_")
     }

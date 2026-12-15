@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Run the same checks locally and in CI. No arguments runs all groups except board."""
+
+import argparse
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# The native and board suites need Unix. Desktop also runs on Windows.
+SIM = "--release --locked --manifest-path sim/Cargo.toml --features g5 --all-targets"
+GROUPS = {
+    "docs": [
+        "python tests/sources.py",
+        "python tools/lint_text.py",
+    ],
+    "firmware": [
+        "python tests/port.py",
+        "python tests/firmware.py",
+    ],
+    "infrared": [
+        "python tests/simulator.py",
+        "infrared/run check",
+        "infrared/run match route twins",
+        "infrared/run --check-reads field --first 3912873 --count 4 --edge-fc 50 --step-mv 4",
+    ],
+    "desktop": [
+        "cargo fmt --all -- --check",
+        "cargo clippy --locked --workspace --all-targets -- -D warnings",
+        "cargo test --locked --workspace",
+    ],
+    "board": [
+        "cargo fmt --manifest-path sim/Cargo.toml --all -- --check",
+        f"cargo clippy {SIM} -- -D warnings",
+        f"cargo test {SIM}",
+    ],
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("groups", nargs="*", metavar="GROUP", help=", ".join(GROUPS))
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", help="stream command output"
+    )
+    args = parser.parse_args()
+    groups = args.groups or [g for g in GROUPS if g != "board"]
+    unknown = set(groups) - GROUPS.keys()
+    if unknown:
+        parser.error(
+            f"Unknown group {sorted(unknown)}. Choose from {', '.join(GROUPS)}."
+        )
+    for group in dict.fromkeys(groups):
+        for command in GROUPS[group]:
+            argv = shlex.split(command)
+            if argv[0] == "python":
+                argv[0] = sys.executable
+            start = time.monotonic()
+            print(f"[{group}] {command}", flush=True)
+            try:
+                result = subprocess.run(
+                    argv,
+                    cwd=ROOT,
+                    stdout=None if args.verbose else subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+            except FileNotFoundError:
+                parser.error(
+                    f"Cannot run {argv[0]}. See docs/building.md for prerequisites."
+                )
+            if result.returncode:
+                if result.stdout:
+                    sys.stdout.buffer.write(result.stdout)
+                sys.exit(
+                    f"Failed after {time.monotonic() - start:.1f}s. Rerun {command}"
+                )
+    print(f"Passed {', '.join(dict.fromkeys(groups))}")
+
+
+if __name__ == "__main__":
+    main()

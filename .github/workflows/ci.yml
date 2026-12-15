@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/build-firmware
       - name: Compare each native GPIO operation with the LX7 assembly
-        run: cargo test --locked --release --manifest-path sim/Cargo.toml --features g5 --all-targets
+        run: tools/check board --verbose
       - name: Boot the packaged firmware and play Connect on the K150
         timeout-minutes: 30
         run: |
@@ -25,8 +25,6 @@ jobs:
             blank connect weak shade interrupted receipt cancel wiring socket \
             settings motion usb journal recovery power-cut sleep silent approach
           sim/run --firmware dist/firmware/*.swfw --output build/sim/contrast --double-cost --apb-phase 2 contrast
-      - name: Check the application harness
-        run: cargo clippy --locked --release --manifest-path sim/Cargo.toml --features g5 --all-targets -- -D warnings
   rust:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -46,26 +44,8 @@ jobs:
             clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev \
             libx11-xcb-dev libssl-dev libzstd-dev libasound2-dev libudev-dev zlib1g-dev
       - uses: Swatinem/rust-cache@v2
-      - name: Check Rust formatting across shared Desktop and simulator sources
+      - name: Check the port, firmware, optics and exchanges
         if: runner.os == 'Linux'
-        run: |
-          cargo fmt --all -- --check
-          cargo fmt --manifest-path sim/Cargo.toml --all -- --check
-      - name: Check the game port and simulation runner
-        if: runner.os == 'Linux'
-        run: |
-          python3 tests/port.py
-          python3 tests/simulator.py
-      - name: Check optics, independent solvers, inference and timed peers
-        if: runner.os == 'Linux'
-        run: infrared/run check
-      - name: Compare first attempts and retained saves across the original pair grid
-        if: runner.os == 'Linux'
-        run: |
-          infrared/run match route twins
-          infrared/run --check-reads field --first 3912873 --count 4 --timing grid --noise-mv 2 --edge-fc 50 --step-mv 4
-      - name: Test firmware components with ASan and UBSan
-        if: runner.os == 'Linux'
-        run: python3 tests/firmware.py
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
+        run: tools/check firmware infrared --verbose
+      - name: Check Desktop and the host library
+        run: python tools/check desktop --verbose

@@ -24,7 +24,10 @@ FAULTS = {
         "shade",
         "main/infrared/receive.c",
         "Unexpected peer outcome",
-        (b"    g.min_after = radio.min_after;\n    g.max_after = radio.max_after;", b""),
+        (
+            b"    g.min_after = radio.min_after;\n    g.max_after = radio.max_after;",
+            b"",
+        ),
     ),
     "receipt": (
         "receipt",
@@ -180,7 +183,14 @@ def check(copy, names):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("faults", nargs="*", help="choose from " + ", ".join(FAULTS))
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=BUILD,
+        help="directory for build and scenario logs",
+    )
     args = parser.parse_args()
+    BUILD = args.output.resolve()
     if set(args.faults) - FAULTS.keys():
         parser.error("Choose faults from " + ", ".join(FAULTS))
     BUILD.mkdir(parents=True, exist_ok=True)

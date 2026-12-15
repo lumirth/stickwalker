@@ -48,45 +48,50 @@ build/dmg-tools/bin/python tools/package.py desktop
 
 ## Checks
 
+For a first change, start with `tools/check`. It runs the same commands
+as CI and stops at the first failure. Name one or more groups to narrow
+the run. Add `--verbose` to follow each command as it runs.
+
 ```sh
-cargo fmt --all -- --check
-cargo fmt --manifest-path sim/Cargo.toml --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo clippy --locked --release --manifest-path sim/Cargo.toml --features g5 --all-targets -- -D warnings
-cargo test --locked --workspace
-python3 tests/sources.py
-python3 tests/port.py
-python3 tests/simulator.py
-infrared/run check match route twins
-infrared/run --check-reads field --first 3912873 --count 4 --timing grid --noise-mv 2
-python3 tests/firmware.py
-python3 tools/lint_text.py
-tools/build.sh build
-cargo test --release --locked --manifest-path sim/Cargo.toml --features g5 --all-targets
-infrared/run compiled
-sim/run --firmware dist/firmware/*.swfw connect weak shade receipt
+tools/check
+tools/check firmware infrared
+tools/check board
 ```
 
-The [source guide](../SOURCES.md) checks run offline without downloading reference material.
+The default groups run on macOS and Linux with Python 3.11+, Git, Rust
+(including rustfmt and Clippy), a C11 compiler with address and undefined
+behavior sanitizers, and zlib. On Linux install the [Desktop build
+dependencies](../.github/workflows/ci.yml) too. On Windows use
+`python tools/check desktop` for the Rust workspace.
 
-The [infrared lab](../infrared/README.md) uses Python, Git and a C11
-compiler. `infrared/run check` runs the optics, sampling and peer checks
-with address and undefined-behavior sanitizers. The [protocol checks](protocol.md)
-verify a pair of cancelling bit errors that the game accepts and stores.
-`match` substitutes the game for one original on the first-attempt grid.
-`twins` replaces both. `route` follows the same walk through five actions.
-Use `--check-reads` to carry a second circuit through every probe and
-compare its individual readings and electrical state with the accelerated
-calculation. With the SDK installed, the Rust tests compare the native
-sampling schedule to the firmware assembly running on the K150.
-`compiled` runs standalone probes on that same board.
+| Group | What it checks |
+| --- | --- |
+| `docs` | Offline [source catalog](../SOURCES.md), local links, headings and comments. |
+| `firmware` | [Native adaptations](../pokewalker/README.md), boot, buttons, saves and USB. Interrupt flash writes and read the recovered image with Desktop's code. |
+| `infrared` | [Optics and peer models](../infrared/README.md), decoding, game exchanges and the qualification tools. Compare accelerated and direct calculations at every read. |
+| `desktop` | Format, lint and test the host library and Desktop. |
+| `board` (separate) | With the [SDK](#firmware), run the Rust simulator checks and drive the native sampler and compiled LX7 loop with identical pin levels. Compare each register operation, timestamp and count. |
 
-The [port workflow](../pokewalker/README.md) tests use Python and Git. The firmware tests need a C compiler with address and undefined-behavior sanitizers and zlib. They exercise boot recovery, native record layouts, button mappings and USB commands. They interrupt flash operations and check the recovered image with the Desktop reader. The USB checks call the command handler directly, bypassing the serial transport.
+Why check the sampler twice? In the first comparison the schedule is
+fixed. We want to know whether two ways of computing the voltage agree
+when the pin is almost exactly at threshold. In the second we supply
+the logic levels ourselves. A wrong timestamp or a missing write is
+now visible even if neither would have changed a decoded byte.
 
-The [simulator](../sim/README.md) boots the compiled app from the S3 ROM.
-Run `sim/run connect` to rebuild and play one scenario, or omit scenario
-names for the full suite. `--firmware` boots an existing package. Use
-`sim/check-faults` to exercise the checks with deliberate firmware errors.
+To follow a Connect change into the game, try these in order.
+
+```sh
+infrared/run check
+infrared/run match route twins
+sim/run connect
+```
+
+The first runs the component checks under sanitizers. The second replaces
+one walker, follows a walk through five actions, then replaces both
+walkers. The last builds firmware and [boots it from the S3 ROM](../sim/README.md).
+Use `sim/run --list` to see the other scenarios. `sim/check-faults`
+builds deliberately broken copies of the firmware and checks that
+the observer spots the faults.
 
 ## Qualify a build
 

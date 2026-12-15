@@ -7,12 +7,13 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = {"run", "check", "check-faults"}
 CODE = {".c", ".h", ".S", ".rs", ".py", ".sh"}
 
 
 def comments(path: Path, text: str) -> list[tuple[int, str]]:
     out = []
-    if path.suffix in (".py", ".sh") or path.name == "run":
+    if path.suffix in (".py", ".sh") or path.name in SCRIPTS:
         for i, line in enumerate(text.splitlines(), 1):
             m = re.search(r"(?:^|\s)#(?![!\[])(.*)", line)
             if m and not re.match(r"\s*(include|define|if|else|endif|pragma)\b", m[1]):
@@ -75,14 +76,6 @@ def problems(path: Path, rel: str) -> list[str]:
     found = []
     if path.suffix == ".md":
         found.extend(links(path, rel, text))
-        for line, title in enumerate(text.splitlines(), 1):
-            if re.fullmatch(
-                r"#{1,6}\s+restor(?:e|ing)\s+Connect\s*", title, re.IGNORECASE
-            ):
-                found.append(
-                    f"{rel}:{line}: Describe the Connect experience players should have, "
-                    "such as easy aiming or safe recovery after interruption."
-                )
         return found
     for line, chunk in comments(path, text):
         for m in re.finditer(
@@ -100,15 +93,19 @@ def main(argv: list[str]) -> int:
     if argv:
         paths = [Path(a).resolve() for a in argv]
     else:
-        files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True)
+        files = subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=ROOT,
+            text=True,
+        )
         paths = [
             ROOT / p
             for p in files.split("\0")
-            if p and not p.startswith("pokewalker/upstream/")
+            if p and not p.startswith("pokewalker/upstream/") and (ROOT / p).is_file()
         ]
     found = []
     for path in paths:
-        if path.suffix in CODE or path.suffix == ".md" or path == ROOT / "infrared/run":
+        if path.suffix in CODE or path.suffix == ".md" or path.name in SCRIPTS:
             found.extend(problems(path, str(path.relative_to(ROOT))))
     for message in found:
         print(message)

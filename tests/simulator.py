@@ -6,7 +6,7 @@ import os
 import runpy
 import subprocess
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -17,6 +17,14 @@ measure = commands["measure"]
 
 
 class TimingTests(unittest.TestCase):
+    def test_separate_symbols_need_a_function_to_time(self):
+        error = io.StringIO()
+        with patch("sys.argv", ["sim/run", "--elf", "separate.elf"]), redirect_stderr(error):
+            with self.assertRaises(SystemExit) as stopped:
+                commands["main"]()
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertIn("Use --elf with --time FUNCTION", error.getvalue())
+
     def test_symbols_must_belong_to_the_booted_application(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, IDF_TOOLS_PATH=tmp):
             elf = Path(tmp) / "stickwalker.elf"

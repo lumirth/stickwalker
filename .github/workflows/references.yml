@@ -11,6 +11,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check the source catalog, local links and comments
-        run: |
-          python3 tests/sources.py
-          python3 tools/lint_text.py
+        run: tools/check docs --verbose
