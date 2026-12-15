@@ -183,6 +183,13 @@ Between pulls the charge hardly changes. To first order the voltage
 depends only on the **sum of the two pull durations**, even with
 voltage-dependent capacitance and a curved pull characteristic.
 
+That symmetry applies to quiet. A flash landing on the float sees
+only the **second** pull. With a linear resistor and capacitor its
+voltage advantage decays by $e^{-t_{last}/RC}$ before we read it.
+Move 25 ns of pull ahead of the flash and, at 45 kΩ and 10 pF,
+keep $e^{25/450} ≈ 1.057$ times the signal. The difference can be a
+whole count. The exact calculation follows the [curved slope](node.md).
+
 On the slower instruction schedule the delay unit is two cycles,
 the bus clock three. Move one delay from the open interval to the
 first pull. The release can stay on the same bus edge or slide by
@@ -212,6 +219,22 @@ a little more or less work. If only one direction crosses a
 boundary, try moving halfway into the quiet side and check for
 stability again.
 
+On a slow clock with too little ambient current for a free finish,
+ask one more question. Does the last delay account for at least a
+third of the programmed pull time? If so, try moving groups of three
+steps from the end to the beginning, retaining at least two steps at
+the end so we can still advance. Extend the float by one group and
+check the crossing again. This costs up to seven queries during
+calibration. The listening loop stays the same.
+
+For example, in `infrared/run weak --first 2100450 --count 1 --timing busy
+--noise-mv 2`, the 1.8 mW/sr walker delivers 19.53 µW/cm² against
+20 µW/cm² of background. Delays of 5, 41 and 6 steps become 8, 44
+and 3. Both sequences give five highs in quiet. Only the second
+keeps enough light for the whole exchange. Where the early pull
+already dominates, the travel we would spend can be worth more
+than the gain.
+
 This works on the rising return too. The background removes charge
 while the pin floats. That makes a fall arrive earlier and a rise
 arrive later. **Both cost us highs.** On the slow clock we can try
@@ -221,14 +244,21 @@ involve different pulls, so we measure the change directly. On a tie
 keep the deeper discharge.
 
 There is a revealing exception. Suppose the search ends with just one
-delay step left for floating. It reached its last setting without seeing
-a low. A steady five after adding three extra discharge steps tells us
-the **rise** has a good landing. We needed some of those steps to fall
-at all. Keep all three. On a 1.19 V falling threshold with 330 mV of
-hysteresis, a 5% change about 3.1 µA can leave the latch high through
-the entire pull. The count then flips between eight and a low value as
-the lamp moves. [This experiment](qualify/sensitivity.c) puts the reply
-near the trough of a 100 Hz cycle.
+delay step left for floating. We may have used up the available time
+before we ever saw a low. Adding three more steps and finding a steady
+five proves we can place the **rise**. How much of that extra discharge
+did we need just to fall at all?
+
+At the limit, check for a low explicitly. Allow one extension of
+about 25 ns to find it. Only then add the 25 ns of clearance, keeping
+all of it. If the fall is still out of reach, use the other slope.
+On a 1.19 V falling threshold with 330 mV of hysteresis, a 5% change
+about 3.1 µA can leave the latch high through the entire pull. The
+count then flips between eight and a low value as the lamp moves.
+[The latch experiment](qualify/sensitivity.c) puts the reply near the
+trough of a 100 Hz cycle. The [moving shadow](qualify/field.c) in
+placement 82375259 changes the background slowly enough that the
+failure can appear half a second into an otherwise clean visit.
 
 Consider a [short walker pulse](qualify/field.c) delivering
 22.2 µW/cm² against 20 µW/cm² of background. At 33.7 nA per µW/cm²
@@ -434,9 +464,19 @@ an isolated shallower dip suspect. Estimate the surplus width in
 banks by the fraction of zero runs spanning two or more readings.
 When that reaches one third we use just zeros. Otherwise allow one
 high as well. This estimate works best when phases spread across the
-bank. A split bottom at `1 1` with no neighbouring zero is direct
-evidence for keeping the ordinary contrast test. A lamp can change
-the depth of later flashes within a single reply.
+bank. A lamp can change the depth of later flashes within a single
+reply. Look for a split bottom with **two nonzero counts adding up to
+four or less**. Even at four highs in quiet the flash has removed at
+least four between the two banks. Use ordinary contrast for the train.
+In particular, `6 3 1 4 6` presents as much evidence as `6 2 2 6`.
+The split depends on where the flash landed against recharge.
+
+Try `infrared/run distance --first 38817358 --count 1 --noise-mv 2`.
+At 10 cm, 29.45 µW/cm² of signal rides on a 490 µW/cm² lamp with 5%
+ripple. Some flashes give two zeros, then a split reads `2 1` in an
+eight-byte reply and `3 1` in the next 136 bytes. Insisting on a zero
+would change a data bit in each. It would also leave a hole between
+clean exchanges at 8.75 and 11.25 cm.
 
 A single drop of four gives less information. In the
 [counterexample](../tests/receive.c) the next data bit depends on

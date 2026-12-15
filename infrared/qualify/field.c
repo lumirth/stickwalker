@@ -183,6 +183,14 @@ void check_meetings(void) {
     o = meet(faint, BUSY);
     assert(o.accepted && o.probes == 2 && o.tx == 27 && !o.invalid && !o.wrong &&
            "Move more discharge ahead of the float to keep weak flashes on a slow pull");
+
+    // At the last available float step the input may still be high.
+    // Follow the return crossing while a hand dims the room mid-turn.
+    Fixture moving = draw(82375259, true, false, (Conditions){.noise_mv = 2});
+    shadow(&moving.path, 82375259);
+    o = meet(moving, HEAVY);
+    assert(o.accepted && o.probes == 2 && o.tx == 27 && !o.invalid && !o.wrong &&
+           "Observe a low before adding margin for the return crossing in a moving shadow");
 }
 
 static void heading(void) {

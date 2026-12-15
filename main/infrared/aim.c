@@ -293,10 +293,19 @@ static void rising(Search *s)
         if (ask(s, e).mean) lo = mid + 1;
         else hi = mid;
     }
-    // About 25 ns of further discharge. On a 35 µA pull this buys
-    // 0.88 pC beyond the first observed low.
-    e.before = lo + (6 * DELAY_TEST + s->price / 2) / s->price;
+    e.before = lo;
     e.during = n + 1 - lo;
+    // The search can run out of float without ever seeing a low.
+    // Establish the fall before spending the extra discharge on
+    // margin. Dimming during the next turn can otherwise keep the
+    // Schmitt input high through the entire bank.
+    int margin = (6 * DELAY_TEST + s->price / 2) / s->price;
+    if (lo == n && ask(s, e).high) {
+        e.before += margin;
+        if (ask(s, e).high) return;
+    }
+    // 25 ns at 35 µA buys 0.88 pC beyond the observed low.
+    e.before += margin;
     if (ask(s, e).mean > 1) return;
     e.after = 16;
     center(s, e, ask(s, e));
@@ -327,9 +336,8 @@ static void trim(Search *s)
     if (!coarse(s) || e.start != DOWN || e.middle != OPEN || e.finish == OPEN) return;
     Reading current = {0};
     int best = 8;
-    // A rise is only visible after a fall through the lower trip.
-    // When the search used its last slot, it never saw a low
-    // without the reserve added by rising(). Keep the whole pull.
+    // When the search used its last slot, preserve all the clearance
+    // rising() established below the lower trip.
     if (e.finish == UP && e.during == 1) return;
     int first = e.finish == UP ? -1 : -3;
     for (int d = first; d <= 3; ++d) {
