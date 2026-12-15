@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1290" height="546" viewBox="0 0 430 182"
+     role="img" aria-labelledby="title description">
+  <title id="title">Connecting a Stickwalker</title>
+  <desc id="description">From about 5 cm away, aim at the Game Card in the back of the DS,
+    the infrared window at the top of a Pokéwalker, or the photodiode on another Stickwalker.
+    Line up the two photodiodes even though the cases are offset.</desc>
+  <rect width="430" height="182" fill="#f5f7f9"/>
+  <path d="M162 10V172M296 10V172" stroke="#ccd4dc" stroke-width=".65"/>
+
+  <defs>
+    <!-- Dimensions in mm. Rotate about the lens tip to keep the two diodes aligned. -->
+    <g id="stick" stroke="#344556" stroke-width=".58">
+      <g transform="translate(-8.89 8.6)">
+        <rect x="11.4" y="20" width="1.35" height="8" rx=".5" fill="#a2b1bf"/>
+        <rect x="-12.65" y="38" width="1.2" height="3" rx=".4" fill="#a2b1bf"/>
+        <rect x="-12" width="24" height="48" rx="3" fill="#d2dae1"/>
+        <rect x="-8" y="4.1" width="16" height="26" rx="1" fill="#354659"/>
+        <rect x="-7" y="5.2" width="14" height="23.9" rx=".3" fill="#f5f7f9" stroke="none"/>
+        <rect x="-6" y="36.3" width="12" height="2.4" rx="1.2" fill="#3194cc"/>
+      </g>
+      <path d="M-2.5 7.6L-2.45 2.45A2.45 2.45 0 0 1 2.45 2.45L2.5 7.6Z" fill="#253343" stroke="#111c28"/>
+      <rect x="-2.875" y="7.6" width="5.75" height="1" fill="#354659" stroke="#111c28"/>
+    </g>
+
+    <!-- DS Lite, 133 mm wide. The dark edge of the Game Card sits below the hinge.
+         https://www.nintendo.co.jp/ds/series/dslite/spec/index.html -->
+    <g id="ds" stroke="#344556" stroke-width=".58">
+      <path d="M-66.5 -10L-60 -53Q-59 -57 -54 -57H54Q59 -57 60 -53L66.5 -10V-3Q66.5 1 62 1H-62Q-66.5 1 -66.5 -3Z" fill="#d2dae1"/>
+      <g transform="translate(0 -40) scale(.91 .55)">
+        <rect x="-34" y="-24" width="68" height="36" rx="1.4" fill="#a2b1bf"/>
+        <rect x="-31" y="-21" width="62" height="33" fill="#f5f7f9"/>
+        <g fill="#f5f7f9">
+          <circle cx="-51" cy="-12" r="3.4"/>
+          <circle cx="-43" cy="-4" r="3.4"/>
+          <circle cx="-59" cy="-4" r="3.4"/>
+          <circle cx="-51" cy="4" r="3.4"/>
+          <path d="M47.5 -14H54.5V-7H61.5V0H54.5V7H47.5V0H40.5V-7H47.5Z"/>
+        </g>
+        <g fill="#8695a5">
+          <circle cx="-46" cy="-26" r="1.6"/>
+          <circle cx="-46" cy="-20" r="1.6"/>
+        </g>
+      </g>
+      <path d="M-66.5 -9.5H66.5M-66.5 -5H66.5" fill="none"/>
+      <rect x="-66.5" y="-9.5" width="16" height="9.5" rx="2.3" fill="#e9eef2"/>
+      <rect x="50.5" y="-9.5" width="16" height="9.5" rx="2.3" fill="#e9eef2"/>
+      <rect x="-50.5" y="-8.9" width="101" height="10.2" rx="1.5" fill="#bac7d3"/>
+      <path d="M-66.5 -13V-32Q-66.5 -36 -62 -36H62Q66.5 -36 66.5 -32V-13" fill="#b1bfcb"/>
+      <rect x="-66.5" y="-33.5" width="133" height="23.7" rx="3.3" fill="#e1e7ec"/>
+      <g fill="none" stroke="#8695a5" stroke-width=".85">
+        <rect x="-5.2" y="-27.4" width="10.4" height="3.6" rx=".7"/>
+        <rect x="-5.2" y="-22" width="10.4" height="3.6" rx=".7"/>
+      </g>
+      <rect x="-45" y="-13.4" width="90" height="5.7" rx="1.5" fill="#c8d2db"/>
+      <path d="M-41 -13.4V-7.7M41 -13.4V-7.7" fill="none"/>
+      <rect x="-26" y="-5.6" width="5.9" height="3.65" rx=".8" fill="#354659"/>
+      <rect x="-31" y="-5.45" width="2.4" height="3.3" rx="1.2" fill="#354659"/>
+      <rect x="-17.5" y="-5.45" width="35" height="5.45" rx=".85" fill="#111c28"/>
+      <rect x="-16" y="-4.5" width="32" height="3.5" rx=".45" fill="#495767" stroke="none"/>
+      <path d="M-3.5 -.5H3.5" stroke="#ffb44c" stroke-width="1.2"/>
+    </g>
+
+    <!-- 48 mm diameter. See also the Pokéwalker manual, sections 3, 5 and 6.
+         https://www.nintendo.co.jp/ds/interview/ipkj/vol1/index5.html -->
+    <g id="walker" stroke="#344556" stroke-width=".58">
+      <circle r="24" fill="#fff"/>
+      <path d="M-24 0A24 24 0 0 1 24 0Z" fill="#db655c"/>
+      <path d="M-24 -1.35H24V1.35H-24Z" fill="#253343"/>
+      <rect x="-14" y="-12.1" width="28" height="19.5" rx="1" fill="#354659"/>
+      <rect x="-13" y="-11.1" width="26" height="17.5" rx=".45" fill="#d2dae1" stroke="none"/>
+      <g fill="#e1e7ec">
+        <circle cx="-10.6" cy="13.1" r="2.8"/>
+        <circle cy="14.6" r="3.4"/>
+        <circle cx="10.6" cy="13.1" r="2.8"/>
+      </g>
+      <path d="M-9.8 11.8L-12 13.1L-9.8 14.4ZM9.8 11.8L12 13.1L9.8 14.4Z" fill="#495767" stroke-width=".32"/>
+      <path d="M-4 -23.65Q0 -24.35 4 -23.65" fill="none" stroke="#111c28" stroke-width="1.1"/>
+    </g>
+
+    <g id="player">
+      <path d="M0 5V18.5M0 31.5V45" stroke="#925106" stroke-width=".65"/>
+      <path d="M0 2L-1.35 7H1.35ZM0 48L-1.35 43H1.35Z" fill="#925106"/>
+      <g aria-label="5 cm" transform="translate(-10.1 21.7)" stroke="#23384d" stroke-width=".87" fill="none">
+        <path d="M4.3 .4H.9L.5 3.4C1.7 2.2 4.5 2.3 4.5 4.6S1.4 7.6 .1 5.7"/>
+        <path d="M11.8 2.8C10.6 1.2 8.1 1.9 8.1 4.2S10.6 7.3 11.8 5.7M13.8 6.7V1.9M13.8 3.6C13.8 1.4 16.9 1.4 16.9 3.6V6.7M16.9 3.6C16.9 1.4 20 1.4 20 3.6V6.7"/>
+      </g>
+      <use href="#stick" y="50"/>
+    </g>
+  </defs>
+
+  <g transform="translate(81 66)">
+    <use href="#ds"/>
+    <use href="#player"/>
+  </g>
+  <g transform="translate(229 66)">
+    <use href="#walker" transform="translate(0 -24) rotate(180)"/>
+    <use href="#player"/>
+  </g>
+  <g transform="translate(363 66)">
+    <use href="#stick" transform="rotate(180)"/>
+    <use href="#player"/>
+  </g>
+</svg>

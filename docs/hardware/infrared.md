@@ -11,7 +11,7 @@ operating distance or sampling method for G5.
 
 ## Peer to Stick
 
-The [installation](../../README.md#install-a-release) places the cathode at
+The [installation](../../README.md#install) places the cathode at
 G5 and the anode at ground. K150 V0.6 sheet 4 routes CN2 pin 16 through
 EXT_GPIO5. S3 TRM ch. 6 maps the pad to GPIO5, RTC_GPIO5, TOUCH5 and
 ADC1_CH4. Those functions share a physical node.
