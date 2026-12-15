@@ -21,7 +21,7 @@ Hold Power for 1.5 seconds when the screen is on to open **Stick Settings**. Sel
 
 ## Connect
 
-From about 5 cm away, aim the photodiode at the DS Game Card or the other Stick's photodiode. Hold a Pokéwalker a little closer and aim at the window on top.
+From about 5 cm away, aim the photodiode at the DS Game Card or the other Stick's photodiode. Hold a Pokéwalker a little closer.
 
 ![The Game Card sits below the DS hinge. The Pokéwalker is closer to the Stick. The two Sticks are offset so their photodiodes line up.](docs/images/connect.svg)
 

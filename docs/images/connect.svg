@@ -1,9 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1230" height="600" viewBox="0 0 410 200"
      role="img" aria-labelledby="title description">
   <title id="title">Connecting a Stickwalker</title>
-  <desc id="description">Aim at the Game Card in the back of the DS. Hold a Pokéwalker
-    a little closer, with its top window facing the diode. With two Sticks, line up the
-    diodes so the cases sit slightly offset.</desc>
+  <desc id="description">The Game Card sits below the DS hinge. The Pokéwalker is closer
+    to the Stick. The two Sticks are offset so their photodiodes line up.</desc>
   <rect width="410" height="200" fill="#f5f7f9"/>
   <path d="M162 10V190M286 10V190" stroke="#ccd4dc" stroke-width=".65"/>
 
