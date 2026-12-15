@@ -89,7 +89,7 @@ def reflected(gain, per_klx):
 
 
 def crossing():
-    # Specimen B. Full reset, no pull or optical tail. The fixed
+    # Full reset, no pull or optical tail. The fixed
     # capacitance is in parallel with the digitized junction.
     top, trip = 3.3, 1.403
     points = [(v, pf + 4) for v, pf in samples(curve())]
@@ -101,7 +101,7 @@ def crossing():
     # then both together. Small-signal response to a 10 mV supply change.
     reset = 0.010 * cap(top)
     threshold = -0.010 * trip / top * cap(trip)
-    print(f"B discharge {charge:.3f} pC")
+    print(f"Charge from {top} V to {trip} V, {charge:.3f} pC")
     for background in (22.05, 25, 45, 50, 60):
         scale = 240 / background
         free = charge * scale

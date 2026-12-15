@@ -5,8 +5,9 @@ Face the devices, hold them still and connect on the first attempt.
 How much room can a player have to move closer, farther away, or a little
 off axis? We can make a comparison before designing the Stick.
 
-Run `infrared/run standard > /tmp/peers.csv` for the [original pairs](bench/standard.c).
-Run `infrared/run envelope` to price each direction of a substitution.
+Run `infrared/run standard > /tmp/peers.csv` for the [original pairs](checks/standard.c).
+Run `infrared/run aiming` to vary the aim and read off the irradiance
+per mW/sr of emitted intensity in each direction.
 
 ## What to require
 
@@ -86,8 +87,8 @@ kbit/s. The minimum intensity is 3.6 mW/sr throughout the required
 the specified conditions. Windows are in place. With those limits a
 20 cm ray delivers $1000 × 3.6 / 20^2 = 9$ even at both angular
 limits. Applying two more half-power factors would turn 9 into 2.25.
-Use this reference to ask what replacing a capable original would cost.
-It does not require establishing which module Nintendo bought.
+This gives a reference for replacing a capable original even when
+multiple modules could satisfy the same finished-port specification.
 
 **Components.** For a deliberately weaker alternative put the 3.6
 on axis before the window and the 9 at the bare receiver. Include
@@ -213,15 +214,13 @@ aligned component. Both ends still put the 2.1 fixture below the
 quarter-path requirement. The precise penalty depends on the beam,
 but the conclusion about that comparison survives.
 
-The [experiment](bench/conversation.c) brackets each smooth-lobe requirement
-by ±1%. On the direct model all 12 original pairs finish first try.
-All 12 substitutions miss below and finish first try above, including
-HGSS status and refusal for each left placement. A filtered detector
-with a 4.5 decision and settled 490 background allows completions on
-both sides of 9 in all three further comparisons. Nine specifies a
-reference input. The bracket uses unit gain
-and no self-light. With echo, the emitted intensity can independently
-affect our own recovery. Keep it separate in that experiment.
+For a numerical check, [`check_ports`](checks/standard.c) evaluates
+the turned transmitter and both original receivers at 15°. At 20 cm
+the originals still meet the 9 µW/cm² reference. The filtered comparison
+also finishes with the [facing background](illumination.md) at 490 µW/cm².
+In `aiming` the columns marked `clear` remove the obstruction by the
+diode body. Compare those against the two ordinary columns to distinguish
+beam width from shadow.
 
 ## Spectral leverage
 
@@ -229,15 +228,16 @@ The [F1 LED](../docs/hardware/infrared.md#stick-to-peer) peaks at 940 nm.
 For a receiver with response $g$ to its spectrum relative to the in-band
 reference, reaching $H$ at distance $d$ through transmission $T$ takes
 $I=H d^2/(1000 T g)$. The nominal 5 cm requirement at $H=9$ becomes
-2.25 mW/sr even at one tenth response. This is why I'd design for
-generous aiming at the short end and prioritize G5 sensitivity at range.
+2.25 mW/sr even at one tenth response. That leaves considerable
+room for aiming error at short range. At greater distances both the
+output angle and G5 sensitivity become important.
 
 How much could the short-wavelength tail matter? Integrate the plotted
 F1 spectrum (Everlight rev 4 figure 2, 20 mA, 25 °C) by trapezoids at
 10 nm intervals. Try an imaginary receiver with unit sensitivity through
 a cutoff and zero above it, normalized to a unit-response reference.
 Use 8.1 µW/cm² for the HSDL comparison and 9 for the KOI reference.
-The [experiment](checks/receiver.c) prints the required on-axis intensities.
+The [experiment](checks/optics/receiver.c) prints the required on-axis intensities.
 
 | Assumed cutoff | Fraction of plotted area | HSDL scenario at 5 cm | KOI scenario at 5 cm |
 | --- | ---: | ---: | ---: |

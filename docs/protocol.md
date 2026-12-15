@@ -1,18 +1,30 @@
 # What each peer can know
 
-Run `infrared/run peers` offline. It runs two instances of the walker
-foreground task with separate RAM and EEPROM, then checks both images. It also runs the
-[US HGSS link worker](../infrared/peers/hgss.c) through first registration,
-gift collection, return and the next walk.
-The byte-level trials below isolate the protocol. The same command runs
-[optical trials](../infrared/peers.md) with
-the same peer software.
+Two walkers meet. One shows a gift, the other a connection error.
+Which one is right?
 
-**A successful exchange can still save the wrong bytes.** Two opposite bit
-errors in adjacent words of a trainer record survive the original checksum.
-Both walkers finish and one stores incorrect history. Separately, losing
-the last reply can leave just one gift, even after a retry. Keep acceptance,
-correct data and agreement between saves as three separate observations.
+Both can be. To finish the visit one walker saves its gift and sends
+a receipt. If the light is interrupted at just that moment, its
+partner may still be waiting for permission to save. A retry brings
+the same two identities back to the conversation, now with different
+memories of having met.
+
+There are three questions to ask about any exchange.
+
+* Did each game accept the conversation?
+* Did it receive the bytes its partner sent?
+* What survives on each device after a restart?
+
+Even the first two can have different answers. Two opposite bit
+errors in adjacent words of a trainer record survive the original
+checksum. Both walkers finish and one stores incorrect history.
+
+Try `infrared/run peers` from the repository root. It gives each
+walker separate RAM and EEPROM, plays the two examples above and
+reads back the saves. It also exercises the [HeartGold and SoulSilver
+link worker](../infrared/peers/hgss.c) through registration, gift
+collection, return and the next walk. The same software can exchange
+bytes directly or drive [simulated optical receivers](../infrared/peers.md).
 
 ## From the first byte to a session
 
@@ -42,12 +54,34 @@ See the walker [packet builder and receiver](../pokewalker/upstream/src/support/
    walk operation. A probing walker which receives `FA` is called the
    initiator in pw, even though its partner now drives the transfer.
 
-Each packet has command, argument, checksum low then high, four token bytes
-and the payload. There is no length field. Sum big-endian byte pairs from
-a seed of 2, with zeros in the checksum positions and a zero low byte on
-an odd tail. Fold carry into the low 16 bits twice. XOR every byte with
-`AA` on the wire. In particular a correct checksum does not bind a word
-to its position. The argument can carry address bits in place of a role.
+### Reading a packet
+
+Suppose the probing walker answers with `F8/02` and its four token
+bytes are `10 20 30 40`. Here is that entire packet, in send order.
+
+```text
+                 command  argument  checksum  token
+before summing      F8       02      00 00    10 20 30 40
+after summing       F8       02      65 38    10 20 30 40
+on the wire         52       A8      CF 92    BA 8A 9A EA
+```
+
+Read adjacent bytes as big-endian numbers and add them to a starting
+value of two. In hexadecimal, `2 + F802 + 0000 + 1020 + 3040 = 13864`.
+Add the carry back into the low word to get `3865`. Repeat the fold
+in case that addition itself produced a carry. The walker writes
+the answer **low byte first**, then XORs every byte with `AA`. The
+last line is what the [reader](../infrared/inference.md) produces.
+
+A payload follows the token and participates in the same sum. Pad
+an odd final byte with a low zero for the addition. A longer packet
+can use the argument for address bits. There is no length field.
+The receiver needs the silence after a transmission to find its end.
+
+Try swapping the two token words before adding them. The checksum
+stays the same. So does the checksum if one word gains a bit and
+another loses the same bit. This is why the simulator compares
+the actual bytes even on a visit that both games accept.
 
 ### Walker time
 
@@ -118,7 +152,7 @@ When both people press together, their first flashes can overlap. The
 Stick mixes its device ID and opening time into a 32-bit word. Each wait
 uses the next four bits XORed with four bits of game randomness. With
 identical saves, two distinct words must give different delays within
-eight ties. The [game check](../infrared/bench/game.c) includes two
+eight ties. The [game check](../infrared/checks/game.c) includes two
 devices whose words agree in all twenty low bits. Drawing repeatedly
 from those bits can keep them synchronized for an entire search.
 Selecting Connect again starts a new calibration, timing word and
@@ -260,7 +294,7 @@ the DS saw the walker's `FC`, but the walker missed its `FA`.
   uses that distinction to decide when to stop looking.
 
 Run the [ARM check](#checking-the-cartridge-on-arm) to exercise both
-expiries in one worker. In the [paired check](../infrared/bench/exchange.c),
+expiries in one worker. In the [paired check](../infrared/checks/exchange.c),
 losing the first answer costs either one or two additional probes
 depending on the walker's jitter. The cartridge can still send its status
 request during the same press of Connect.
@@ -281,7 +315,7 @@ walker recognizes separate packets. With the two writes concatenated it
 gets a bad checksum and times out. Stickwalker can still report the refusal
 by verifying each packet at its command-specific boundary.
 
-[The full exchanges](../infrared/bench/stroll.c) start with the same status
+[The full exchanges](../infrared/checks/stroll.c) start with the same status
 read. To take a Pokémon back, the game requires a paired walker carrying
 one. It checks the trainer, Pokémon compatibility and version (ignoring
 the two low version bits), and the maximum console protocol level. The
@@ -405,7 +439,7 @@ and the same reassembled US link code.
 ## Following a transfer
 
 [Walker host](../infrared/peers/walker.c) · [Exact adaptations](../infrared/peers/ir.c.patch) ·
-[HGSS subset](../infrared/peers/hgss.c) · [Delivery and assertions](../infrared/bench/exchange.c)
+[HGSS subset](../infrared/peers/hgss.c) · [Delivery and assertions](../infrared/checks/exchange.c)
 
 The test verifies the pw source pin, builds a temporary native variant and
 runs its packet logic, PRNG, peer rewards, diary and history. The host

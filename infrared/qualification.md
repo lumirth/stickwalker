@@ -15,6 +15,13 @@ data and we can ask about a 368-page transfer, a meeting and a return.
 
 ## How to judge a substitution
 
+The [plan](qualify/plan.py) chooses the cases. The [runner](qualify/campaign.py)
+starts each one on a fresh pair and saves its observations. The
+[scoring rules](qualify/assess.py) work from those observations alone.
+An assembly number picks a repeatable combination of parts and starting
+conditions, so we can change a clock assumption without accidentally
+changing the player’s aim.
+
 [The original pair](standard.md) defines the ordinary placements and
 the margin around them. Do the substitution in both walker roles, then
 with two independently assembled Sticks. For the DS, first test the
@@ -59,20 +66,35 @@ The fastest part covers about 357°/s. Over a 2 µs flash that's 0.0007°.
 Over a 136-byte train it's more than 4°. Recompute the outward and
 return paths at each flash, keeping the charge and both games running.
 
-In [`approach`](../sim/src/cases.rs) the second player starts 175 ms
-later. In one run of the 0.3.0 game, the first Stick probes at 87.8,
-192.8, 300.8 and 422.8 ms. The last probe gets an answer at 438.8 ms,
-an acknowledgment at 454.6 ms and a status request at 456.8 ms. Both
-finish inside a second and keep the visit on reboot. The pauses vary
-with the devices and their start times. What matters is that they give
-[both directions time to open](../docs/protocol.md#the-first-sighting).
+In [`approach`](../sim/src/cases/walkers.rs) the second player starts
+175 ms after the first. Follow the starts of the transmissions on
+the two boards. These are times in milliseconds from the first press
+in one simulated exchange.
+
+| Time | First player | Second player |
+| ---: | --- | --- |
+| 87.8 | Searches | |
+| 225.0 | | Starts turning toward the first player |
+| 230.8 | Searches | |
+| 262.8 | | Searches |
+| 361.8 | Searches | Hears the probe |
+| 377.8 | | Answers with FA |
+| 395.8 | Acknowledges with F8 | |
+| 397.8 | | Requests status |
+
+Both finish by 933 ms and keep the visit on reboot. The second
+player sent just **one** probe. Counting probes would tell us very
+little about how long each had been searching. Check that both
+emitted while the windows still faced away, then compare [the two
+reports](../sim/src/optical/traffic.rs) from the probe that opened
+the conversation through the last receipt.
 
 Give both players the same start time, circuit and light in
-[`simultaneous`](../sim/src/cases.rs). In this run their probes overlap
-at 87.8 **and** 192.8 ms. The first clear probe at 291.8 ms gets an
-answer at 307.4 ms. Both finish by 862 ms. A new random draw can give
-both players the same wait again. Count overlapping transmissions
-directly on the [two RMT timelines](../sim/src/optical.rs), then
+[`simultaneous`](../sim/src/cases/walkers.rs). Their first probes
+overlap at 87.8 ms. In this run the first clear probe at 221.8 ms
+gets an answer at 237.5 ms. Both finish by 790 ms. The next pair
+could draw the same wait twice. Count overlapping transmissions
+directly on the [two RMT timelines](../sim/src/optical/peers.rs), then
 require every byte and packet boundary from the first clear probe.
 
 Across [both comparison sets](#reproduce-the-comparisons), each row
@@ -97,7 +119,7 @@ discovery. All 192 went on to complete the exchange in that search.
 
 The opposite case is a player searching alone. In [`silent`](../sim/README.md#what-each-case-observes)
 a load switches every millisecond. The packaged game completes all 20
-waits in 2.485 s and reports no response. The same Stick opens Connect
+waits in 2.503 s and reports no response. The same Stick opens Connect
 again under brighter light with a cartridge in range. The cartridge
 receives the status on the first exchange and declines registration.
 
@@ -162,7 +184,7 @@ The first diode supplies just 30.3 nA per µW/cm². Its flash adds
 0.59 µA. With the background supplying 0.61 µA we have almost twice
 the current in the light. Every nanosecond spent discharging through
 the final pull reduces that advantage. [Move some of that discharge
-earlier](design.md#choose-which-five) and let the diode work while the pin floats.
+earlier](design.md#finding-a-fraction-of-a-read) and let the diode work while the pin floats.
 
 The second diode supplies 56.8 nA per µW/cm². Its **stronger** signal
 of 0.79 µA adds just 2.8% to the background current. Here the ambient
@@ -173,26 +195,43 @@ in view and still distinguish a short flash split across recharge.
 
 Repeat each visit 20 times, changing the start offset, lamp phase
 and noise sequence. Count completed visits in one selection.
+The columns change the [cost of running the sampler](#how-much-time-does-decoding-take).
+`grid` and `posted` issue one instruction per cycle. `posted` lets
+the CPU continue before a register write finishes. `heavy` and
+`busy` double the instruction cost. `busy` also slows register access.
 
 | Change | `grid` | `posted` | `heavy` | `busy` |
 | --- | ---: | ---: | ---: | ---: |
-| 2100450 | 20 | 20 | 20 | 20 |
-| 2100426 | 20 | 20 | 0 | 0 |
-| 2100426 at 4 cm | | | 0 | 0 |
-| 2100426 at 5 cm with steady light at the same mean | | | 20 | 20 |
+| 2100450 at 1.8 mW/sr | 20 | 20 | 20 | 20 |
+| 2100426 at 1.8 mW/sr | 20 | 20 | 20 | 20 |
+| 2100426 at 0.9 mW/sr | 20 | 20 | 0 | 0 |
+| Same 0.9 mW/sr walker at 4 cm | 20 | 20 | 0 | 0 |
+| Same 0.9 mW/sr walker at 5 cm with steady light at the same mean | 20 | 20 | 20 | 20 |
 
-On the two slower schedules a fresh button press gives the second
-player another opportunity with the same poor contrast. Moving closer
+Look at the second pair. At half power an early flash can drive
+two counts to zero and a later one can [bottom out at one](inference.md#a-bright-flash-can-look-shallow).
+Using the dip on the adjacent measurement keeps all 80 visits.
+
+At quarter power a fresh button press changes the timing but leaves
+the same poor contrast. On the two slower schedules moving closer
 alone still loses. Removing the ripple buys back every visit without
 adding one photon to the signal. **Turn away from the lamp** is useful
 advice even when the diode can handle all the background current.
 
-To repeat the comparison, start with the drawn fixture. For copies
-`n = 1…19`, set `path.stagger` in µs to
-`750 + 65000 * fmod(n * .61803398875, 1.)`, add `n * 2.39996323`
-radians to `path.lamp.phase` and XOR `light.seed` with
-`n * 0x9e3779b9u`. Change only `path.cm` or `path.lamp.peak` in
-the last two rows. The blank cells are untested.
+Try this on a pair of your own. The [repeat experiment](qualify/field.c)
+makes twenty groups of four visits. Within a group it keeps the same
+start time, lamp phase and noise sequence. The first two rows differ
+only in the other walker's output. The next two each change one thing
+about the quarter-power visit. Look at `accepted` for the Stick and
+`original` for the same visit with two originals.
+
+```sh
+infrared/run revisit --first 2100426 --timing heavy
+```
+
+A different assembly can tell a different story. At 2100450 the
+originals themselves miss every quarter-power visit. For this pair
+the half-power comparison tells us much more about the Stick.
 
 ### Where does sampling speed matter?
 
@@ -217,7 +256,7 @@ loses a turn. The same visit at 51.87 µW/cm² works. A good reason
 to spend cycles taking closely spaced readings is that the decoder
 can only work with the contrast that survives sampling.
 
-### Price the answer
+### How much time does decoding take?
 
 The [native game](qualify/play.c) pays for every probe, settle, read,
 RMT send and decode. At 240 MHz allow 180 clocks per retained bank
@@ -245,20 +284,20 @@ through the end of the next, including the peer's turn.
 
 | Compiled game | Ticks/bank, nominal | Ticks/bank, slow | Longest round, nominal | Longest round, slow |
 | --- | ---: | ---: | ---: | ---: |
-| Weak walker | 303 / 764 | 175 / 272 | 47.82 ms | 49.96 ms |
-| Dim against ripple | 144 / 278 | 358 / 542 | 42.84 ms | 59.45 ms |
-| Moving shadow | 102 / 119 | 170 / 189 | 42.80 ms | 50.98 ms |
+| Weak walker | 297 / 792 | 167 / 270 | 47.82 ms | 50.13 ms |
+| Dim against ripple | 143 / 359 | 352 / 557 | 41.49 ms | 60.46 ms |
+| Moving shadow | 98 / 115 | 163 / 181 | 42.80 ms | 50.92 ms |
 
 Nominal uses nine ticks per register access. Slow doubles instruction
 cost, uses bus phase 2 and twelve ticks, and stretches flash service.
-Both run the same 0.3.0 package. Last stop to first G5 release took
-at most 51 µs nominal and 57 µs slow here. The [trade with an original
-EEPROM](turnaround.md) gave as little as 122.45 µs before a reply.
+Both runs use the same development build of 0.3.0. Last stop to first
+G5 release took at most 50 µs nominal and 57 µs slow here. The [trade with an original
+EEPROM](peers.md#how-long-do-we-have) gave as little as 122.45 µs before a reply.
 
 The weak walker costs **fewer** ticks per bank on the slower machine.
 The two schedules place different reads on the same pulse. More
-distinct evidence can save the reader a search. Treat 180 and 360 as
-prices for comparing thousands of visits. Check deadlines on the
+distinct evidence can save the reader a search. Use 180 and 360 cycles per bank to
+estimate decoding time across thousands of visits. Check deadlines on the
 compiled game, where a single difficult reply can cost much more.
 
 ## What changes when a player swaps devices?
@@ -296,7 +335,7 @@ before its receipt gets lost.
   through 16.25 cm. At 17.5 cm one pair lost both links. At 20 cm
   the totals were eight both, two original only, twelve Stick only
   and two neither. A separate example, `distance` 38817358, puts a
-  29.45 µW/cm² signal on G5 at 10 cm. The [unequal split](design.md#follow-quiet-through-a-reply)
+  29.45 µW/cm² signal on G5 at 10 cm. The [unequal split](inference.md#a-bright-flash-can-look-shallow)
   matters here. The Stick works through 16.25 cm and the original
   through 17.5 cm.
 * **Bearing.** Both worked from −20° to +20° in 2.5° steps at 5 cm.
@@ -356,16 +395,16 @@ the firmware disconnects the G5 input. This includes radio setup and
 leaves the completion animation to play afterwards. The Stick runs on
 battery through all five actions.
 
-| Action | 0.3.0 package | Longest round | Flash operations |
+| Action | 0.3.0 development build | Longest round | Flash operations |
 | --- | ---: | ---: | ---: |
-| First walk | 9,565 ms | 34.70 ms | 783 |
-| Meet | 624 ms | 37.67 ms | 39 |
-| Collect gifts | 1,752 ms | 40.81 ms | 4 |
-| Return | 2,042 ms | 39.82 ms | 7 |
-| Next walk | 3,179 ms | 40.64 ms | 102 |
+| First walk | 9,387 ms | 33.70 ms | 783 |
+| Meet | 622 ms | 37.67 ms | 39 |
+| Collect gifts | 1,751 ms | 40.81 ms | 4 |
+| Return | 2,046 ms | 41.51 ms | 7 |
+| Next walk | 3,180 ms | 40.64 ms | 102 |
 
 The first walk accounts for 783 of the 935 flash operations. The Stick
-receives 49,994 bytes on that walk. The compiled reader takes 1.55 s
+receives 49,994 bytes on that walk. The compiled reader takes 1.50 s
 over 373 calls. Even the longest round, including both transmissions
 and the peer's answer, fits comfortably inside the card's 100 ms wait.
 
@@ -423,8 +462,9 @@ infrared/run distance --first 38817358 --count 1 --timing grid --noise-mv 2
 infrared/run weak --first 38817392 --count 1 --timing heavy --noise-mv 2
 ```
 
-For the compiled costs, keep the ELF from the [release build](../docs/building.md)
-beside its build outputs. `--time` checks that the application in
+For timings, keep the ELF from the [firmware build](../docs/building.md)
+beside its build outputs or give `sim/run` its path with `--elf`.
+Set `package` to the resulting file. `--time` checks that the application in
 the package names that exact ELF. The last command builds separate,
 deliberately broken images. The observer must catch single-dip
 triggering, backlight switching, missing brightness compensation,

@@ -1,173 +1,150 @@
 # From a flash to a trade
 
-A walker sends a zero with a flash and a one with darkness. Our detector
-is a bare photodiode plugged into a digital pin. What would let us say
-with confidence that a slot was dark?
+Press Connect on a Pokéwalker. One of the first things it does is
+send the byte `FC`. The transmitter flips every other bit, so the
+byte on the wire is `56`. Include a start bit and a stop bit and it
+takes just under 87 microseconds to say hello.
 
-At 5 cm a 3.6 mW/sr walker puts 144 µW/cm² on axis. On a diode producing
-55 nA per µW/cm², a 1.7 µs flash can remove 13.46 pC. Lose fifteen
-sixteenths of the light and we still have 0.84 pC. On 10 pF that's
-84 mV. With a 4 µA discharge it's 210 ns. The ESP32-S3 has time to
-execute **50 clock cycles** in that difference alone.
+```text
+                 least significant bit first
+              ┌───────────────────────────────┐
+       start   0   1   2   3   4   5   6   7   stop
+bit      0     0   1   1   0   1   0   1   0     1
+light    ▌     ▌           ▌       ▌       ▌
+```
 
-We can choose the load, the instant to read the pin and how long to
-keep listening before committing to a byte. The other player decides
-when we need an answer.
+Each zero is a short infrared flash. The other player has to see
+five flashes and recognize the dark spaces between them. An original
+walker has an optical receiver that does most of this work. The
+Stick has a bare photodiode plugged into a digital input. How can
+software tell that a slot was dark?
 
-## The engineering
+At 5 cm a source of 3.6 mW per steradian puts 144 µW/cm² on axis.
+Take a diode producing 55 nA per µW/cm². In the 1.7 µs of a flash it
+can remove 13.46 picocoulombs of charge. Even if we lose fifteen
+sixteenths of the light, we still have 0.84 pC. On a 10 pF input
+that's 84 mV. A digital pin might read high the whole time.
 
-Start with [Listening with one pin](design.md) for the receiver we build.
-Follow a question back to the physics or forward into a game.
+Now arrange for a steady 4 µA to discharge the pin. Removing that
+same 0.84 pC brings the instant it goes low forward by **210 ns**.
+The Stick's processor has time for **50 clock cycles** in that
+difference alone. We can turn a tiny change in light into quite a
+large change in time.
 
-| Question | Chapter |
-| --- | --- |
-| When can a simulation skip circuit work? | [Comparing whole trajectories](node.md#when-do-we-need-the-voltage) |
-| Where should a player be able to aim? | [The reach of a pair](standard.md) |
-| When will the other device answer? | [The clocks inside a conversation](peers.md) |
-| What physical state carries information? | [The charge on G5](node.md) |
-| Can the player tell when the diode is in backwards? | [Finding the diode](node.md#finding-the-diode) |
-| When does the background help? | [Illumination and quiet references](illumination.md) |
-| Can two calibrated Sticks disagree on every flash? | [Where to spend a read](measurement.md) |
-| What can the gaps in our own light reveal? | [Turnaround](turnaround.md) |
-| When is a missing flash evidence? | [Inference and margin](inference.md) |
-| How else could we ask? | [Alternative instruments and readers](alternatives.md) |
-| What survives instruction timing and storage? | [The compiled sampler](g5.md) |
-| What does a whole conversation teach a desktop reader? | [A continuous conversation](conversation.md) |
-| Does the running game match the originals? | [Qualification](qualification.md) |
+## How it works
 
-See [parts and wiring](../docs/hardware/infrared.md),
-[identifying the peers](../docs/hardware/peers.md),
-[the games](../docs/protocol.md) and [the source archive](../SOURCES.md)
-for the evidence behind the models.
+1. [Turning light into time](node.md) starts at the socket. Follow
+   the charge through a flash, a change of load and a recharge. Learn
+   why the voltage threshold sometimes drops out of the answer, and
+   how the Stick recognizes a backwards diode.
+2. [The light in the room](illumination.md) adds a lamp, a moving
+   hand and the Stick's own transmitter. A walker that comes closer
+   can actually make the diode draw *less* current.
+3. [Measuring a flash](design.md) builds a receiver out of eight
+   digital reads. Different Sticks can give identical quiet readings
+   and disagree on a flash. Calibration can tell those Sticks apart.
+4. [Reading the bytes](inference.md) returns to the five flashes
+   above. Work out which slot each belongs to, how to recognize a
+   weak flash split over two measurements, and how much an empty
+   slot tells us.
+5. [The clocks inside a conversation](peers.md) follows the other
+   player. The time to read a byte from a walker's EEPROM is exactly
+   the time to send one infrared bit. It matters where the game
+   spends that time.
+6. [The reach of a pair](standard.md) works out what to expect from
+   the original devices. [Qualification](qualification.md) repeats
+   those exchanges after substituting one or two Sticks, including
+   what happens as the players turn to face each other.
 
-## Follow one exchange
+### A few units to keep in mind
 
-Run these from the repository root with Python 3, Git and a C11 compiler
-with address and undefined-behavior sanitizers. Give several study names
-together, or add `--sanitize` to instrument a longer C study. Study
-names go to stderr.
+A **read** is one bit from the digital pin. A **bank** is one
+charge and release of that pin, including eight reads. The Stick
+keeps one count and one time per bank. A flash can affect more than
+one bank.
 
-Each run gets a private directory and fresh games. The lab reuses only
-[compiled binaries](artifacts.py), keyed by source contents, build scripts,
-compiler and options. Change a circuit and it rebuilds the bench. Vary
-a clock or assembly number and it goes straight to the experiment.
-Remove `build/infrared/` to force a rebuild after a system header change.
-A qualification recomputes every trial by default. After an interruption,
-repeat the same command with `--resume`. The [lab](qualify/evidence.py)
-checks the binaries, arguments and file contents for each completed study
-and scores the observations again. Use `infrared/run review DIR …` to
-apply the observer to one or more complete runs without compiling or
-simulating. [Read the results](qualification.md) for examples.
+A **slot** lasts one serial bit time, about 8.68 µs. Ten slots
+make a **character**, carrying one byte. When the sender transmits
+several characters in succession we call that a **train**. This is
+what the instrument hears. The game decides where the packets are.
+For example, the cartridge can append a separate eight-byte Close
+to an earlier command before the Stick stops listening.
+
+On the Stick the ESP32-S3 processor runs at 240 MHz during Connect.
+One CPU cycle is about 4.17 ns. The peripheral bus runs at 80 MHz,
+so one bus cycle is three CPU cycles. A character takes about
+20,833 CPU cycles. Getting a bank right can depend on a single one.
+
+The [schematic and component data](../docs/hardware/infrared.md),
+[identification of the original parts](../docs/hardware/peers.md),
+[game protocol](../docs/protocol.md) and [source index](../SOURCES.md)
+give the evidence behind the examples.
+
+## Try an exchange
+
+From the repository root, with Python 3, Git and a C11 compiler, run
 
 ```sh
-infrared/run
-infrared/run field --first 61001 --count 12 --noise-mv 2 > /tmp/pairs.csv
 infrared/run route
+infrared/run field --first 3912873 --count 4
 ```
 
-The first command checks the observer, circuits, sampling, peers, socket
-and game. In the second, read a CSV row as two attempts in the same
-surroundings. First give the player an original device and score both
-ends. Then give them a Stick. `g5` and `partner` are the peak irradiances
-reaching the two receivers after substitution in µW/cm². `wrong` counts
-raw reader publications that disagree with the sender, before the game
-checks the packet. A walker visit should finish with records on both
-devices. A second registration should end in a refusal.
+`route` follows the same save through pairing and sending a Pokémon,
+a visit, gift collection, return and another walk. To follow it all
+the way from the S3 boot ROM through the game screens, run
+[`sim/run journey`](../sim/README.md) with the firmware toolchain.
 
-The last command starts with an empty game. Follow the save through
-pairing and sending, a visit, gift collection, return and the next walk.
-To see the same sequence with real instruction and bus costs,
-[boot the packaged firmware](../sim/README.md) with `sim/run journey`.
-Use the [ARM comparison](../docs/protocol.md#checking-the-cartridge-on-arm)
-to check the Game Card worker against the two pinned source files.
-The lab supplies its own game data. The PDFs and spectra are needed
-only for source extraction.
+Each row of `field` describes a pair in the same surroundings twice.
+First both players have originals. Then one has a Stick. Read `g5` and
+`partner` as the peak irradiances in µW/cm² at the two receiving
+windows after substitution. A large number on one side can go with a
+small one on the other. The `wrong` column counts bytes published
+incorrectly by the reader before the game gets a chance to reject
+the packet. Check the screens and saves too. A correctly refused
+second registration is an example of successful communication.
 
-## Build a different receiver
-
-Keep the time and information boundaries. The circuit uses µs, µA, pC,
-µS, pF and volts. The Stick counts CPU cycles. The walker has its own
-integer time grid. A stronger decoder can spend more time, learn a
-clock from the light or exploit a guaranteed quiet interval. It still
-has to answer the other device on time.
-
-1. [Physics](physics/light.h) turns a sender and a path into timed
-   irradiance. Change the [circuit law](physics/voltage.h) here. Test
-   limiting cases in [isolation](checks/circuit.c).
-2. [Peers](peers/peer.h) turn light into RXD and serial events. The
-   [walker](peers/walker.c) runs verified game code. The [cartridge](peers/hgss.c)
-   has its own controller and console timing. [The port](bench/port.c)
-   lets the participant act on a pin and emit light while the peer runs.
-3. [The production game](../pokewalker/port/connect.c) asks to send and
-   listen. The [native adapter](qualify/play.c) connects it to the
-   [firmware](../main/infrared/) and [timed sampler](qualify/sampler.c).
-   Try a new decoder against those same observations. To change what the
-   Stick observes, replace the acquisition behind the send and listen
-   calls. A bank of reads is one possible interface.
-4. [Score both participants](qualify/play.c) from their independent
-   game images, transfers and timing. Keep sender bytes, signal
-   strength, electrical settings of the specimen and the end of
-   a packet on the scoring side. [Two Sticks](qualify/visit.c) run
-   separate games in the same room.
-5. The [desktop instrument](instrument/bank.c), [reader](reader/listen.h)
-   and [session](bench/session.c) give an idea more freedom. Try it with
-   a perfect timer, unlimited lookahead or an event-driven schedule.
-   Use [constructed records](bench/listener.c) to separate effects in
-   the reader from effects at the pin. [LX7](lx7/) replaces an assumed
-   schedule with assembled instructions executing on the simulated chip.
-
-Hold the **cause** still. For a new reader keep the measurements and
-change the interpretation. For a new sampler let subsequent actions move
-in time. Move a player and recompute both rays, shadow and return. Try
-that on a success too. The [same byte at a new phase](conversation.md#what-one-success-can-hide)
-can teach more than a much harder test.
-
-## Choose a question
-
-For the complete comparison use `infrared/run qualify --full`. To
-revisit one [assembly](qualify/assembly.c) and [placement](qualify/field.c)
-pass `--first N --count 1` to a field study. Vary `--timing` or use
-`--lumped` to compare constant capacitance. `--noise-mv 2` applies
-a new threshold displacement up to 2 mV each recharge. Combine it with
-`--edge-fc 50 --step-mv 4` for a [switching load](node.md#a-neighbour-with-its-own-clock)
-with its own phase, period and duty. The compiled
-studies use Cargo and the [Xtensa toolchain](../docs/building.md#firmware).
-
-Try a moving pair. The first command starts two Sticks together.
-The second gives the original peer a 450 ms head start. Aim begins
-to change 500 ms after the first device starts searching.
+Keep the assembly number and change one thing. In the first example,
+a player starts 450 ms before the Stick. They begin to turn into view
+500 ms after the first device starts searching. In the second, compare
+a protruding diode with one seated against the socket. Watch the
+*other player's* signal.
 
 ```sh
-infrared/run visits --first 3912873 --count 1 --stagger-ms 0
-infrared/run field --first 3912875 --count 1 --stagger-ms -450 --turn-ms 500 \
-    --noise-mv 2 --edge-fc 50 --step-mv 4
+infrared/run field --first 3912875 --count 1 --stagger-ms -450 --turn-ms 500
+infrared/run dome --first 64489106 --count 1
+infrared/run dome --first 64489106 --count 1 --tip-mm 8.6
 ```
 
-In `field`, positive stagger starts the partner later. In `visits`
-it starts the right Stick later. Omitting the option draws a start
-separation for the ordinary first-probe comparison. An explicit
-zero asks how [one selection](qualification.md#finding-each-other) goes
-when both devices start together.
+Run `infrared/run --help` for the individual experiments and
+[reproduce the comparisons](qualification.md#reproduce-the-comparisons)
+for the full set. A clean run reuses [compiled binaries](artifacts.py)
+and starts fresh games. `--resume` on a qualification verifies the
+inputs and outputs of completed studies and scores them again.
+Delete `build/infrared/` to rebuild after a system header change.
 
-To isolate [the diode's shadow](../docs/hardware/infrared.md#aiming-by-hand),
-change how far the tip projects from the socket. Compare the `g5`
-and `partner` columns in µW/cm². The second run seats the rim and
-keeps both players, their grip and the distance between windows.
+## Where to try a different idea
 
-```sh
-infrared/run dome --first 64489106 --count 1 --noise-mv 2
-infrared/run dome --first 64489106 --count 1 --noise-mv 2 --tip-mm 8.6
-```
+A useful way to read this directory is to ask **who knows what**.
 
-| Studies under `infrared/run` | Question |
-| --- | --- |
-| `standard`, `turns` | Which originals can talk? Where does each speaker spend the time? |
-| `match`, `twins`, `cards` | What changes after substitution at the reference positions? |
-| `field`, `trips`, `visits` | What happens when both instruments, timing and room vary together? |
-| `distance`, `bearing`, `dome`, `tilt`, `fringe` | How do reach and aiming interact with the protruding diode? |
-| `weak`, `glare`, `shade` | What if a walker emits much less, a bright lamp flickers or a shadow moves? |
-| `diversity`, `socket` | How far can the components vary while preserving a packet or the diagnosis? |
-| `conversation`, `life`, `envelope`, `frontier` | Where does inference lose information retained in the circuit? |
-| `compiled`, `assembly`, `placement`, `ambient`, `turn` | What can the S3 do in a flash, between flashes and after sending? |
-| `headroom`, `edges`, `joint` | How much charge, visibility or confidence does a reading buy? |
-| `cadence`, `map`, `feedback`, `oscillator`, `shape`, `sweep` | Could changing the schedule or the load give a better measurement? |
+| Participant | What it knows | Where to look |
+| --- | --- | --- |
+| Physical model | Irradiance, charge, voltage, switch positions and comparator state | [Light](physics/light.h), [circuit](physics/voltage.h), [pad](physics/pad.c) |
+| Original peer | Its own clock, serial input, game and storage | [Walker](peers/walker.c), [Game Card](peers/hgss.c), [receiver](peers/peer.c) |
+| Optical bench | Where both players are, what each emits and when the next physical event occurs | [Path](bench/path.c), [session](bench/session.c), [port](bench/port.h) |
+| Stick | The actions it commanded, digital reads and elapsed time | [Firmware](../main/infrared/), [native adapter](qualify/play.c), [timed sampler](qualify/sampler.c) |
+| Observer | What each player sent, received, displayed and kept | [Transfers](bench/observer.c), [outcomes](bench/outcome.c), [comparisons](qualify/assess.py), [board cases](../sim/src/cases/) |
+
+For a different decoder keep the same [records](../main/infrared/radio.h)
+and replace `ir_decode`. For a different instrument go one level
+lower. `port_step` advances the physical world to a tick and exchanges
+a pin action for a digital reading. `port_sample` is a shortcut when
+all the actions in a group are known in advance. A design that branches
+on the first answer can stop the group there. The [integration
+guide](physics/README.md) explains when the simulator can safely skip
+work and how to compare every read against the full calculation.
+
+Keep the clocks separate. The Stick spends CPU cycles. The walker
+counts oscillator ticks. Light travels between instruments on a
+common timeline in microseconds. The observer can look back over
+the entire exchange. A participant has to decide in time for the
+other device to hear the answer.

@@ -39,7 +39,36 @@ reloads the committed image before play resumes. A recovery import preserves
 the newest readable bank until its replacement is published. The game handles
 pending walk markers inside the EEPROM separately at [boot](architecture.md#saves-and-usb).
 
-Run `python3 tests/firmware.py` to check recovery and Desktop decoding.
+Run `tools/check firmware` to check recovery and Desktop decoding.
+
+## The last 256 bytes of a USB import
+
+[Desktop](../crates/sw-host/src/usb.rs) sends a 65,536-byte image as
+sixteen chunks of 4,080 bytes and a final 256 bytes. Which request
+takes longest?
+
+The [command handler](../main/usb/commands.c) stages the chunks in RAM.
+Only the last one calls `save_finish_import`. When recovering a damaged
+save this request can erase two 64 KiB blocks, program the entire image
+and header, publish the marker and retire the raw import before it replies.
+The two-second inactivity timer between pages serves a different purpose.
+It lets play resume if Desktop goes away midway through a transfer.
+
+The S3 memory SPI driver splits a 256-byte page into four programs.
+That makes 1,024 operations for the image, plus two for the header,
+one for the marker and one for retirement. The [independent SPI1
+test](https://github.com/lumirth/esp32sim/blob/e7dad98be13aad8c53db1b19e9c1c317e45575c5/esp32s3/tests/flash_log.rs)
+checks when each change becomes visible. The [slow flash
+model](hardware/esp32s3.md#flash-and-execution) allows 5 ms for
+each program. That's 5.14 s of writes. Two dirty blocks at 3 s
+per erase would bring the total to 11.14 s before software overhead.
+[The host](../crates/sw-host/src/protocol/wire.rs) allows 15 s and
+waits for the reply without resending the write.
+
+Try `sim/run --slow-flash recovery`. The firmware can still be busy
+five seconds after the last page arrived. A good check reads the
+image back, cold boots the device and reads it again. A transport
+acknowledgment alone would say little about recovery.
 
 ## Connect while the game owns the save
 

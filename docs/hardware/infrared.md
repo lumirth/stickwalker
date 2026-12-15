@@ -32,7 +32,7 @@ Figures 4–7 relate bias, capacitance, wavelength and angle. PICO-1
 table 3-4 gives a typical input capacitance of 2 pF and guarantees
 logic levels below 0.25 VDD and above 0.75 VDD. At 3.3 V that leaves
 0.825–2.475 V for the transition. [Integrate charge](../../infrared/node.md)
-to relate trip point to crossing time. The [compiled experiment](../../infrared/g5.md)
+to relate trip point to crossing time. The [sampler](../../infrared/design.md)
 uses the digital input and controls the pulls and output enable separately.
 
 ### Between flashes
@@ -41,7 +41,7 @@ Compare the two clocks set by the same capacitance. A 10 pF node on
 a 45 kΩ pull has a 450 ns time constant. On release in darkness,
 the [PICO-1 input current limit](https://documentation.espressif.com/esp32-s3-pico-1_datasheet_en.pdf#page=18)
 of 50 nA at 3.3 V corresponds to a 66 MΩ shunt and **660 µs**.
-Model that leakage to either rail. The [floating-pin check](../../infrared/checks/circuit.c)
+Model that leakage to either rail. The [floating-pin check](../../infrared/checks/optics/circuit.c)
 starts at the opposite rail and recovers $1 - e^{-1}$ of the span
 in one time constant. At the 50 nA limit, a microsecond on a floating
 10 pF node can shift its voltage about 5 mV. The [diode's dark
@@ -63,9 +63,8 @@ and low-side Q1. G46 reaches the gate through R3 (22 Ω), with R1 (10 kΩ)
 to ground. [Power control](sticks3.md#power-and-buttons) determines whether
 gate activity can produce any light. The companion schematic calls the
 rail 5V_VBUS. Distinguish that from detecting a USB host.
-The [G46 monitoring experiment](../../infrared/turnaround.md#keeping-a-clock-for-our-own-actions)
-separates the digital command, light reaching our own diode and
-electrical disturbances at G5.
+A [reflection calculation](../../infrared/illumination.md#what-our-own-transmitter-can-tell-us)
+shows what a receiver could learn by timing its own light.
 
 ### Current and time
 
@@ -224,7 +223,7 @@ rotates the apertures about the player's aim point. Follow rays from
 a 1.5 mm circular LED pupil to the other receiver. Count rays that
 clear the diode flange, barrel and spherical cap. Compare with the
 other extreme of letting every ray through. At 2.824 cm, 9.78° yaw
-and one device inverted, [one such placement](../../infrared/bench/standard.c)
+and one device inverted, [one such placement](../../infrared/checks/standard.c)
 has plenty of incoming light but loses most of the return beam when
 aimed at the dome. Moving the aim point into the gap increases the
 return from 2.37 to 46.13 µW/cm² at the same positioning error.

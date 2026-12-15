@@ -35,7 +35,7 @@ For a fresh experiment run the command as written. To finish one you
 interrupted, repeat it with `--resume`. The runner checks each case’s
 `stick-sim.json` against the executable, ROM, full flash image, timing
 settings, case name and every saved output. It reports a match as
-`Resumed`. A missing screen, changed bus price or failed attempt sends
+`Resumed`. A missing screen, changed bus timing or failed attempt sends
 the case back through boot. Keep the same output path and selection.
 You can change the number of jobs.
 
@@ -43,9 +43,10 @@ You can change the number of jobs.
 
 [The K150 model](https://github.com/lumirth/esp32sim/blob/6ea7b81b4188e27cfa527f2cf06c6a7a3e852b2a/esp32s3/src/board/k150/mod.rs)
 supplies the processor, rails, straps, clocks, flash, display, motion
-sensor, buttons and GPIO. [The first application trial](held-out.md)
-explains how the board was evaluated using unrelated programs before
-Stickwalker booted. The board runs without the game or the optical attachment.
+sensor, buttons and GPIO. Its [independent board tests](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-freeze.md)
+run without Stickwalker. That makes them a good place to investigate
+a hardware discrepancy, such as a DMA transfer that ought to delay
+the next CPU load.
 
 [The optical attachment](src/optical.rs) watches actual GPIO and RMT
 activity. Its inputs are physical. Read the DMA words to recover
@@ -90,11 +91,12 @@ why the costs are varied. The useful comparison is whether a decision
 or deadline changes.
 
 Use `--time NAME` once per nonrecursive, exported LX7 windowed function.
-Keep the corresponding `build/firmware/stickwalker.elf` for this. The
-runner checks its SHA-256 against the digest in the booted application
+Keep the corresponding `build/firmware/stickwalker.elf` or pass
+`--elf FILE` for a separate build. The runner checks its SHA-256
+against the digest in the booted application
 before using its symbols. That lets us time the exact package we play.
-The observer reads the PC and CALL8
-return address while the optical attachment is present. Inclusive time
+The observer reads the program counter and the return address
+from the LX7 call instruction while the optical attachment is present. Inclusive time
 includes callees, interrupts, stalls and scheduling delays. For
 `ir_decode`, the observer also divides time by the actual number of
 retained samples. Compare with [the native experiment](../infrared/qualify/play.c),
@@ -111,6 +113,21 @@ even when a scheduler switch falls in the middle. Compare it to the
 [DS worker's 100 ms](../docs/protocol.md#the-ds-game-and-the-cartridge).
 A repeated discovery after silence includes an intentional timeout,
 so check the reported TX number.
+
+## Finding a scenario
+
+The [case list](src/cases.rs) is also the command-line inventory.
+For a new player action start with the example nearest to it.
+
+* [Connection](src/cases/connection.rs) operates the buttons and looks
+  at the resulting game screens, socket warnings and reports.
+* [Walkers](src/cases/walkers.rs) sets up original partners or a
+  second running Stick. [Traffic](src/optical/traffic.rs) checks the
+  opening probes and compares the two accounts of a meeting.
+* [Transfers](src/cases/transfers.rs) follows the contents of the
+  EEPROM through an exchange, a restart or an entire walk.
+* [Device](src/cases/device.rs) handles settings, power, motion,
+  USB and storage operations outside the infrared conversation.
 
 ## What each case observes
 
@@ -131,7 +148,7 @@ words tell us which result the game chose.
 | `shade` | Move a shadow across the [thermal source](../infrared/illumination.md) at 2 Hz. Check all turns while the background current swings between 9.96 and 23.15 µA. |
 | `twins` | Line up the diode tips on independently booted Sticks, meet, check reciprocal records and gifts, reboot and reverse roles. The other player's record must prevent a second gift. |
 | `simultaneous` | Match the two assemblies and press at the same instant. Count consecutive overlaps on the RMT timeline. Require an answer to the first clear probe, then check every delivered byte and packet boundary. |
-| `approach` | Start 175 ms apart, turn into view from 65° off aim and correct a small overshoot. Compare both reports from the successful handshake through the last receipt. Reboot both devices and check the records and gifts. |
+| `approach` | Start 175 ms apart, turn into view from 65° off aim and correct a small overshoot. Time both opening probes against the turn. Check every byte and packet boundary from the probe that earned an answer through the last receipt. Reboot both devices and check the records and gifts. |
 | `interrupted` | Block the last walker confirmation. Check the original's reward, the Stick's unchanged save and the game's connection error. |
 | `collection` | Block the Game Card’s gift commit, deliver the following close, and check its receipt of the inventory, Watts and visitor records against the unchanged Stick, the game's result and the exported report. |
 | `receipt` | Replay every actual flash write. A gift and the rest of the visit must appear together, before the final optical receipt. Boot on both sides of publication. |
@@ -160,33 +177,53 @@ every 10 simulated ms. EEPROM comparisons validate both mirrors and their
 checksums. The calendar may advance. The sleep case also requires the
 original game’s minute counter to tick once.
 
-## Standalone G5 experiment
+### The minute that belongs in the save
 
-With the [firmware SDK](../docs/building.md#firmware) and a native C
-compiler, run `infrared/run compiled`. The [LX7 loop](../infrared/lx7/sample.S)
-samples a simulated photodiode and stores the results in guest memory.
-The [host](../infrared/g5.md) checks timing and reads the words. This
-experiment needs neither the game nor the ROM.
+A sleeping Stick on an empty course wakes after just over a minute.
+Would you expect its exported EEPROM to be unchanged apart from the
+clock? Look at byte `0x0167`. A one there can mean the game did
+exactly the right thing.
 
-To check the fast model of the **production** loop, run
+The [original save layout](../pokewalker/upstream/include/save.h)
+puts `pokemonMinutes` at offset 16 in the record at `0x0156`. The
+[native port](../pokewalker/port/eeprom.c) stores it big-endian. The
+game's [minute tick](../pokewalker/upstream/src/application/pw_rtc.c)
+increments the counter even with the slot empty. The [comparison](src/save.rs)
+requires that minute in both copies with the corresponding checksums.
+Ignoring every byte that changes during sleep would also lose the
+ability to catch a stopped game clock.
+
+## Checking the sampler
+
+A full board run is expensive. The native [optical bench](../infrared/README.md)
+can skip instruction execution if it knows *exactly when* the CPU
+would issue each action. Two comparisons make this shortcut useful.
+
+1. **Same electrical questions.** Give [two machines](src/optical/schedule.rs)
+   the same sequence of digital levels. One executes the assembled
+   [firmware loop](../main/infrared/measure.S). The other [calculates
+   the event times](../infrared/qualify/sampler.c). Compare every load
+   change and read, stored counts and timestamps, trigger index,
+   number of measurements and time of return. Five load patterns,
+   two instruction costs, three register costs, three bus phases and
+   three exits give 270 comparisons. Another runs to a full buffer.
+   The clock crosses a counter wrap.
+2. **Same electrical answers.** Given those actions, evaluate each
+   group of reads using both the [fast circuit and the full
+   integration](../infrared/physics/README.md). Compare the individual
+   bits and the state left for the next group. A tiny voltage error
+   that turns a single low into a high can matter several bytes later.
+
+Run the first comparison with `tools/check board`. For the second,
+choose a physical placement and use `--check-reads`. For example,
 
 ```sh
-cargo test --locked --release --manifest-path sim/Cargo.toml --features g5 native_schedule_matches_the_lx7
+infrared/run --check-reads field --first 3912873 --count 4 --edge-fc 50 --step-mv 4
 ```
 
-Give [the two machines](../infrared/lx7/schedule.rs) the same sequence of
-pin levels. One executes [the assembly](../main/infrared/measure.S).
-The other [computes the event times](../infrared/qualify/sampler.c).
-Compare load changes, every read, stored counts and times, trigger
-index, bank count and return time. Five load patterns, two instruction
-prices, three MMIO prices, three bus phases and three exits give 270
-comparisons. A final one fills the buffer. The clock runs through
-CCOUNT wrap. Agreement here lets the optical studies ask a separate
-question about the voltage at each of those instants.
-
-Use `infrared/run assembly placement ambient turn` for the extended
-controls. The [lab guide](../infrared/README.md#choose-a-question) covers
-the experiments and the separate live peer comparisons.
+Both tests check whether an optimization preserves the model. To
+learn whether a timing assumption matters, change the schedule and
+look at individual [decisions and deadlines](../infrared/qualification.md).
 
 ## Working on esp32sim
 
@@ -214,15 +251,6 @@ option to return to the pin. To adopt an evaluated revision, update all
 `rev` values together and run `cargo check --manifest-path sim/Cargo.toml`.
 Review the lockfile and record the application results separately from
 the fork's evidence.
-
-## Test cost
-
-Use `cargo test --locked --manifest-path sim/Cargo.toml` for the save
-comparison tests and `cargo test --locked -p sw-host` for Desktop. Neither
-needs a ROM. Use a single scenario for routine integration work. Every
-restart runs a fresh boot from the mask ROM. The runner reports wall time
-per case separately from simulated milliseconds. Polling resolution limits
-the timing claims. See [the trial](held-out.md) for the first boot costs.
 
 ## Challenge the checks
 
@@ -261,4 +289,4 @@ For power sequencing, sleep and board variation, start with the
 [rail and reset checks](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-power.md)
 and [mixed workloads](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-challenge.md).
 For G5 see [input paths](https://github.com/lumirth/esp32sim/blob/b97347db/docs/k150-inputs.md)
-and [dedicated routing](../infrared/g5.md#dedicated-input).
+and [dedicated routing](../infrared/design.md#reading-fast-enough).
