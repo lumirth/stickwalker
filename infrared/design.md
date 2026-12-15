@@ -73,14 +73,16 @@ $$
 For constant capacitance, the first factor is just the voltage
 excursion. Even with the curved junction it varies remarkably little.
 The [circuit calculation](checks/circuit.c) gives 1.216–2.089 V over
-the assembly sweep. At 256 read spacings per free discharge that is
-**4.75–8.16 mV per count**. A timed free discharge measures the ratio
+the assembly sweep. At 171 read spacings per free discharge that is
+**7.11–12.22 mV per count**. A timed free discharge measures the ratio
 we need. The firmware tests spacings of one, two, three and five
 instruction steps and takes the shortest that gives enough slope.
-We stretch the first interval a little, to about 300 steps (4–7 mV).
-Doubling the spacing here would halve the gain just where flashes
-are competing with the largest background. When even five steps
-leave too little headroom, we supply our own final slope.
+Use roughly 192 spacings at the fine end to preserve gain in
+sunlight. On the two-cycle clock allow 256 spacings (4.75–8.16 mV)
+on the widest open setting. The alternative at that point can cost
+30 mV per count on the pull. These budgets keep a [small electrical
+step](node.md#a-neighbour-with-its-own-clock) to a few reads while
+making the best use of a short flash.
 
 This changes the value of a quiet result. Seeing five highs in every
 bank looks wonderful at any spacing. Five steps between reads can
@@ -254,15 +256,16 @@ A two-cycle read spacing on the open slope costs 0.245 pC. If the
 pull supplies 24 µA just before release, another 25 ns under it costs
 only about 0.135 pC. We can move a little over half a read while
 preserving bus phase. Keep the extra two bus clocks if the same five
-highs survive the stability check. The Stick never needs to know
-either current.
+highs survive the stability check. If the old setting was unsteady,
+try a shorter extension and slide the reads back to five. The Stick
+never needs to know either current.
 
 Try [`check_assist`](qualify/sensitivity.c) with a short 14 µW/cm²
 walker pulse. Sweep the falling threshold from 1.50 to 1.60 V by
 10 mV and vary the arrival through the whole bank. On the slow
 clock the weak pulse can take five highs to four in one placement
-and to three in another. The second placement can start a packet
-on its own. All 132 short messages come through. Sweeping farther
+and to three in another. Only the second drop counts toward the
+trigger. All 132 short messages come through. Sweeping farther
 shows why we keep the distinction between **measuring** a one-count
 change and **triggering** on it. The same change can be ordinary
 quiet motion.
@@ -316,6 +319,16 @@ The [independent LX7 comparison](lx7/schedule.rs) checks the writes,
 reads, timestamps, branch out of the loop and time of return. It
 also checks the first bank, which has no preceding count to store.
 
+The [matrix](../main/infrared/receive.c) gives us a small arithmetic
+shortcut. Reserve the bottom four dedicated inputs on CPU 0, select
+G5 for bit zero and tie the next three to logic zero. Each low nibble
+now reads zero or one. Add eight whole words, then take the low nibble.
+The sum is at most eight. Activity in higher channels cannot carry
+down. Replacing eight masks with one frees seven instructions during
+recharge for the timing test below. See Espressif's [bundle
+driver](https://github.com/espressif/esp-idf/blob/v5.5.1/components/esp_driver_gpio/src/dedic_gpio.c)
+and [signal assignments](https://github.com/espressif/esp-idf/blob/v5.5.1/components/soc/esp32s3/include/soc/gpio_sig_map.h).
+
 [Check the steady count
 against the 240 MHz timestamps](../sim/src/optical.rs) returned over
 USB with `sim/run --service contrast`. Measuring only whether a
@@ -349,9 +362,22 @@ background by ±3 µA after calibration. All 22 complete replies fit,
 including a 114-cycle move in the other direction.
 
 A valley two counts deep relative to readings three banks either side
-keeps the sampler listening another 400 µs. Protect 512 earlier banks
-at the first such valley. A train can start with several weaker
-characters. The [reader](../main/infrared/read.c) sees them all at once.
+is a candidate flash. A single switching edge can make one too.
+Keep collecting at the same cadence. A second valley **4.27–95.29 µs**
+later starts or extends a 400 µs timer. This separates multiple views
+of one flash from consecutive flashes. Even a run of `ff` gives a
+start every 86.81 µs on a continuous 115,200 baud transmitter. All
+three discovery headers start with several flashes.
+
+At 240 MHz the test is an unsigned comparison
+$3\Delta t - 3072 < 2^{16}$ with $\Delta t$ in cycles. At 125 µs
+between electrical dips the sampler simply keeps searching. Without
+the upper bound they could hold the sampler in a fictitious message
+right through a real probe.
+
+Protect 512 earlier banks at confirmation. A train can start with
+several weaker characters. The [reader](../main/infrared/read.c)
+recovers the preceding valley directly from those counts.
 A drift that took several steps to leave a rail on entry also has a
 recognizable history. Begin the quiet estimate after those corrections,
 but protect a drop from four or more to two or less first. That can be
@@ -397,6 +423,17 @@ both sides of a recharge. A broad flash justifies keeping only
 the bottom of each dip and the counts within one of it. At 468 cycles,
 two banks either way are still under half a bit. This separates adjacent
 zeros whose shoulders would otherwise touch.
+
+At the strong end even the first read can arrive late. Two adjacent
+zero counts mean the interval of phases yielding zero spans a full
+bank for a repeatable flash. Two such flashes in the message make
+an isolated shallower dip suspect. Estimate the surplus width in
+banks by the fraction of zero runs spanning two or more readings.
+When that reaches one third we use just zeros. Otherwise allow one
+high as well. This estimate works best when phases spread across the
+bank. A split bottom at `1 1` with no neighbouring zero is direct
+evidence for keeping the ordinary contrast test. A lamp can change
+the depth of later flashes within a single reply.
 
 A single drop of four gives less information. In the
 [counterexample](../tests/receive.c) the next data bit depends on

@@ -67,18 +67,20 @@ static bool coarse(const Search *s) { return s->price >= 3 * DELAY_TEST / 2; }
 // At steady current, T_free = Q_to_trip / I. Voltage per count on
 // the final open slope is Q_to_trip / C_at_trip times stride / T_free.
 // The first ratio is about 1.2–2.1 V across the assembly study. Ask
-// which spacing gives us roughly 5 mV or more. Give the closest
-// spacing another 32 steps (~4 mV at 300 steps) to avoid halving
-// gain where the background is strongest. Allow about 80 steps for
-// the switches, bookkeeping and the first few reads.
+// which spacing gives us roughly 7 mV or more, enough to span a
+// small supply step in one or two reads. Allow another eighth at
+// the finest spacing to retain gain in sunlight. On the slow clock
+// a pull can cost ~30 mV per read. Prefer a 5 mV open landing at
+// the widest spacing over losing the weak flash to that pull.
 static int spacing(Search *s)
 {
-    static const int steps[] = {1, 2, 3, 5};
+    static const struct { int stride, span; } steps[] = {
+        {1, 192}, {2, 341}, {3, 512}, {5, 853}
+    };
     for (unsigned i = 0; i < sizeof(steps) / sizeof(*steps); ++i) {
-        int stride = steps[i];
-        int span = stride == 1 ? 288 : 256 * stride;
+        int span = steps[i].stride == 5 && coarse(s) ? 1280 : steps[i].span;
         Exposure e = {OPEN, OPEN, OPEN, 1, 1, span - 80, 1};
-        if (ask(s, e).mean <= 3) return stride;
+        if (ask(s, e).mean <= 3) return steps[i].stride;
     }
     return PULL_ONLY;
 }
@@ -395,23 +397,26 @@ static void center_float(Search *s)
 }
 
 // In bright light the diode can still discharge against UP.
-// Keep the final open time fixed and extend the assist by two
-// bus clocks. Any extra discharge eats into the fraction of a
-// count that a weak flash would have to supply. Take the gain
-// only if the quiet count holds, including on individual banks.
+// Extend the assist by two bus clocks. That small discharge can
+// move an uncertain crossing off the read boundary. Recenter by
+// a whole read only when the old setting itself was unsteady.
 static void extend_assist(Search *s)
 {
     Receiver *r = &s->best;
     Exposure hold = r->gate;
-    if (!coarse(s) || hold.middle != UP || hold.finish != OPEN ||
-        r->quiet != TARGET || r->spread) return;
+    if (!coarse(s) || hold.middle != UP || hold.finish != OPEN) return;
     hold.during += 3;
     Reading extra = ask(s, hold);
-    if (extra.high == TARGET && extra.low == TARGET && extra.period <= IR_PERIOD_MAX &&
-        steady(s, hold)) {
-        r->gate = hold;
-        r->period = extra.period;
+    if (extra.mean != TARGET && (r->spread || r->quiet != TARGET || !steady(s, r->gate))) {
+        --hold.during;
+        extra = ask(s, hold);
+        hold.after += (extra.mean - TARGET) * hold.stride;
+        if (hold.after < 1) return;
+        extra = ask(s, hold);
     }
+    if (extra.high == TARGET && extra.low == TARGET && extra.period <= IR_PERIOD_MAX &&
+        extra.period >= IR_PERIOD_MIN && steady(s, hold))
+        *r = (Receiver){hold, extra.period, TARGET, 0, 0, 0, s->duty};
 }
 
 static bool aim(Receiver *rx, IrDuty duty, Probe probe, void *context, bool brightening)

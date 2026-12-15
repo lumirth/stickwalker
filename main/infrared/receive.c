@@ -8,8 +8,10 @@
 #include "driver/dedic_gpio.h"
 #include "driver/gpio.h"
 #include "esp_attr.h"
+#include "esp_rom_gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "soc/gpio_reg.h"
+#include "soc/gpio_sig_map.h"
 #include "soc/io_mux_reg.h"
 #include <stddef.h>
 
@@ -28,10 +30,13 @@ typedef struct {
     uint32_t min_after, max_after, early_mask;
     int32_t direction;
     uint32_t epoch, rotation;
+    uint32_t previous_dip;
 } Gates;
 _Static_assert(offsetof(Gates, first) == 52 && offsetof(Gates, epoch) == 80 &&
-                   sizeof(Gates) == 88 && IR_RING == 16384,
+                   offsetof(Gates, previous_dip) == 88 && sizeof(Gates) == 92 && IR_RING == 16384,
                "Update measure.S alongside the gate layout");
+_Static_assert(IR_DIP_MIN == 3072 / 3 && IR_DIP_MAX == (65535 + 3072) / 3,
+               "Update the dip interval and unsigned range test in measure.S together");
 extern unsigned ir_float(Gates *settings);
 extern unsigned ir_measure(Gates *settings);
 extern unsigned ir_measure2(Gates *settings);
@@ -90,6 +95,7 @@ static Gates instructions(Exposure e)
         .direction = ir_direction(e),
         .ring = records,
         .first = INT32_MAX,
+        .previous_dip = -65536u,
         .post = IR_RING - IR_HEAD,
         .gap = IR_GAP,
         .wait = UINT32_MAX,
@@ -110,16 +116,21 @@ static void probe(void *ctx, Exposure e, uint16_t words[IR_CAL])
 
 IrFault receiver_open(void)
 {
-    const int pin = GPIO_NUM_5;
-    const dedic_gpio_bundle_config_t cfg = {.gpio_array = &pin, .array_size = 1, .flags.in_en = 1};
+    // Reserve the whole low nibble on the foreground CPU. Feed only
+    // G5 into the matrix, then ground the three spare inputs internally.
+    // measure.S can sum eight words before masking. G4 and G6 stay free.
+    const int pins[] = {GPIO_NUM_5, GPIO_NUM_5, GPIO_NUM_5, GPIO_NUM_5};
+    const dedic_gpio_bundle_config_t cfg = {.gpio_array = pins, .array_size = 4, .flags.in_en = 1};
     uint32_t mask;
-    if (gpio_reset_pin(pin) != ESP_OK || gpio_set_direction(pin, GPIO_MODE_INPUT) != ESP_OK ||
+    if (gpio_reset_pin(GPIO_NUM_5) != ESP_OK || gpio_set_direction(GPIO_NUM_5, GPIO_MODE_INPUT) != ESP_OK ||
         dedic_gpio_new_bundle(&cfg, &input) != ESP_OK ||
-        dedic_gpio_get_in_mask(input, &mask) != ESP_OK || mask != 1) {
+        dedic_gpio_get_in_mask(input, &mask) != ESP_OK || mask != 15) {
         return IR_INPUT;
     }
+    for (int i = PRO_ALONEGPIO_IN1_IDX; i <= PRO_ALONEGPIO_IN3_IDX; ++i)
+        esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ZERO_INPUT, i, false);
     REG_WRITE(GPIO_PIN5_REG, 0); // bypass both synchronizers, push-pull on drive
-    if (!diode_charges(mask)) return IR_CLAMPED;
+    if (!diode_charges(1)) return IR_CLAMPED;
     align_clock();
     if (!ir_aim(&radio, IR_DISCOVERY, probe, &radio)) return IR_AIM;
     ir_report_aim(&radio);

@@ -56,6 +56,32 @@ static unsigned highs(const uint16_t *ring, unsigned i) { return ring[i & (IR_RI
 // five still leaves at least three counts of contrast.
 enum { FLANK = 8, LAG = 3, CHARACTER_GAP = 200 * 240 };
 
+// If a flash can cross before the first read in two consecutive
+// banks, the interval of phases giving zero highs spans a full bank.
+// Ask for two such flashes. A split bottom at one high on each side
+// of recharge is evidence against transferring that depth across the
+// train, for instance when the background changes during the reply.
+static unsigned saturation_limit(const uint16_t *ring, unsigned begin, unsigned end)
+{
+    unsigned runs = 0, doubles = 0;
+    for (unsigned j = begin + 1; j + 2 < end; ++j) {
+        unsigned q = highs(ring, j);
+        if (!q) {
+            if (!highs(ring, j - 1)) continue;
+            ++runs;
+            if (!highs(ring, j + 1)) ++doubles;
+        } else if (q == 1 && highs(ring, j + 1) == 1 &&
+                   highs(ring, j - 1) && highs(ring, j + 2)) {
+            return 0;
+        }
+    }
+    // With phases spread across a bank the fraction doubled estimates
+    // the surplus width. Keep one count of slack below a third of a
+    // bank. Treat this as a choice of contrast, never as a baud estimate.
+    if (doubles < 2) return 0;
+    return 3 * doubles >= runs ? 1 : 2;
+}
+
 static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end, bool *broad)
 {
     unsigned floor = IR_READS;
@@ -120,9 +146,20 @@ static unsigned settled_start(const uint16_t *ring, unsigned first)
 {
     unsigned start = first > IR_HEAD ? first - IR_HEAD : 0;
     unsigned recent = 0xffff;
-    // Protect the trigger, a full preceding bit (up to ten
-    // banks at minimum period), and the reader's left flank.
-    for (unsigned j = start; j + 2 * FLANK + 2 * LAG < first; ++j) {
+    // The confirming dip may be a whole character after the first.
+    // Recover its predecessor from the ring, leaving the sampler free
+    // to track just its time. Trim a clipped entry up to that point.
+    unsigned onset = first;
+    const unsigned lookback = IR_DIP_MAX / (IR_PERIOD_MIN - 3) + 1;
+    for (unsigned j = first; j > 2 * LAG && first - j < lookback;) {
+        --j;
+        unsigned q = highs(ring, j - LAG) + IR_TRIGGER;
+        if (highs(ring, j) >= q && highs(ring, j - 2 * LAG) >= q) {
+            onset = j;
+            break;
+        }
+    }
+    for (unsigned j = start; j + 2 * FLANK + 2 * LAG < onset; ++j) {
         unsigned q = highs(ring, j);
         if (j >= start + FLANK && q < 3 && (recent & IR_EARLY)) break;
         recent = (recent << 4) | q;
@@ -310,14 +347,15 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
     if (period < IR_PERIOD_MIN || period > IR_PERIOD_MAX || end - i <= 2 * FLANK)
         return PW_IR_INVALID;
     // The first flank may still be moving off a rail on entry.
-    bool broad = false;
-    unsigned floor = quiet_floor(ring, i + FLANK, end, &broad);
+    unsigned strong = saturation_limit(ring, i + FLANK, end - FLANK);
+    bool broad = strong;
+    unsigned floor = strong ? strong : quiet_floor(ring, i + FLANK, end, &broad);
     unsigned noise = broad ? IR_READS : quiet_dip(ring, i, end);
-    unsigned early = leading_floor(ring, i + FLANK, first, floor);
+    unsigned early = strong ? floor : leading_floor(ring, i + FLANK, first, floor);
     // A seven or eight moves the read head toward a lower count.
     // A broad flash has enough contrast to exclude the return to
     // five. An isolated deep flash can still split into 6-5-5-6.
-    unsigned ceiling = broad ? 5 : floor ? 7 : 6;
+    unsigned ceiling = strong ? floor : broad ? 5 : floor ? 7 : 6;
     Train train = {.wire = wire, .tolerance = (3 * period + 1) / 2};
     int begin = -1, last = 0;
     // Eight counts per register. For q <= 6, x + (6 - q) has bit

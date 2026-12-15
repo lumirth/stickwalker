@@ -11,7 +11,9 @@ enum {
     IR_PERIOD_MAX = 468,
     IR_STAMP = 4095,
     IR_GAP = 400 * 240, // µs to cycles at 240 MHz
-    IR_HEAD = 512,      // retain weak leading characters before the first deep dip
+    IR_HEAD = 512,      // retain weak leading characters before confirmation
+    IR_DIP_MIN = 1024,  // 4.27–95.29 µs between dips, see measure.S
+    IR_DIP_MAX = 22869,
     IR_ADVANCE = 128,  // signed step displacement in the diagnostic record
     IR_RETARD = 127,
     IR_EARLY = 0xcccc, // any of four successive counts greater than three

@@ -1,6 +1,6 @@
 // PRO_CPU, register window ABI. See struct Gates in receive.c. The pad
 // remains on one time base from the first quiet question until silence.
-// a2 settings, a3 index, a4 GPIO, a5 G5, a6 four counts, a7 deadline.
+// a2 settings, a3 index, a4 GPIO, a5 G5, a6 count history, a7 deadline.
 // A record is the number of highs and 12 bits of CCOUNT (240 MHz).
 .section .iram1,"ax"
 .align 4
@@ -22,6 +22,8 @@
     l32i a11, a2, 8
     .endif
     movi a8, 0                     // dummy predecessor in last ring slot
+    l32i a14, a2, 88
+    movi a15, 1                    // no preceding dip
     .if \free
     s32i a11, a10, 0
     memw
@@ -29,7 +31,7 @@
     s32i a5, a4, 0x08              // drive high when enabled
     rsr.ccount a10
     s32i a10, a2, 48
-    mov.n a9, a10
+    movi a9, 0
     s32i a5, a4, 0x24
     j .Lcharge\@
 
@@ -67,9 +69,8 @@
     .endif
     .endr
     s32i a5, a4, 0x24              // start recharge
-    .irp reg,8,9,10,11,12,13,14,15
-    extui a\reg, a\reg, 0, 1
-    .endr
+    // The low nibble is 000G. Eight samples fit in four bits even
+    // if all read high. No other channel can carry down into it.
     add.n a8, a8, a9
     add.n a10, a10, a11
     add.n a12, a12, a13
@@ -77,7 +78,18 @@
     add.n a8, a8, a10
     add.n a12, a12, a14
     add.n a8, a8, a12
+    extui a8, a8, 0, 4
     rsr.ccount a9
+    // Check the spacing during recharge. The same flash can lower
+    // several banks. Even FF has a start every 10 bits. Keep
+    // 1024..22869 cycles (4.27..95.29 us) between dips.
+    l32i a11, a2, 48
+    l32i a14, a2, 88               // preceding dip time
+    sub a9, a9, a11
+    sub a15, a9, a14
+    addx2 a15, a15, a15
+    addmi a15, a15, -3072
+    extui a15, a15, 16, 16         // zero iff 0 <= 3 * dt - 3072 < 65536
 .Lcharge\@:
     l32i a10, a4, 0x20             // read back output enable
     // Release at one phase of the 80 MHz bus, even if a register
@@ -118,9 +130,7 @@
     // Finish the preceding record while light accumulates. A fixed path
     // even on a hit, across wrap, and in calibration. First sample at 0.
     // Keep an independent instruction between each SRAM load and use.
-    l32i a11, a2, 48
     slli a12, a8, 12
-    sub a9, a9, a11
     extui a11, a9, 0, 12
     or a11, a11, a12
     l32i a12, a2, 44
@@ -140,14 +150,16 @@
     add.n a12, a12, a13
     l32i a13, a2, 36               // quiet interval
     sub a12, a12, a11
-    l32i a14, a2, 52               // first hit index
+    l32i a11, a2, 52               // nonnegative first trigger index
+    movltz a14, a9, a12
+    s32i a14, a2, 88
+    movnez a12, a11, a15           // suppress unconfirmed dip
     add.n a13, a13, a9
     movltz a7, a13, a12
-    movgez a11, a14, a12
-    movltz a11, a3, a12
-    minu a14, a14, a11
-    s32i a14, a2, 52
-    sub a15, a3, a14
+    minu a14, a11, a3
+    movltz a11, a14, a12
+    s32i a11, a2, 52
+    sub a15, a3, a11
 
     // Follow changes in the background on either slope. One flash
     // reduces the count for fewer than four nominal banks. It can

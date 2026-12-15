@@ -94,6 +94,11 @@ fn compare(index: usize, gate: [u32; 7], issue: u32, mmio: u32, phase: u32, run:
         (0x600c0060, 1 << 10),
         (GPIO + 0x568, 0x500),
         (GPIO + 0x154 + 4 * 221, 0x85),
+        (GPIO + 0x154 + 4 * 222, 0xbc),
+        (GPIO + 0x154 + 4 * 223, 0xbc),
+        (GPIO + 0x154 + 4 * 224, 0xbc),
+        (GPIO + 0x154 + 4 * 225, 0xb8), // unrelated high channel
+        (GPIO + 0x154 + 4 * 226, 0xc5), // and inverted G5
         (MUX, 0x1200),
     ] {
         m.bus.write32(reg, value).unwrap();
@@ -127,6 +132,7 @@ fn compare(index: usize, gate: [u32; 7], issue: u32, mmio: u32, phase: u32, run:
         direction,
         epoch,
         rotation,
+        (-65536i32) as u32,
     ];
     for (j, &v) in settings.iter().enumerate() {
         m.bus.write32(SETTINGS + 4 * j as u32, v).unwrap();
@@ -147,11 +153,15 @@ fn compare(index: usize, gate: [u32; 7], issue: u32, mmio: u32, phase: u32, run:
         for word in data[7..].iter_mut().step_by(7) {
             *word = 0;
         }
-    } else if run != Run::Timeout {
+    } else if run == Run::Timeout {
+        // One excursion can span three banks. It must not arm the deadline.
+        data[7..10].fill(0);
+    } else {
         data[..20].copy_from_slice(&[
             0x33, 0xff, 0x11, 0xff, 0x7f, 0x15, 0x03, 0x81, 0x22, 0x07, 0x0e, 0xf1, 0xd5, 0xd5,
             0xd5, 0x00, 0x02, 0x1f, 0xe3, 0xd5,
         ]);
+        data[24] = 0; // a second flash after the split at 15..16
     }
     let bits = Rc::new(data);
     let pins = Rc::new(RefCell::new(Vec::new()));
@@ -171,7 +181,7 @@ fn compare(index: usize, gate: [u32; 7], issue: u32, mmio: u32, phase: u32, run:
     );
     match run {
         Run::Calibration => assert_eq!(count, 10),
-        Run::Full => assert_eq!(count, 10 + (16384 - 512) + 1),
+        Run::Full => assert_eq!(count, 17 + (16384 - 512) + 1),
         Run::Reply => assert!(count > 200, "Wait for the gap after a trigger"),
         Run::Timeout => assert!(count < 200, "Stop on the original deadline in silence"),
     }

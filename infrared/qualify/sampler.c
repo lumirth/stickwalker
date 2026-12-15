@@ -48,11 +48,11 @@ static void write_pin(Sampler *s, Program *p, unsigned i, unsigned load) {
 static uint64_t start(Sampler *s, Exposure e) {
     unsigned c = s->price.issue;
     if (!e.before) {
-        s->tick += 9 * c;
+        s->tick += 11 * c;
         write_pin(s, NULL, 0, s->pin_load & 4); // clear both pulls once
         s->tick += c;
     } else {
-        s->tick += 7 * c;
+        s->tick += 9 * c;
     }
     s->tick += s->price.write;
     if (s->price.bus == SYNCHRONOUS)
@@ -63,8 +63,8 @@ static uint64_t start(Sampler *s, Exposure e) {
 }
 
 // Through the start of integration. After the recharge store the core
-// folds eight GPIO reads and timestamps the result. The entry jump skips
-// these sixteen instructions.
+// folds eight GPIO reads, timestamps the result and tests the interval
+// since the previous dip. The entry jump skips these sixteen instructions.
 static void charge_pin(Sampler *s, Program *p, Exposure e, bool entry) {
     unsigned c = s->price.issue;
     write_pin(s, p, 0, 4 | s->pin_load);
@@ -72,7 +72,7 @@ static void charge_pin(Sampler *s, Program *p, Exposure e, bool entry) {
     s->tick += s->price.write; // GPIO_ENABLE read
     if (s->price.bus == SYNCHRONOUS || s->price.bus == POSTED)
         s->tick = bus_edge(s, s->tick);
-    s->tick += 2 * c;
+    s->tick += 2 * c; // epoch and rotation
     // Independent derivation of the alignment delay. Each additional
     // NOP advances by c modulo three. Here c is its own inverse.
     unsigned pad = 1 + (3 - c * (s->tick % 3) % 3) % 3;
@@ -133,7 +133,7 @@ static Sample measure(Sampler *s, Exposure e, bool entry, uint64_t origin) {
     uint64_t stamp = s->tick + s->price.write;
     if (s->price.bus == SYNCHRONOUS)
         stamp = bus_edge(s, stamp);
-    return (Sample){high, stamp + 15 * c - origin};
+    return (Sample){high, stamp + 8 * c - origin};
 }
 
 void ask(void *ctx, Exposure e, uint16_t words[IR_CAL]) {
@@ -150,6 +150,7 @@ void ask(void *ctx, Exposure e, uint16_t words[IR_CAL]) {
 // sent while the receiver wasn't listening can change the next initial state.
 int listen_radio(Sampler *s, const Receiver *r, unsigned wait_us, uint8_t wire[PW_IR_CAPACITY]) {
     unsigned first = INT_MAX, i = 0;
+    unsigned previous_dip = -65536u;
     unsigned deadline = 240 * wait_us;
     Exposure gate = r->gate;
     uint64_t origin = start(s, gate);
@@ -170,9 +171,13 @@ int listen_radio(Sampler *s, const Receiver *r, unsigned wait_us, uint8_t wire[P
         s->ring[i & (IR_RING - 1)] = record(bank);
         unsigned valley = (s->ring[(i - 3) & (IR_RING - 1)] >> 12) + IR_TRIGGER;
         if (i >= 6 && q >= valley && (s->ring[(i - 6) & (IR_RING - 1)] >> 12) >= valley) {
-            if (first == INT_MAX)
-                first = i;
-            deadline = bank.elapsed + IR_GAP;
+            unsigned separation = bank.elapsed - previous_dip;
+            previous_dip = bank.elapsed;
+            if (separation >= IR_DIP_MIN && separation <= IR_DIP_MAX) {
+                if (first == INT_MAX)
+                    first = i;
+                deadline = bank.elapsed + IR_GAP;
+            }
         }
         if (i++ - first == IR_RING - IR_HEAD || bank.elapsed >= deadline)
             break;

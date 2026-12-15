@@ -596,6 +596,34 @@ static void isolated_start(void) {
            "Use starts ten slots away to recognize a split start surrounded by darkness");
 }
 
+static void confirmation(void) {
+    const unsigned m = IR_RING - 4, p = 297;
+    Receiver rx = {.period = p};
+    for (unsigned j = m - IR_HEAD; j < m + 240; ++j)
+        put(j, p, 5);
+    put(m - 2, p, 7); // a last landing correction
+    put(m, p, 0);
+    put(m + 70, p, 0);
+    assert(ir_decode(&rx, words, m + 73, m + 240, wire) == 2 &&
+           wire[0] == 0xff && wire[1] == 0xff &&
+           "Retain the first start when the next character confirms it");
+
+    put(m + 1, p, 0);
+    put(m + 7, p, 0);
+    put(m + 8, p, 0);
+    put(m + 18, p, 1); // one isolated excursion between bit positions
+    assert(ir_decode(&rx, words, m + 10, m + 240, wire) == 2 &&
+           wire[0] == 0xfe && wire[1] == 0xff &&
+           "Use the observed depth to reject an isolated shallower excursion");
+
+    put(m + 18, p, 5);
+    put(m + 14, p, 1);
+    put(m + 15, p, 1);
+    assert(ir_decode(&rx, words, m + 10, m + 240, wire) == 2 &&
+           wire[0] == 0xfc && wire[1] == 0xff &&
+           "Keep the shallower split when depth changes during a message");
+}
+
 int main(void) {
     following_quiet();
     correction();
@@ -604,6 +632,7 @@ int main(void) {
     bright_split();
     advancing_split();
     isolated_start();
+    confirmation();
     moving_reference();
     split_flash();
     drift();
