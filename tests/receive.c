@@ -609,6 +609,33 @@ static void split_after_saturation(void) {
         }
 }
 
+// A whole train can saturate at one baseline, then lose a full count
+// of depth as the background changes. Distinguish an isolated electrical
+// dip from a flash that also moved a neighboring measurement.
+static void lifted_flash(void) {
+    const unsigned m = IR_RING - 141, p = 297;
+    Receiver rx = {.period = p};
+    for (unsigned level = 5; level <= 6; ++level) {
+        for (unsigned i = m - IR_HEAD; i < m + 230; ++i)
+            put(i, p, i < m + 100 ? 4 : level);
+        for (unsigned j = m; j <= m + 70; j += 70) {
+            put(j, p, 0);
+            put(j + 1, p, 0);
+        }
+        unsigned start = m + 140;
+        put(start, p, 0);
+        put(start + 7, p, 1);
+        assert(ir_decode(&rx, words, m + 73, m + 230, wire) == 3 && wire[2] == 0xff &&
+               "Keep rejecting an isolated excursion under repeated saturation");
+        for (int direction = -1; direction <= 1; direction += 2) {
+            put(start + 7 + direction, p, 4);
+            assert(ir_decode(&rx, words, m + 73, m + 230, wire) == 3 && wire[2] == 0xfe &&
+                   "Use both sides of a split flash after the background shifts");
+            put(start + 7 + direction, p, level);
+        }
+    }
+}
+
 static void isolated_start(void) {
     const unsigned m = IR_RING - 1, p = 297;
     Receiver rx = {.period = p};
@@ -661,6 +688,7 @@ int main(void) {
     bright_split();
     advancing_split();
     split_after_saturation();
+    lifted_flash();
     isolated_start();
     confirmation();
     moving_reference();

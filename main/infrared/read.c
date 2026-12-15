@@ -84,6 +84,18 @@ static unsigned saturation_limit(const uint16_t *ring, unsigned begin, unsigned 
     return 3 * doubles >= runs ? 1 : 2;
 }
 
+// A change in background can lift a saturated flash to one high.
+// Look two banks out for the local quiet level. If a neighbor also
+// dipped, the pair lost at least five highs together (5 4 1 5).
+// An isolated 5 1 5 has no such support. Keep only the deeper bank.
+static bool split_one(uint32_t left, uint32_t right)
+{
+    unsigned a = (left >> 4) & 15, b = (right >> 24) & 15;
+    unsigned quiet = a < b ? a : b;
+    unsigned previous = left & 15, next = right >> 28;
+    return quiet >= 5 && previous && next && (previous < quiet || next < quiet);
+}
+
 static unsigned quiet_floor(const uint16_t *ring, unsigned begin, unsigned end, bool *broad)
 {
     unsigned floor = IR_READS;
@@ -395,7 +407,7 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
         if (second) {
             second = false;
         } else if (q >= quiet) {
-            if (q >= ceiling) continue;
+            if (q >= ceiling && (q != 1 || !split_one(before, right))) continue;
             uint32_t bias = (6 - q) * ones;
             if (!((before + bias) & (ones << 3)) || !((right + bias) & (ones << 3))) {
                 if (!recovery(rx, ring, i, before, right, q, bias, broad)) {
