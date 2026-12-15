@@ -8,7 +8,7 @@
 const Part koi6002a = {{115200, 1.7, .02, .02, 3.6}, NAN, 9, 100, {1.6, 1.9, .6, .6, 1, 4}};
 const Part koi6002ae = {{115200, 1.7, .05, .1, 3.6}, NAN, 9, 60, {1.5, 1.8, .1, .15, 1.4, 4}};
 const Part koi6713bt = {{115200, 1.9, .05, .1, 3.6}, NAN, 9, 60, {1.5, 2, .6, .6, 1.4, 3}};
-const Part hsdl = {{115200, 1.6, .4, .4, 8}, 1, 8.1, 70, {0}};
+const Part hsdl = {{115200, 1.6, .4, .4, 8}, 1, 8.1, 70, {0, 0, 0, 0, 0, 0}};
 
 double pulse_limit(Part *part, int sign) {
     assert((sign == -1 || sign == 1) && part->limits.short_tx > 0 &&
