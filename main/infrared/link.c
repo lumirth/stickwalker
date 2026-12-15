@@ -41,6 +41,7 @@ void pw_host_ir_stop(uint8_t result, PwIrOutcome outcome, bool save_error)
     board_park(1ULL << TX_PIN);
     board_ir_power(false);
     receiver_close();
+    display_link(false);
     board_link_clock(false);
     controls_wait_release();
     // The game chooses every protocol result, even if the other
@@ -89,12 +90,16 @@ bool pw_host_ir_start(bool storage_ready)
         return false;
     }
     enabled = true;
+    display_link(true);
+    // Give the low-speed LEDC update a full period to latch. Let the
+    // boost converter and display settle before taking the quiet reference.
+    vTaskDelay(pdMS_TO_TICKS(5) + 1);
     IrFault fault = receiver_open();
     if (fault != IR_READY) {
         ir_report_fault(fault);
         return false;
     }
-    earliest = esp_timer_get_time() + 5000;
+    earliest = esp_timer_get_time();
     // Consume the gesture that opened Connect. Each held switch stays
     // down until its own debounced release. The other can cancel at once.
     board_switches(false);
@@ -116,8 +121,7 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count)
     if (count == 1) ir_report_resume_discovery();
     // Only this side has the turn. Render all dirty strips now, then give
     // the other tasks a tick while any optical duty allowance replenishes.
-    for (unsigned i = 0; i < SCREEN_H && display_tick() <= (uint64_t)esp_timer_get_time(); ++i) {
-    }
+    display_flush();
     int64_t wait = earliest - esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS((wait > 0 ? wait / 1000 : 0) + 1));
     IrCheck check = receiver_prepare(count == 1 ? IR_DISCOVERY : IR_REPLY);

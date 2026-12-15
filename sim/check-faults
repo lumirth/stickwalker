@@ -52,7 +52,22 @@ FAULTS = {
         "blank",
         "main/board/display.c",
         "panel enabled but dark: check the G38 backlight duty",
-        (b"LEDC_CHANNEL_0, intensity);", b"LEDC_CHANNEL_0, 0);"),
+        (
+            b"ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);",
+            b"ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);",
+        ),
+    ),
+    "switching": (
+        "connect",
+        "main/board/display.c",
+        "Hold G38 high",
+        (b"steady ? 256 : intensity", b"steady ? 255 : intensity"),
+    ),
+    "glare": (
+        "connect",
+        "main/board/display.c",
+        "Preserve the player's brightness",
+        (b"powf(intensity / 256.0f, 1.0f / 2.2f)", b"1.0f"),
     ),
     "stalled-import": (
         "usb",

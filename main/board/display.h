@@ -13,3 +13,5 @@ void display_text(int x, int y, const char *text, unsigned shade);
 void display_game(const uint8_t *pixels);
 void display_power(bool on);
 uint64_t display_tick(void);
+void display_flush(void);
+void display_link(bool active);

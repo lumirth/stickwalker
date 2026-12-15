@@ -49,7 +49,7 @@ The BMI270 samples at 50 Hz during play. With the screen off, it buffers 25 Hz s
 
 The port timestamps the buffered samples using the sensor clock, interpolates them onto the game's 16 Hz tick, and advances the calendar between samples. Waking the screen drains the FIFO before the first frame. An overrun restarts the partial FFT. The same pedometer handles a pocket walk and an awake one.
 
-The board can idle at 10 MHz. Audio powers down 50 ms after a score. The game's ten Shade levels map to backlight PWM values of 2, 5, 10, 18, 28, 42, 64, 96, 155, and 255. The BMI270 shares a 400 kHz I²C bus with the power chip and codec.
+The board can idle at 10 MHz. Audio powers down 50 ms after a score. The game's ten Shade levels map to backlight PWM values of 2, 5, 10, 18, 28, 42, 64, 96, 155, and 255. [During Connect](hardware/sticks3.md#during-connect) the palette takes over dimming so the backlight stays steady. The BMI270 shares a 400 kHz I²C bus with the power chip and codec.
 
 When USB is active, the controller stays awake even if the LCD sleeps. On battery, the firmware checks for a cable during scheduled motion wakes, about every two seconds at rest. Voltage sampling and the watchdog share a 30-second interval in the pocket. At low battery it attempts one save before shutting down.
 

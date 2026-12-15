@@ -1,5 +1,6 @@
 #include "display.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "board.h"
@@ -33,6 +34,8 @@ static uint64_t due;
 static bool inverted;
 static bool orientation_pending;
 static bool pwm;
+static bool steady;
+static uint16_t link_colors[4];
 static unsigned selected;
 static unsigned intensity = 100;
 static uint8_t picture[SCREEN_H][SCREEN_W];
@@ -104,6 +107,7 @@ static bool configure_panel(void)
 
 static bool write_rows(unsigned y, unsigned count)
 {
+    const uint16_t *palette = steady ? link_colors : colors[selected];
     unsigned top = y + (inverted ? 52 : 53);
     unsigned bottom = top + count - 1;
     const uint8_t columns[] = {0, 40, 1, 23};
@@ -111,7 +115,7 @@ static bool write_rows(unsigned y, unsigned count)
     for (unsigned i = 0; i < count; ++i) {
         for (unsigned x = 0; x < SCREEN_W; ++x) {
             unsigned shade = picture[y + i][x];
-            dma_pixels[i * SCREEN_W + x] = __builtin_bswap16(colors[selected][shade]);
+            dma_pixels[i * SCREEN_W + x] = __builtin_bswap16(palette[shade]);
         }
     }
     return command(0x2a, columns, sizeof(columns)) && command(0x2b, lines, sizeof(lines)) &&
@@ -120,19 +124,51 @@ static bool write_rows(unsigned y, unsigned count)
 
 static void backlight(void)
 {
+    // An 8-bit timer has 256 ticks. Even 255 still switches twice per period.
+    unsigned duty = steady ? 256 : intensity;
     if (!pwm) {
         ledc_timer_config_t timer = {.speed_mode = LEDC_LOW_SPEED_MODE, .timer_num = LEDC_TIMER_0,
                                      .duty_resolution = LEDC_TIMER_8_BIT, .freq_hz = 5000,
                                      .clk_cfg = LEDC_USE_XTAL_CLK};
         ledc_channel_config_t channel = {.gpio_num = BACKLIGHT, .speed_mode = LEDC_LOW_SPEED_MODE,
                                          .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0,
-                                         .duty = intensity};
+                                         .duty = duty};
         pwm = ledc_timer_config(&timer) == ESP_OK && ledc_channel_config(&channel) == ESP_OK;
     }
     if (pwm) {
-        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, intensity);
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
         ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
     }
+}
+
+void display_flush(void)
+{
+    // One dirty strip per tick. A panel still powering up keeps its deadline.
+    for (unsigned i = 0; i < SCREEN_H && display_tick() <= (uint64_t)esp_timer_get_time(); ++i) {
+    }
+}
+
+void display_link(bool active)
+{
+    if (steady == active) return;
+    steady = active;
+    memset(rows, 1, sizeof(rows));
+    if (active) {
+        // Take the 5 kHz load off the shared supply before measuring G5.
+        // Transfer dimming to the four RGB565 colors for the exchange.
+        // Approximate light output as code^2.2. Paint before raising the
+        // backlight, and restore PWM before returning to the normal colors.
+        float scale = powf(intensity / 256.0f, 1.0f / 2.2f);
+        for (unsigned i = 0; i < 4; ++i) {
+            unsigned c = colors[selected][i];
+            unsigned r = (c >> 11) * scale + 0.5f;
+            unsigned g = ((c >> 5) & 63) * scale + 0.5f;
+            unsigned b = (c & 31) * scale + 0.5f;
+            link_colors[i] = (r << 11) | (g << 5) | b;
+        }
+        display_flush();
+    }
+    if (state == PANEL_LIT) backlight();
 }
 
 void display_power(bool on)

@@ -158,6 +158,7 @@ fn socket() {
 
 fn wiring() {
     let mut stick = Device::paired();
+    let brightness = stick.brightness();
     let before = stick.export();
     let home = course(&stick, "wired-home");
     stick.socket.set(optical::Contact::Reversed);
@@ -173,6 +174,11 @@ fn wiring() {
         "Leave the radio off while G5 is held low"
     );
     language::expect(&stick.screen("clamped"), home, language::ERROR);
+    assert_eq!(
+        stick.brightness(),
+        brightness,
+        "Release the backlight on a wiring error"
+    );
     stick.socket.set(optical::Contact::Empty);
     stick.run(350);
     let bytes = stick.fetch_report("clamped");

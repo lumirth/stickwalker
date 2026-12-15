@@ -48,8 +48,8 @@ challenge [board.c](../../main/board/board.c).
   the first burst. It releases boost afterwards, retrying on a bus
   fault. An externally supplied header keeps its own power.
   On sheet 2 U6 feeds Internal_5V from USB. D10 blocks reverse current
-  from Internal_5V toward GROVE_5V. J2 pin 5 carries GROVE_5V to the
-  daughterboard. Model boost or a separate external supply at that node.
+  from Internal_5V toward GROVE_5V. J2 pins 6 and 8 carry GROVE_5V to
+  CN1 pins 5 and 7. Model boost or a separate supply at that node.
   The register alone supplies no settling-time measurement.
 - GPIO direction, latch, drive and mux all matter. Verify a latch write
   while the pin is still an input cannot energize a load. Check retention
@@ -112,6 +112,24 @@ commands and 120 ms before SLPOUT. After SLPOUT, distinguish the 5 ms
 command interval from the 120 ms restriction on entering sleep again.
 Use an asymmetric pattern with red and blue, rotate both ways, and check
 backlight duty separately from the RAM contents.
+
+### During Connect
+
+G38 switches the backlight through Q6 and R27 on sheet 3. U5 feeds
+that load from the processor's 3V3_L2 rail. One 5 kHz PWM cycle gives
+two changes of load. In a 100 ms listen that's 1,000 edges even when
+the player and the picture are perfectly still. A quiet SPI bus alone
+does very little about this.
+
+During the exchange, use **256 ticks out of 256**. The brightest ordinary
+setting, 255, still switches. Move dimming into the four palette entries
+before raising G38. For an old duty fraction $d$, scale each channel by
+$d^{1/2.2}$ and round to RGB565. This estimates the light output using
+the panel's nominal gamma. The lowest settings lose some color depth.
+Allow the PWM change to latch before calibration, hold through the last
+reply, then restore the selected duty and redraw in the original palette.
+The [board observer](../../sim/src/optical.rs) checks both the electrical
+state and peak light in the rendered picture.
 
 ## Audio
 

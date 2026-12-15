@@ -678,6 +678,7 @@ impl Link {
     }
 
     fn emit(&mut self, bus: &mut SocBus) {
+        steady_panel(&self.board.borrow(), bus);
         let p = &mut bus.periph;
         let routes = ChipPins::S3.routes(&p.gpio, &p.io_mux);
         assert!(routes.matrix_output(46, RMT_SIG_OUT0 + 3));
@@ -832,8 +833,41 @@ fn connected(b: &SocBus) -> bool {
     b.periph.gpio.func_in_sel[221] & 255 == 0x85
 }
 
+fn steady_panel(board: &k150::Board, bus: &SocBus) {
+    assert!(
+        board.display_on() && matches!(board.backlight(bus), Some((_, 65535))),
+        "Hold G38 high before calibrating G5 and throughout the exchange"
+    );
+}
+
+// Compare peak light across different game pictures. The same palette
+// paper is present on both. Allow for quantization of very dim RGB565.
+fn peak_light(board: &k150::Board, duty: u32) -> f64 {
+    let peak = board
+        .frame()
+        .into_iter()
+        .map(|c| {
+            let r = f64::from(c >> 11) / 31.;
+            let g = f64::from(c >> 5 & 63) / 63.;
+            let b = f64::from(c & 31) / 31.;
+            r.max(g).max(b)
+        })
+        .fold(0., f64::max);
+    peak.powf(2.2) * f64::from(duty) / 65535.
+}
+
 impl Device {
-    fn open_radio(&mut self) -> u64 {
+    pub fn brightness(&self) -> u32 {
+        self.board
+            .borrow()
+            .backlight(&self.machine.bus)
+            .expect("Check the backlight supply and PWM routing")
+            .1
+    }
+
+    fn open_radio(&mut self) -> (u64, u32) {
+        let brightness = self.brightness();
+        let initial = peak_light(&self.board.borrow(), brightness);
         let m = &mut self.machine;
         m.bus
             .schedule_gpio(m.bus.cycles, FRONT, Some(false))
@@ -851,8 +885,23 @@ impl Device {
             String::from_utf8_lossy(&m.console.uart0)
         );
         assert_eq!(m.bus.periph.frequencies(), (240_000_000, 80_000_000));
+        steady_panel(&self.board.borrow(), &m.bus);
+        let active = peak_light(&self.board.borrow(), 65535);
+        assert!(
+            (active - initial).abs() <= 0.3 * initial + 0.002,
+            "Preserve the player's brightness while G38 is steady ({initial} → {active})"
+        );
         m.max_cycles = prev;
-        before
+        (before, brightness)
+    }
+
+    fn settled(&mut self, brightness: u32) {
+        self.run(330);
+        assert_eq!(
+            self.brightness(),
+            brightness,
+            "Restore the selected brightness when Connect exits"
+        );
     }
 
     fn attach(
@@ -891,7 +940,7 @@ impl Device {
     // Leave the visitor outside discovery. For cancellation, fit
     // the entire tap inside a masked listen of at least 97 ms.
     pub fn discover_alone(&mut self, tap: Option<(u32, u8)>) {
-        let before = self.open_radio();
+        let (before, brightness) = self.open_radio();
         let scene = Scene {
             stagger: 5_000_000.,
             ..Default::default()
@@ -925,7 +974,7 @@ impl Device {
             "End discovery after {expected} probes: {stop:?}"
         );
         assert_eq!(score.borrow().packets, expected);
-        self.run(330);
+        self.settled(brightness);
     }
 
     pub fn infrared(&mut self, mode: u32, result: u32) -> Outcome {
@@ -933,7 +982,7 @@ impl Device {
     }
     pub fn exchange_light(&mut self, mode: u32, result: u32, scene: Scene) -> Outcome {
         self.socket.set(Contact::Fitted(scene));
-        let before = self.open_radio();
+        let (before, brightness) = self.open_radio();
         let m = &mut self.machine;
         if result == 0 {
             // A player cancels during the course graphics upload.
@@ -1004,7 +1053,7 @@ impl Device {
                 "Exercise cancellation after writing pages"
             );
         }
-        self.run(330);
+        self.settled(brightness);
         Outcome {
             world,
             writes_before_last_tx: s.writes_before_last_tx,
@@ -1026,7 +1075,7 @@ impl Device {
         right: bool,
     ) -> Radiation {
         self.socket.set(Contact::Fitted(scene));
-        let before = self.open_radio();
+        let (before, brightness) = self.open_radio();
         let input = scene.setup(self.board.borrow().unit());
         let world = Rc::new(World(unsafe { port_twin(&input, right) }));
         let start = offset + self.machine.bus.cycles - before;
@@ -1053,7 +1102,7 @@ impl Device {
         );
         s.report_timing();
         assert!(s.gates > 0 && s.highs > 0 && s.highs < s.reads);
-        self.run(330);
+        self.settled(brightness);
         Radiation {
             first: s.first,
             trains: s.packets,
