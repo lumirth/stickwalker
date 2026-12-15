@@ -32,11 +32,10 @@ pub(super) struct FirmwareUpdates {
 
 impl FirmwareUpdates {
     pub fn new(cache: Option<PathBuf>) -> Self {
-        let cached_versions = cache
+        let (cached_versions, release) = cache
             .as_deref()
-            .map(Package::cached_versions)
+            .map(Package::scan_cache)
             .unwrap_or_default();
-        let release = cache.as_deref().and_then(Package::cached);
         Self {
             cache,
             release,
@@ -58,7 +57,7 @@ impl FirmwareUpdates {
 
     pub fn refresh_cached(&mut self) {
         if let Some(dir) = self.cache.as_deref() {
-            self.cached_versions = Package::cached_versions(dir);
+            self.cached_versions = Package::scan_cache(dir).0;
         }
     }
 
@@ -132,7 +131,7 @@ impl FirmwareUpdates {
             && let Some(pkg) = Package::open_cached(dir, version)
         {
             let _ = pkg.store(dir);
-            self.cached_versions = Package::cached_versions(dir);
+            self.cached_versions = Package::scan_cache(dir).0;
             return Some(pkg);
         }
         self.release

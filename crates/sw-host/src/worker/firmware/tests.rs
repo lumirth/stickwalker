@@ -79,7 +79,7 @@ fn lru_cache_retains_up_to_five_swfw_versions_and_supports_catalog_feed() {
         list
     };
     assert_eq!(names(), ["0.1.10.swfw", "0.1.9.swfw"]);
-    let cached = Package::cached(cache).unwrap();
+    let cached = Package::scan_cache(cache).1.unwrap();
     assert_eq!(cached.manifest.version, Version::new(0, 1, 10));
     let unchanged = Package::fetch(Some(&cached.manifest), |url, _| {
         assert_eq!(url, FEED, "an unchanged feed must not fetch images");
@@ -110,7 +110,6 @@ fn lru_cache_retains_up_to_five_swfw_versions_and_supports_catalog_feed() {
     assert_eq!(names(), ["0.1.10.swfw", "0.1.9.swfw"]);
 
     for version in ["0.1.11", "0.1.12", "0.1.13", "0.1.14"] {
-        std::thread::sleep(Duration::from_millis(15));
         release(version).store(cache).unwrap();
     }
     assert_eq!(names().len(), crate::release::CACHE_LIMIT);
@@ -284,4 +283,25 @@ fn download_feedback_depends_on_who_requested_it() {
         worker.state.error.as_deref(),
         Some("The Stick is no longer available for this action.")
     );
+}
+
+#[test]
+fn pruning_keeps_other_downloads_in_progress_and_the_just_selected_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path();
+    let in_flight = tempfile::NamedTempFile::new_in(cache).unwrap();
+    for v in ["0.2.5", "0.2.4", "0.2.3", "0.2.2", "0.2.1", "0.1.0"] {
+        release(v).store(cache).unwrap();
+    }
+    assert!(
+        in_flight.path().is_file(),
+        "Prune only versioned firmware entries"
+    );
+    let (versions, newest) = Package::scan_cache(cache);
+    assert_eq!(versions.len(), crate::release::CACHE_LIMIT);
+    assert!(
+        versions.contains(&Version::new(0, 1, 0)),
+        "Keep the selected downgrade available offline"
+    );
+    assert_eq!(newest.unwrap().manifest.version, versions[0]);
 }
