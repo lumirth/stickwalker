@@ -86,8 +86,8 @@
       <use href="#stick"/>
     </g>
     <g transform="translate(224 0)">
-      <use href="#walker" y="-40"/>
-      <line y1="-36.5" y2="-3.5"/>
+      <use href="#walker" y="-35"/>
+      <line y1="-31.5" y2="-3.5"/>
       <use href="#stick"/>
     </g>
     <g transform="translate(348 0)">
