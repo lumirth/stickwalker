@@ -587,7 +587,8 @@ static void advancing_split(void) {
 }
 
 // Earlier flashes saturate two banks. A change of light later in the
-// message lifts the bottom of a split start to two highs on both sides.
+// message lifts both halves of a split start above zero. Each side
+// rounds separately, even when they collect the same charge.
 static void split_after_saturation(void) {
     const unsigned m = IR_RING - 3, p = 297;
     Receiver rx = {.period = p};
@@ -597,12 +598,15 @@ static void split_after_saturation(void) {
     put(m + 1, p, 0);
     put(m + 70, p, 0);
     put(m + 71, p, 0);
-    put(m + 140, p, 2);
-    put(m + 141, p, 2);
     put(m + 147, p, 0);
-    assert(ir_decode(&rx, words, m + 73, m + 250, wire) == 3 &&
-           wire[0] == 0xff && wire[1] == 0xff && wire[2] == 0xfe &&
-           "Use the local contrast of a split start when earlier flashes saturated");
+    for (unsigned a = 1; a <= 3; ++a)
+        for (unsigned b = 1; a + b <= 4; ++b) {
+            put(m + 140, p, a);
+            put(m + 141, p, b);
+            assert(ir_decode(&rx, words, m + 73, m + 250, wire) == 3 &&
+                   wire[0] == 0xff && wire[1] == 0xff && wire[2] == 0xfe &&
+                   "Keep both halves of a deep split after saturation even when counts differ");
+        }
 }
 
 static void isolated_start(void) {
