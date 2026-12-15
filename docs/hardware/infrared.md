@@ -229,6 +229,22 @@ has plenty of incoming light but loses most of the return beam when
 aimed at the dome. Moving the aim point into the gap increases the
 return from 2.37 to 46.13 µW/cm² at the same positioning error.
 
+Try seating the diode without changing the grip. In these two
+simulated visits, G5 receives ample light. The walker needs about
+9 µW/cm² to see the reply. The last two columns give the effective
+irradiance at the walker in µW/cm².
+
+| Study and placement | Distance | Tip above socket | At G5 | As drawn | Seated at 8.6 mm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `dome` 64489106 | 2.75 cm | 11.34 mm | 354.39 | 6.30 | 23.80 |
+| `tilt` 64489008 | 4.20 cm | 10.72 mm | 246.50 | 3.89 | 24.94 |
+
+Both players finish with the rim against the socket. The reverse
+experiment is just as useful. Leave the diode raised and make its
+body transparent to the ray calculation. The walker now gets 41.93
+and 49.42 µW/cm² respectively. A stronger receiver on the Stick
+would have left the walker in shadow.
+
 Try `infrared/run sights --count 100000`. Compare the light reaching
 both receivers to a common 9 µW/cm² before choosing a Stick receiver.
 Replace one original at the same position. Use 3.6 mW/sr on the originals

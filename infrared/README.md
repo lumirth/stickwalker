@@ -149,6 +149,16 @@ separation for the ordinary first-probe comparison. An explicit
 zero asks how [one selection](qualification.md#finding-each-other) goes
 when both devices start together.
 
+To isolate [the diode's shadow](../docs/hardware/infrared.md#aiming-by-hand),
+change how far the tip projects from the socket. Compare the `g5`
+and `partner` columns in µW/cm². The second run seats the rim and
+keeps both players, their grip and the distance between windows.
+
+```sh
+infrared/run dome --first 64489106 --count 1 --noise-mv 2
+infrared/run dome --first 64489106 --count 1 --noise-mv 2 --tip-mm 8.6
+```
+
 | Studies under `infrared/run` | Question |
 | --- | --- |
 | `standard`, `turns` | Which originals can talk? Where does each speaker spend the time? |

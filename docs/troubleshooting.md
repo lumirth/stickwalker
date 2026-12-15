@@ -30,8 +30,10 @@ With a Pokéwalker, try moving a little closer, to about 4 cm. [Why lighting and
 and select **Diode guide** in Stick Settings, or choose **Diode Guide**
 in Desktop. Look for G5 and GND on the back of the Stick. The lead
 beside the flat edge of the BPV10NF goes in G5. The other goes in
-GND. The rim should sit against the socket and the leads should
-stay apart.
+GND. Keep the leads apart. If the rim sits above the socket, the
+diode can [block the Stick’s outgoing light](hardware/infrared.md#aiming-by-hand)
+even when the Stick hears its partner. Check the fit against the
+[photo](../crates/sw-desktop/assets/diode-fit.webp).
 
 Watch the little diode in the margin beside the socket when Connect
 is selected. A small **×** means the Stick sees an empty contact. Push
