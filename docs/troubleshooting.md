@@ -3,7 +3,7 @@
 ## Connect
 
 **No response.** Aim at the DS Game Card or the other Stick’s diode
-from about 5 cm away. For a Pokéwalker, try about 4 cm. With a friend,
+from about 5 cm away. For Pokéwalkers, try about 4 cm. With a friend,
 select **Connect** within a second of each other. You have about two
 seconds to line up. Hold still until both screens finish.
 
