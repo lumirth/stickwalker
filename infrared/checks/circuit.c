@@ -467,6 +467,53 @@ static void marginal_read(void) {
     }
 }
 
+static void coupling(void) {
+    Board b = specimen(0);
+    b.physics.figure5 = false;
+    for (unsigned mv = 0; mv <= 3300; mv += 11) {
+        double v = mv / 1000.;
+        double q = charge(b.diode, v) - charge(b.diode, 1.684);
+        near(charged_voltage(b, 1.684, q), v);
+        near(charged_voltage(b, v, -q), 1.684);
+    }
+    // Cross zero into the large forward capacitance and back. Equal
+    // opposing edges cancel on a floating pin in darkness.
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        b.physics.figure5 = mode == 1;
+        b.physics.smooth_cap = mode == 2;
+        double low = charged_voltage(b, .01, -.33);
+        assert(low < 0);
+        near(charged_voltage(b, low, .33), .01);
+    }
+    Light dark = {0};
+    for (unsigned k = 0; k < 2; ++k) {
+        // A 10 pF capacitor starts 9 mV clear. Isolate a 100 fC
+        // impulse and a 10 mV reference step, respectively. Both can
+        // flip the latch. Only the impulse changes the stored charge.
+        Pad x = {.board = specimen(0),
+                 .state = {.volts = 1.659, .high = true},
+                 .environment.coupling = {.first_us = 1, .period_us = 10, .width_us = 3,
+                                          .edge_fc = k ? 0 : -100, .level_mv = k ? 10 : 0}};
+        x.board.diode.fixed_pf = 10;
+        x.board.diode.junction_scale = 0;
+        pad_until(&x, &dark, nextafter(1., 0));
+        assert(x.state.high);
+        pad_until(&x, &dark, 1.);
+        pad_until(&x, &dark, 1.);
+        near(x.state.volts, k ? 1.659 : 1.649);
+        assert(!x.state.high && x.edges == 1 && "Apply an edge exactly once, including at a read");
+        pad_until(&x, &dark, 1004.);
+        near(x.state.volts, 1.659);
+        assert(!x.state.high && x.edges == 202 && "Carry Schmitt history through equal opposing edges");
+        pad_load_at(&x, 4);
+        pad_until(&x, &dark, 1012.);
+        pad_load_at(&x, 0);
+        pad_until(&x, &dark, 1014.);
+        assert(x.state.high);
+        near(x.state.volts, k ? 3.3 : 3.31);
+    }
+}
+
 // Give a second pad just the individual writes and reads. Carry light
 // through gaps between programs, invalidate a deferred value with a short
 // recharge and ask for the final analog state, even on identical reads.
@@ -479,7 +526,7 @@ static void apertures(void) {
         illuminate(&light, (Span){t + .03, t + 1.55, peak, peak});
         illuminate(&light, (Span){t + 1.55, t + 1.60, peak, 0});
     }
-    for (unsigned k = 0; k < 8; ++k) {
+    for (unsigned k = 0; k < 16; ++k) {
         Pad x = {.board = specimen(0),
                  .environment = {.trip_mv = 2, .seed = 53, .release_fc = -17}};
         x.board.background = 1;
@@ -489,6 +536,8 @@ static void apertures(void) {
             x.environment.ripple_ua = .8;
             x.environment.hz = 120;
         }
+        if (k & 8)
+            x.environment.coupling = (Coupling){(270 + k) / 240., 7.911, 3.78, 165, -11};
         Responses *table = responses(&x, 240);
         Pad y = x;
         for (unsigned i = 0; i < 96; ++i) {
@@ -513,7 +562,7 @@ static void apertures(void) {
             if (i % 4 == 3) {
                 resolve(table, &x);
                 near(x.state.volts, y.state.volts);
-                assert(x.load == y.load && x.state.high == y.state.high &&
+                assert(x.edges == y.edges && x.load == y.load && x.state.high == y.state.high &&
                        x.state.time == y.state.time);
             }
         }
@@ -522,6 +571,7 @@ static void apertures(void) {
 }
 
 void check_circuit(void) {
+    coupling();
     marginal_read();
     apertures();
     open_boundaries();

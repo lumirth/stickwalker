@@ -50,7 +50,8 @@ Responses *responses(const Pad *pad, double rate) {
         double drive = l.limit_ua / DRIVER_KNEE;
         double sink = current + rail * (b.leakage.us + (i & 1 ? 1500 / b.pull_kohm : 0));
         double charge = (rail + 1) * zero + b.physics.extra_forward_pf;
-        double trip = b.threshold + .001 * pad->environment.trip_mv + b.physics.hysteresis;
+        double trip = b.threshold + b.physics.hysteresis +
+                      .001 * (pad->environment.trip_mv + fmax(0, pad->environment.coupling.level_mv));
         double conductance = pad_load(b, i).conductance + b.leakage.us;
         if (i & 1 && b.physics.nonlinear_pull)
             conductance += 500 / b.pull_kohm;
@@ -232,7 +233,7 @@ static bool predict(Responses *r, Pad *pad, const Light *input, const Program *p
     Pad trial = *pad;
     pad_load_at(&trial, b->pin[0]);
     unsigned mask = 0;
-    double trip = pad->board.threshold + trial.offset;
+    double trip = pad_trip(&trial);
     unsigned start = pad->state.span, i = start;
     double end = last_read(p) / r->rate;
     while (i < input->count && input->spans[i].start < end)
@@ -287,7 +288,8 @@ static bool resets(const Responses *r, const Pad *pad, const Program *p) {
     const Block *b = &p->block;
     return r->rapid && pad->state.volts >= -1 && pad->load <= 3 && b->pin[0] == (4 | pad->load) &&
            (b->pin[1] & 4) && b->pin[2] < 4 && b->pin[3] < 4 && b->pin[4] < 4 &&
-           b->t[1] > r->reset[pad->load];
+           b->t[1] > r->reset[pad->load] &&
+           (!pad->environment.coupling.period_us || pad_next_edge(pad) > last_read(p) / r->rate);
 }
 
 // Bound the largest load over the entire drive interval, across any
@@ -341,7 +343,7 @@ unsigned read_pin(Responses *r, Pad *pad, const Light *light, const Program *p) 
     if (r->pending)
         finish(r, &actual);
     const Pad *expected = &r->reference;
-    if (mask != reference || actual.load != expected->load ||
+    if (mask != reference || actual.load != expected->load || actual.edges != expected->edges ||
         actual.environment.seed != expected->environment.seed ||
         actual.offset != expected->offset || actual.state.high != expected->state.high ||
         actual.state.time != expected->state.time ||

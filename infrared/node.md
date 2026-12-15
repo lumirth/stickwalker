@@ -313,6 +313,40 @@ change and read. The resulting eight boundaries answer the question for
 **every** trip point. Keep them for this circuit, these timings and this
 background. Draw the switching displacement afresh each time.
 
+### A neighbour with its own clock
+
+Consider two traces sharing 0.1 mm² across 0.15 mm of dielectric
+with relative permittivity four. A parallel plate estimate gives
+24 fF. A 3.3 V swing moves about 78 fC. With 10 pF on G5 that is
+7.8 mV. For scale, 100 fC is the entire signal from 1.36 µW/cm²
+over 1.63 µs at a gain of 0.045 µA per µW/cm². Even a small fraction
+of a flash matters when our last few reads are millivolts apart.
+
+There are two ways for this to show up in the readings.
+
+- **Charge on the node.** The first edge adds charge and the trailing
+  edge subtracts it. [Invert the integral of C(V)](physics/voltage.c)
+  across the segments between the two voltages. If we recharge in
+  between, only the second kick survives. If the first edge tripped
+  the input, its hysteresis can remember that crossing even after an
+  exactly equal return of charge.
+- **A displaced reference.** A load change of 10 mA for 10 µs costs
+  10 mV on 10 µF before regulation responds. A comparable change of
+  reference can move the trip point for several banks, including ones
+  wholly inside the pulse. A recharge restores G5 while that shift
+  persists.
+
+Those dimensions and loads set scales for experiments. The K150
+[schematic](../docs/hardware/sticks3.md) gives us one particularly useful
+piece of control. Hold the backlight switch steady during communication.
+For other activity, [schedule edges](physics/pad.c) in wall time across
+drives, reads and turns. On an edge update the charge, reference and
+Schmitt state together. Take the full circuit path whenever an edge
+intervenes. Between edges a constant change in reference can use the
+same trajectory as any other trip point. The [circuit checks](checks/circuit.c)
+separate these effects on a linear capacitor, then carry both through
+the curved junction and compare all eight individual observations.
+
 ### A changing lamp
 
 A passive load contracts differences in charge. If a lamp is brighter

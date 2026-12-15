@@ -9,6 +9,8 @@
 static const double digitized[][2] = {
 #include "fig5.inc"
 };
+static const double visual[][2] = {{0, 11},  {.1, 10.4}, {.2, 9.5},  {.5, 7.9},
+                                   {1, 6.5}, {2, 5.2},   {3.3, 4.45}};
 
 // First possible right-hand endpoint, using the uniform plot spacing.
 static unsigned knot(double v) {
@@ -29,8 +31,6 @@ double capacitance(Board b, double v) {
     if (b.physics.smooth_cap)
         return fixed + scale * 11 / sqrt(1 + v / .70);
     // Same visual picks through 3.3 V as the charge calculation.
-    static const double visual[][2] = {{0, 11},  {.1, 10.4}, {.2, 9.5},  {.5, 7.9},
-                                       {1, 6.5}, {2, 5.2},   {3.3, 4.45}};
     const double (*points)[2] = b.physics.figure5 ? digitized : visual;
     unsigned count = (b.physics.figure5 ? sizeof(digitized) : sizeof(visual)) / sizeof(*points);
     unsigned first = b.physics.figure5 ? knot(v) : 1;
@@ -41,6 +41,45 @@ double capacitance(Board b, double v) {
         return fixed + scale * ((1 - f) * points[i - 1][1] + f * points[i][1]);
     }
     return fixed + scale * points[count - 1][1];
+}
+
+// Integrate C dV in either direction. Follow the tabulated curve through
+// each knot, including a possible change of capacitance at zero. Within
+// one segment the charge is a quadratic in voltage.
+double charged_voltage(Board b, double v, double pc) {
+    double forward = capacitance(b, -1);
+    if (v < 0) {
+        pc += forward * v;
+        v = 0;
+    }
+    if (b.physics.smooth_cap) {
+        double fixed = b.diode.fixed_pf;
+        double y = sqrt(1 + v / .7) - 1;
+        double k = 1.4 * fixed + 15.4 * b.diode.junction_scale;
+        double q = y * (.7 * fixed * y + k) + pc;
+        if (q <= 0)
+            return q / forward;
+        y = 2 * q / (k + sqrt(k * k + 2.8 * fixed * q));
+        return .7 * y * (y + 2);
+    }
+    const double (*points)[2] = b.physics.figure5 ? digitized : visual;
+    unsigned n = (b.physics.figure5 ? sizeof(digitized) : sizeof(visual)) / sizeof(*points);
+    for (unsigned j = 0; j < n; j++) {
+        unsigned i = pc < 0 ? n - 1 - j : j;
+        double x = points[i][0];
+        if (pc < 0 ? x >= v : x <= v)
+            continue;
+        double c = capacitance(b, v);
+        double end = b.diode.fixed_pf + b.diode.junction_scale * points[i][1];
+        double q = .5 * (c + end) * (x - v);
+        if (fabs(pc) <= fabs(q)) {
+            double slope = (end - c) / (x - v);
+            return v + 2 * pc / (c + sqrt(c * c + 2 * slope * pc));
+        }
+        pc -= q;
+        v = x;
+    }
+    return v + pc / (pc < 0 ? forward : capacitance(b, v));
 }
 
 // For rail and ground conductances U and D, G = U + D and the
