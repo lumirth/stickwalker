@@ -15,6 +15,7 @@ typedef struct {
     double edge_us;   // RMT edge to full light (and back)
     double echo;      // Irradiance on this G5 per mW/sr of our own light
     double launch;    // first probe in the shared wall clock (zero for the live firmware)
+    double console_delay; // Console start relative to launch, µs
     double period;    // Console poll interval in µs
     double byte_work; // CPU work between SPI transfers in µs
     uint32_t seed;
@@ -34,6 +35,8 @@ typedef struct {
     double pf, pull, falling, rising, supply, leakage;
     struct {
         double cm, loss, yaw, dc, ripple, hz, noise, sensitivity, stagger, wiring_pf, drive, drift;
+        Coupling coupling;
+        Turn turn;
         uint8_t cover;
         int8_t width;
         bool older, filtered;
@@ -62,4 +65,7 @@ unsigned port_sent(Port *p);
 unsigned port_received(Port *p);
 const char *port_verify_transfer(const Port *p, const uint8_t *image, const uint8_t *tx,
                                  unsigned sent, const uint8_t *rx, unsigned received);
+// Compare the successful handshake and everything since it, after both
+// games have been free to search. Used for meetings and card refusals.
+const char *port_verify_contact(const Port *p, const Traffic *local);
 const char *port_verify(const Port *p, const uint8_t *before, const uint8_t *after);

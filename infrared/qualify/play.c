@@ -177,7 +177,7 @@ static Score play_with(Visitor *other, const Fixture *f, Service cost, unsigned 
     const Game *g = game_instance(other && f->right);
     const RuntimeState *state = g->state;
     double scale = 240 * (1 + (f->right ? f->path.drift : -f->path.drift));
-    double arrival = f->launch + (!mode ? fmax(0, f->path.stagger) : 0);
+    double arrival = f->launch + fmax(0, mode ? f->console_delay : f->path.stagger);
     double first = f->launch + (f->right ? f->path.stagger : 0);
     Player p = {.cost = cost,
                 .phase = f->seed % 3,
@@ -255,6 +255,8 @@ static Score play_with(Visitor *other, const Fixture *f, Service cost, unsigned 
         if (o.accepted && o.probes == (mode ? 1u : 2u))
             verify(port_verify_transfer(p.port, before, t->sent.data, t->sent.len, t->received.data,
                                         t->received.len));
+        else if (o.accepted && (!mode || refusal))
+            verify(port_verify_contact(p.port, t));
         free(t);
     }
     port_free(p.port);

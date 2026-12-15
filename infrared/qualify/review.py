@@ -84,12 +84,18 @@ def report(batches):
     counts = defaultdict(Counter)
     power = Counter()
     actions = defaultdict(list)
+    searches = defaultdict(Counter)
     problems = 0
     for first, trial, rows, failures in batches:
         name = trial.name
         if failures:
             problems += len(failures)
             print(trial.repeat(first), *failures, sep="\n  ")
+        if trial.searching:
+            counts_for_search = searches[trial.label()]
+            for r in rows:
+                counts_for_search[r["original"] == "1", finished(name, r)] += 1
+            continue
         if name == "diversity":
             for r in rows:
                 power[float(r["peak"]), exact(r)] += 1
@@ -133,6 +139,12 @@ def report(batches):
                 f"{key:18} {c[1, 1]:6} {c[1, 0]:16} {c[0, 1]:13} {c[0, 0]:10}"
                 f" {c['imperfect']:12} {c['unfinished']:13} {c['one-sided']:18}"
             )
+    if searches:
+        print(
+            "\nOne selection (including discovery)    both  original only  Stick only  neither"
+        )
+        for label, c in searches.items():
+            print(f"{label:42} {c[1, 1]:6} {c[1, 0]:12} {c[0, 1]:11} {c[0, 0]:8}")
     print("\nExact 136-byte reads")
     for level in STRIPS["diversity"][1]:
         got = power[level, True]

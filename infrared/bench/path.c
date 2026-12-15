@@ -186,10 +186,54 @@ Path optical_path(Trial t, unsigned side, unsigned sticks) {
     return (Path){d, pass * emitted * detected};
 }
 
+// A raised cosine starts and finishes at rest. Swing a little beyond
+// the target in 300 ms and correct by 1/20 of the original offset in
+// 150 ms. This is a repeatable hand motion, separate from either radio.
+static double swing(double us) {
+    if (us <= 0)
+        return 1;
+    if (us < 300000)
+        return .475 + .525 * cos(acos(-1.) * (us / 300000));
+    if (us < 450000)
+        return -.025 * (1 + cos(acos(-1.) * ((us - 300000) / 150000)));
+    return 0;
+}
+
+Path path_at(Trial t, unsigned side, unsigned sticks, double us) {
+    t.yaw += t.turn.degrees * swing(us - t.turn.start_us);
+    return optical_path(t, side, sticks);
+}
+
+void project(Endpoint *e, unsigned first) {
+    Trial t = e->motion.scene;
+    if (!t.turn.degrees)
+        return;
+    // Freeze the pose for one flash. Even at peak speed a 2 µs
+    // pulse spans less than 0.001 degrees. Recompute for the next
+    // flash, including the clearance of the emitter past the diode.
+    double gain = 0;
+    for (unsigned i = first; i < e->output.count; ++i) {
+        Span *x = &e->output.spans[i];
+        if (i == first || x->start > e->output.spans[i - 1].end)
+            gain = irradiance(path_at(t, e->motion.side, e->motion.sticks, x->start), 1);
+        x->from *= gain;
+        x->to *= gain;
+    }
+}
+
 void configure_endpoint(Endpoint *e, Trial t, unsigned side, unsigned sticks) {
     if (e->walker && e->walker->storage.serial)
         e->walker->storage.program = lround(t.program_us * e->ticks_per_us);
-    e->path = optical_path(t, side, sticks);
+    if (t.turn.degrees) {
+        // Leave output in mW/sr until each flash has a start time.
+        e->path = (Path){1, .001};
+        e->motion.scene = t;
+        e->motion.side = side;
+        e->motion.sticks = sticks;
+    } else {
+        e->path = optical_path(t, side, sticks);
+        e->motion.scene.turn.degrees = 0;
+    }
     if (t.width_limit)
         e->detector.rxd_width = pulse_limit(&e->part, t.width_limit);
     e->part.tx.intensity *= t.drive[side];

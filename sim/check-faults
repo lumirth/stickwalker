@@ -63,6 +63,18 @@ FAULTS = {
         "Hold G38 high",
         (b"steady ? 256 : intensity", b"steady ? 255 : intensity"),
     ),
+    "matrix": (
+        "connect",
+        "main/infrared/receive.c",
+        "Route G5 and three constant zeros",
+        (b"GPIO_MATRIX_CONST_ZERO_INPUT", b"GPIO_MATRIX_CONST_ONE_INPUT"),
+    ),
+    "isolated": (
+        "silent",
+        "main/infrared/measure.S",
+        "silent local result",
+        (b"movnez a12, a11, a15", b"movnez a12, a12, a15"),
+    ),
     "glare": (
         "connect",
         "main/board/display.c",

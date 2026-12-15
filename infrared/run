@@ -207,6 +207,22 @@ def main():
     survey.add_argument(
         "--lumped", action="store_true", help="compare a fixed capacitance"
     )
+    survey.add_argument(
+        "--edge-fc", type=float, default=0, help="charge per neighboring edge in fC"
+    )
+    survey.add_argument(
+        "--step-mv", type=float, default=0, help="trip shift during the switched load"
+    )
+    survey.add_argument(
+        "--stagger-ms",
+        type=float,
+        help="partner starts this many ms after the Stick (negative starts earlier)",
+    )
+    survey.add_argument(
+        "--turn-ms",
+        type=float,
+        help="begin turning into view this many ms after the first activation",
+    )
     parser.add_argument(
         "--check-reads",
         action="store_true",
@@ -224,6 +240,28 @@ def main():
             "Use positive indices and counts through 99,999,999 and a displacement from 0 to 100 mV."
         )
     names = args.experiments or ["check"]
+    if not (
+        0 <= args.edge_fc <= 1000
+        and 0 <= args.step_mv <= 100
+        and -3000 <= (args.stagger_ms or 0) <= 3000
+        and 0 <= (args.turn_ms or 0) <= 3000
+    ):
+        parser.error(
+            "Use 0–1000 fC, 0–100 mV up to ±3000 ms between starts and 0–3000 ms before turning."
+        )
+    if (args.edge_fc or args.step_mv) and set(names) - set(PLACES):
+        parser.error(
+            "Use --edge-fc and --step-mv with placement studies, e.g. field, trips or visits."
+        )
+    if (args.stagger_ms is not None or args.turn_ms is not None) and set(names) - {
+        "visits",
+        "field",
+        "weak",
+        "glare",
+    }:
+        parser.error(
+            "Use --stagger-ms and --turn-ms with visits, field, weak or glare."
+        )
     unknown = set(names) - {"check", "optics", *PEERS, *STUDIES, *LX7}
     if unknown:
         parser.error(f"Unknown study {sorted(unknown)}. See infrared/run -h")
@@ -281,13 +319,20 @@ def main():
                 if study in ("sights", "socket"):
                     params += [str(args.first), str(args.count)]
                 if study in ("diversity", *PLACES):
-                    params += [
-                        str(args.first),
-                        str(args.count),
+                    from qualify.assess import Trial
+
+                    trial = Trial(
+                        study,
+                        args.count,
                         args.timing,
-                        str(args.noise_mv),
-                        str(int(args.lumped)),
-                    ]
+                        args.lumped,
+                        args.edge_fc,
+                        args.step_mv,
+                        args.stagger_ms,
+                        args.turn_ms,
+                        args.noise_mv,
+                    )
+                    params = trial.command(binary, args.first)[1:]
                 subprocess.run(
                     [binary, *params],
                     cwd=binary.parent,

@@ -1,36 +1,6 @@
 #pragma once
 #include "session.h"
 
-// The player places the chosen landmarks. Distance runs from the front
-// of one device to the other (including a diode dome, when fitted).
-typedef struct {
-    enum { AXES, DIODES, GAP, CASES } sight;
-    double window; // one pass through one original shell
-    double tip[2]; // projection from the header in cm
-    bool clear;    // remove the shadow cast by the diode itself
-} Mount;
-extern const Mount trimmed;
-
-typedef struct {
-    Mount mount;
-    Lamp lamp;
-    double height; // right sight above the left, cm
-    double cm, lateral, throughput;
-    double yaw, pitch, roll; // degrees about the right sight
-    double drive[2];         // Independent optical output factors, not battery voltages
-    double sensitivity[2];   // Independent threshold factors
-    double dc, khz, drift, alternate;
-    bool filtered, broad, port_floor;
-    int width_limit; // -1 short, +1 long, 0 typical
-    double latency[2], multiple;
-    RecoveryOrigin origin;
-    unsigned work, program_us;
-    bool ram;
-    Sends *history;
-    double stagger;
-    unsigned id;
-} Trial;
-
 typedef struct {
     bool complete;
     unsigned retries;
@@ -59,6 +29,7 @@ Trial placement(unsigned point);
 extern const double diagnostic_mw_sr;
 void configure_endpoint(Endpoint *, Trial, unsigned side, unsigned sticks);
 Path optical_path(Trial, unsigned side, unsigned sticks);
+Path path_at(Trial, unsigned side, unsigned sticks, double us);
 Result trial(bool report, const char *name, bool ds, Trial, Comparison *);
 Result run(bool report, const char *name, bool ds, Trial);
 void study(bool ds, bool report, Comparison *);

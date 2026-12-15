@@ -10,7 +10,7 @@
 // Choose the assembly and surroundings before placing either endpoint.
 // The columns are physical coordinates. No knowledge of gate duration,
 // chosen edge or reader thresholds enters the drawing of this sample.
-Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv) {
+Fixture draw(unsigned i, bool right, bool fringe, Conditions scene) {
     Fixture f = fixture();
     f.right = right;
     f.board = assembly(i);
@@ -34,7 +34,7 @@ Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv) 
     b->physics.nonlinear_pull = draw_unit(i, DRAW_PULL_SHAPE) < .5;
     f.older = draw_unit(i, DRAW_PART) < .5;
     f.compressed = draw_unit(i, DRAW_PACKING) < .5;
-    f.lumped = lumped;
+    f.lumped = scene.lumped;
     f.launch = 24000;
     // The library times even a zero wait and checks the busy bit.
     // Vary the software alongside the radio clocks on each DS.
@@ -43,7 +43,15 @@ Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv) 
     f.path = draw_position(i, fringe);
     Trial *t = &f.path;
     t->program_us = 1000 + (unsigned)(4000 * draw_unit(i, DRAW_EEPROM));
-    t->stagger = 750 + 65000 * draw_unit(i, DRAW_START);
+    if (scene.moving)
+        t->turn = (Turn){f.launch + 1000 * scene.turn_ms, draw_unit(i, DRAW_TURN) < .5 ? 65 : -65};
+    if (scene.scheduled) {
+        f.console_delay = 1000 * scene.stagger_ms;
+        t->stagger = right ? -f.console_delay : f.console_delay;
+        f.launch += fmax(0, -t->stagger);
+    } else {
+        t->stagger = 750 + 65000 * draw_unit(i, DRAW_START);
+    }
     t->drift = .0174 * (draw_unit(i, DRAW_SERIAL) - .5);
     t->latency[0] = t->latency[1] = 0; // fitted part
     t->width_limit = (int)(3 * draw_unit(i, DRAW_WIDTH)) - 1;
@@ -66,7 +74,19 @@ Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv) 
                      .phase = 6.283185307 * draw_unit(i, DRAW_PHASE),
                      .hz = draw_unit(i, DRAW_HZ) < .5 ? 100 : 120};
     f.light = (Disturbance){
-        .trip_mv = noise_mv, .release_fc = 60 * (draw_unit(i, DRAW_RELEASE) - .5), .seed = i ^ 0x86039227};
+        .trip_mv = scene.noise_mv, .release_fc = 60 * (draw_unit(i, DRAW_RELEASE) - .5), .seed = i ^ 0x86039227};
+    if (scene.edge_fc || scene.step_mv) {
+        // A separate oscillator on each board. Vary from short bursts to
+        // sustained loads. Both polarities of charge and trip independently.
+        double period = 125 * exp2(5 * draw_unit(i, DRAW_PERIOD));
+        f.light.coupling = (Coupling){
+            .first_us = period * draw_unit(i, DRAW_FIRST),
+            .period_us = period,
+            .width_us = .25 * pow(2 * period, draw_unit(i, DRAW_HIGH)),
+            .edge_fc = draw_unit(i, DRAW_CHARGE) < .5 ? scene.edge_fc : -scene.edge_fc,
+            .level_mv = draw_unit(i, DRAW_LEVEL) < .5 ? scene.step_mv : -scene.step_mv,
+        };
+    }
     return f;
 }
 
@@ -83,11 +103,11 @@ static void shadow(Trial *t, unsigned i) {
     t->lamp.hz = .5 + 2 * draw_unit(i, DRAW_HZ);
 }
 
-void trips(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped) {
+void trips(unsigned first, unsigned count, const char *cost, Conditions scene) {
     play_heading();
     Service s = prices(schedule_for(cost));
     for (unsigned i = first; i < first + count; ++i) {
-        Fixture f = draw(i, draw_unit(i, DRAW_ROLE) < .5, false, lumped, noise_mv);
+        Fixture f = draw(i, draw_unit(i, DRAW_ROLE) < .5, false, scene);
         // Keep one board, peer pair and console throughout the trip.
         // Poll phase, dispatch and flash service vary across pairs.
         if (draw_unit(i, DRAW_MOTION) < .5)
@@ -102,10 +122,10 @@ void trips(unsigned first, unsigned count, const char *cost, double noise_mv, bo
 // Each placement in match asks a paired walker to refuse a second
 // registration. Give one assembled Stick the whole 368-page transfer
 // and the rest of the walk at each of the same cartridge placements.
-void cards(unsigned id, const char *cost, double noise_mv, bool lumped) {
+void cards(unsigned id, const char *cost, Conditions scene) {
     play_heading();
     Fixture f = fixture();
-    Fixture unit = draw(id, false, false, lumped, noise_mv);
+    Fixture unit = draw(id, false, false, scene);
     f.board = unit.board;
     f.lumped = unit.lumped;
     f.light = unit.light;
@@ -120,8 +140,8 @@ void cards(unsigned id, const char *cost, double noise_mv, bool lumped) {
     }
 }
 
-static Fixture at_five_cm(unsigned i, bool right, bool lumped, double noise_mv) {
-    Fixture f = draw(i, right, false, lumped, noise_mv);
+static Fixture at_five_cm(unsigned i, bool right, Conditions scene) {
+    Fixture f = draw(i, right, false, scene);
     f.path.cm = 5;
     f.path.drive[right] = 1;
     f.intensity = fixture().intensity;
@@ -138,7 +158,7 @@ static Score meet(Fixture f, Timing timing) {
 void check_meetings(void) {
     // The Stick joins while the walker is waiting to transmit again. The
     // walker probes, then answers the one that arrived during that wait.
-    Fixture late = at_five_cm(52811298, true, false, 2);
+    Fixture late = at_five_cm(52811298, true, (Conditions){.noise_mv = 2});
     late.path.stagger = 810000;
     late.path.lateral = late.path.height = late.path.yaw = 0;
     late.path.drive[0] = 1;
@@ -148,7 +168,7 @@ void check_meetings(void) {
 
     // A short A pulse supplies 22.2 µW/cm² against a 20 µW/cm²
     // background. Follow its changing phase through every reply.
-    Fixture dim = at_five_cm(90611610, true, false, 2);
+    Fixture dim = at_five_cm(90611610, true, (Conditions){.noise_mv = 2});
     dim.path.drive[0] = .25;
     o = meet(dim, HEAVY);
     assert(o.accepted && o.probes == 2 && o.tx == 27 && !o.invalid && !o.wrong &&
@@ -159,7 +179,8 @@ static void heading(void) {
     puts("trial,mode,side,price,cm,x,y,yaw,window,dc,drift,version,width,filtered,original_rx,"
          "original_tx,g5,partner,original,original_extra,accepted,probes,role,invalid,wrong,tx,"
          "bytes,local,remote,original_ms,elapsed_ms,request_ms,reply_us,source_mw_sr,stick_mw_sr,response,"
-         "original_request_ms,stagger,board_queries,tip,echo,pitch,roll,ripple,hz,phase");
+         "original_request_ms,stagger,board_queries,tip,echo,pitch,roll,ripple,hz,phase,"
+         "first_us,period_us,width_us,edge_fc,step_mv");
 }
 
 static bool missed(unsigned i, const char *cost, Fixture f, unsigned mode) {
@@ -176,20 +197,25 @@ static bool missed(unsigned i, const char *cost, Fixture f, unsigned mode) {
     double y = irradiance(optical_path(t, side, 0), tx);
     double g5 = irradiance(optical_path(t, peer, 1u << side), rx);
     double partner = irradiance(optical_path(t, side, 1u << side), f.intensity * f.response);
+    Coupling c = f.light.coupling;
     printf("%u,%02x,%u,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%g,%.5f,%s,%d,%d,%.2f,%.2f,%.2f,%.2f,"
-           "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%.2f,%.2f,%u,%g,%g,%g,%.2f,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%g,%g,%g\n",
+           "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%.2f,%.2f,%u,%g,%g,%g,%.2f,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%g,%g,%g,"
+           "%.6f,%.6f,%.6f,%g,%g\n",
            i, mode, side, cost, t.cm, t.lateral, t.height, t.yaw, t.mount.window, t.dc, t.drift,
            f.older ? "A" : "AE", t.width_limit, t.filtered, x, y, g5, partner, a.complete,
            a.retries, o.accepted, o.probes, o.role, o.invalid, o.wrong, o.tx, o.bytes, o.local,
            o.remote, a.elapsed / 1e3, o.elapsed_us / 1e3, o.request_us / 1e3, o.response_us, rx,
            f.intensity, f.response, a.linked / 1e3, t.stagger, o.calibrations, t.mount.tip[side],
-           f.echo, t.pitch, t.roll, t.lamp.peak, t.lamp.hz, t.lamp.phase);
+           f.echo, t.pitch, t.roll, t.lamp.peak, t.lamp.hz, t.lamp.phase,
+           c.first_us, c.period_us, c.width_us, c.edge_fc, c.level_mv);
     fflush(stdout);
+    if (t.turn.degrees || f.console_delay || !t.stagger)
+        return a.complete && !o.accepted;
     return a.complete && !a.retries &&
            (!o.accepted || o.probes != (mode ? 1u : 2u) || o.invalid || o.wrong);
 }
 
-void field(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped,
+void field(unsigned first, unsigned count, const char *cost, Conditions scene,
            Study study) {
     heading();
     unsigned losses = 0, trials = 0;
@@ -198,7 +224,7 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
             // Follow a single pair past the first miss. Keep both assemblies,
             // clocks, start order, light and initial electrical state fixed.
             unsigned job = field_job(i);
-            Fixture f = draw(i, job == 1, false, lumped, noise_mv);
+            Fixture f = draw(i, job == 1, false, scene);
             Trial *t = &f.path;
             t->cm = 5;
             t->yaw = t->height = t->lateral = 0;
@@ -218,7 +244,7 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
         } else if (study == WEAK || study == GLARE) {
             // Dim only the other walker's emitter. Keep even the orientation,
             // grip, start order and electrical perturbations for each comparison.
-            Fixture f = at_five_cm(i, draw_unit(i, DRAW_ROLE) < .5, lumped, noise_mv);
+            Fixture f = at_five_cm(i, draw_unit(i, DRAW_ROLE) < .5, scene);
             // Isolate the combined cost of a quarter-power walker
             // and a bright flickering lamp at the reference distance.
             if (study == GLARE) {
@@ -236,7 +262,7 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
             }
         } else {
             unsigned job = field_job(i);
-            Fixture f = draw(i, job == 1, study == FRINGE, lumped, noise_mv);
+            Fixture f = draw(i, job == 1, study == FRINGE, scene);
             if (study == DOME)
                 f.path.mount.sight = DIODES;
             if (study == TILT)
@@ -247,6 +273,6 @@ void field(unsigned first, unsigned count, const char *cost, double noise_mv, bo
             trials++;
         }
     }
-    fprintf(stderr, "%u losses against first-attempt originals in %u placements.\n", losses,
-            trials);
+    fprintf(stderr, "%u losses against %s originals in %u placements.\n", losses,
+            scene.scheduled || scene.moving ? "searching" : "first-attempt", trials);
 }

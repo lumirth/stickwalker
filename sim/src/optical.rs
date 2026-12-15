@@ -39,6 +39,23 @@ struct Setup {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Coupling {
+    pub first_us: f64,
+    pub period_us: f64,
+    pub width_us: f64,
+    pub edge_fc: f64,
+    pub level_mv: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Turn {
+    pub start_us: f64,
+    pub degrees: f64,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Scene {
     pub cm: f64,     // distance from the tip of the fitted diode
@@ -53,6 +70,8 @@ pub struct Scene {
     pub wiring_pf: f64,   // beyond the pad and junction
     pub drive: f64,       // original emitter output relative to the low-power reference
     pub drift: f64,       // fractional offset of the peer's serial clock, opposite on the Stick
+    pub coupling: Coupling,
+    pub turn: Turn,
     pub cover: u8,
     pub width: i8, // -1, 0, +1 for short, typical and long pulses
     pub older: bool,
@@ -74,6 +93,8 @@ impl Default for Scene {
             wiring_pf: 1.5,
             drive: 1.,
             drift: 0.,
+            coupling: Coupling::default(),
+            turn: Turn::default(),
             cover: 0,
             width: 0,
             older: false,
@@ -133,6 +154,8 @@ struct World(*mut c_void);
 
 #[derive(Default)]
 pub struct Traffic {
+    sent: Vec<usize>,
+    received: Vec<usize>,
     tx: Vec<u8>,
     rx: Vec<u8>,
     invalid: usize,
@@ -152,9 +175,13 @@ impl Traffic {
             match e.kind {
                 Kind::Sent => {
                     bytes.probes += usize::from(e.wire.len() == 1);
+                    bytes.sent.push(bytes.tx.len());
                     bytes.tx.extend(e.wire);
                 }
-                Kind::Received => bytes.rx.extend(e.wire),
+                Kind::Received => {
+                    bytes.received.push(bytes.rx.len());
+                    bytes.rx.extend(e.wire);
+                }
                 Kind::Idle => (),
                 Kind::Invalid | Kind::Failed => bytes.invalid += 1,
             }
@@ -175,7 +202,33 @@ impl Traffic {
 
     pub fn verify_silence(&self, probes: u32) {
         assert_eq!(self.tx, vec![0x56; probes as usize]);
-        assert!(self.rx.is_empty() && self.invalid == 0);
+        assert!(
+            self.rx.is_empty() && self.invalid == 0,
+            "Keep listening through electrical activity without publishing a burst"
+        );
+    }
+
+    pub fn verify_approach(&self, peer: &Self) {
+        // An FC can be heard while the narrower return path still
+        // misses. Allow unanswered FC/FA before the successful handshake.
+        // Each walker then sends 26 trains through the last PEER_START.
+        const VISIT: usize = 26;
+        assert!(self.probes > 1 && self.sent.len() > VISIT && peer.received.len() >= VISIT);
+        let at = self.sent.len() - VISIT;
+        for i in 0..at {
+            let early = &self.tx[self.sent[i]..self.sent[i + 1]];
+            assert!(
+                early == [0x56] || early.len() == 8 && early[..2] == [0x50, 0xa8],
+                "Only discovery can be lost while the players turn"
+            );
+        }
+        let sent = &self.tx[self.sent[at]..];
+        let heard = &peer.rx[peer.received[peer.received.len() - VISIT]..];
+        assert_eq!(peer.invalid, 0);
+        assert!(
+            sent == heard,
+            "Check the final handshake and every subsequent wire byte"
+        );
     }
 
     pub fn verify_peer(&self, peer: &Self, lost: bool, probes: usize) {
@@ -607,6 +660,15 @@ fn last_apb_edge_before_an_issue() {
 impl Link {
     fn pin(&mut self, bus: &mut SocBus, read: bool) {
         let p = &bus.periph;
+        if read {
+            assert!(
+                connected(bus)
+                    && p.gpio.func_in_sel[222..=224]
+                        .iter()
+                        .all(|x| x & 255 == 0xbc),
+                "Route G5 and three constant zeros to dedicated bits 0..3 before summing reads"
+            );
+        }
         let drive = p.gpio.enable & 32 != 0;
         let load = (p.io_mux.read(24) >> 7 & 3) | (u32::from(drive) << 2);
         if !read && load == self.load {
@@ -943,7 +1005,11 @@ impl Device {
         let (before, brightness) = self.open_radio();
         let scene = Scene {
             stagger: 5_000_000.,
-            ..Default::default()
+            ..match self.socket.get() {
+                Contact::Fitted(scene) => scene,
+                Contact::Empty => Scene::default(),
+                Contact::Reversed => panic!("Use the clamped contact case for reversed leads"),
+            }
         };
         let mut input = scene.setup(self.board.borrow().unit());
         input.bare = matches!(self.socket.get(), Contact::Empty);
@@ -974,6 +1040,14 @@ impl Device {
             "End discovery after {expected} probes: {stop:?}"
         );
         assert_eq!(score.borrow().packets, expected);
+        if tap.is_none() {
+            let ms = (m.bus.cycles - before) / MS;
+            assert!(
+                (1953..=3200).contains(&ms),
+                "Keep all twenty quiet windows and allow time for jitter. Search took {ms} ms"
+            );
+            eprintln!("Search without a partner lasted {ms} ms");
+        }
         self.settled(brightness);
     }
 
@@ -981,10 +1055,20 @@ impl Device {
         self.exchange_light(mode, result, Scene::default())
     }
     pub fn exchange_light(&mut self, mode: u32, result: u32, scene: Scene) -> Outcome {
+        self.run_link(mode, result, scene, false)
+    }
+
+    pub fn cancel_upload(&mut self, mode: u32) {
+        // The Stick exits immediately. HGSS already accepted F8 and times
+        // out (result 2) when the next page goes unanswered.
+        self.run_link(mode, 2, Scene::default(), true);
+    }
+
+    fn run_link(&mut self, mode: u32, result: u32, scene: Scene, cancel: bool) -> Outcome {
         self.socket.set(Contact::Fitted(scene));
         let (before, brightness) = self.open_radio();
         let m = &mut self.machine;
-        if result == 0 {
+        if cancel {
             // A player cancels during the course graphics upload.
             m.bus
                 .schedule_gpio(m.bus.cycles + 170 * MS, super::SIDE, Some(false))
@@ -1047,7 +1131,7 @@ impl Device {
             outcome, result,
             "Unexpected peer outcome. Inspect the last exchange in unexpected.swir"
         );
-        if result == 0 {
+        if cancel {
             assert!(
                 s.packets > 5 && s.packets < 25,
                 "Exercise cancellation after writing pages"

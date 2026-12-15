@@ -2,13 +2,8 @@
 #include "hgss.h"
 #include "instrument.h"
 #include "peer.h"
+#include "scene.h"
 #include "walker.h"
-
-typedef enum { STOP_END, PULSE_END } RecoveryOrigin;
-
-typedef struct {
-    double peak, phase, hz; // peak departure from DC, µW/cm²
-} Lamp;
 
 // All endpoint times except the walker's native counters are in µs.
 typedef struct {
@@ -25,17 +20,6 @@ typedef struct {
 
 enum { CARD_POLL_US = 4000, CARD_WORK_US = 4 };
 Cartridge game_card(HgssJob *job, double period, double byte_work);
-
-// Optional write-only observer of the programmed bursts on one endpoint.
-typedef struct {
-    double start, end, last_off;
-    unsigned count;
-    uint8_t wire[184];
-} Sent;
-typedef struct {
-    unsigned count;
-    Sent entries[128];
-} Sends;
 
 // Independent of UART packet boundaries. Observe exactly what each game wrote
 // or consumed, including the one-byte probe before its partner began listening.
@@ -73,6 +57,10 @@ typedef struct {
     double initial_multiple;
     Recovery rx;
     Path path; // Outbound, including response to this emitter
+    struct {
+        Trial scene;
+        unsigned side, sticks;
+    } motion;
     Walker *walker;
     Cartridge *cart;
 
@@ -93,6 +81,8 @@ typedef struct {
     uint8_t last_command, last_argument; // Observer only
 } Endpoint;
 
+// Project a train through a time-varying path. Local reflections stay local.
+void project(Endpoint *, unsigned first);
 Endpoint *station(Part part, double start);
 // Advance the partner up to now, then find the light at the socket until
 // the next possible optical, CPU or UART event. A new local emission or

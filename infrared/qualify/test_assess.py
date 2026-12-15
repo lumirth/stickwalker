@@ -196,11 +196,31 @@ class Score(unittest.TestCase):
         self.assertIn("18=0/1", report)
         self.assertEqual(errors, ["601 at 36 µW/cm²"])
 
+    def test_search_keeps_every_selection(self):
+        trial = Trial("field", stagger_ms=-450, turn_ms=500)
+        row = MEETING | {"probes": "10", "original": "0", "wrong": "1"}
+        self.assertFalse(verdict("field", row)[1])
+        self.assertFalse(assess(trial, 601, [row])[1])
+        self.assertTrue(
+            assess(trial, 601, [row | {"accepted": "0"}])[1],
+            "Count failures during alignment even if both originals missed",
+        )
+
+    def test_simultaneous_is_a_real_time(self):
+        random = Trial("field")
+        zero = Trial("field", stagger_ms=0, turn_ms=0, edge_fc=50, step_mv=4)
+        self.assertEqual(random.command("peers", 17)[-2:], ["draw", "still"])
+        self.assertEqual(zero.command("peers", 17)[-4:], ["50", "4", "0", "0"])
+        self.assertIn("--stagger-ms 0 --turn-ms 0", zero.repeat(17))
+        self.assertNotEqual(random.label(), zero.label())
+
     def test_parallel_outputs(self):
         for full in (True, False):
             labels = [trial.label() for trial in studies(full)]
             self.assertEqual(len(labels), len(set(labels)))
-            self.assertIn("dome-grid", labels, "Check the aim taught in the player guide")
+            self.assertIn(
+                "dome-grid", labels, "Check the aim taught in the player guide"
+            )
 
 
 class Studies(unittest.TestCase):

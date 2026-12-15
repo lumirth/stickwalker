@@ -94,6 +94,7 @@ static Fixture mounted(const Setup *in) {
     b->background = .0001; // BPV10NF typical dark current, µA
     pad_leakage(b, in->leakage);
     x.light.trip_mv = in->scene.noise;
+    x.light.coupling = in->scene.coupling;
     x.path.lamp.peak = in->scene.ripple / b->diode.sensitivity;
     x.path.lamp.hz = in->scene.hz;
     if (in->bare) {
@@ -106,7 +107,8 @@ static Fixture mounted(const Setup *in) {
     x.path.yaw = in->scene.yaw;
     x.path.throughput = in->scene.loss;
     x.path.dc = in->scene.dc;
-    x.path.stagger = in->scene.stagger;
+    x.path.stagger = x.console_delay = in->scene.stagger;
+    x.path.turn = in->scene.turn;
     x.path.program_us = 5000;
     return x;
 }
@@ -139,7 +141,7 @@ static void setup_remote(Port *p, const Fixture *f, unsigned mode, unsigned stic
     p->remote = station(mode       ? koi6713bt
                         : f->older ? koi6002a
                                    : koi6002ae,
-                        f->launch + ((mode || side) ? 0 : t.stagger));
+                        f->launch + (mode ? f->console_delay : side ? 0 : t.stagger));
     if (mode) {
         console_data(&p->job, f->seed, f->compressed);
         p->job.mode = mode;
@@ -148,7 +150,7 @@ static void setup_remote(Port *p, const Fixture *f, unsigned mode, unsigned stic
         }
         p->cartridge = game_card(&p->job, f->period, f->byte_work);
         p->remote->cart = &p->cartridge;
-        p->remote->next = f->launch + p->cartridge.period;
+        p->remote->next = p->remote->start + p->cartridge.period;
     } else {
         provision(&p->original, 44, WALKER_SSU);
         p->original.image[0x8f00 + 140 + 16] = 108;
@@ -302,6 +304,7 @@ void port_send(Port *p, uint64_t ticks, const uint32_t *words, unsigned count) {
         t = next;
     }
     assert(!brightness && "Release the emitter before the receive turn");
+    project(s, 0);
     s->tx_end = t;
     p->trains++;
 }
@@ -350,6 +353,40 @@ const char *port_verify_transfer(const Port *p, const uint8_t *image, const uint
            p->partner.sent.len == p->remote->sent);
     return transfer_error(p->remote->cart ? &p->cartridge.game : NULL, port_role(p), &p->partner,
                           image, tx, sent, rx, received);
+}
+
+// Only transmitted bytes determine the boundary. Walk over complete
+// probes and handshakes until the first game command. The last handshake
+// header and everything sent after it must reach the other player intact.
+static bool contacted(const Stream *tx, const Stream *rx, unsigned close) {
+    unsigned at = 0;
+    while (at < tx->len) {
+        unsigned cmd = tx->data[at] ^ 0xaa;
+        if (cmd == 0xfc)
+            ++at;
+        else if ((cmd == 0xfa || cmd == 0xf8) && at + 8 <= tx->len)
+            at += 8;
+        else
+            break;
+    }
+    if (at < 8 || at >= tx->len || tx->len - at < close)
+        return false;
+    unsigned first = at - 8, n = tx->len - first - close;
+    return n <= rx->len && !memcmp(tx->data + first, rx->data + rx->len - n, n);
+}
+
+const char *port_verify_contact(const Port *p, const Traffic *local) {
+    const Traffic *other = &p->partner;
+    if (!contacted(&local->sent, &other->received, 0))
+        return "compare every byte the partner received from the last handshake";
+    if (contacted(&other->sent, &local->received, 0))
+        return NULL;
+    // The walker can close before the cartridge's separate F4.
+    if (p->remote->cart && other->sent.len >= 8 &&
+        other->sent.data[other->sent.len - 8] == (0xf4 ^ 0xaa) &&
+        contacted(&other->sent, &local->received, 8))
+        return NULL;
+    return "compare every byte the local player received from the last handshake";
 }
 
 const char *port_verify_partner(const Port *p, const uint8_t *before) {
@@ -448,16 +485,19 @@ static Result control(const Fixture *f, unsigned mode, bool refusal, const uint8
         w.done ? fmax(port_finished(p), local->start + w.now / local->ticks_per_us) : end;
     double disconnected = w.done ? local->start + w.disconnected / local->ticks_per_us : end;
     unsigned attempts = local->probes + port_probes(p);
-    if (done && attempts == (mode ? 1u : 2u)) {
-        const char *error = port_verify_transfer(p, image, traffic.sent.data, traffic.sent.len,
-                                                 traffic.received.data, traffic.received.len);
+    unsigned baseline = mode ? 1u : 2u;
+    if (done && (attempts == baseline || !mode || refusal)) {
+        const char *error = attempts == baseline
+                                ? port_verify_transfer(p, image, traffic.sent.data, traffic.sent.len,
+                                                       traffic.received.data, traffic.received.len)
+                                : port_verify_contact(p, &traffic);
         if (error) {
             fprintf(stderr, "Original %02x: %s (%u/%u and %u/%u)\n", mode, error, local->sent,
                     p->remote->received, p->remote->sent, local->received);
             abort();
         }
     }
-    Result r = {done, attempts - (mode ? 1 : 2), linked ? linked - start : -1, elapsed - start,
+    Result r = {done, attempts > baseline ? attempts - baseline : 0, linked ? linked - start : -1, elapsed - start,
                 disconnected - start};
     port_free(p);
     return r;

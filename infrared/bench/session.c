@@ -33,6 +33,7 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
     }
     unsigned first = e->output.count;
     Transmission tx = transmit(&e->output, e->path, e->part.tx, start + e->pulse_delay, wire, n);
+    project(e, first);
     if (e->alternate) {
         // Same change for both kinds of receiver. Vary every other flash
         // of the emitted waveform, preserving duration and serial timing.

@@ -25,7 +25,7 @@ jobs:
         run: |
           sim/run --firmware dist/firmware/*.swfw --jobs 2 \
             blank connect weak shade interrupted receipt cancel wiring socket \
-            settings motion usb journal recovery power-cut sleep
+            settings motion usb journal recovery power-cut sleep silent approach
           sim/run --firmware dist/firmware/*.swfw --output build/sim/contrast --double-cost --apb-phase 2 contrast
       - name: Check the application harness
         run: cargo clippy --locked --release --manifest-path sim/Cargo.toml --features g5 --all-targets -- -D warnings
@@ -65,7 +65,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           infrared/run match route twins
-          infrared/run --check-reads field --first 3912873 --count 4 --timing grid --noise-mv 2
+          infrared/run --check-reads field --first 3912873 --count 4 --timing grid --noise-mv 2 --edge-fc 50 --step-mv 4
       - name: Test firmware components with ASan and UBSan
         if: runner.os == 'Linux'
         run: python3 tests/firmware.py

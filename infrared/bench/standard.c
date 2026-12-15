@@ -231,6 +231,20 @@ static void check_mount(void) {
     assert(fabs(horizontal.transmission - vertical.transmission) < 1e-10 &&
            "Keep the same cone angle for yaw and pitch about aligned ports");
 
+    t = facing;
+    t.turn = (Turn){70000, 65};
+    // Rotation changes the emitting cone in one direction and the
+    // receiving cone in the other. The two ports see one hand.
+    for (unsigned side = 0; side < 2; ++side) {
+        assert(path_at(t, side, 3, 50000).transmission < .001);
+        assert(path_at(t, side, 3, 220000).transmission < .3);
+        assert(path_at(t, side, 3, 370000).transmission > .9);
+        assert(path_at(t, side, 3, 520000).transmission == 1 &&
+               "Settle both rays on the final placement in shared wall time");
+    }
+    assert(path_at(t, 1, 3, 220000).transmission < path_at(t, 0, 3, 220000).transmission &&
+           "The turning emitter has a narrower cone than the turning receiver");
+
     // Hold the positioning error fixed. On this close diagonal the
     // diode can hear a walker while hiding the return LED from it.
     t = facing;

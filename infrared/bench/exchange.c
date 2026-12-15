@@ -367,24 +367,30 @@ int main(int argc, char **argv) {
         [FIELD] = "--field", [FRINGE] = "--fringe", [WEAK] = "--weak", [GLARE] = "--glare",
         [DISTANCE] = "--distance", [BEARING] = "--bearing",
         [DOME] = "--dome", [TILT] = "--tilt", [SHADE] = "--shade"};
-    for (unsigned i = 0; i < sizeof(studies) / sizeof(*studies); ++i) {
-        if (argc == 7 && !strcmp(argv[1], studies[i])) {
-            field(atoi(argv[2]), atoi(argv[3]), argv[4], atof(argv[5]), atoi(argv[6]), i);
-            return 0;
+    if (argc == 11) {
+        unsigned first = atoi(argv[2]), count = atoi(argv[3]);
+        const char *name = argv[1], *price = argv[4];
+        Conditions scene = {.noise_mv = atof(argv[5]), .lumped = atoi(argv[6]),
+                            .edge_fc = atof(argv[7]), .step_mv = atof(argv[8]),
+                            .scheduled = strcmp(argv[9], "draw") != 0,
+                            .stagger_ms = atof(argv[9]),
+                            .moving = strcmp(argv[10], "still") != 0,
+                            .turn_ms = atof(argv[10])};
+        for (unsigned i = 0; i < sizeof(studies) / sizeof(*studies); ++i) {
+            if (!strcmp(name, studies[i])) {
+                field(first, count, price, scene, i);
+                return 0;
+            }
         }
-    }
-    if (argc == 7 && (!strcmp(argv[1], "--visits") || !strcmp(argv[1], "--twins"))) {
-        bool mounted = !strcmp(argv[1], "--twins");
-        visits(atoi(argv[2]), mounted ? MEETING_POINTS : atoi(argv[3]), argv[4], atof(argv[5]),
-               atoi(argv[6]), mounted);
-        return 0;
-    }
-    if (argc == 7 && !strcmp(argv[1], "--cards")) {
-        cards(atoi(argv[2]), argv[4], atof(argv[5]), atoi(argv[6]));
-        return 0;
-    }
-    if (argc == 7 && !strcmp(argv[1], "--trips")) {
-        trips(atoi(argv[2]), atoi(argv[3]), argv[4], atof(argv[5]), atoi(argv[6]));
+        bool mounted = !strcmp(name, "--twins");
+        if (mounted || !strcmp(name, "--visits"))
+            visits(first, mounted ? MEETING_POINTS : count, price, scene, mounted);
+        else if (!strcmp(name, "--cards"))
+            cards(first, price, scene);
+        else if (!strcmp(name, "--trips"))
+            trips(first, count, price, scene);
+        else
+            return 2;
         return 0;
     }
     if (argc == 7 && !strcmp(argv[1], "--diversity")) {

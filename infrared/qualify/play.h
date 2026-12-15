@@ -21,14 +21,22 @@ typedef struct {
 Service prices(Timing timing);
 Score play(const Fixture *f, Service price, unsigned mode, bool refusal, const uint8_t *initial,
            uint8_t *final);
+typedef struct {
+    double noise_mv; // Independent per recharge
+    bool lumped;
+    double edge_fc, step_mv; // Pulse source outside the sampler
+    bool scheduled, moving;
+    double stagger_ms; // Partner minus local activation (left is local for visits)
+    double turn_ms;    // Time from the earlier activation to the start of the turn
+} Conditions;
 typedef enum { FIELD, FRINGE, WEAK, GLARE, DISTANCE, BEARING, DOME, TILT, SHADE } Study;
-void field(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped,
+void field(unsigned first, unsigned count, const char *cost, Conditions scene,
            Study study);
 void check_meetings(void);
 void matches(void);
 void route(void);
-void trips(unsigned first, unsigned count, const char *timing, double noise_mv, bool lumped);
-void cards(unsigned id, const char *timing, double noise_mv, bool lumped);
+void trips(unsigned first, unsigned count, const char *timing, Conditions scene);
+void cards(unsigned id, const char *timing, Conditions scene);
 void play_heading(void);
 void itinerary(const Fixture *fixture, Service service, const char *name, unsigned point);
-Fixture draw(unsigned i, bool right, bool fringe, bool lumped, double noise_mv);
+Fixture draw(unsigned i, bool right, bool fringe, Conditions scene);

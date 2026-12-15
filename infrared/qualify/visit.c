@@ -162,6 +162,18 @@ static void together(Visitor *v) {
     threaded(pthread_join(thread, NULL));
     for (unsigned i = 0; i < 2; ++i) {
         observe(&v[i], &v[i ^ 1]);
+        // From the successful handshake, a visit is 26 whole writes
+        // in each direction. Match their contents and order even after
+        // a long search with unrelated traffic.
+        if (v[0].score.accepted && v[1].score.accepted) {
+            Visitor *tx = &v[i], *rx = &v[i ^ 1];
+            assert(tx->sent >= 26 && rx->received >= 26);
+            for (unsigned k = 1; k <= 26; ++k) {
+                const Message *a = &tx->tx[tx->sent - k], *b = &rx->rx[rx->received - k];
+                assert(a->n == b->n && !memcmp(a->bytes, b->bytes, a->n) &&
+                       "Deliver the successful handshake and every game message intact");
+            }
+        }
         for (unsigned j = 0; j < room.published[i]; ++j)
             free(room.queue[i][j].pulse);
     }
@@ -169,7 +181,7 @@ static void together(Visitor *v) {
     threaded(pthread_mutex_destroy(&room.lock));
 }
 
-void visits(unsigned first, unsigned count, const char *cost, double noise_mv, bool lumped,
+void visits(unsigned first, unsigned count, const char *cost, Conditions scene,
             bool mounted) {
     puts("trial,price,cm,x,y,yaw,dc,drift,stagger,original,original_extra,original_ms,"
          "left,right,probes,wrong,invalid,request_ms,elapsed_ms,tx_left,tx_right,g5_left,g5_right,rx_"
@@ -182,9 +194,9 @@ void visits(unsigned first, unsigned count, const char *cost, double noise_mv, b
         bool reverse = mounted ? step >= count : right_first(i);
         Visitor *v = calloc(2, sizeof(*v));
         assert(v);
-        Fixture a = draw(i, false, false, lumped, noise_mv);
+        Fixture a = draw(i, false, false, scene);
         unsigned partner = partner_index(i);
-        Fixture b = draw(partner, true, false, lumped, noise_mv);
+        Fixture b = draw(partner, true, false, scene);
         if (mounted) {
             a.path = placement(i - first);
             a.path.program_us = 5000;
@@ -193,7 +205,7 @@ void visits(unsigned first, unsigned count, const char *cost, double noise_mv, b
         }
         // Positive stagger puts the left player on air first. On the
         // reference placements change only the order of arrivals.
-        if (reverse) {
+        if (!scene.scheduled && reverse) {
             a.launch += a.path.stagger;
             a.path.stagger = -a.path.stagger;
         }
@@ -235,12 +247,15 @@ void visits(unsigned first, unsigned count, const char *cost, double noise_mv, b
         bool clean = l.accepted && r.accepted && probes == 2 && !wrong && !invalid && l.tx == 27 &&
                      r.tx == 27 && v[reverse].received == 27 && v[!reverse].received == 26 &&
                      !v[0].missed && !v[1].missed;
-        if (control.complete && !control.retries && !clean)
-            ++losses;
+        if (scene.scheduled || scene.moving)
+            losses += control.complete && !(l.accepted && r.accepted);
+        else
+            losses += control.complete && !control.retries && !clean;
         if (mounted)
             assert(control.complete && !control.retries && clean &&
                    "Match both original walkers in one exchange on two mounted Sticks");
         free(v);
     }
-    fprintf(stderr, "%u losses against first-attempt originals in %u meetings.\n", losses, trials);
+    fprintf(stderr, "%u losses against %s originals in %u meetings.\n", losses,
+            scene.scheduled || scene.moving ? "searching" : "first-attempt", trials);
 }

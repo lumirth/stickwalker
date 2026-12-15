@@ -17,6 +17,7 @@ pub const ALL: &[(&str, fn())] = &[
     ("shade", shade),
     ("twins", twins),
     ("simultaneous", simultaneous),
+    ("approach", || two_players(175 * MS, true)),
     ("walk", walk),
     ("visitors", visitors),
     ("interrupted", interrupted),
@@ -38,7 +39,7 @@ fn blank() {
     assert!(home.iter().any(|p| *p != home[0]));
     let before = stick.export();
     assert!(!save::registered(&before));
-    stick.infrared(0x32, 0);
+    stick.cancel_upload(0x32);
     save::same_game(&before, &stick.retained());
     stick.report("cancelled", 0, false);
     save::same_game(&before, &stick.export());
@@ -245,6 +246,19 @@ fn silent(empty: bool) {
     let mut stick = Device::paired();
     if empty {
         stick.socket.set(optical::Contact::Empty);
+    } else {
+        stick.socket.set(optical::Contact::Fitted(optical::Scene {
+            dc: 100.,
+            noise: 2.,
+            coupling: optical::Coupling {
+                first_us: 37.,
+                period_us: 1000.,
+                width_us: 16.,
+                edge_fc: -100.,
+                level_mv: 10.,
+            },
+            ..Default::default()
+        }));
     }
     let home = course(&stick, "silent-home");
     let before = stick.export();
@@ -257,6 +271,22 @@ fn silent(empty: bool) {
     language::expect(&frame, home, language::ALONE);
     stick.press(FRONT);
     assert_eq!(course(&stick, "after-silence"), home);
+    if !empty {
+        // Reopen from the same game, with the room now bright and the
+        // cartridge present. It should get our status on the first probe.
+        stick.press(FRONT);
+        let outcome = stick.exchange_light(
+            SEND,
+            4,
+            optical::Scene {
+                dc: 490.,
+                noise: 2.,
+                ..Default::default()
+            },
+        );
+        outcome.verify_traffic(&before, stick.report("after-silence", 3, false));
+        save::same_game(&before, &stick.export());
+    }
 }
 
 fn connect() {
@@ -334,7 +364,7 @@ fn pair() {
     // Cancel partway through the upload. Let the player try again
     // directly from the unpaired screen, without a power cycle.
     let initial = stick.retained();
-    stick.infrared(SEND, 0);
+    stick.cancel_upload(SEND);
     save::same_game(&initial, &stick.retained());
     let after = finish(&mut stick, SEND, "paired", Default::default());
     assert_eq!(after[0x8f00], 25);
@@ -904,16 +934,16 @@ fn sleep_wake() {
 }
 
 fn twins() {
-    two_players(30 * MS);
+    two_players(30 * MS, false);
 }
 
 // Same issue rate, calibration, UI and button time. Both emit their first
 // probe at once. Only the identities break symmetry in the second round.
 fn simultaneous() {
-    two_players(0);
+    two_players(0, false);
 }
 
-fn two_players(stagger: u64) {
+fn two_players(stagger: u64, moving: bool) {
     let simultaneous = stagger == 0;
     let scenes = [
         optical::Scene {
@@ -960,11 +990,20 @@ fn two_players(stagger: u64) {
                 d.press(FRONT);
                 d.cable(false);
                 d.run(90);
-                let sent = d.meet(scenes[i], target, stagger * i as u64, i == 1);
+                let mut setup = scenes[i];
+                if moving {
+                    setup.turn = optical::Turn {
+                        start_us: 225_000.,
+                        degrees: 65.,
+                    };
+                }
+                let sent = d.meet(setup, target, stagger * i as u64, i == 1);
                 let durable = d.retained();
                 d.cable(true);
                 let after = d.export();
-                let scene = if simultaneous {
+                let scene = if moving {
+                    "approach"
+                } else if simultaneous {
                     "simultaneous"
                 } else {
                     "friends"
@@ -973,7 +1012,7 @@ fn two_players(stagger: u64) {
                 save::same_game(&durable, &after);
                 d = d.cold_start();
                 save::same_game(&after, &d.export());
-                if !simultaneous {
+                if !simultaneous && !moving {
                     // With the other player leading, encounter history
                     // must survive across the power loss on both devices.
                     let home = course(&d, &format!("reboot-{i}"));
@@ -1012,6 +1051,11 @@ fn two_players(stagger: u64) {
             [27, 28],
             "One repeat breaks the tie while the other Stick listens"
         );
+    } else if moving {
+        assert!(
+            sends[0] > 27,
+            "Both people must be searching before they come into view"
+        );
     } else {
         assert_eq!(sends, [27, 27], "One probe per Stick");
     }
@@ -1023,8 +1067,12 @@ fn two_players(stagger: u64) {
         } else {
             1
         };
-        logs[0].verify_peer(&other[0], simultaneous || i == 0, probes);
-        if !simultaneous {
+        if moving {
+            logs[0].verify_approach(&other[0]);
+        } else {
+            logs[0].verify_peer(&other[0], simultaneous || i == 0, probes);
+        }
+        if !simultaneous && !moving {
             logs[1].verify_peer(&other[1], i == 1, 1);
         }
         optical::verify_guest(before, after, &both[1 - i].0);
