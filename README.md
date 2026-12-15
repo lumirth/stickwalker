@@ -21,9 +21,9 @@ Hold Power for 1.5 seconds when the screen is on to open **Stick Settings**. Sel
 
 ## Connect
 
-Aim the photodiode at the DS Game Card, the top of the Pokéwalker, or the other Stick's photodiode. Start about 5 cm apart.
+From about 5 cm away, aim the photodiode at the DS Game Card or the other Stick's photodiode. Hold a Pokéwalker a little closer and aim at the window on top.
 
-![Align the photodiode with the Game Card in the back of the DS, the infrared window on the Pokéwalker, or the other photodiode. The two Sticks sit slightly offset.](docs/images/connect.svg)
+![The Game Card sits below the DS hinge. The Pokéwalker is closer to the Stick. The two Sticks are offset so their photodiodes line up.](docs/images/connect.svg)
 
 In HeartGold or SoulSilver, choose **Connect to Pokéwalker** and follow the prompts. When the DS is ready, press Center on the Stick to pair it. If it's already paired, choose **Connect** from the Stick's menu.
 

@@ -13,6 +13,33 @@ from tools import lint_text, sources
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_connect_drawing(self):
+        """Compare the case dimensions and the gaps between infrared ports in mm."""
+        drawing = ET.parse(sources.ROOT / "docs/images/connect.svg")
+        parts = {node.get("id"): node for node in drawing.iter()}
+        for case, width, height in (("ds-case", 133, 73.9), ("stick-case", 24, 48)):
+            size = tuple(float(parts[case].get(key)) for key in ("width", "height"))
+            self.assertEqual(size, (width, height), f"Draw {case} at {width} × {height} mm")
+        self.assertEqual(
+            2 * float(parts["walker-case"].get("r")), 48,
+            "Draw the Pokéwalker as wide as the StickS3 case is long",
+        )
+
+        gaps = {}
+        for panel in drawing.findall(".//{*}g[{*}use]"):
+            ports = {use.get("href"): use for use in panel.findall("{*}use")}
+            stick = ports.pop("#stick")
+            for name, peer in ports.items():
+                self.assertEqual(
+                    float(peer.get("x", 0)), float(stick.get("x", 0)),
+                    f"Line up the Stick's diode with the infrared port on {name}",
+                )
+                gaps[name] = float(stick.get("y", 0)) - float(peer.get("y", 0))
+        self.assertTrue(
+            0 < gaps["#walker"] < min(gaps["#ds"], gaps["#other-stick"]),
+            "Show the Pokéwalker closer than the DS or the other Stick",
+        )
+
     def test_trim_drawing(self):
         """Measure the two lead profiles in mm before the illustration is scaled."""
         path = sources.ROOT / "crates/sw-desktop/assets/diode-trim.svg"
