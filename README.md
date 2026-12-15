@@ -33,9 +33,9 @@ Hold Power for 1.5 seconds when the screen is on to open **Stick Settings**. [Tr
 
 ## Inside Stickwalker
 
-How does a digital pin see a change of a few millivolts? A resistor can
-make the pin go low even in darkness. The Stick measures how much
-earlier it goes low in the light. [Follow one flash from the diode
+How does a digital pin see a change of a few millivolts? The Stick
+can switch on an internal resistor to make the pin go low even in
+darkness. It measures how much earlier the pin goes low in the light. [Follow one flash from the diode
 to a trade](infrared/README.md) or [compare a Stick with an original
 walker](infrared/qualification.md).
 

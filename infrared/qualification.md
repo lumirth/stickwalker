@@ -276,7 +276,7 @@ bank, last stop to first release, RMT light, visible game, reports and
 durable saves. A long decode after an early page and a late reply to
 the last one cost the same CPU time but have different deadlines.
 
-Use the [cycle observer](../sim/README.md#two-views-of-a-conversation)
+Use the [cycle observer](../sim/README.md#reading-the-clocks)
 on `ir_decode`. Divide the time inside the compiled reader by the
 number of banks it retained. The second number in each pair is the
 largest mean for **one reply**. A round spans one Stick transmission
@@ -295,10 +295,11 @@ G5 release took at most 50 µs nominal and 57 µs slow here. The [trade with an 
 EEPROM](peers.md#how-long-do-we-have) gave as little as 122.45 µs before a reply.
 
 The weak walker costs **fewer** ticks per bank on the slower machine.
-The two schedules place different reads on the same pulse. More
-distinct evidence can save the reader a search. Use 180 and 360 cycles per bank to
-estimate decoding time across thousands of visits. Check deadlines on the
-compiled game, where a single difficult reply can cost much more.
+The two schedules place different reads on the same pulse. If the
+result is easier to interpret, the reader can finish in fewer
+instructions. Use 180 and 360 cycles per bank to estimate decoding
+time across thousands of visits. Check deadlines on the compiled
+game, where a single difficult reply can cost much more.
 
 ## What changes when a player swaps devices?
 
