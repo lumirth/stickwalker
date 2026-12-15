@@ -43,7 +43,7 @@ impl StickView {
             let result = match action {
                 FileAction::Export | FileAction::Report(_) => {
                     let name = if matches!(action, FileAction::Report(_)) {
-                        "Connect report.html"
+                        "stickwalker-trace.html"
                     } else {
                         "eeprom.bin"
                     };

@@ -98,7 +98,7 @@ impl Summary {
             let mut request = self.start_us.to_le_bytes().to_vec();
             request.extend((data.len() as u32).to_le_bytes());
             let bytes = page(&request)
-                .context("Couldn’t read this attempt. Try exporting the latest report.")?;
+                .context("Couldn’t read this attempt. Try saving the latest trace.")?;
             ensure!(
                 !bytes.is_empty() && bytes.len() <= size - data.len(),
                 "{SHORT}"

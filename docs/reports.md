@@ -4,7 +4,7 @@ A report answers three different questions. How far did the game get?
 What bytes did the Stick send and hear? Which observations led the reader to its
 decision?
 
-[Export the attempt from Desktop](../crates/sw-desktop/README.md#diagnostics)
+[Save a trace from Desktop](../crates/sw-desktop/README.md#diagnostics)
 and open the HTML file. Everything it uses travels in that file.
 
 ## Follow the turns
@@ -119,7 +119,7 @@ Use the firmware revision in the report. With Python 3 and a C compiler
 on macOS or Linux, run from the repository root.
 
 ```sh
-python3 tools/replay.py "Connect report.html"
+python3 tools/replay.py stickwalker-trace.html
 ```
 
 The tool reads the embedded JSON without running the viewer. It

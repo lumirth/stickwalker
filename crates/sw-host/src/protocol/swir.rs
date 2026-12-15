@@ -3,7 +3,7 @@ use anyhow::ensure;
 use anyhow::{Context, Result};
 
 pub const MAX_BYTES: usize = 88 + 16 + 192 * 30 + 65536 + 16384 * 2;
-pub const SHORT: &str = "The Connect report is incomplete. Export it again from Diagnostics.";
+pub const SHORT: &str = "The trace is incomplete. Save it again from Diagnostics.";
 
 pub fn u16le(b: &[u8]) -> u16 {
     u16::from_le_bytes([b[0], b[1]])

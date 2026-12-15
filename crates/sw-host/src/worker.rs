@@ -465,7 +465,7 @@ impl WorkerState<'_> {
         if work.operation.is_some() {
             self.state.status = match work.command {
                 Command::Export(_) => Some("Exporting EEPROM…".into()),
-                Command::ExportReport(..) => Some("Exporting Connect report…".into()),
+                Command::ExportReport(..) => Some("Saving trace…".into()),
                 Command::Import(_) => Some("Importing EEPROM…".into()),
                 _ => None,
             };

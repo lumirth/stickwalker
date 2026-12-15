@@ -16,8 +16,8 @@ body:
   - type: textarea
     id: evidence
     attributes:
-      label: Screenshots, logs or a Connect report
+      label: Screenshots, logs or a trace
       description: |
         For Connect, tell us which devices you used, about how far apart they were and what both screens showed.
-        Before trying again or restarting, open Stickwalker Desktop and choose Device → Diagnostics → Export Report…
+        Before trying again or restarting, open Stickwalker Desktop and choose Device → Diagnostics → Save Trace…
         Attach the HTML in a ZIP if you can. We can replay the Stick’s reading from it.

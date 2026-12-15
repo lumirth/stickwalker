@@ -110,7 +110,7 @@ impl Render for Diagnostics {
                         div().debug_selector(|| "export-report".into()).child(
                             Button::new("export")
                                 .small()
-                                .label("Export Report…")
+                                .label("Save Trace…")
                                 .disabled(device.locked() || summary.is_none())
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     this.device.update(cx, |v, cx| {

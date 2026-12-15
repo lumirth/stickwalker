@@ -3,7 +3,7 @@
 Use [Issues](https://github.com/lumirth/stickwalker/issues) for bugs and
 proposals. For a device problem, include the firmware version and what
 you did. For a Connect problem, tell us what **both screens** showed.
-Before trying again or restarting, [export the report](crates/sw-desktop/README.md#diagnostics)
+Before trying again or restarting, [save a trace](crates/sw-desktop/README.md#diagnostics)
 from Desktop. The Stick keeps the latest attempt.
 
 ## Find the code and run a check

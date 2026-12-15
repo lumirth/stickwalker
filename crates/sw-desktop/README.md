@@ -30,7 +30,7 @@ You can open **Diode Guide** before connecting the Stick. The three tabs show wh
 
 ## Diagnostics
 
-Open **Device → Diagnostics** to see the last connection on the selected Stick. Choose **Export Report…** before another attempt or a restart. The Stick keeps the latest attempt in memory, including during ordinary screen sleep. You can connect the USB cable after playing.
+Open **Device → Diagnostics** to see the last connection on the selected Stick. Choose **Save Trace…** before another attempt or a restart. The Stick keeps the latest attempt in memory, including during ordinary screen sleep. You can connect the USB cable after playing.
 
 Open the HTML file in a browser. Pick a turn to inspect the packet, or zoom in on the retained G5 readings. To help investigate an [issue](https://github.com/lumirth/stickwalker/issues), include the report, what you were trying to do and what the other screen showed. **Copy Details** gives you a short summary including any unexpected restarts. See [reading a report](../../docs/reports.md) to replay it offline.
 

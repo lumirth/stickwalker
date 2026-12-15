@@ -13,8 +13,8 @@ can leave only one player with a reward. Desktop’s report shows what
 the Stick kept. If the game says you already met, it remembers that
 friend. Resetting the walker erases its pairing and progress.
 
-**Export the attempt.** Before you try again or restart, plug the Stick
-into USB and choose **Device → Diagnostics → Export Report…** in
+**Save a trace.** Before you try again or restart, plug the Stick
+into USB and choose **Device → Diagnostics → Save Trace…** in
 Stickwalker Desktop. The offline HTML file shows the exchange,
 calibration and the readings behind one decision. Include it with
 what you tried and what both screens showed when [reporting a problem](https://github.com/lumirth/stickwalker/issues).
