@@ -137,12 +137,7 @@ fn opening_the_firmware_picker_or_quitting_cancels_a_waiting_install(cx: &mut Te
             v.show_state(4, w, cx);
             v.preview = None;
             v.state.firmware = None;
-            v.await_firmware(
-                v.state.connection.target().unwrap(),
-                Command::CleanInstall,
-                reply,
-                cx,
-            );
+            v.await_firmware(v.attachment().unwrap(), Command::CleanInstall, reply, cx);
             v.refresh_shell(cx);
             assert!(v.editable());
             assert!(!cx.global::<crate::AppState>().menu.can_install);
@@ -159,12 +154,7 @@ fn opening_the_firmware_picker_or_quitting_cancels_a_waiting_install(cx: &mut Te
     cx.update_window(handle, |_, _, cx| {
         view.update(cx, |v, cx| {
             assert!(v.pending_install.is_none() && v.local_error.is_none());
-            v.await_firmware(
-                v.state.connection.target().unwrap(),
-                Command::Update,
-                reply,
-                cx,
-            );
+            v.await_firmware(v.attachment().unwrap(), Command::Update, reply, cx);
             v.request_exit(PendingExit::Quit, cx);
             assert_eq!(v.exit, ExitState::Exiting(PendingExit::Quit));
         });
@@ -410,7 +400,11 @@ fn firmware_versions_window_and_downgrade_confirmation(cx: &mut TestAppContext) 
 
     cx.update_window(window, |_, w, cx| {
         view.update(cx, |v, cx| {
-            v.request_version_install(Version::new(0, 1, 0), w, cx);
+            v.confirm_firmware(
+                super::install::Choice::Catalog(Version::new(0, 1, 0)),
+                w,
+                cx,
+            );
         });
     })
     .unwrap();
@@ -476,6 +470,23 @@ fn dropping_a_swfw_bundle_prompts_and_rejects_corrupt_files(cx: &mut TestAppCont
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     cx.update(|cx| assert!(view.read(cx).local_error.is_none()));
+
+    // The same USB path and identity can return while the background load
+    // is still in flight. The new session never selected a package.
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            let attached = v.state.clone();
+            v.handle_dropped_paths(std::slice::from_ref(&valid_path), w, cx);
+            v.receive(Presentation::default(), w, cx);
+            v.receive(attached, w, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !cx.has_pending_prompt(),
+        "Discard a dropped package after a reconnect"
+    );
 
     let bad_path = dir.path().join("corrupt.swfw");
     std::fs::write(&bad_path, b"PK\x03\x04not-a-valid-bundle").unwrap();
@@ -617,4 +628,43 @@ fn guide_works_before_usb_setup_and_after_connecting(cx: &mut TestAppContext) {
         click(&mut ui, "guide-done");
         assert_eq!(cx.windows(), vec![window], "Done closes only the guide");
     }
+}
+
+#[gpui_kit::test]
+fn a_download_cannot_authorize_an_install_on_a_new_attachment(cx: &mut TestAppContext) {
+    use host::worker::{Command, Presentation};
+    let (handle, view) = open_device(cx);
+    let (download, reply) = async_channel::bounded(1);
+    let connected = cx
+        .update_window(handle, |_, w, cx| {
+            view.update(cx, |v, cx| {
+                v.show_state(4, w, cx);
+                v.preview = None;
+                let connected = v.state.clone();
+                v.wait_for_install(
+                    v.attachment().unwrap(),
+                    async move { reply.recv().await.map_err(|e| e.to_string()) },
+                    cx,
+                );
+                // Complete the download while USB is busy. Approval must remain
+                // cancellable until the command has actually gone to the worker.
+                v.state.hardware_busy = true;
+                download.try_send(Command::Update).unwrap();
+                connected
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            assert!(v.pending_install.is_some());
+            v.receive(Presentation::default(), w, cx);
+            v.receive(connected, w, cx);
+            assert!(
+                v.pending_install.is_none() && v.local_error.is_none(),
+                "Discard an install approval when its Stick disconnects"
+            );
+        })
+    })
+    .unwrap();
 }

@@ -1,13 +1,16 @@
 mod diagnostics;
+mod files;
 mod guide;
 mod install;
+mod palette;
 pub(crate) mod render;
 #[cfg(all(test, debug_assertions))]
 mod tests;
+mod versions;
+use crate::palette_window::PaletteEditor;
 use crate::palette_window::selector::{PaletteSelected, PaletteSelector};
-use crate::palette_window::{PaletteAction, PaletteChanged, PaletteEditor};
 use crate::updater::{AppUpdate, Updates};
-use crate::versions_window::{VersionEvent, VersionsWindow};
+use crate::versions_window::VersionsWindow;
 use crate::*;
 
 use host::worker::{Command, ConnectionState, Presentation, Worker};
@@ -37,6 +40,24 @@ enum ExitState {
 enum CheckFeedback {
     App,
     Firmware,
+}
+
+// Identity alone cannot distinguish two attachments to a reused port.
+// Keep the epoch from the moment the user initiated an asynchronous action.
+struct Attachment {
+    target: host::worker::DeviceTarget,
+    epoch: u64,
+}
+
+impl Attachment {
+    fn current(&self, view: &StickView) -> bool {
+        self.epoch == view.connection_epoch
+            && view
+                .state
+                .connection
+                .target()
+                .is_some_and(|current| self.target.matches(&current))
+    }
 }
 
 pub struct StickView {
@@ -376,6 +397,13 @@ impl StickView {
         self.finish_exit(cx);
         cx.notify();
     }
+    fn attachment(&self) -> Option<Attachment> {
+        Some(Attachment {
+            target: self.state.connection.target()?,
+            epoch: self.connection_epoch,
+        })
+    }
+
     pub(super) fn locked(&self) -> bool {
         self.state.hardware_busy
             || self.worker.hardware_busy.load(Ordering::SeqCst)
@@ -466,145 +494,6 @@ impl StickView {
         }
         self.refresh_shell(cx);
     }
-    pub(super) fn files(
-        &mut self,
-        action: FileAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.clear_local_error(cx);
-        let access = self.state.connection.access();
-        let available = match action {
-            FileAction::Package => access.can_install(),
-            FileAction::Export => access == DeviceAccess::Ready,
-            FileAction::Report(_) | FileAction::Import => access.can_write_save(),
-        };
-        if self.locked() || !available {
-            return;
-        }
-        if matches!(action, FileAction::Package) {
-            self.pending_install = None;
-            self.refresh_shell(cx);
-        }
-        let directory = directories::UserDirs::new()
-            .map(|dirs| dirs.document_dir().unwrap_or(dirs.home_dir()).to_owned())
-            .unwrap_or_default();
-        let target = self.state.connection.target();
-        let epoch = self.connection_epoch;
-        cx.spawn_in(window, async move |view, cx| {
-            let result = match action {
-                FileAction::Export | FileAction::Report(_) => {
-                    let name = if matches!(action, FileAction::Report(_)) {
-                        "Connect report.html"
-                    } else {
-                        "eeprom.bin"
-                    };
-                    let Ok(prompt) =
-                        cx.update(|_, cx| cx.prompt_for_new_path(&directory, Some(name)))
-                    else {
-                        return;
-                    };
-                    prompt.await
-                }
-                _ => {
-                    let Ok(prompt) = cx.update(|_, cx| {
-                        cx.prompt_for_paths(PathPromptOptions {
-                            files: true,
-                            directories: false,
-                            multiple: false,
-                            prompt: Some(
-                                match action {
-                                    FileAction::Import => "Import EEPROM",
-                                    _ => "Open Firmware (.swfw or firmware.json)",
-                                }
-                                .into(),
-                            ),
-                        })
-                    }) else {
-                        return;
-                    };
-                    prompt
-                        .await
-                        .map(|r| r.map(|p| p.and_then(|p| p.into_iter().next())))
-                }
-            };
-            if let Ok(Ok(Some(path))) = result {
-                let image = if matches!(action, FileAction::Import) {
-                    let source = path.clone();
-                    Some(
-                        cx.background_executor()
-                            .spawn(async move { host::save::EepromImage::load(&source) })
-                            .await,
-                    )
-                } else {
-                    None
-                };
-                let package = if matches!(action, FileAction::Package) {
-                    let source = path.clone();
-                    Some(
-                        cx.background_executor()
-                            .spawn(async move { host::release::Package::open(&source) })
-                            .await,
-                    )
-                } else {
-                    None
-                };
-                let _ = view.update_in(cx, |view, window, cx| {
-                    if view.locked()
-                        || target != view.state.connection.target()
-                        || epoch != view.connection_epoch
-                    {
-                        return;
-                    }
-                    if let FileAction::Report(summary) = action {
-                        view.send(Command::ExportReport(path, summary));
-                        return;
-                    }
-                    match (image, package) {
-                        (Some(Ok(image)), _) => {
-                            let name = path.file_name().unwrap_or_default().to_string_lossy();
-                            let mac = view
-                                .state
-                                .connection
-                                .info()
-                                .and_then(|info| host::save::parse_mac(&info.mac));
-                            let needs_rekey_choice = mac.is_some_and(|mac| {
-                                !host::save::is_own_device_id(image.device_id(), mac)
-                            });
-                            if needs_rekey_choice {
-                                view.confirm_import(&name, image, mac.unwrap(), window, cx);
-                            } else {
-                                let command = Command::Import(image);
-                                if command.allowed(&view.state.connection) {
-                                    view.confirm(
-                                        "Replace current save?",
-                                        &format!("Import “{name}” onto {}.", view.device_label()),
-                                        "Import",
-                                        command,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }
-                        }
-                        (Some(Err(error)), _) | (_, Some(Err(error))) => {
-                            view.local_error = Some(error.to_string());
-                            cx.notify();
-                        }
-                        (_, Some(Ok(package))) => view.confirm_package(package, window, cx),
-                        _ => view.send(Command::Export(path)),
-                    }
-                });
-            } else if let Ok(Err(error)) = result {
-                let _ = view.update(cx, |view, cx| {
-                    view.local_error = Some(error.to_string());
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     pub(super) fn reset(&mut self, erase: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.clear_local_error(cx);
         let command = if erase {
@@ -635,363 +524,6 @@ impl StickView {
             cx,
         );
     }
-    fn confirm_package(
-        &self,
-        package: host::release::Package,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let info = self.state.connection.info();
-        let installed_same = info.is_some_and(|i| i.build == package.build());
-        let downgrade =
-            info.is_some_and(|i| host::flash::is_downgrade(&i.version, &package.manifest.version));
-        let artwork_note = if package.manifest.artwork.as_deref() == Some("rom") {
-            "Includes custom ROM artwork. "
-        } else {
-            ""
-        };
-        let title = if downgrade {
-            format!(
-                "Downgrade to {} on {}?",
-                package.manifest.version,
-                self.device_label()
-            )
-        } else {
-            format!(
-                "Install {} on {}?",
-                package.manifest.version,
-                self.device_label()
-            )
-        };
-        let detail = if matches!(self.state.connection, ConnectionState::Unmanaged { .. }) {
-            format!("{artwork_note}{REPLACES_SOFTWARE}")
-        } else if downgrade {
-            let current = info.map(|i| i.version.as_str()).unwrap_or_default();
-            format!(
-                "{artwork_note}Downgrades Stickwalker from {current} to {}. All firmware images will be written; your save and settings are kept for compatible SWK6 storage.",
-                package.manifest.version
-            )
-        } else if installed_same {
-            format!(
-                "{artwork_note}This build is already on the Stick. Your save and settings are kept."
-            )
-        } else {
-            format!("{artwork_note}Your save and settings are kept.")
-        };
-        self.confirm(
-            &title,
-            &detail,
-            if downgrade { "Downgrade" } else { "Install" },
-            Command::InstallPackage(Box::new(package)),
-            w,
-            cx,
-        );
-    }
-
-    pub(super) fn handle_drop(
-        &mut self,
-        paths: &ExternalPaths,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_dropped_paths(paths.paths(), window, cx);
-    }
-
-    pub(super) fn handle_dropped_paths(
-        &mut self,
-        paths: &[std::path::PathBuf],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = paths.iter().find(|p| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
-                let lower = name.to_ascii_lowercase();
-                lower.ends_with(".swfw") || lower == "firmware.json"
-            })
-        }) else {
-            return;
-        };
-        self.clear_local_error(cx);
-        if self.locked() || !self.state.connection.access().can_install() {
-            return;
-        }
-        self.pending_install = None;
-        self.refresh_shell(cx);
-        let source = path.clone();
-        let target = self.state.connection.target();
-        cx.spawn_in(window, async move |view, cx| {
-            let loaded = cx
-                .background_executor()
-                .spawn(async move { host::release::Package::open(&source) })
-                .await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                if view.locked() || target != view.state.connection.target() {
-                    return;
-                }
-                match loaded {
-                    Ok(package) => view.confirm_package(package, window, cx),
-                    Err(error) => {
-                        view.local_error = Some(error.to_string());
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn open_versions(&mut self, cx: &mut Context<Self>) {
-        self.clear_local_error(cx);
-        if self.locked() {
-            return;
-        }
-        if let Some((handle, _)) = self.versions.clone()
-            && handle.update(cx, |_, w, _| w.activate_window()).is_ok()
-        {
-            return;
-        }
-        let snapshot = self.state.clone();
-        let locked = self.locked();
-        let owner = self.window;
-        match gpui_kit::open_window(crate::versions_window::window_options(cx), cx, |w, cx| {
-            cx.new(|cx| VersionsWindow::new(snapshot, locked, owner, w, cx))
-        }) {
-            Ok((handle, versions)) => {
-                self._versions_subscription = Some(cx.subscribe(
-                    &versions,
-                    |v, _, event: &VersionEvent, cx| match event {
-                        VersionEvent::Refresh => {
-                            if !v.locked() && !v.state.checking_firmware {
-                                v.clear_local_error(cx);
-                                v.latest_check = CheckFeedback::Firmware;
-                                v.send(Command::CheckFirmware);
-                                cx.notify();
-                            }
-                        }
-                        VersionEvent::OpenLocal => {
-                            let main_window = v.window;
-                            let entity = cx.weak_entity();
-                            cx.defer(move |cx| {
-                                let _ = main_window.update(cx, |_, w, cx| {
-                                    w.activate_window();
-                                    let _ = entity
-                                        .update(cx, |v, cx| v.files(FileAction::Package, w, cx));
-                                });
-                            });
-                        }
-                        VersionEvent::Select(version) => {
-                            let version = version.clone();
-                            let main_window = v.window;
-                            let entity = cx.weak_entity();
-                            cx.defer(move |cx| {
-                                let _ = main_window.update(cx, |_, w, cx| {
-                                    w.activate_window();
-                                    let _ = entity.update(cx, |v, cx| {
-                                        v.request_version_install(version, w, cx)
-                                    });
-                                });
-                            });
-                        }
-                    },
-                ));
-                self.versions = Some((handle, versions));
-                if self.state.catalog.is_empty() && !self.state.checking_firmware {
-                    self.latest_check = CheckFeedback::Firmware;
-                    self.send(Command::CheckFirmware);
-                }
-            }
-            Err(error) => {
-                self.local_error = Some(error.to_string());
-                cx.notify();
-            }
-        }
-    }
-
-    pub(super) fn request_version_install(
-        &mut self,
-        version: host::release::Version,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.clear_local_error(cx);
-        if self.locked() || !self.state.connection.access().can_install() {
-            return;
-        }
-        let info = self.state.connection.info();
-        let downgrade = info.is_some_and(|i| host::flash::is_downgrade(&i.version, &version));
-        let reinstall = info
-            .and_then(|i| host::release::Version::parse(&i.version).ok())
-            .is_some_and(|v| v == version);
-        let unmanaged = matches!(self.state.connection, ConnectionState::Unmanaged { .. });
-        let target = self.state.connection.target();
-        let epoch = self.connection_epoch;
-        let cached = self
-            .state
-            .catalog
-            .iter()
-            .any(|row| row.version == version && row.cached);
-
-        let title = if downgrade {
-            format!("Downgrade to {version} on {}?", self.device_label())
-        } else if reinstall {
-            format!("Reinstall {version} on {}?", self.device_label())
-        } else if unmanaged {
-            format!("Install {version} on {}?", self.device_label())
-        } else {
-            format!("Update to {version} on {}?", self.device_label())
-        };
-        let detail = if unmanaged {
-            REPLACES_SOFTWARE.to_owned()
-        } else if downgrade {
-            let current = info.map(|i| i.version.as_str()).unwrap_or_default();
-            format!(
-                "Downgrades Stickwalker from {current} to {version}. All firmware images will be written; your save and settings are kept for compatible SWK6 storage."
-            )
-        } else if reinstall {
-            "Reinstalls this firmware version. Your save and settings are kept.".into()
-        } else {
-            "Updates Stickwalker to this version. Your save and settings are kept.".into()
-        };
-        let action_btn = if downgrade {
-            "Downgrade"
-        } else if reinstall {
-            "Reinstall"
-        } else if unmanaged {
-            "Install"
-        } else {
-            "Update"
-        };
-
-        let answer = w.prompt(
-            PromptLevel::Warning,
-            &title,
-            Some(&detail),
-            &["Cancel", action_btn],
-            cx,
-        );
-        cx.spawn_in(w, async move |view, cx| {
-            if answer.await != Ok(1) {
-                return;
-            }
-            let _ = view.update(cx, |v, cx| {
-                if !target
-                    .as_ref()
-                    .zip(v.state.connection.target().as_ref())
-                    .is_some_and(|(expected, current)| expected.matches(current))
-                    || epoch != v.connection_epoch
-                    || v.locked()
-                    || !v.state.connection.access().can_install()
-                {
-                    return;
-                }
-                if cached {
-                    if let Err(error) = v.worker.commands.send(
-                        v.state.connection.target(),
-                        Command::InstallVersion(version),
-                    ) {
-                        v.local_error = Some(error.to_string());
-                        v.refresh_shell(cx);
-                    }
-                } else if let Some(dev_target) = v.state.connection.target() {
-                    let (ready_tx, ready_rx) = async_channel::bounded(1);
-                    if let Err(error) = v.worker.commands.send(
-                        None,
-                        Command::DownloadVersion {
-                            version: version.clone(),
-                            ready: ready_tx,
-                        },
-                    ) {
-                        v.local_error = Some(error.to_string());
-                        v.refresh_shell(cx);
-                        return;
-                    }
-                    v.latest_check = CheckFeedback::Firmware;
-                    v.state.status = Some(format!("Downloading firmware {version}…"));
-                    v.refresh_shell(cx);
-                    cx.spawn(async move |view, cx| {
-                        let outcome = ready_rx.recv().await;
-                        let _ = view.update(cx, |v, cx| {
-                            v.state.status = None;
-                            match outcome {
-                                Ok(Ok(pkg)) => {
-                                    if v.state
-                                        .connection
-                                        .target()
-                                        .is_some_and(|cur| dev_target.matches(&cur))
-                                        && !v.locked()
-                                    {
-                                        v.send(Command::InstallPackage(pkg));
-                                    }
-                                }
-                                Ok(Err(err)) => {
-                                    v.local_error = Some(err);
-                                }
-                                Err(_) => {
-                                    v.local_error = Some(
-                                        "Couldn’t download firmware. Check your connection or open a local .swfw file."
-                                            .into(),
-                                    );
-                                }
-                            }
-                            v.refresh_shell(cx);
-                        });
-                    })
-                    .detach();
-                }
-            });
-        })
-        .detach();
-    }
-    fn confirm_import(
-        &self,
-        name: &str,
-        mut image: host::save::EepromImage,
-        mac: [u8; 6],
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = self.state.connection.target();
-        let epoch = self.connection_epoch;
-        let detail = format!(
-            "Import “{name}” onto {}. Keep the file's hardware ID for a backup or retail dump, or assign this Stick's ID if cloning a save across Sticks.",
-            self.device_label()
-        );
-        let answer = w.prompt(
-            PromptLevel::Warning,
-            "Replace current save?",
-            Some(&detail),
-            &[
-                gpui::PromptButton::new("Import as-is"),
-                gpui::PromptButton::new("Use this Stick's ID"),
-                gpui::PromptButton::cancel("Cancel"),
-            ],
-            cx,
-        );
-        cx.spawn_in(w, async move |view, cx| {
-            let choice = answer.await;
-            if matches!(choice, Ok(0) | Ok(1)) {
-                if choice == Ok(1) {
-                    image.rekey_device_id(mac);
-                }
-                let _ = view.update(cx, |v, _cx| {
-                    if !target
-                        .as_ref()
-                        .zip(v.state.connection.target().as_ref())
-                        .is_some_and(|(expected, current)| expected.matches(current))
-                        || epoch != v.connection_epoch
-                    {
-                        return;
-                    }
-                    let command = Command::Import(image);
-                    if !v.locked() && command.allowed(&v.state.connection) {
-                        v.send(command);
-                    }
-                });
-            }
-        })
-        .detach();
-    }
-
     fn confirm(
         &self,
         title: &str,
@@ -1001,8 +533,9 @@ impl StickView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = self.state.connection.target();
-        let epoch = self.connection_epoch;
+        let Some(attachment) = self.attachment() else {
+            return;
+        };
         let answer = w.prompt(
             PromptLevel::Warning,
             title,
@@ -1013,17 +546,14 @@ impl StickView {
         cx.spawn_in(w, async move |view, cx| {
             if answer.await == Ok(1) {
                 let _ = view.update(cx, |v, cx| {
-                    if !target
-                        .as_ref()
-                        .zip(v.state.connection.target().as_ref())
-                        .is_some_and(|(expected, current)| expected.matches(current))
-                        || epoch != v.connection_epoch
-                        || v.locked()
-                        || !command.allowed(&v.state.connection)
+                    if !attachment.current(v) || v.locked() || !command.allowed(&v.state.connection)
                     {
                         return;
                     }
-                    if matches!(command, Command::Update | Command::CleanInstall) {
+                    if matches!(
+                        command,
+                        Command::Update | Command::CleanInstall | Command::InstallVersion(_)
+                    ) {
                         v.start_install(command, cx);
                     } else {
                         v.send(command);
@@ -1032,189 +562,6 @@ impl StickView {
             }
         })
         .detach();
-    }
-    fn change_palette(&mut self, settings: host::DeviceSettings, cx: &mut Context<Self>) {
-        if self.editable()
-            && let Some((handle, editor)) = self.editor.clone()
-        {
-            let _ = handle.update(cx, |_, w, cx| {
-                editor.update(cx, |e, cx| e.receive(Some(settings), true, w, cx))
-            });
-        }
-        self.submit_palette(settings, cx);
-    }
-    fn issue_palette_revision(&mut self) -> u64 {
-        self.next_revision += 1;
-        self.pending_revision = Some(self.next_revision);
-        self.next_revision
-    }
-
-    fn submit_palette(&mut self, settings: host::DeviceSettings, cx: &mut Context<Self>) {
-        if !self.editable()
-            || self
-                .state
-                .connection
-                .info()
-                .is_none_or(|i| i.settings == settings)
-        {
-            return;
-        }
-        self.clear_local_error(cx);
-        let revision = self.issue_palette_revision();
-        if self.previewing() {
-            self.state.acked_revision = revision;
-            self.pending_revision = None;
-        } else if let Err(error) = self.worker.commands.send(
-            self.state.connection.target(),
-            Command::SetSettings { revision, settings },
-        ) {
-            self.pending_revision = None;
-            self.local_error = Some(error.to_string());
-            cx.notify();
-            return;
-        }
-        if let Some(info) = self.state.connection.info_mut() {
-            info.settings = settings;
-        }
-        let picker = self.palette.clone();
-        let handle = self.window;
-        let owner = cx.weak_entity();
-        cx.defer(move |cx| {
-            let Some(entity) = owner.upgrade() else {
-                return;
-            };
-            let view = entity.read(cx);
-            if let Some(info) = view.state.connection.info() {
-                let latest = info.settings;
-                let enabled = view.editable();
-                let _ = handle.update(cx, |_, w, cx| {
-                    picker.update(cx, |p, cx| p.receive(Some(latest), enabled, w, cx))
-                });
-            }
-        });
-        cx.notify();
-    }
-    pub(super) fn palette_file(
-        &mut self,
-        action: PaletteAction,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.clear_local_error(cx);
-        if !self.editable() {
-            return;
-        }
-        let target = self.state.connection.target();
-        let settings = self.state.connection.info().unwrap().settings;
-        let contents = settings
-            .slots
-            .iter()
-            .map(host::palette::format)
-            .collect::<Vec<_>>()
-            .join("\n");
-        cx.spawn_in(w, async move |view, cx| {
-            let result = crate::palette_window::palette_file(action, contents, cx).await;
-            let _ = view.update(cx, |v, cx| {
-                if !v.editable() || v.state.connection.target() != target {
-                    return;
-                }
-                match result.and_then(|s| s.map(|s| host::palette::parse_many(&s)).transpose()) {
-                    Ok(Some(palettes)) => {
-                        let mut current = v.state.connection.info().unwrap().settings;
-                        for (slot, p) in current.slots.iter_mut().zip(palettes) {
-                            if let Some(name) = p.name {
-                                slot.name = name;
-                            }
-                            slot.colors = p.colors;
-                        }
-                        v.change_palette(current, cx);
-                    }
-                    Err(e) => {
-                        v.local_error = Some(format!("{e:#}"));
-                        cx.notify();
-                    }
-                    Ok(None) => {}
-                }
-            });
-        })
-        .detach();
-    }
-    pub(super) fn open_palette(&mut self, paste: bool, cx: &mut Context<Self>) {
-        self.clear_local_error(cx);
-        if !self.editable() {
-            return;
-        }
-        if let Some((handle, editor)) = self.editor.clone()
-            && handle
-                .update(cx, |_, w, cx| {
-                    w.activate_window();
-                    if paste {
-                        editor.update(cx, |e, cx| e.paste(w, cx));
-                    }
-                })
-                .is_ok()
-        {
-            return;
-        }
-        let mut settings = self.state.connection.info().unwrap().settings;
-        if paste {
-            let input = cx
-                .read_from_clipboard()
-                .and_then(|item| item.text())
-                .unwrap_or_default();
-            match host::palette::parse(&input) {
-                Ok(p) => {
-                    let slot = &mut settings.slots[settings.active_palette.index()];
-                    if let Some(name) = p.name {
-                        slot.name = name;
-                    }
-                    slot.colors = p.colors;
-                    self.change_palette(settings, cx);
-                }
-                Err(e) => {
-                    self.local_error = Some(e.to_string());
-                    cx.notify();
-                }
-            }
-            return;
-        }
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(716.), px(464.)),
-                cx,
-            ))),
-            app_id: Some(APP_ID.into()),
-            window_min_size: Some(size(px(680.), px(430.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Palettes".into()),
-                ..TitleBar::title_bar_options()
-            }),
-            ..TitleBar::window_options()
-        };
-        match gpui_kit::open_window(options, cx, |w, cx| {
-            cx.new(|cx| PaletteEditor::new(settings, self.window, w, cx))
-        }) {
-            Ok((handle, editor)) => {
-                self._editor_subscription =
-                    Some(cx.subscribe(&editor, |v, _, event: &PaletteChanged, cx| {
-                        v.submit_palette(event.0, cx)
-                    }));
-                self.editor = Some((handle, editor));
-            }
-            Err(error) => {
-                self.local_error = Some(error.to_string());
-                cx.notify();
-            }
-        }
-    }
-    pub(super) fn copy_palette(&mut self, cx: &mut Context<Self>) {
-        self.clear_local_error(cx);
-        if let Some(info) = self.state.connection.info() {
-            cx.write_to_clipboard(ClipboardItem::new_string(host::palette::format(
-                &info.settings.slots[info.settings.active_palette.index()],
-            )));
-        }
     }
     pub(super) fn offer_update(&self) -> bool {
         self.state.connection.info().is_some_and(|info| {
