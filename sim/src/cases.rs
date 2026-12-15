@@ -940,7 +940,7 @@ fn twins() {
 }
 
 // Same issue rate, calibration, UI and button time. Both emit their first
-// probe at once. Only the identities break symmetry in the second round.
+// probe at once. Their random pauses can also coincide.
 fn simultaneous() {
     two_players(0, false);
 }
@@ -1019,9 +1019,10 @@ fn two_players(stagger: u64, moving: bool) {
                     // must survive across the power loss on both devices.
                     let home = course(&d, &format!("reboot-{i}"));
                     d.press(FRONT);
-                    let count = d.meet(scenes[i], rematch, stagger * (1 - i) as u64, i == 1);
+                    let replies = d.meet(scenes[i], rematch, stagger * (1 - i) as u64, i == 1);
                     assert_eq!(
-                        count.trains, 3,
+                        replies.len(),
+                        3,
                         "Stop after the status and already-met messages"
                     );
                     save::same_game(&after, &d.export());
@@ -1041,17 +1042,18 @@ fn two_players(stagger: u64, moving: bool) {
         .into_iter()
         .map(|h| h.join().unwrap())
         .collect::<Vec<_>>();
-    let mut sends = [both[0].2.trains, both[1].2.trains];
+    let mut sends = [both[0].2.len(), both[1].2.len()];
     sends.sort();
+    let ties = optical::opening_collisions(&both[0].2, &both[1].2);
     if simultaneous {
         assert!(
-            both[0].2.first.abs_diff(both[1].2.first) < 240,
+            ties > 0 && both[0].2[0].start.abs_diff(both[1].2[0].start) < 240,
             "Overlap the first flashes"
         );
         assert_eq!(
             sends,
-            [27, 28],
-            "One repeat breaks the tie while the other Stick listens"
+            [26 + ties, 27 + ties],
+            "After the collisions, answer the first clear probe and finish the visit"
         );
     } else if moving {
         assert!(
@@ -1063,19 +1065,14 @@ fn two_players(stagger: u64, moving: bool) {
     }
     for (i, (before, after, _, logs)) in both.iter().enumerate() {
         let other = &both[1 - i].3;
-        // With a simultaneous start both first probes are lost during TX.
-        let probes = if simultaneous && both[i].2.trains == 28 {
-            2
-        } else {
-            1
-        };
         if moving {
             logs[0].verify_approach(&other[0]);
+        } else if simultaneous {
+            let probes = both[i].2.len() - 26;
+            logs[0].verify_peer(&other[0], ties, probes);
         } else {
-            logs[0].verify_peer(&other[0], simultaneous || i == 0, probes);
-        }
-        if !simultaneous && !moving {
-            logs[1].verify_peer(&other[1], i == 1, 1);
+            logs[0].verify_peer(&other[0], usize::from(i == 0), 1);
+            logs[1].verify_peer(&other[1], usize::from(i == 1), 1);
         }
         optical::verify_guest(before, after, &both[1 - i].0);
         assert_eq!(

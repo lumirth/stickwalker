@@ -17,6 +17,7 @@ pub use socket::{socket, Contact, Socket};
 use std::{
     cell::RefCell,
     ffi::c_void,
+    ops::Range,
     rc::Rc,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -231,13 +232,21 @@ impl Traffic {
         );
     }
 
-    pub fn verify_peer(&self, peer: &Self, lost: bool, probes: usize) {
-        assert_eq!(self.probes, probes);
+    pub fn verify_peer(&self, peer: &Self, lost: usize, probes: usize) {
+        assert_eq!(self.probes, probes, "Use the first audible probe");
+        assert!(lost <= probes, "Only opening probes may be lost");
         assert_eq!(self.invalid, 0);
-        assert_eq!(self.tx[0], 0x56);
-        let sent = &self.tx[usize::from(lost)..];
+        assert_eq!(&self.tx[..probes], vec![0x56; probes], "Open with FC");
+        let sent = &self.tx[lost..];
         assert_eq!(sent.len(), peer.rx.len(), "Account for each delivered byte");
         assert!(sent == peer.rx, "The other Stick read different bytes");
+        assert!(
+            self.sent[lost..]
+                .iter()
+                .map(|start| start - lost)
+                .eq(peer.received.iter().copied()),
+            "Keep each delivered train intact"
+        );
     }
 }
 
@@ -353,7 +362,7 @@ impl Drop for World {
 struct Score {
     packets: u32,
     writes_before_last_tx: Option<usize>,
-    first: u64,
+    emissions: Vec<Range<u64>>,
     gates: u64,
     releases: [u32; 3],
     last_release: Option<(u64, u32)>,
@@ -769,9 +778,6 @@ impl Link {
             other.radiate(&self.world);
         }
         let mut s = self.score.borrow_mut();
-        if s.packets == 0 {
-            s.first = self.tick;
-        }
         assert!(
             self.tick >= s.next_burst,
             "Budget the full preceding emitter on time"
@@ -798,6 +804,9 @@ impl Link {
         s.next_burst = self.tick + high * 3 * 20;
         let low: u64 = fifo[..n].iter().map(|word| u64::from(word >> 16)).sum();
         let stop = self.tick + 3 * (low + high);
+        if self.target.is_some() {
+            s.emissions.push(self.tick..stop);
+        }
         s.end_of_stop = Some(stop);
         // A conservative clock for an alternating exchange. Includes both
         // of our transmissions and everything the two players did between
@@ -1145,9 +1154,24 @@ impl Device {
     }
 }
 
-pub struct Radiation {
-    pub first: u64,
-    pub trains: u32,
+// Both RMTs use the same timeline. Count only the uninterrupted run
+// of overlapping transmissions before either player can listen.
+pub fn opening_collisions(left: &[Range<u64>], right: &[Range<u64>]) -> usize {
+    left.iter()
+        .zip(right)
+        .take_while(|(a, b)| a.start < b.end && b.start < a.end)
+        .count()
+}
+
+#[test]
+fn stop_at_the_first_nonoverlapping_probe() {
+    let a = [10..20, 110..120, 210..220, 310..320];
+    assert_eq!(opening_collisions(&a, &[0..10, 110..120]), 0);
+    assert_eq!(opening_collisions(&a, &[10..20, 121..131]), 1);
+    assert_eq!(
+        opening_collisions(&a, &[10..20, 109..119, 220..230, 310..320]),
+        2
+    );
 }
 
 impl Device {
@@ -1157,7 +1181,7 @@ impl Device {
         target: OpticalPeer,
         offset: u64,
         right: bool,
-    ) -> Radiation {
+    ) -> Vec<Range<u64>> {
         self.socket.set(Contact::Fitted(scene));
         let (before, brightness) = self.open_radio();
         let input = scene.setup(self.board.borrow().unit());
@@ -1187,10 +1211,7 @@ impl Device {
         s.report_timing();
         assert!(s.gates > 0 && s.highs > 0 && s.highs < s.reads);
         self.settled(brightness);
-        Radiation {
-            first: s.first,
-            trains: s.packets,
-        }
+        s.emissions.clone()
     }
 }
 

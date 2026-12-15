@@ -130,7 +130,7 @@ words tell us which result the game chose.
 | `weak`, `bright`, `contrast` | Try a 0.9 mW/sr older walker, 490 µW/cm² steady illumination, then a dim walker 10° off axis against a rippling bright background. Change pad, wiring, leakage, pulse width and clock. |
 | `shade` | Move a shadow across the [thermal source](../infrared/illumination.md) at 2 Hz. Check all turns while the background current swings between 9.96 and 23.15 µA. |
 | `twins` | Line up the diode tips on independently booted Sticks, meet, check reciprocal records and gifts, reboot and reverse roles. The other player's record must prevent a second gift. |
-| `simultaneous` | Match the two assemblies and press at the same instant. Check the initial collision and discovery under different identities. |
+| `simultaneous` | Match the two assemblies and press at the same instant. Count consecutive overlaps on the RMT timeline. Require an answer to the first clear probe, then check every delivered byte and packet boundary. |
 | `approach` | Start 175 ms apart, turn into view from 65° off aim and correct a small overshoot. Compare both reports from the successful handshake through the last receipt. Reboot both devices and check the records and gifts. |
 | `interrupted` | Block the last walker confirmation. Check the original's reward, the Stick's unchanged save and the game's connection error. |
 | `collection` | Block the Game Card’s gift commit, deliver the following close, and check its receipt of the inventory, Watts and visitor records against the unchanged Stick, the game's result and the exported report. |
