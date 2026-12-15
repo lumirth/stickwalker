@@ -4,11 +4,19 @@ Connect an M5Stack StickS3 over USB to install Stickwalker, update its firmware,
 
 The device name, such as **Stick 1A20**, matches the ID in Stick Settings. If several Sticks are connected, click the name to switch between them. Selecting a Stick with Stickwalker installed wakes its screen.
 
+## Palettes
+
 Choose **Edit** beside a palette to rename it or change its colors. Drag a shade or enter a hex value to see it on your Stick. **Blend midtones** fills in the two shades between Background and Ink.
 
 Paste four hex colors, or use a Hachistep palette in `Name|BG|INK` or `Name|BG|LIGHT|DARK|INK` format. Use the File menu to import or export a palette set. If you import fewer than six palettes, they replace the first palettes in the list.
 
-**File → Export EEPROM…** saves the 64 KiB image as `eeprom.bin`. **File → Import EEPROM…** replaces the save on your Stick. Choose **Import as-is** to restore a backup or a retail Pokéwalker dump with its own ID. Choose **Use this Stick's ID** to copy a save from another Stick.
+## Saves
+
+Choose **File → Export EEPROM…** to back up your save as `eeprom.bin`.
+**File → Import EEPROM…** replaces the save on the selected Stick.
+
+* **Import as-is** restores a backup or a retail Pokéwalker dump with its own ID.
+* **Use this Stick's ID** copies a save from another Stick while keeping this Stick’s identity.
 
 ## Firmware
 
@@ -16,9 +24,11 @@ Desktop offers new firmware when it is released. To install a different version,
 
 To install firmware from a file, drag a `.swfw` package onto the window, or choose **Device → Open Firmware…** and select a `.swfw` package or a `firmware.json` file.
 
-## Diagnostics
+## Diode Guide
 
-Open **Diode Guide** before connecting the Stick. The three tabs show where to cut the legs, which holes to use and how the diode should fit. The [assembly photos](https://kukas.me/stickwalker/) are included in Desktop and work offline.
+You can open **Diode Guide** before connecting the Stick. The three tabs show where to cut the legs, which holes to use and how the diode should fit. The [assembly photos](https://kukas.me/stickwalker/) are included in Desktop and work offline.
+
+## Diagnostics
 
 Open **Device → Diagnostics** to see the last connection on the selected Stick. Choose **Export Report…** before another attempt or a restart. The Stick keeps the latest attempt in memory, including during ordinary screen sleep. You can connect the USB cable after playing.
 

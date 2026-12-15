@@ -1,12 +1,27 @@
 # How Stickwalker runs the game
 
+Pick a button press and follow it through the system. On a sleeping
+Stick, Front wakes the display. On the unpaired home screen the same
+press can start a walk. In the middle of a search it can cancel the
+exchange. The board sees the same switch close in all three cases.
+
 ## Game and board
 
-The game runs the Pokéwalker menus, pedometer and clock. The board supplies the buttons, motion samples, LCD, speaker and flash.
+[Board drivers](../main/board/) sample the physical switches.
+[Controls](../main/controls.c) decides whether a press wakes the screen,
+opens Settings or goes to the game. Waking consumes the press until
+release. That lets the player look at a sleeping Stick without making
+a move. [The interface](../main/ui.c) owns the active screen.
+[Settings](../main/settings.c) handles persistence and Desktop updates.
+Only the control mapping waits for an explicit apply while editing.
 
-`pokewalker/upstream/` contains the [pinned reconstruction](https://github.com/lumirth/pw/tree/6dc7bc09950078fa3fe0dffa4dae34e9549a99da). The [port guide](../pokewalker/README.md) explains how to edit the game, review each adaptation and verify the original sources. The [source list](../pokewalker/game.txt) selects the original game files. [CMake](../pokewalker/CMakeLists.txt) adds the native drivers.
-
-[The main loop](../main/main.c) schedules game ticks, motion, display, audio and sleep. [Board drivers](../main/board/) report physical switches. [Controls](../main/controls.c) turns those into game buttons, a wake request or a Settings hold. [The UI](../main/ui.c) handles the active screen and [settings](../main/settings.c) handles persistence and Desktop updates. Only the control mapping is staged while editing it on the Stick.
+[The main loop](../main/main.c) runs the game clock and schedules
+motion, display, audio and sleep. Most of the game is the [pinned
+Pokéwalker reconstruction](https://github.com/lumirth/pw/tree/6dc7bc09950078fa3fe0dffa4dae34e9549a99da).
+The [source list](../pokewalker/game.txt) selects the original files.
+[CMake](../pokewalker/CMakeLists.txt) adds the native drivers.
+The [port guide](../pokewalker/README.md) shows how to change a
+hardware dependency and verify the originals byte for byte.
 
 ## A turn in Connect
 
@@ -63,7 +78,25 @@ The 64 KiB EEPROM working image lives in internal SRAM. The save service journal
 
 [The USB protocol](../main/usb/management.h) is shared between the [serial transport](../main/usb/transport.c) and [command handler](../main/usb/commands.c). Protocol 1 frames requests with SLIP, a request ID, length, and CRC32. Status reads run without pausing the game. Explicit EEPROM reads and writes use bounded pages. An unfinished transfer times out after two seconds. Import and reset are also available while the game is in save recovery.
 
-The host worker owns the selected serial port. A palette edit updates the screen immediately and the Stick saves the settings after 300 ms of inactivity. Palette edits preserve the physical controls selected on the Stick.
+### Which Stick receives a command?
+
+Suppose a player drops a firmware file onto Desktop, unplugs one
+Stick and connects a second while the confirmation is open. The OS
+can assign both the same port. Even plugging the first one back in
+makes the original confirmation stale.
+
+The [host worker](../crates/sw-host/src/worker.rs) owns the serial
+port. The [device window](../crates/sw-desktop/src/device_window.rs)
+remembers both the selected target and the connection number when
+an action begins. After a file dialog, confirmation or download,
+both must still match. The [installer](../crates/sw-desktop/src/device_window/install.rs)
+keeps a pending download or a ready command on that connection.
+Disconnecting it drops the pending install. A fresh action starts
+on the new connection.
+
+A palette edit reaches the screen immediately. The Stick saves it
+after 300 ms without another edit. The control layout belongs to
+the Stick throughout.
 
 Firmware and Desktop update independently, so neither may require the other to update. Desktop changes only firmware, saves and palettes, and carries the Stick's own settings through without interpreting their values. The layout checks in `main/usb/management.h` and status tests in `crates/sw-host/src/usb.rs` cover the shared status format. Desktop accepts older link summaries and ignores extra diagnostics fields.
 
@@ -73,7 +106,20 @@ A routine firmware update flushes the current game and preferences, then flashes
 
 For earlier Stickwalker previews, the host reads the old LittleFS or raw journal and decodes the EEPROM before writing any overlapping sectors. It stages the EEPROM at the start of the new save partition and writes the partition table last. The new firmware imports the EEPROM on boot. The host translates the old control and display settings and sends them over USB for the firmware to save. A recognizable but damaged legacy save stops a normal install.
 
-Desktop reads `firmware-feed/versions.json`, a catalog of every published firmware version, and falls back to `firmware-feed/firmware.json`, which names only the latest. Each version is a `.swfw` package: a ZIP archive of `firmware.json` and the bootloader, partition table, and application images. Desktop verifies the package's hashes and flash layout before it installs, and keeps the last five packages it downloaded for offline installs. It offers an update only when the catalog's latest version is newer than the installed firmware, so a release replaces dev builds of the same version. **Firmware Versions** installs any compatible version, including an older one. **Open Firmware** installs a local package once and leaves the catalog in place. Desktop app updates use a separate feed. [Release instructions](../crates/sw-desktop/release.md)
+Desktop reads `firmware-feed/versions.json` for the catalog. Its
+fallback, `firmware-feed/firmware.json`, names just the latest version.
+Each [`.swfw` package](../crates/sw-host/src/release/archive.rs) is
+a ZIP containing `firmware.json`, the bootloader, partition table and
+application images. Desktop checks the hashes and flash layout.
+The [offline cache](../crates/sw-host/src/release/cache.rs) keeps
+five versions. On startup Desktop opens each version once and keeps
+the newest valid package ready to use.
+
+Desktop offers an update when the latest version is newer than the
+installed firmware. A release can replace a development build of
+the same version. **Firmware Versions** also allows a downgrade.
+**Open Firmware** installs a local package once and leaves the catalog
+in place. Desktop updates use a [separate feed](../crates/sw-desktop/release.md).
 
 ## Power controller recovery
 

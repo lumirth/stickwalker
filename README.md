@@ -2,15 +2,15 @@
 
 Stickwalker runs the [Pokéwalker firmware reconstruction](https://github.com/lumirth/pw) on the M5Stack StickS3.
 
-For the full write-up and user guide, visit [my website](https://kukas.me/stickwalker/).
-
-Use **Connect** with a HeartGold or SoulSilver Game Card, an original Pokéwalker or a friend’s Stickwalker.
+Add a BPV10NF photodiode to take a Pokémon for a walk from HeartGold
+or SoulSilver. Use **Connect** to meet a friend with an original
+Pokéwalker or another Stickwalker. [Photos and player guide](https://kukas.me/stickwalker/)
 
 ## Install a release
 
-1. Fit a trimmed BPV10NF photodiode. Put the lead by the flat side of the rim in **G5** and the other in **GND**.
-2. Download [Stickwalker Desktop](https://github.com/lumirth/stickwalker/releases/latest) for your computer.
-3. Connect the Stick with a data-capable USB-C cable. Open Stickwalker Desktop and choose **Install Stickwalker**.
+1. Download [Stickwalker Desktop](https://github.com/lumirth/stickwalker/releases/latest) and open **Diode Guide**.
+2. Mark the longer leg of the diode near the rim before you trim it. Start with 6–7 mm on both legs. Put the leg beside the flat edge in **G5** and the marked leg in **GND**. Check the [fit](crates/sw-desktop/assets/diode-fit.webp) against the socket.
+3. Connect the Stick with a USB-C data cable and choose **Install Stickwalker** in Desktop.
 
 ## Connect
 
@@ -31,8 +31,17 @@ Tap Front or Side to cancel while searching. [Button layouts](docs/controls.md) 
 By default, Power is Left, Front is Center, and Side is Right. Press Front or Side to wake the screen.
 Hold Power for 1.5 seconds when the screen is on to open **Stick Settings**. [Troubleshooting](docs/troubleshooting.md)
 
-## Development
+## Inside Stickwalker
 
-[How Connect works](infrared/README.md) · [Comparing original pairs and Sticks](infrared/qualification.md) · [Build and test](docs/building.md) · [Simulate the Stick](sim/README.md) · [Hardware and sources](SOURCES.md) · [Architecture](docs/architecture.md) · [USB recovery](docs/recovery.md) · [Contributing](CONTRIBUTING.md)
+How does a digital pin see a change of a few millivolts? A resistor can
+make the pin go low even in darkness. The Stick measures how much
+earlier it goes low in the light. [Follow one flash from the diode
+to a trade](infrared/README.md) or [compare a Stick with an original
+walker](infrared/qualification.md).
+
+* [Build and test](docs/building.md) · [Contribute](CONTRIBUTING.md)
+* [How the game runs](docs/architecture.md) · [The native port](pokewalker/README.md) · [Hardware and sources](SOURCES.md)
+* [Play on a simulated Stick](sim/README.md) · [Read a Connect report](docs/reports.md)
+* [Desktop](crates/sw-desktop/README.md) · [USB recovery](docs/recovery.md)
 
 By [lumirth](https://github.com/lumirth). [MIT license](LICENSE) · [Credits](docs/references.md)
