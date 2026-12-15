@@ -112,7 +112,7 @@ bool pw_host_ir_cancel(void)
     return (s.pressed | s.returned) & (FRONT | SIDE);
 }
 
-bool pw_host_ir_send(const uint8_t *wire, unsigned count)
+bool pw_host_ir_send(const uint8_t *wire, unsigned count, unsigned settle_ms)
 {
     unsigned n = ir_pulses(symbols, wire, count);
     if (!n) return false;
@@ -122,6 +122,10 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count)
     // Only this side has the turn. Render all dirty strips now, then give
     // the other tasks a tick while any optical duty allowance replenishes.
     display_flush();
+    if (settle_ms) {
+        int64_t ready = esp_timer_get_time() + 1000 * settle_ms;
+        if (ready > earliest) earliest = ready;
+    }
     int64_t wait = earliest - esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS((wait > 0 ? wait / 1000 : 0) + 1));
     IrCheck check = receiver_prepare(count == 1 ? IR_DISCOVERY : IR_REPLY);

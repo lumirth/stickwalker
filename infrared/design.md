@@ -388,10 +388,13 @@ The 400 µs timer decides how long to keep **listening**. There is
 a tighter bound on which weak dips belong to a transmission.
 At 115,200 baud a character takes 86.8 µs. Even a modeled 100 µs
 gap between Game Card writes leaves room for clock error and
-bank rounding within 200 µs. After a longer gap, discard a weak
-prefix before the trigger or end a train before an unconfirmed
-suffix. Keep a second fully triggered send. Two walkers can
-probe and answer during the same listen.
+bank rounding within 200 µs. Discard a weak prefix across a longer
+gap. At the **end** of a train we know still more. Every character,
+including FF, needs a start. Once 95.3 µs has gone by without another
+mark, a shallow dip needs independent trigger evidence in that next
+burst. This keeps an isolated electrical step from appending a spurious
+FF to an otherwise intact eight-byte acknowledgment. Two distinct
+writes can still arrive together, including a probe and its reply.
 
 For a short flash, at least one of two samples separated by three banks
 usually represents quiet. Take the larger of each pair. The smallest

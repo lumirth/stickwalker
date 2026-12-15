@@ -425,7 +425,10 @@ int ir_decode(const Receiver *rx, const uint16_t ring[IR_RING], unsigned first, 
             if (separate && i <= first) {
                 train.n = 0;
                 invalid = false;
-            } else if (separate && !triggered(ring, i, end)) {
+            } else if (i > first && t - last > IR_DIP_MAX && !triggered(ring, i, end)) {
+                // Even a run of FF supplies a start every 87 µs. An
+                // isolated shallow dip later than that needs another
+                // trigger to join the train across an inter-write gap.
                 break;
             } else if (!invalid && !mark(&train, (begin + last) / 2)) {
                 if (i > first) return PW_IR_INVALID;

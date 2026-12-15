@@ -50,7 +50,13 @@ challenge [board.c](../../main/board/board.c).
   On sheet 2 U6 feeds Internal_5V from USB. D10 blocks reverse current
   from Internal_5V toward GROVE_5V. J2 pins 6 and 8 carry GROVE_5V to
   CN1 pins 5 and 7. Model boost or a separate supply at that node.
-  The register alone supplies no settling-time measurement.
+  After release the fitted output switch leaves the capacitors charged.
+  At 54 µF a 0.5 mA load takes about 108 ms to lose the first volt.
+  A quick restart can therefore see a plausible supply for only a few
+  more flashes. For 450 ms after switching off, recheck a charged output
+  every 20 ms. Enable boost as soon as the input indication clears and
+  the rail falls below 2.4 V. Leave a sustained 4–5.5 V input alone.
+  An intermediate voltage after that interval fails the supply check.
 - GPIO direction, latch, drive and mux all matter. Verify a latch write
   while the pin is still an input cannot energize a load. Check retention
   across each kind of reset. WDT_CNT (0x0a) uses seconds, zero disables it,

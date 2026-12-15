@@ -708,6 +708,53 @@ static void check_search(void) {
     search(1, 33, 2200000);
 }
 
+// A walker received our probe and sent FA. Our F8 missed it. It is
+// still searching when the beam opens fully 130 ms later.
+static bool crossing_send(void *arg, const uint8_t *wire, unsigned n) {
+    TrialGame *t = arg;
+    if (!t->sent) {
+        assert(n == 1 && wire[0] == 0x56);
+    } else if (t->sent == 1) {
+        assert(n == 8 && wire[0] == 0x52);
+        memcpy(&t->ds.token, wire + 4, 4);
+    } else {
+        assert(t->sent == 9 && n == 8 && wire[0] == 0x50 &&
+               !memcmp(wire + 4, &t->ds.token, 4) &&
+               "Answer the fresh FC with the local token before accepting a session");
+    }
+    t->sent += n;
+    return true;
+}
+
+static int crossing_receive(void *arg, uint8_t *wire, unsigned timeout) {
+    TrialGame *t = arg;
+    if (t->sent == 1) {
+        memset(wire, 0x37, 8);
+        wire[0] = 0xfa ^ 0xaa;
+        wire[1] = 0x02 ^ 0xaa;
+        reseal(wire, 8);
+        t->host.now += 2000;
+        return 8;
+    }
+    if (t->sent == 9) {
+        assert(timeout > 130000 && "Listen through the walker's pause after a missed F8");
+        t->host.now += 130000;
+        wire[0] = 0xfc ^ 0xaa;
+        return 1;
+    }
+    return PW_IR_CANCELLED;
+}
+
+static void check_crossing(void) {
+    TrialGame t;
+    init(&t, 33, 800);
+    t.host.send = crossing_send;
+    t.host.receive = crossing_receive;
+    enter(&t);
+    assert(t.sent == 17 && t.host.outcome == PW_IR_UNCHANGED &&
+           "Keep the search open before status and leave the game untouched on cancel");
+}
+
 // A single spurious byte just before the cartridge's response, then
 // an electrical excursion between its acknowledgement and first request.
 static int distracted_console(void *arg, uint8_t *wire, unsigned timeout) {
@@ -735,6 +782,7 @@ static void keep_listening(void) {
 
 void check_game(void) {
     check_search();
+    check_crossing();
     keep_listening();
     reject_joined_reply(CLEAN);
     reject_joined_reply(BAD_SUM);

@@ -20,7 +20,7 @@ enum {
   TIMEOUTS = 20
 };
 
-typedef enum { SEARCHING, ANSWERED, LINKED } Phase;
+typedef enum { SEARCHING, ANSWERED, ACK_SENT, LINKED } Phase;
 
 typedef struct {
   u8 frame[PW_IR_CAPACITY];
@@ -69,7 +69,11 @@ static bool transmit(Link *l, u8 cmd, u8 arg, const void *data, unsigned n)
   p[2] = check;
   p[3] = check >> 8;
   for (unsigned i = 0; i < n + 8; ++i) p[i] ^= PW_IR_TRANSPORT_XOR;
-  return pw_host_ir_send(p, n + 8);
+  // A first sighting after a quiet interval can catch a moving
+  // beam. Give it about four more degrees at 300°/s before inviting
+  // the longer reply. The other player is listening for at least 97 ms.
+  bool aligning = (cmd == RESPONSE || cmd == ACK) && pw_host_now_us() - l->start >= WAIT_US;
+  return pw_host_ir_send(p, n + 8, aligning ? 14 : 0);
 }
 
 static bool send(Link *l, u8 cmd, u8 arg, const void *data, unsigned n)
@@ -121,7 +125,7 @@ static int decode(Link *l, int n, Phase phase)
 {
   if (n > PW_IR_CAPACITY) return 0;
   for (int i = 0; i < n; ++i) l->frame[i] ^= PW_IR_TRANSPORT_XOR;
-  if (n == 1) return phase == SEARCHING && l->frame[0] == PROBE;
+  if (n == 1) return (phase == SEARCHING || phase == ACK_SENT) && l->frame[0] == PROBE;
   // A walker can receive our probe during its random wait. It sends
   // its own probe before answering ours. Keep the complete FA/02 and
   // validate it just like a standalone response.
@@ -132,11 +136,13 @@ static int decode(Link *l, int n, Phase phase)
   }
   if (phase == LINKED && closed_together(l, n)) n -= 8;
   if (!intact(l->frame, n)) return 0;
-  if (phase == LINKED) {
+  if (phase == LINKED || phase == ACK_SENT) {
     if (memcmp(l->frame + 4, &l->token, 4)) return 0;
     if (l->frame[0] == IR_CMD_PEER_ALREADY_RECORDED && n == 8)
       l->result = IR_RESULT_PEER_ALREADY_SEEN;
-  } else if (n != IR_HEADER_BYTES || l->frame[0] != (phase == SEARCHING ? RESPONSE : ACK)) {
+  } else if (n != IR_HEADER_BYTES || l->frame[0] != (phase == SEARCHING ? RESPONSE : ACK) ||
+             (l->frame[1] != IR_WALKER_PARAMETER &&
+              (phase != SEARCHING || l->frame[1] != IR_CONSOLE_PARAMETER))) {
     return 0;
   }
   l->length = n - IR_HEADER_BYTES;
@@ -163,7 +169,7 @@ static int listen(Link *l, u32 wait_us, Phase phase)
       if (size) return size;
     }
     now = pw_host_now_us();
-    if (n > 0 && phase != LINKED && now + WAIT_US > deadline) {
+    if (n > 0 && (phase == SEARCHING || phase == ANSWERED) && now + WAIT_US > deadline) {
       u32 extra = now + WAIT_US - deadline;
       if (extra > l->grace) extra = l->grace;
       deadline += extra;
@@ -497,7 +503,7 @@ static bool discover(Link *l)
   for (unsigned expiry = 1; expiry <= TIMEOUTS; ++expiry) {
     const u8 probe = PROBE ^ PW_IR_TRANSPORT_XOR;
     DisplaySelectBank(((pw_host_now_us() - l->start) / 500000) & 1);
-    if (!pw_host_ir_send(&probe, 1)) return false;
+    if (!pw_host_ir_send(&probe, 1, 0)) return false;
     // Rotate through the whole word. With identical saves, distinct
     // words must yield a different wait within eight simultaneous ties.
     u32 slot = (phase >> 28) ^ ((g_state.randomState >> 5) & 15u);
@@ -505,39 +511,42 @@ static bool discover(Link *l)
     u32 wait = WAIT_US + (backoff * 1000000u >> 15);
     int n = listen(l, wait, SEARCHING);
     if (n == PW_IR_CANCELLED) return false;
-    if (n == 1) {
-      if (!reply(l, RESPONSE)) return false;
-      n = listen(l, wait, ANSWERED);
-      if (n == PW_IR_CANCELLED) return false;
-      if (n == 8 && packet(l, ACK, IR_WALKER_PARAMETER, 0)) {
-        u32 theirs;
-        memcpy(&theirs, l->frame + 4, 4);
-        l->token ^= theirs;
-        return meet(l, true);
-      }
-    } else if (n == 8 && l->frame[0] == RESPONSE &&
-               (l->frame[1] == IR_CONSOLE_PARAMETER || l->frame[1] == IR_WALKER_PARAMETER)) {
+    if (n == IR_HEADER_BYTES) {
       u8 kind = l->frame[1];
       u32 theirs;
       memcpy(&theirs, l->frame + 4, 4);
       if (!reply(l, ACK)) return false;
       l->token ^= theirs;
-      if (!receive(l)) return false;
       if (kind == IR_CONSOLE_PARAMETER) {
+        if (!receive(l)) return false;
         if (packet(l, IR_CMD_STATUS_REQUEST, kind, 0)) return console(l);
         // HGSS's confirmed reset is a distinct first command. It carries
         // the console's entropy and closes without waiting for our ID.
-        if (packet(l, IR_CMD_RESET_ALL, kind, DEVICE_ID_BYTES)) {
-          l->partnerMayAct = true;
-          prepare(IR_CMD_RESET_ALL);
-          l->receipt = IR_CMD_RESET_ALL;
-          return true;
-        }
+        if (!packet(l, IR_CMD_RESET_ALL, kind, DEVICE_ID_BYTES)) return false;
+        l->partnerMayAct = true;
+        prepare(IR_CMD_RESET_ALL);
+        l->receipt = IR_CMD_RESET_ALL;
+        return true;
       }
-      if (kind == IR_WALKER_PARAMETER &&
-          packet(l, IR_CMD_PEER_STATUS_REQUEST, kind, sizeof(DeviceStatus)))
-        return meet(l, false);
-      return false;
+      // If our F8 never reached the walker, its next FC can arrive
+      // after the full watch timeout and random pause. Until the first
+      // command we can still answer it using our own token.
+      n = listen(l, 150000, ACK_SENT);
+      if (n != 1)
+        return n >= IR_HEADER_BYTES &&
+            packet(l, IR_CMD_PEER_STATUS_REQUEST, kind, sizeof(DeviceStatus)) && meet(l, false);
+      l->token ^= theirs;
+    }
+    if (n == 1) {
+      if (!reply(l, RESPONSE)) return false;
+      n = listen(l, wait, ANSWERED);
+      if (n == PW_IR_CANCELLED) return false;
+      if (n == IR_HEADER_BYTES) {
+        u32 theirs;
+        memcpy(&theirs, l->frame + 4, 4);
+        l->token ^= theirs;
+        return meet(l, true);
+      }
     }
     if (expiry < TIMEOUTS) {
       RandomNext();

@@ -125,6 +125,27 @@ Selecting Connect again starts a new calibration, timing word and
 handshake. The game advances its random state on a timeout that leads
 to another probe.
 
+### The first sighting
+
+A probe needs only 87 µs of light. A status request takes nearly
+10 ms. When someone turns the device, a short probe can arrive
+well before the other direction opens. The [moving pair](../sim/src/cases.rs)
+shows why. The second Stick hears the third probe from the first, then
+its own answer falls short. Its next probe crosses both ways.
+
+After one quiet interval's worth of search time the Stick allows 14 ms
+before sending an FA or F8. At 300°/s this buys 4.2 degrees of movement.
+It spends that time **while the other unit is listening**. The first
+probe still goes straight out, and the ordinary aligned handshake runs
+at full speed.
+
+Sending F8 to a walker tells us it was there. Receiving its status request
+tells us it heard F8. In between, allow 150 ms for either the request or
+the walker's next probe, covering the 142 ms watch interval plus dispatch.
+A new FC means we can still answer with our own original token. Once the
+first command arrives, the ordinary turn deadlines apply. A missed transfer
+never becomes permission to repeat a write.
+
 ## Two walkers
 
 [Status and finish](../pokewalker/upstream/src/support/ir.c#L479-L628) ·

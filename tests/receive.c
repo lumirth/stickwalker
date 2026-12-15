@@ -272,6 +272,12 @@ static void separated(void) {
            "Discard framing errors along with the hits before a complete packet gap");
     put(start - 249, period, 5);
     put(start - 240, period, 5);
+    // A one-count crossing 100 µs after the final flash falls
+    // between the continuous character clock and a second write.
+    put(start + 87, period, 4);
+    assert(ir_decode(&rx, words, start + 3, start + 331, wire) == 1 && wire[0] == 0xfe &&
+           "Do not append an unsupported FF after the last character deadline");
+    put(start + 87, period, 5);
     put(start + 210, period, 4);
     assert(ir_decode(&rx, words, start + 3, start + 331, wire) == 1 && wire[0] == 0xfe &&
            "Isolated jitter in the closing silence cannot extend a packet");

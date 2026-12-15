@@ -58,7 +58,8 @@ enum { PW_IR_CANCELLED = -1, PW_IR_INVALID = -2, PW_IR_CAPACITY = 144 };
  * when the Stick cannot safely send its first probe. */
 bool pw_host_ir_start(bool storage_ready);
 bool pw_host_ir_cancel(void);
-bool pw_host_ir_send(const uint8_t *wire, unsigned count);
+/* Wait in our own turn for the players to finish aiming. */
+bool pw_host_ir_send(const uint8_t *wire, unsigned count, unsigned settle_ms);
 int pw_host_ir_receive(uint8_t wire[PW_IR_CAPACITY], uint32_t timeout_us);
 /* Handoff to the UI. A locally saved exchange can still lose its
  * last transmission. A remote action can precede our final receive. */

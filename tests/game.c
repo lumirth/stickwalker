@@ -110,8 +110,9 @@ bool pw_host_ir_start(bool storage_ready) {
     return storage_ready && host->start(host->context);
 }
 bool pw_host_ir_cancel(void) { return false; }
-bool pw_host_ir_send(const uint8_t *wire, unsigned count) {
+bool pw_host_ir_send(const uint8_t *wire, unsigned count, unsigned settle_ms) {
     assert(count && count <= 136);
+    host->now += 1000 * settle_ms;
     return host->send(host->context, wire, count);
 }
 int pw_host_ir_receive(uint8_t *wire, uint32_t timeout) {

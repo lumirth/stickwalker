@@ -58,6 +58,7 @@ static struct {
     bool watchdog;
     bool ready;
     bool boost_release;
+    uint64_t discharge_until;
 } power;
 static unsigned cutoff = 3300;
 typedef enum {
@@ -403,16 +404,25 @@ bool board_ir_power(bool on)
     if (!on) {
         if (power.boost_release && update_pm(PM_RAILS, BOOST, 0)) {
             power.boost_release = false;
+            // The 5 V switch has no output discharge. A quick return to
+            // Connect can still see our own charge on the header.
+            power.discharge_until = now_us() + 450000;
         }
         return !power.boost_release;
     }
     // CN1's 5V_VBUS comes from GROVE_5V, even with USB plugged in.
     // Leave the converter off when the header is already supplying it.
-    uint8_t sources, adc[2];
-    if (!power.ready || power.boost_release ||
-        !read_reg(pm, PM_SOURCE, &sources, 1) || !read_reg(pm, PM_5V_OUT, adc, 2)) return false;
-    unsigned mv = adc[0] | adc[1] << 8;
-    if ((sources & 2) || mv >= 4000) return mv >= 4000 && mv <= 5500;
+    if (!power.ready || power.boost_release) return false;
+    for (;;) {
+        uint8_t sources, adc[2];
+        if (!read_reg(pm, PM_SOURCE, &sources, 1) || !read_reg(pm, PM_5V_OUT, adc, 2)) return false;
+        unsigned mv = adc[0] | adc[1] << 8;
+        if (!(sources & 2) && mv < 2400) break;
+        // Wait only for a recently released, still charged output. A
+        // sustained external input keeps ownership of the header.
+        if (now_us() >= power.discharge_until) return mv >= 4000 && mv <= 5500;
+        delay_ms(20);
+    }
     power.boost_release = true;
     return update_pm(PM_RAILS, BOOST, BOOST);
 }
