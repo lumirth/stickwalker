@@ -138,6 +138,7 @@ pub(super) fn simultaneous() {
 }
 
 pub(super) fn two_players(stagger: u64, moving: bool) {
+    const TURN_START: u64 = 225 * MS;
     let simultaneous = stagger == 0;
     let scenes = [
         optical::Scene {
@@ -187,7 +188,7 @@ pub(super) fn two_players(stagger: u64, moving: bool) {
                 let mut setup = scenes[i];
                 if moving {
                     setup.turn = optical::Turn {
-                        start_us: 225_000.,
+                        start_us: (TURN_START / 240) as f64,
                         degrees: 65.,
                     };
                 }
@@ -248,10 +249,14 @@ pub(super) fn two_players(stagger: u64, moving: bool) {
             "After the collisions, answer the first clear probe and finish the visit"
         );
     } else if moving {
-        assert!(
-            sends[0] > 27,
-            "Both people must be searching before they come into view"
-        );
+        // Halfway into the 300 ms swing the windows are still 31° apart.
+        // Either player can hear an answer on their first listen.
+        for (_, _, emissions, _) in &both {
+            assert!(
+                emissions[0].end < TURN_START + 150 * MS,
+                "Start both searches while the windows still face away"
+            );
+        }
     } else {
         assert_eq!(sends, [27, 27], "One probe per Stick");
     }

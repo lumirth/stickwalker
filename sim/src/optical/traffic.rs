@@ -67,7 +67,8 @@ impl Traffic {
         // misses. Allow unanswered FC/FA before the successful handshake.
         // Each walker then sends 26 trains through the last PEER_START.
         const VISIT: usize = 26;
-        assert!(self.probes > 1 && self.sent.len() > VISIT && peer.received.len() >= VISIT);
+        assert!(self.sent.len() > VISIT && peer.received.len() >= VISIT);
+        assert_eq!(&self.tx[..self.sent[1]], &[0x56], "Start searching with FC");
         let at = self.sent.len() - VISIT;
         for i in 0..at {
             let early = &self.tx[self.sent[i]..self.sent[i + 1]];
@@ -76,29 +77,82 @@ impl Traffic {
                 "Only discovery can be lost while the players turn"
             );
         }
-        let sent = &self.tx[self.sent[at]..];
-        let heard = &peer.rx[peer.received[peer.received.len() - VISIT]..];
-        assert_eq!(peer.invalid, 0);
-        assert!(
-            sent == heard,
-            "Check the final handshake and every subsequent wire byte"
-        );
+        // F8 answers FA. In this direction the FC immediately before
+        // F8 also reached the other walker and opened the conversation.
+        let first = match &self.tx[self.sent[at]..][..2] {
+            [0x50, 0xa8] => at,
+            [0x52, 0xa8] => {
+                assert_eq!(&self.tx[self.sent[at - 1]..self.sent[at]], &[0x56]);
+                at - 1
+            }
+            _ => panic!("Begin the visit with FA/02 or F8/02"),
+        };
+        let delivered = self.sent.len() - first;
+        assert!(peer.received.len() >= delivered);
+        self.verify_delivery(peer, first, peer.received.len() - delivered);
     }
 
     pub fn verify_peer(&self, peer: &Self, lost: usize, probes: usize) {
         assert_eq!(self.probes, probes, "Use the first audible probe");
         assert!(lost <= probes, "Only opening probes may be lost");
-        assert_eq!(self.invalid, 0);
         assert_eq!(&self.tx[..probes], vec![0x56; probes], "Open with FC");
-        let sent = &self.tx[lost..];
-        assert_eq!(sent.len(), peer.rx.len(), "Account for each delivered byte");
-        assert!(sent == peer.rx, "The other Stick read different bytes");
+        self.verify_delivery(peer, lost, 0);
+    }
+
+    fn verify_delivery(&self, peer: &Self, first_sent: usize, first_heard: usize) {
+        assert_eq!(peer.invalid, 0);
+        let sent = &self.sent[first_sent..];
+        let heard = &peer.received[first_heard..];
+        assert_eq!(sent.len(), heard.len(), "Account for each delivered train");
         assert!(
-            self.sent[lost..]
-                .iter()
-                .map(|start| start - lost)
-                .eq(peer.received.iter().copied()),
+            self.tx[sent[0]..] == peer.rx[heard[0]..],
+            "The other Stick read different bytes"
+        );
+        assert!(
+            sent.iter()
+                .zip(heard)
+                .all(|(s, h)| s - sent[0] == h - heard[0]),
             "Keep each delivered train intact"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Traffic;
+
+    // Only the first player misses a probe. The second answers on
+    // its first listen. Content after the handshake is opaque here.
+    fn responder() -> (Traffic, Traffic) {
+        let mut sent = Traffic {
+            tx: vec![0x56],
+            sent: vec![0],
+            probes: 1,
+            ..Traffic::default()
+        };
+        for n in 0..26 {
+            sent.sent.push(sent.tx.len());
+            sent.tx.extend([0x50 + n, 0xa8, 0, 0, 0, 0, 0, 0]);
+        }
+        let heard = Traffic {
+            rx: sent.tx[1..].to_vec(),
+            received: sent.sent[1..].iter().map(|s| s - 1).collect(),
+            ..Traffic::default()
+        };
+        (sent, heard)
+    }
+
+    #[test]
+    fn answer_on_the_first_listen_while_turning() {
+        let (sent, heard) = responder();
+        sent.verify_approach(&heard);
+    }
+
+    #[test]
+    #[should_panic(expected = "Keep each delivered train intact")]
+    fn matching_bytes_can_still_have_a_misplaced_boundary() {
+        let (sent, mut heard) = responder();
+        heard.received[7] += 1;
+        sent.verify_approach(&heard);
     }
 }
