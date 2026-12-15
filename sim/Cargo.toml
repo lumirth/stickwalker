@@ -19,11 +19,6 @@ cc = { version = "1", optional = true }
 [features]
 g5 = ["dep:cc"]
 
-[[example]]
-name = "g5"
-path = "../infrared/lx7/main.rs"
-required-features = ["g5"]
-
 # The instruction loop crosses the core, bus and chip crates on every tick.
 [profile.release]
 lto = "fat"

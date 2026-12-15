@@ -1,4 +1,5 @@
 """Compile the same verified H8 foreground for the optical lab and K150."""
+
 import os
 import shutil
 import subprocess
@@ -7,6 +8,17 @@ from pathlib import Path
 
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
+
+# Everything needed to place an original peer in front of either simulator.
+WORLD = ("physics", "peers", "bench")
+
+
+def sources(groups):
+    return [src for group in groups for src in sorted((LAB / group).glob("*.c"))]
+
+
+def includes(groups):
+    return [f"-I{LAB / group}" for group in groups]
 
 
 def native(tree, options):
@@ -70,7 +82,7 @@ def native(tree, options):
         check=True,
     )
     link = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
-    return [*flags, link, *(tree / f.with_suffix(".o").name for f in sources)]
+    return flags, [link, *(tree / f.with_suffix(".o").name for f in sources)]
 
 
 def archive(folder):
@@ -79,23 +91,27 @@ def archive(folder):
         shutil.rmtree(tree)
     tree.mkdir()
     flags = ["-O3", "-fPIC"]
-    args = native(tree, flags)
-    sources = [
-        "physics/program", "physics/pad", "physics/node", "physics/light", "physics/linear", "physics/specimen", "physics/voltage",
-        "peers/peer", "peers/serial", "peers/hgss", "peers/walker", "peers/storage",
-        "bench/console_data", "bench/outcome", "bench/session", "bench/observer", "bench/instrument", "bench/port", "bench/path",
-        "instrument/bank", "instrument/placement", "reader/listen", "reader/clock_fit",
-        "reader/stream", "reader/receive", "reader/headroom",
-    ]
-    includes = sorted(set(str((LAB / path).parent) for path in sources))
-    subprocess.run([
-        os.environ.get("CC", "cc"), "-std=c11", *flags,
-        *(a for a in args if not str(a).startswith("-Wl") and not str(a).endswith(".o")),
-        *(f"-I{d}" for d in includes),
-        "-c", *(LAB / f"{path}.c" for path in sources),
-    ], check=True, cwd=tree)
-    subprocess.run([os.environ.get("AR", "ar"), "rcs", folder / "liboptical.a",
-                    *sorted(tree.glob("*.o"))], check=True, cwd=tree)
+    peer_flags, _ = native(tree, flags)
+    subprocess.run(
+        [
+            os.environ.get("CC", "cc"),
+            "-std=c11",
+            *flags,
+            *peer_flags,
+            *includes(WORLD),
+            "-c",
+            *sources(WORLD),
+        ],
+        check=True,
+        cwd=tree,
+    )
+    lib = folder / "liboptical.a"
+    lib.unlink(missing_ok=True)
+    subprocess.run(
+        [os.environ.get("AR", "ar"), "rcs", lib, *sorted(tree.glob("*.o"))],
+        check=True,
+        cwd=tree,
+    )
 
 
 if __name__ == "__main__":

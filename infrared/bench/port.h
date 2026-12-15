@@ -1,6 +1,6 @@
 #pragma once
 #include "program.h"
-#include "pair.h"
+#include "path.h"
 
 // The bench supplies one digital input and consumes actual high and low
 // intervals, in 240 MHz ticks. Only the observer can inspect the peer.

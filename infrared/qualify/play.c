@@ -2,7 +2,7 @@
 // light() convey information between the guest and the environment. The
 // score is write-only while the participant is running.
 #include "../../main/infrared/transmit.h"
-#include "bytes.h"
+#include "players.h"
 #include "visit.h"
 #include <assert.h>
 #include <math.h>

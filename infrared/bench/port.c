@@ -2,7 +2,7 @@
 #include "outcome.h"
 #include "record_io.h"
 #include "session.h"
-#include "stroll.h"
+#include "console_data.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>

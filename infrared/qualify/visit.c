@@ -2,7 +2,7 @@
 // Each publishes how far its neighbour can run without missing light.
 // Machine speed, thread scheduling and wall clock time play no role.
 #include "visit.h"
-#include "bytes.h"
+#include "players.h"
 #include "outcome.h"
 #include "receiver.h"
 #include "draw.h"

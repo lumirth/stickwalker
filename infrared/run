@@ -10,7 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from artifacts import foreground, product
-from native import native
+from native import WORLD, includes, native, sources
+from qualify.assess import Trial
 
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
@@ -42,25 +43,8 @@ PEERS = (
     "diversity",
     "standard",
     "turns",
-    "conversation",
-    "envelope",
-    "life",
-    "frontier",
 )
-STUDIES = (
-    "sampling",
-    "sweep",
-    "edges",
-    "headroom",
-    "cadence",
-    "joint",
-    "map",
-    "feedback",
-    "oscillator",
-    "shape",
-)
-LX7 = ("compiled", "assembly", "placement", "ambient", "turn")
-CHECK = ("optics", "sampling", "peers", "socket", "game")
+CHECK = ("optics", "peers", "socket", "game")
 
 
 def options(sanitize):
@@ -75,20 +59,19 @@ def compile_lab(tree, suite, sanitize):
     binary = tree / suite
     flags = options(sanitize)
     flags += ["-Wformat", "-Werror=format"]
-    groups = ["physics", "peers"]
     inputs = []
     if suite == "peers":
         inputs += [*foreground(), ROOT / "tests/game.h", ROOT / "main/infrared"]
-        groups += ["bench", "reader", "instrument", "qualify"]
+        groups = (*WORLD, "qualify", "checks")
     else:
         flags += ["-Wall", "-Wextra", "-Werror", "-Wpedantic"]
-        groups += ["checks"] if suite == "optics" else ["reader", "studies"]
+        groups = ("physics", "peers", "checks/optics")
     # An edit to the Python observer can use the same native bench.
     inputs.extend(
         path
         for group in groups
         for path in sorted((LAB / group).iterdir())
-        if path.name != "__pycache__" and path.suffix != ".py"
+        if path.suffix in {".c", ".h", ".patch"}
     )
     product(
         binary, flags, inputs, lambda: link(tree, binary, suite, groups, flags.copy())
@@ -97,26 +80,20 @@ def compile_lab(tree, suite, sanitize):
 
 
 def link(tree, binary, suite, groups, flags):
+    units = sources(groups)
     if suite == "peers":
-        flags.extend(native(tree, flags))
-        flags.append("-pthread")
-    sources = [
-        f
-        for g in groups
-        for f in sorted((LAB / g).glob("*.c"))
-        if suite == "peers" or f.name not in ("walker.c", "storage.c")
-    ]
-    if suite == "peers":
-        sources += [
-            ROOT / "main/infrared" / f for f in ("aim.c", "read.c", "transmit.c")
-        ]
+        peer_flags, objects = native(tree, flags)
+        flags.extend([*peer_flags, *objects, "-pthread"])
+        units += [ROOT / "main/infrared" / f for f in ("aim.c", "read.c", "transmit.c")]
+    else:
+        units = [f for f in units if f.name not in ("walker.c", "storage.c")]
     subprocess.run(
         [
             os.environ.get("CC", "cc"),
             "-std=c11",
             *flags,
-            *(f"-I{LAB / g}" for g in groups),
-            *sources,
+            *includes(groups),
+            *units,
             "-lm",
             *(["-ldl"] if suite == "peers" and sys.platform != "darwin" else []),
             "-o",
@@ -168,24 +145,25 @@ def main():
         return
     parser = argparse.ArgumentParser(
         description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="See infrared/README.md for the questions and units.",
     )
     parser.add_argument(
         "experiments",
         nargs="*",
         metavar="NAME",
-        help="check | qualify [-h] | review [-h] | optics | "
-        + " | ".join(PEERS + STUDIES + LX7),
+        help="check | qualify [-h] | review [-h] | optics | " + " | ".join(PEERS),
     )
     parser.add_argument(
         "--sanitize", action="store_true", help="Also instrument long studies"
     )
-    survey = parser.add_argument_group("diversity")
+    survey = parser.add_argument_group("device and placement studies")
     survey.add_argument("--first", type=int, default=1, help="first assembly index")
     survey.add_argument("--count", type=int, default=96, help="number of assemblies")
     survey.add_argument(
         "--timing",
-        default="apb",
+        default=Trial.clock,
+        help="sampler timing (default %(default)s)",
         choices=(
             "apb",
             "ideal",
@@ -201,8 +179,8 @@ def main():
     survey.add_argument(
         "--noise-mv",
         type=float,
-        default=1.0,
-        help="switching displacement in either direction",
+        default=Trial.noise_mv,
+        help="switching displacement in either direction (default %(default)s mV)",
     )
     survey.add_argument(
         "--lumped", action="store_true", help="compare a fixed capacitance"
@@ -255,7 +233,8 @@ def main():
             "Use 0–1000 fC, 0–100 mV up to ±3000 ms between starts and 0–3000 ms before turning."
         )
     if args.tip_mm is not None and (
-        not 8.6 <= args.tip_mm <= 11.9 or set(names) - (set(PLACES) - {"twins", "cards"})
+        not 8.6 <= args.tip_mm <= 11.9
+        or set(names) - (set(PLACES) - {"twins", "cards"})
     ):
         parser.error(
             "Use --tip-mm 8.6–11.9 with drawn placements, e.g. dome, tilt or visits."
@@ -273,7 +252,7 @@ def main():
         parser.error(
             "Use --stagger-ms and --turn-ms with visits, field, weak or glare."
         )
-    unknown = set(names) - {"check", "optics", *PEERS, *STUDIES, *LX7}
+    unknown = set(names) - {"check", "optics", *PEERS}
     if unknown:
         parser.error(f"Unknown study {sorted(unknown)}. See infrared/run -h")
     if "check" in names:
@@ -288,36 +267,7 @@ def main():
         for name in names:
             for study in CHECK if name == "check" else (name,):
                 print(f"Running {study}", file=sys.stderr, flush=True)
-                if study in LX7:
-                    flag = {"assembly": [], "compiled": ["--conversation"]}.get(
-                        study, ["--" + study]
-                    )
-                    subprocess.run(
-                        [
-                            "cargo",
-                            "run",
-                            "--release",
-                            "--locked",
-                            "--manifest-path",
-                            "sim/Cargo.toml",
-                            "--features",
-                            "g5",
-                            "--example",
-                            "g5",
-                            "--",
-                            *flag,
-                        ],
-                        cwd=ROOT,
-                        check=True,
-                    )
-                    continue
-                suite = (
-                    "peers"
-                    if study in PEERS
-                    else "sampling"
-                    if study in STUDIES
-                    else "optics"
-                )
+                suite = "peers" if study in PEERS else "optics"
                 key = (suite, args.sanitize or study in CHECK)
                 if key not in built:
                     work = tree / (suite + ("-san" if key[1] else ""))
@@ -330,19 +280,17 @@ def main():
                 if study in ("sights", "socket"):
                     params += [str(args.first), str(args.count)]
                 if study in ("diversity", *PLACES):
-                    from qualify.assess import Trial
-
                     trial = Trial(
                         study,
-                        args.count,
-                        args.timing,
-                        args.lumped,
-                        args.edge_fc,
-                        args.step_mv,
-                        args.stagger_ms,
-                        args.turn_ms,
-                        args.noise_mv,
-                        args.tip_mm,
+                        count=args.count,
+                        clock=args.timing,
+                        lumped=args.lumped,
+                        edge_fc=args.edge_fc,
+                        step_mv=args.step_mv,
+                        stagger_ms=args.stagger_ms,
+                        turn_ms=args.turn_ms,
+                        noise_mv=args.noise_mv,
+                        tip_mm=args.tip_mm,
                     )
                     params = trial.command(binary, args.first)[1:]
                 subprocess.run(

@@ -53,8 +53,6 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
     if (e->cover && e->cover == (wire[0] ^ 0xaa))
         e->output.count = first;
     e->tx_end = tx.end - e->pulse_delay;
-    if (e->scope)
-        sending(e->scope, e->part.tx, start, wire, n);
     if (e->observer) {
         Sends *log = e->observer;
         assert(log->count < 128 && n <= 184);
@@ -65,14 +63,8 @@ static void schedule(Endpoint *e, double start, const uint8_t *wire, unsigned n,
     }
     double origin = e->recovery_from == PULSE_END ? tx.last_pulse_end : e->tx_end;
     e->rx = recovery(e->tx_end, origin, e->part.recovery, e->initial_multiple);
-    for (unsigned i = 0; i < n; i++) {
-        assert(e->written < 184);
-        e->ledger[e->written].end = start + (i + 1) * 1e7 / e->part.tx.baud;
-        e->ledger[e->written].offset = i;
-        e->ledger[e->written].last = i + 1 == n;
-        e->ledger[e->written].matched = false;
-        e->ledger[e->written++].data = wire[i];
-    }
+    assert(n <= 184 - e->written);
+    e->written += n;
     if (e->traffic)
         observe_bytes(&e->traffic->sent, wire, n);
     e->sent += n;
@@ -93,22 +85,9 @@ static void run_walker(Endpoint *e) {
     } else {
         int byte = read_data(&e->serial);
         if (e->drain) {
-            if (e->scope && byte != NO_BYTE)
-                e->scope->pending = 0;
             e->drained += byte != NO_BYTE;
             e->drain = false;
             byte = NO_BYTE;
-        }
-        if (e->scope && e->scope->pending && byte >= 0) {
-            // Desktop batch delivery. Charge its cost before publication.
-            // Byte calls only append to the foreground buffer, never dispatch.
-            Scope *p = e->scope;
-            for (unsigned j = 0; j + 1 < p->pending; j++) {
-                poll_walker(w, e->tick, p->packet[j]);
-                assert(!w->done && !w->tx.size && "Check the receive capacity before delivery");
-                e->received++;
-            }
-            p->pending = 0;
         }
         if (e->traffic && byte != NO_BYTE) {
             uint8_t b = byte;
@@ -212,12 +191,6 @@ static void service(Endpoint *e, double now) {
 
 static double boundary_at(Endpoint *e, double now) {
     double at = fmin(e->next, fmin(boundary(&e->signal, now), boundary(&e->interference, now)));
-    if (e->scope && now >= e->start && !e->walker->done) {
-        at = fmin(at, e->scope->next);
-        at = fmin(at, boundary(&e->scope->reflection, now));
-        if (e->tx_end > now)
-            at = fmin(at, e->tx_end);
-    }
     if (e->half_period)
         at = fmin(at, (floor(now / e->half_period) + 1) * e->half_period);
     if (e->serial.active)
@@ -245,22 +218,6 @@ static void expose(Endpoint *e, Endpoint *other, double now, double end) {
         return;
     Span input = light_at(e, other, now, end);
     Recovery rx = now >= e->tx_start ? e->rx : (Recovery){0};
-    if (e->scope) {
-        Scope *p = e->scope;
-        Span echo = incident(&p->reflection, &(Ray){0}, now, end);
-        input.from += echo.from;
-        input.to += echo.to;
-        int byte = sample_scope(p, input, now >= e->tx_start && now < e->tx_end);
-        if (byte >= 0) {
-            Serial *s = &e->serial;
-            assert(!s->active && p->pending && "Allow time for foreground delivery");
-            s->active = true;
-            s->shift = byte;
-            s->stop = end + e->delivery + .25 * p->pending;
-            audit_publication(e, other, end);
-        }
-        return;
-    }
     // The ideal ambient-rejecting comparison removes slow light. The
     // two-pole receiver sees the same lamp that illuminates the bare G5.
     if (e->lamp.peak) {

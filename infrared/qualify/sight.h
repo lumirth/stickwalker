@@ -1,5 +1,5 @@
 #pragma once
-#include "pair.h"
+#include "path.h"
 
 Trial draw_position(unsigned id, bool fringe);
 void tilt(Trial *position, unsigned id);

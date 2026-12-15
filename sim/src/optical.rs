@@ -3,7 +3,6 @@
 //! The emitting edge source is the S3's RMT FIFO with the board gate applied.
 use super::{Device, FRONT, MS};
 #[cfg(all(test, feature = "g5"))]
-#[path = "../../infrared/lx7/schedule.rs"]
 mod schedule;
 mod socket;
 use emu_core::Bus;

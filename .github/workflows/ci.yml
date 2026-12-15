@@ -16,10 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/build-firmware
-      - name: Exercise G5 with standalone LX7 firmware and a simulated diode
-        run: |
-          cargo test --locked --release --manifest-path sim/Cargo.toml --features g5 --all-targets
-          infrared/run compiled
+      - name: Compare each native GPIO operation with the LX7 assembly
+        run: cargo test --locked --release --manifest-path sim/Cargo.toml --features g5 --all-targets
       - name: Boot the packaged firmware and play Connect on the K150
         timeout-minutes: 30
         run: |

@@ -4,7 +4,7 @@
 #include "../../tests/game.h"
 #include "hgss.h"
 #include "outcome.h"
-#include "stroll.h"
+#include "console_data.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

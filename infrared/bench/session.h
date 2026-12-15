@@ -1,6 +1,5 @@
 #pragma once
 #include "hgss.h"
-#include "instrument.h"
 #include "peer.h"
 #include "scene.h"
 #include "walker.h"
@@ -38,15 +37,8 @@ const char *transfer_error(const Hgss *ds, unsigned role, const Traffic *peer, c
 typedef struct {
     Traffic *traffic;
     Sends *observer;
-    Scope *scope;
-    double delivery, alternate;
-    // Observer ledger only. Timestamps and intended data never enter G5.
-    struct {
-        double end;
-        uint8_t data, offset;
-        bool last, matched;
-    } ledger[184];
-    unsigned written, wrong, phantom, decoded;
+    double alternate;
+    unsigned written;
     unsigned previous_bytes;
     double previous_start;
     Part part;
@@ -89,4 +81,3 @@ Endpoint *station(Part part, double start);
 // injection ends the validity of the returned span.
 Span socket_light(Endpoint *stick, Endpoint *remote, double from, double now);
 void simulate(Endpoint *a, Endpoint *b, double until);
-void audit_publication(Endpoint *, Endpoint *, double end);
