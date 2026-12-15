@@ -127,11 +127,11 @@ to another probe.
 
 ### The first sighting
 
-A probe needs only 87 µs of light. A status request takes nearly
-10 ms. When someone turns the device, a short probe can arrive
-well before the other direction opens. The [moving pair](../sim/src/cases.rs)
-shows why. The second Stick hears the third probe from the first, then
-its own answer falls short. Its next probe crosses both ways.
+A probe occupies one 87 µs character. A status request takes nearly
+10 ms. As someone turns a Stick, the two beams sweep past different
+points. A short probe can reach the other player while the return
+path is still in shadow. Follow the [two moving Sticks](../infrared/qualification.md#finding-each-other)
+from the first button press through the first complete handshake.
 
 After one quiet interval's worth of search time the Stick allows 14 ms
 before sending an FA or F8. At 300°/s this buys 4.2 degrees of movement.

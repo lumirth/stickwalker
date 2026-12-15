@@ -65,7 +65,7 @@ For CI, set the repository variables `STICKWALKER_UPDATE_KEY` and `STICKWALKER_S
 Review the artifacts and release notes, check out the tag, and run the command for that release.
 
 ```sh
-python3 tools/release.py publish firmware-v0.2.0
+python3 tools/release.py publish firmware-v0.3.0
 ```
 
 Firmware publication uploads the versioned images and the `.swfw` package, adds the version to `firmware-feed/versions.json`, and then replaces `firmware-feed/firmware.json`, which older Desktop versions read. Desktop retrieves them over HTTPS and verifies their SHA-256 hashes.
@@ -73,7 +73,7 @@ Firmware publication uploads the versioned images and the `.swfw` package, adds 
 ```sh
 export STICKWALKER_UPDATE_KEY="$(op read 'op://Developer/Stickwalker Sparkle update key/public key')"
 export SPARKLE_PRIVATE_KEY="$(op read 'op://Developer/Stickwalker Sparkle update key/private key')"
-python3 tools/release.py publish desktop-v0.2.0
+python3 tools/release.py publish desktop-v0.3.0
 ```
 
 Desktop publication signs and verifies the update artifacts, marks the release as GitHub's Latest, and updates `desktop-feed/latest.json` and the Sparkle appcasts. Keep the feed URLs available to installed clients and the dated preview releases available to their users.
