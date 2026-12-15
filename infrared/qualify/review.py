@@ -14,10 +14,10 @@ from .assess import (
     gaps,
     mark,
     one_sided,
-    studies,
     verdict,
 )
 from .evidence import Batch
+from .plan import studies
 
 
 def combine(folders):

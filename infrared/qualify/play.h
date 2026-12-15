@@ -30,7 +30,7 @@ typedef struct {
     double turn_ms;    // Time from the earlier activation to the start of the turn
     double tip_mm;     // Diode projection from the header, zero draws each assembly
 } Conditions;
-typedef enum { FIELD, FRINGE, WEAK, GLARE, DISTANCE, BEARING, DOME, TILT, SHADE } Study;
+typedef enum { FIELD, FRINGE, WEAK, GLARE, REVISIT, DISTANCE, BEARING, DOME, TILT, SHADE } Study;
 void field(unsigned first, unsigned count, const char *cost, Conditions scene,
            Study study);
 void check_meetings(void);

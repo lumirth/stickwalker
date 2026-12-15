@@ -233,8 +233,42 @@ static bool missed(unsigned i, const char *cost, Fixture f, unsigned mode) {
            (!o.accepted || o.probes != (mode ? 1u : 2u) || o.invalid || o.wrong);
 }
 
+// Repeat a visit on the same hardware. Each group of four rows shares
+// a start, noise sequence and lamp phase. Compare stronger light, a
+// closer grip and a steady lamp separately against the quarter-power visit.
+static void revisit(unsigned i, const char *cost, Fixture base) {
+    for (unsigned n = 0; n < 20; ++n) {
+        Fixture f = base;
+        if (n) {
+            f.path.stagger = 750 + 65000 * fmod(n * .61803398875, 1.);
+            f.path.lamp.phase += n * 2.39996323;
+            f.light.seed ^= n * 0x9e3779b9u;
+        }
+        f.path.drive[!f.right] = .5;
+        printf("%u,half,", n);
+        missed(i, cost, f, 0);
+        f.path.drive[!f.right] = .25;
+        printf("%u,quarter,", n);
+        missed(i, cost, f, 0);
+        Fixture closer = f;
+        closer.path.cm = 4;
+        printf("%u,closer,", n);
+        missed(i, cost, closer, 0);
+        f.path.lamp.peak = 0;
+        printf("%u,steady,", n);
+        missed(i, cost, f, 0);
+    }
+}
+
 void field(unsigned first, unsigned count, const char *cost, Conditions scene,
            Study study) {
+    if (study == REVISIT) {
+        printf("repeat,condition,");
+        heading();
+        for (unsigned i = first; i < first + count; ++i)
+            revisit(i, cost, at_five_cm(i, draw_unit(i, DRAW_ROLE) < .5, scene));
+        return;
+    }
     heading();
     unsigned losses = 0, trials = 0;
     for (unsigned i = first; i < first + count; ++i) {

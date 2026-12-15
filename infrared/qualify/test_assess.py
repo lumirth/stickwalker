@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from .assess import Trial, assess, gaps, studies, verdict
+from .assess import assess, gaps, verdict
+from .plan import Trial, studies
 from .evidence import Batch
 from .review import action, combine
 

@@ -14,9 +14,11 @@ void check_exchange(void);
 
 int main(int argc, char **argv) {
     static const char *const studies[] = {
-        [FIELD] = "--field", [FRINGE] = "--fringe",     [WEAK] = "--weak",
-        [GLARE] = "--glare", [DISTANCE] = "--distance", [BEARING] = "--bearing",
-        [DOME] = "--dome",   [TILT] = "--tilt",         [SHADE] = "--shade"};
+        [FIELD] = "--field",       [FRINGE] = "--fringe", [WEAK] = "--weak",
+        [GLARE] = "--glare",       [REVISIT] = "--revisit",
+        [DISTANCE] = "--distance", [BEARING] = "--bearing",
+        [DOME] = "--dome",         [TILT] = "--tilt",     [SHADE] = "--shade",
+    };
     if (argc == 11 || argc == 12) {
         unsigned first = atoi(argv[2]), count = atoi(argv[3]);
         const char *name = argv[1], *price = argv[4];

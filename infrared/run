@@ -10,7 +10,7 @@ Original pairs     peers, standard, turns, aiming
 Stick optics       optics, socket, radio, phase, stability, diversity
 Player outcomes    game, match, route, cards, trips, twins, visits
 Placement          sights, field, fringe, dome, tilt, distance, bearing
-Light              weak, glare, shade
+Light              weak, glare, shade, revisit (20 start times per pair)
 """
 
 import argparse
@@ -23,7 +23,7 @@ from tempfile import TemporaryDirectory
 
 from artifacts import foreground, product
 from native import WORLD, includes, native, sources
-from qualify.assess import Trial
+from qualify.plan import Trial
 
 LAB = Path(__file__).resolve().parent
 ROOT = LAB.parent
@@ -39,6 +39,7 @@ PLACES = (
     "fringe",
     "weak",
     "glare",
+    "revisit",
     "distance",
     "bearing",
 )
@@ -136,7 +137,7 @@ def players(tree, sanitize=False, pair=False):
 
 
 def qualification():
-    from qualify.assess import arguments, campaign
+    from qualify.campaign import arguments, campaign
 
     args = arguments(sys.argv[2:], ROOT / "build/qualification")
     with TemporaryDirectory(prefix="stick-qualify-") as tmp:
@@ -171,7 +172,7 @@ def main():
     )
     survey = parser.add_argument_group("device and placement studies")
     survey.add_argument("--first", type=int, default=1, help="first assembly index")
-    survey.add_argument("--count", type=int, default=96, help="number of assemblies")
+    survey.add_argument("--count", type=int, help="assemblies (default 1 for revisit, otherwise 96)")
     survey.add_argument(
         "--timing",
         default=Trial.clock,
@@ -224,6 +225,9 @@ def main():
         help="check every native GPIO program and electrical state with the full circuit",
     )
     args = parser.parse_args()
+    names = args.experiments or ["check"]
+    if args.count is None:
+        args.count = 1 if "revisit" in names else 96
     if args.check_reads:
         os.environ["STICK_CHECK_READS"] = "1"
     if (
@@ -234,7 +238,6 @@ def main():
         parser.error(
             "Use positive indices and counts through 99,999,999 and a displacement from 0 to 100 mV."
         )
-    names = args.experiments or ["check"]
     if not (
         0 <= args.edge_fc <= 1000
         and 0 <= args.step_mv <= 100
