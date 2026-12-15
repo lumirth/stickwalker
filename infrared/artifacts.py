@@ -81,6 +81,15 @@ def product(output, flags, inputs, build):
                 Path(shutil.copy(cached, local)).replace(output)
 
 
+def lab_inputs(groups):
+    # The compiler also sees data tables such as physics/fig5.inc.
+    # Only the observer and documentation are independent of the build.
+    for group in groups:
+        for path in sorted((LAB / group).rglob("*")):
+            if path.is_file() and path.suffix not in {".py", ".pyc", ".md"}:
+                yield path
+
+
 def foreground():
     root = ROOT / "pokewalker"
     return [

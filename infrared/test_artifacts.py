@@ -8,6 +8,24 @@ import artifacts
 
 
 class Rebuild(unittest.TestCase):
+    def test_curve_is_a_build_input(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            physics = root / "physics"
+            physics.mkdir()
+            curve = physics / "fig5.inc"
+            curve.write_bytes(b"10.5")
+
+            def key():
+                return artifacts.fingerprint([], artifacts.lab_inputs(["physics"]))
+
+            with patch.object(artifacts, "LAB", root):
+                first = key()
+                (physics / "README.md").write_text("Why capacitance varies")
+                self.assertEqual(first, key())
+                curve.write_bytes(b"11")
+                self.assertNotEqual(first, key(), "Rebuild when the diode curve changes")
+
     def test_source_and_options(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

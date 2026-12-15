@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from artifacts import foreground, product
+from artifacts import foreground, lab_inputs, product
 from native import WORLD, includes, native, sources
 from qualify.plan import Trial
 
@@ -79,13 +79,7 @@ def compile_lab(tree, suite, sanitize):
     else:
         flags += ["-Wall", "-Wextra", "-Werror", "-Wpedantic"]
         groups = ("physics", "peers", "checks/optics")
-    # An edit to the Python observer can use the same native bench.
-    inputs.extend(
-        path
-        for group in groups
-        for path in sorted((LAB / group).iterdir())
-        if path.suffix in {".c", ".h", ".patch"}
-    )
+    inputs.extend(lab_inputs(groups))
     product(
         binary, flags, inputs, lambda: link(tree, binary, suite, groups, flags.copy())
     )
