@@ -1,0 +1,238 @@
+//! Everyday play, USB transfers and persistence across resets.
+use super::*;
+
+pub(super) fn blank() {
+    let mut stick = Device::boot(&empty_flash(), true);
+    stick.status(0);
+    let home = stick.screen("blank");
+    assert!(home.iter().any(|p| *p != home[0]));
+    let before = stick.export();
+    assert!(!save::registered(&before));
+    stick.cancel_upload(0x32);
+    save::same_game(&before, &stick.retained());
+    stick.report("cancelled", 0, false);
+    save::same_game(&before, &stick.export());
+    stick.status(0);
+    let mut reboot = Device::boot(&stick.machine.bus.flash, true);
+    save::same_game(&before, &reboot.export());
+}
+
+pub(super) fn settings() {
+    let mut stick = Device::paired();
+    let original = course(&stick, "original");
+    stick.board.borrow_mut().pm.power_key(true);
+    stick.run(1750);
+    stick.board.borrow_mut().pm.power_key(false);
+    stick.run(170);
+    stick.screen("settings");
+    stick.press(SIDE);
+    stick.press(SIDE);
+    stick.press(FRONT);
+    assert_eq!(stick.status(0)[74], 1);
+    stick.press(SIDE);
+    stick.press(SIDE);
+    stick.press(FRONT);
+    let ready = stick.screen("diode-guide");
+    let mut check = |contact, name| {
+        stick.socket.set(contact);
+        stick.run(350);
+        stick.screen(name)
+    };
+    let missing = check(optical::Contact::Empty, "guide-empty");
+    let reversed = check(optical::Contact::Reversed, "guide-reversed");
+    assert!(
+        missing != ready && reversed != ready && missing != reversed,
+        "Update the guide as the player removes or reverses the diode"
+    );
+    let fitted = optical::Contact::Fitted(Default::default());
+    assert!(
+        check(fitted, "guide-refitted") == ready,
+        "Show Ready again after the player fixes the connection"
+    );
+    stick.press(FRONT);
+    stick.press(SIDE);
+    stick.press(FRONT);
+    let changed = course(&stick, "changed");
+    assert_ne!(changed, original);
+    let mut reboot = Device::boot(&stick.machine.bus.flash, true);
+    assert_eq!(reboot.status(0)[74], 1);
+    assert_eq!(course(&reboot, "restarted"), changed);
+    save::same_game(&save::paired(12345), &reboot.export());
+    let mut settings = reboot.status(0)[74..225].to_vec();
+    let controls = settings[1..7].to_vec();
+    settings[0] = 0x82; // Palette-only command must preserve the physical mappings.
+    settings[1..7].fill(0xff);
+    reboot.request(wire::SETTINGS, &settings);
+    let after = reboot.status(0);
+    assert_eq!(after[74], 2);
+    assert_eq!(after[75..81], controls);
+}
+
+pub(super) fn usb() {
+    let mut stick = Device::paired();
+    let previous = stick.export();
+    let updated = save::paired(98765);
+    stick.upload(0, &updated[..wire::CHUNK]);
+    stick.status(0);
+    stick.exchange(wire::PREPARE, &[], 1); // busy while a valid page is staged
+    let partial = wire::frame(wire::WRITE, 0x1234, &[0x55; 512]);
+    stick.machine.bus.periph.usb.host_input(&partial[..100]);
+    stick.run(30);
+    let mut reboot = Device::boot(&stick.machine.bus.flash, true);
+    save::same_game(&previous, &reboot.export());
+    stick.cable(false);
+    stick.run(2200);
+    stick.cable(true);
+    stick.run(200);
+    stick.request(wire::IDENTIFY, &[]);
+    save::same_game(&previous, &stick.export());
+}
+
+// In a journal the last payload program makes the record pass its CRC.
+// Reboot from the flash contents on either side of that actual SPI operation.
+pub(super) fn journal() {
+    let mut stick = Device::paired();
+    let previous = stick.export();
+    let mut image = stick.machine.bus.flash.clone();
+    let updated = save::paired(98765);
+    stick.machine.bus.flash_log = Some(Vec::new());
+    stick.import(&updated);
+    let writes = stick.machine.bus.flash_log.take().unwrap();
+    let (last, prefix) = writes.split_last().expect("import did not program flash");
+    assert!(
+        last.offset >= WALKER + 0x21000 && last.bytes.len() <= 256,
+        "expected a journal program"
+    );
+    for write in prefix {
+        image[write.offset..write.offset + write.bytes.len()].copy_from_slice(&write.bytes);
+    }
+    let mut reboot = Device::boot(&image, true);
+    save::same_game(&previous, &reboot.export());
+    image[last.offset..last.offset + last.bytes.len()].copy_from_slice(&last.bytes);
+    assert!(image == stick.machine.bus.flash, "unobserved SPI writes");
+    let mut reboot = Device::boot(&image, true);
+    save::same_game(&updated, &reboot.export());
+}
+
+pub(super) fn recovery() {
+    let mut bad = empty_flash();
+    bad[WALKER] = 0;
+    let mut stick = Device::boot(&bad, true);
+    stick.status(2);
+    let error = stick.screen("recovery");
+    assert!(error.iter().any(|p| *p != error[0]));
+    let mut updated = save::paired(54321);
+    updated[0x4000..0x4100].copy_from_slice(&[0xc0, 0xdb].repeat(128));
+    stick.machine.bus.flash_log = Some(Vec::new());
+    stick.import(&updated);
+    let writes = stick.machine.bus.flash_log.take().unwrap();
+    eprintln!("{} completed flash changes during recovery", writes.len());
+    stick.run(500);
+    stick.status(0);
+    course(&stick, "imported");
+    save::same_game(&updated, &stick.export());
+    let mut reboot = Device::boot(&stick.machine.bus.flash, true);
+    save::same_game(&updated, &reboot.export());
+}
+
+pub(super) fn motion() {
+    let mut stick = Device::paired();
+    stick.run(8100);
+    let still = stick.export();
+    assert_eq!(save::steps(&still), 0);
+    stick.start_walking();
+    stick.run(16100);
+    let walk = stick.export();
+    assert!(save::steps(&walk) > 0);
+    assert!((15..=17).contains(&(save::seconds(&walk) - save::seconds(&still))));
+    assert_eq!(save::trainer(&walk), 12345);
+    eprintln!("{} steps, {} s", save::steps(&walk), save::seconds(&walk));
+    let mut reboot = Device::boot(&stick.machine.bus.flash, true);
+    save::same_game(&walk, &reboot.export());
+}
+
+pub(super) fn power_cut() {
+    let mut image = paired_flash();
+    let bank = WALKER + 65536;
+    // Force a real block erase of uncommitted media before first publication.
+    image[bank..bank + 65536].fill(0);
+    // The first bank is now published before the game accepts input.
+    let mut stick = Device::boot_monitor(&image, true, true);
+    // Reconstruct the persistent image after each command. No game state,
+    // flash driver functions or transaction flags cross the power cut.
+    let mut pre = None;
+    let mut post = None;
+    let mut erased = None;
+    for write in stick.machine.bus.flash_log.take().unwrap() {
+        let at = write.offset;
+        let data = &write.bytes;
+        if at == bank + 68 {
+            pre = Some(image.clone());
+        }
+        image[at..at + data.len()].copy_from_slice(data);
+        if at == bank + 68 {
+            assert_eq!(data, b"SWK6");
+            post = Some(image.clone());
+        }
+        if at == bank && data.len() >= 4096 {
+            erased = Some(image.clone());
+        }
+    }
+    assert!(image == stick.machine.bus.flash);
+    for cut in [
+        erased.expect("no bank erase"),
+        pre.expect("no publication marker"),
+    ] {
+        let mut restart = Device::boot(&cut, true);
+        save::same_game(&save::paired(12345), &restart.export());
+    }
+    let durable = post.expect("no completed bank");
+    let mut restart = Device::boot(&durable, true);
+    let saved = restart.export();
+    save::same_game(&durable[bank + 4096..bank + 4096 + wire::SAVE_SIZE], &saved);
+    assert_eq!(save::trainer(&saved), 12345);
+    save::same_game(&save::paired(12345), &saved);
+    assert_eq!(&durable[WALKER..WALKER + 8], b"nintendo");
+    assert_eq!(&image[WALKER..WALKER + 4], &[0; 4]);
+}
+
+pub(super) fn sleep_wake() {
+    let mut stick = Device::boot(&paired_flash(), false);
+    let home = course(&stick, "awake");
+    stick.run(58100);
+    assert!(stick.lit(), "screen shut off before the idle countdown");
+    stick.run(3000);
+    assert!(
+        !stick.machine.bus.periph.usb.connected,
+        "USB host appeared on battery"
+    );
+    assert!(
+        !stick.board.borrow().display_on(),
+        "panel stayed on after timeout"
+    );
+    stick.run(2100);
+    assert!(stick.time.timer > 0, "no timer wake during pocket sleep");
+    let wakes = stick.time.gpio;
+    stick.press(FRONT);
+    assert!(stick.time.gpio > wakes, "Front did not wake the S3");
+    assert!(
+        stick.board.borrow().imu.drained > 0,
+        "no motion FIFO data drained"
+    );
+    assert_eq!(course(&stick, "wake"), home);
+    stick.press(FRONT);
+    language::expect(&stick.screen("after-wake"), home, language::MENU);
+    stick.cable(true);
+    stick.run(350);
+    stick.status(0);
+    let save = stick.export();
+    save::same_game(&save::after_minute(12345), &save);
+    let seconds = save::seconds(&save);
+    eprintln!(
+        "timer={} gpio={} elapsed={} ms saved={seconds} s",
+        stick.time.timer,
+        stick.time.gpio,
+        stick.machine.bus.cycles / MS
+    );
+    assert!((64..=66).contains(&seconds), "wrong saved time {seconds}");
+}

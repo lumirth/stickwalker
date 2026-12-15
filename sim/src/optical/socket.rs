@@ -1,14 +1,10 @@
 //! Bias on the header contacts between conversations. The partner and
 //! emitted trains take over G5 during an exchange. A reverse installation
 //! is a forward clamp, including during the initial drive test.
-use super::{Scene, Setup};
+use super::Scene;
 use esp32s3::{board::k150, bus::SocBus, Machine, Stop, S3};
 use esp_soc::{Ctx, Observer, Soc, SocBus as _, Wants};
 use std::{cell::Cell, rc::Rc};
-
-unsafe extern "C" {
-    fn port_bias(input: &Setup, volts: f64, load: u32, us: f64) -> f64;
-}
 
 #[derive(Clone, Copy)]
 pub enum Contact {
@@ -104,7 +100,7 @@ impl Observer<S3> for Header {
             let dt = cpu.ccount.wrapping_sub(pad.tick);
             setup.bare = pin != 5 || !matches!(self.contact.get(), Contact::Fitted(_));
             if pad.high.is_some() && dt != 0 {
-                pad.volts = unsafe { port_bias(&setup, pad.volts, pad.load, f64::from(dt) / 240.) };
+                pad.volts = setup.bias(pad.volts, pad.load, f64::from(dt) / 240.);
             }
             pad.tick = cpu.ccount;
             pad.load = load;
