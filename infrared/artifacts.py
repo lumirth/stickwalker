@@ -69,10 +69,16 @@ def product(output, flags, inputs, build):
     if key != fingerprint(flags, files):
         raise SystemExit("Sources changed during compilation. Run the study again.")
     CACHE.mkdir(parents=True, exist_ok=True)
-    # Other studies may be building or running the same game concurrently.
-    # Publish only complete binaries. Each player's copy needs its own inode.
+    # Publish a complete file only if this is the first builder to finish.
+    # Concurrent linkers can embed different build paths. Qualification
+    # compares binary hashes, so all runs must use the winning bytes.
     with TemporaryDirectory(dir=CACHE) as tmp:
-        Path(shutil.copy(output, tmp)).replace(cached)
+        try:
+            os.link(shutil.copy(output, tmp), cached)
+        except FileExistsError:
+            # Each player needs a private inode for an independent dlopen.
+            with TemporaryDirectory(dir=output.parent) as local:
+                Path(shutil.copy(cached, local)).replace(output)
 
 
 def foreground():

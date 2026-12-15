@@ -43,3 +43,30 @@ class Rebuild(unittest.TestCase):
                 artifacts.product(binary, [], [], fail)
             artifacts.product(binary, [], [], lambda: binary.write_bytes(b"rebuilt"))
             self.assertEqual(binary.read_bytes(), b"rebuilt")
+
+    def test_simultaneous_builds_use_the_same_binary_on_distinct_inodes(self):
+        # The second build finishes first. Different temporary paths can
+        # make two valid link products differ even with identical sources.
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            first, second = (root / name / "game.so" for name in ("a", "b"))
+            first.parent.mkdir()
+            second.parent.mkdir()
+
+            def delayed():
+                artifacts.product(second, [], [], lambda: second.write_bytes(b"winner"))
+                first.write_bytes(b"late")
+
+            with patch.object(artifacts, "CACHE", root / "cache"):
+                artifacts.product(first, [], [], delayed)
+                self.assertEqual(
+                    first.read_bytes(),
+                    second.read_bytes(),
+                    "Use the first published binary in every concurrent qualification",
+                )
+                self.assertFalse(
+                    first.samefile(second), "Each player needs independent game state"
+                )
+                second.write_bytes(b"changed")
+                artifacts.product(first, [], [], self.fail)
+                self.assertEqual(first.read_bytes(), b"winner")

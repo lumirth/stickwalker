@@ -34,7 +34,8 @@ def combine(folders):
         compare = {key: value for key, value in batch.setup.items() if key != "first"}
         if settings is not None and compare != settings:
             raise ValueError(
-                "Use runs of the same size, read checks and native binaries."
+                "Campaign settings or native binaries differ. Rerun both ranges with the same "
+                "options and --resume to recompute only incompatible observations."
             )
         settings = compare
         trials = list(studies(settings["full"]))

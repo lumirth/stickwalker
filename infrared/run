@@ -1,5 +1,17 @@
 #!/usr/bin/env python3
-"""Run Connect experiments from any directory. Default: fast offline checks with sanitizers."""
+"""Check Connect or run a controlled optical experiment.
+
+  infrared/run                      Sanitized circuits, peers, wiring and game
+  infrared/run qualify [--full]     Matched original and Stick exchanges
+  infrared/run review DIR [DIR...]  Rescore results without running a device
+  infrared/run NAME...              Run individual checks or produce CSV
+
+Original pairs     peers, standard, turns, aiming
+Stick optics       optics, socket, radio, phase, stability, diversity
+Player outcomes    game, match, route, cards, trips, twins, visits
+Placement          sights, field, fringe, dome, tilt, distance, bearing
+Light              weak, glare, shade
+"""
 
 import argparse
 import os
@@ -152,7 +164,7 @@ def main():
         "experiments",
         nargs="*",
         metavar="NAME",
-        help="check | qualify [-h] | review [-h] | optics | " + " | ".join(PEERS),
+        help="one or more names from the groups above (default check)",
     )
     parser.add_argument(
         "--sanitize", action="store_true", help="Also instrument long studies"
