@@ -1,6 +1,8 @@
-"""Exercise sim/run's completion records without booting a chip."""
+"""Check sim/run's timing inputs and completion records without booting a chip."""
 
+import hashlib
 import io
+import os
 import runpy
 import subprocess
 import unittest
@@ -9,9 +11,26 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-scenarios = runpy.run_path(str(Path(__file__).resolve().parents[1] / "sim/run"))[
-    "scenarios"
-]
+commands = runpy.run_path(str(Path(__file__).resolve().parents[1] / "sim/run"))
+scenarios = commands["scenarios"]
+measure = commands["measure"]
+
+
+class TimingTests(unittest.TestCase):
+    def test_symbols_must_belong_to_the_booted_application(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, IDF_TOOLS_PATH=tmp):
+            elf = Path(tmp) / "stickwalker.elf"
+            elf.write_bytes(b"this build")
+            app = bytes(176) + hashlib.sha256(elf.read_bytes()).digest()
+            nm = Path(tmp) / "tools/xtensa-esp-elf/v1/core/bin/xtensa-esp32s3-elf-nm"
+            nm.parent.mkdir(parents=True)
+            nm.touch()
+            with patch("subprocess.check_output", return_value="4000 T ir_decode") as dump:
+                self.assertEqual(measure(elf, app, ["ir_decode"]), "ir_decode=16384")
+                elf.write_bytes(b"another build")
+                with self.assertRaisesRegex(SystemExit, "stickwalker.elf"):
+                    measure(elf, app, ["ir_decode"])
+                dump.assert_called_once()
 
 
 class ResumeTests(unittest.TestCase):

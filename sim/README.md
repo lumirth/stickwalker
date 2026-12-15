@@ -12,6 +12,7 @@ sim/run connect
 sim/run --time ir_decode --time esp_partition_write walk
 sim/run --slow-flash --double-cost --apb-phase 2 contrast receipt
 sim/run --firmware dist/firmware/*.swfw --jobs 2 journey twins
+sim/run --firmware dist/firmware/*.swfw --time ir_decode weak
 ```
 
 Run from the repository root. Omit the names to play all scenarios.
@@ -89,7 +90,10 @@ why the costs are varied. The useful comparison is whether a decision
 or deadline changes.
 
 Use `--time NAME` once per nonrecursive, exported LX7 windowed function.
-This needs the ELF of a local build. The observer reads the PC and CALL8
+Keep the corresponding `build/firmware/stickwalker.elf` for this. The
+runner checks its SHA-256 against the digest in the booted application
+before using its symbols. That lets us time the exact package we play.
+The observer reads the PC and CALL8
 return address while the optical attachment is present. Inclusive time
 includes callees, interrupts, stalls and scheduling delays. For
 `ir_decode`, the observer also divides time by the actual number of

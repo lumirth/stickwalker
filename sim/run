@@ -45,12 +45,19 @@ def cargo_options(checkout):
     return options
 
 
-def measure(firmware, functions):
+def measure(elf, application, functions):
+    # ESP-IDF embeds the ELF digest at offset 144 in esp_app_desc_t.
+    # The first image header and segment header occupy 32 bytes.
+    if not elf.is_file() or hashlib.sha256(elf.read_bytes()).digest() != application[176:208]:
+        sys.exit(
+            "Use the stickwalker.elf that built this application for --time, "
+            "or omit --time to run without function timing."
+        )
     root = Path(os.getenv("IDF_TOOLS_PATH", ROOT / ".deps/idf-tools"))
     nm = next(root.glob("tools/xtensa-esp-elf/*/*/bin/xtensa-esp32s3-elf-nm"), None)
     if nm is None:
         sys.exit("Install the ESP-IDF Xtensa tools to time firmware functions")
-    output = subprocess.check_output([nm, firmware / "stickwalker.elf"], text=True)
+    output = subprocess.check_output([nm, elf], text=True)
     symbols = {}
     for line in output.splitlines():
         parts = line.split()
@@ -95,7 +102,7 @@ def segments(output, bundle):
         manifest, files = firmware_bundle(bundle)
         print(f"Booting {bundle} ({manifest['version']})", flush=True)
         for item in manifest["images"]:
-            yield item["offset"], files[item["file"]]
+            yield item["offset"], item["file"], files[item["file"]]
         return
     print("Building Stickwalker…", flush=True)
     # Let IDF track firmware inputs, including local edits. Never flash or package.
@@ -113,7 +120,7 @@ def segments(output, bundle):
     firmware = ROOT / "build/firmware"
     manifest = json.loads((firmware / "flasher_args.json").read_bytes())
     for address, name in manifest["flash_files"].items():
-        yield int(address, 0), (firmware / name).read_bytes()
+        yield int(address, 0), Path(name).name, (firmware / name).read_bytes()
 
 
 def fingerprint(path):
@@ -284,8 +291,6 @@ def main():
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("Choose at least one simulation job")
-    if args.firmware and args.time:
-        parser.error("Use --time on a local build so the ELF matches the simulated app")
     if not args.service and (args.mmio != 9 or args.apb_phase is not None):
         parser.error("Use --service with --mmio and --apb-phase")
     if args.mmio < 3:
@@ -314,16 +319,19 @@ def main():
             f"Expected the ESP-IDF 20241011 S3 ROM at {rom}. See docs/building.md."
         )
     image = bytearray(b"\xff" * (8 << 20))
-    for offset, data in segments(output, args.firmware):
+    application = b""
+    for offset, name, data in segments(output, args.firmware):
         memoryview(image)[offset : offset + len(data)] = data
+        if name == "stickwalker.bin":
+            application = data
     digest = hashlib.sha256(image).hexdigest()
     print(f"Flash SHA-256 {digest} · {output}", flush=True)
-    firmware = ROOT / "build/firmware"
+    elf = ROOT / "build/firmware/stickwalker.elf"
     environment = {
         k: v for k, v in os.environ.items() if not k.startswith("STICK_SIM_")
     }
     settings = {
-        "TIME": measure(firmware, args.time) if args.time else "",
+        "TIME": measure(elf, application, args.time) if args.time else "",
         "ROM": str(rom),
         "CAP": "1" if args.fine else "64",
         "CPI": "2" if args.double_cost else "1",
