@@ -9,7 +9,7 @@ from elftools.elf.elffile import ELFFile
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = 0x021E5900
-SERVICES = 0x021E7668
+SERVICES = 0x021E76CC
 CLANG = ["clang", "-target", "armv5te-none-eabi", "-mthumb"]
 LABEL = r"(?:ov112)?_(02[0-9A-F]{6})"
 
@@ -50,9 +50,9 @@ def assemble(folder):
     overlay, sdk = sources()
     lines = [".syntax unified", ".thumb", ".text"]
     calls = {}
-    # Stop at the next function after the last operation initializer.
+    # Include the foreground's connection and result accessors.
     # LLVM uses an explicit S suffix on low-register Thumb arithmetic.
-    for line in overlay.splitlines()[8:3846]:
+    for line in overlay.splitlines()[8:3908]:
         op = line.partition(";")[0].strip()
         if not op or op.startswith("thumb_func"):
             continue

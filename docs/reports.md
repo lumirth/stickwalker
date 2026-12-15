@@ -72,11 +72,11 @@ can still charge. Use **Stick Settings → Diode guide** to check the
 [orientation](hardware/infrared.md#fitting-the-bpv10nf).
 
 The plot identifies the exact turn you can replay. Usually that’s
-the final listen. If a failed reply sends the Stick back into discovery
-and all it hears after that is silence, it keeps the failed reply. The
-Stick copies that window into unused space at the end of the turn log
-before sending another probe. The next burst takes its place and frees
-the space for the transfer.
+the final listen. A rejected burst can be followed by another listen
+within the same timeout. If all the Stick hears afterward is silence,
+it keeps the failed decision. It parks that window in unused space at
+the end of the turn log before listening again or sending a new probe.
+The next burst takes its place and frees the space for the transfer.
 Each step counts how many of eight reads returned high. Under light the
 count falls on either slope. The orange line marks when the trigger
 fired, three samples after the dip that satisfied it. The reader can

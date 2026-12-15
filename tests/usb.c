@@ -125,8 +125,8 @@ static void check_report(void)
     ir_report_end(start + 9100000, 2, PW_IR_CHECK_PARTNER, 0, 0);
     ir_report_status(reply);
     assert(reply[5] == (32 | 16) && "Distinguish partner uncertainty from local publication");
-    // A bad reply restarts discovery. The sampler reuses the entire
-    // ring before a later timeout. Keep the bad reply replayable anyway.
+    // A bad reply can be followed by more listening in the same window
+    // and by later probes. Both reuse the entire ring.
     for (int recovers = 0; recovers <= 1; ++recovers) {
         uint64_t when = start + 9500000;
         ir_report_begin(when, 3890, false);
@@ -136,25 +136,27 @@ static void check_report(void)
         ring[2501] = ring[2500]; // repeated timestamp makes this burst invalid
         ir_report_listen(when + 110, when + 14500, NULL, PW_IR_INVALID, &aim, 112,
                          2503, IR_RING, ring);
-        ir_report_resume_discovery();
+        ir_report_keep_burst();
+        memset(ring, 0, sizeof(ring));
+        ir_report_listen(when + 14600, when + 15600, NULL, 0, &aim, 112, INT32_MAX, 800, ring);
+        ir_report_keep_burst();
         ir_report_send(when + 16000, when + 16100, wire, 1, 5, IR_READY,
                        (IrCheck){0, 2, IR_RETUNED});
-        memset(ring, 0, sizeof(ring));
         Receiver short_gate = {{DOWN, OPEN, UP, 14, 71, 3, 5}, 315, 5, 0, 1, 79, IR_REPLY};
         ir_report_listen(when + 16110, when + 116110, NULL, 0, &short_gate, 1, INT32_MAX, 76000, ring);
-        ir_report_resume_discovery();
+        ir_report_keep_burst();
         ir_report_send(when + 117000, when + 117100, wire, 1, 5, IR_READY,
                        (IrCheck){7, 8, IR_KEPT});
         ir_report_listen(when + 117110, when + 118000, wire, recovers, &aim, 106,
                          recovers ? 42 : INT32_MAX, 800, ring);
         ir_report_end(when + 120000, 2, PW_IR_UNCHANGED, 52000, 12000);
         size = ir_report_read(when, 0, bytes, sizeof(bytes));
-        assert(bytes[76] == (recovers ? 6 : 2) && bytes[78] == (recovers ? 106 : 112) &&
+        assert(bytes[76] == (recovers ? 7 : 2) && bytes[78] == (recovers ? 106 : 112) &&
                "Keep activity over silence and release its storage on the next burst");
         if (recovers) {
-            assert(size == 88 + 6 * 14 + 4 + 1600);
+            assert(size == 88 + 7 * 14 + 4 + 1600);
         } else {
-            assert(size == 88 + 6 * 14 + 3 + sizeof(ring));
+            assert(size == 88 + 7 * 14 + 3 + sizeof(ring));
             out = fopen("backoff.swir", "wb");
             assert(out && fwrite(bytes, 1, size, out) == size && !fclose(out));
         }

@@ -616,6 +616,7 @@ static int bad_opening(void *arg, uint8_t *wire, unsigned timeout) {
     TrialGame *t = arg;
     if (t->heard++)
         return PW_IR_CANCELLED;
+    t->host.now += 1100;
     // A real probe followed by either the wrong speaker or a damaged reply.
     memset(wire, 0xaa, 9);
     wire[0] ^= 0xfc;
@@ -634,10 +635,107 @@ static void reject_joined_reply(Fault fault) {
     t.host.receive = bad_opening;
     t.host.send = expect_probe;
     enter(&t);
-    assert(t.attempts == 2 && t.host.outcome == PW_IR_UNCHANGED);
+    assert(t.attempts == 1 && t.host.outcome == PW_IR_UNCHANGED &&
+           "Reopen the same listen after a malformed reply and honour cancellation");
+}
+
+typedef struct {
+    TrialGame t;
+    unsigned spacing[20];
+    uint32_t uptime, random;
+    int noise;
+} Search;
+
+static bool start_search(void *arg) {
+    Search *s = arg;
+    assert(s->t.host.now < s->uptime);
+    s->t.host.now = s->uptime;
+    s->random = state(&s->t)->randomState;
+    return start(&s->t);
+}
+
+static int distraction(void *arg, uint8_t *wire, unsigned timeout) {
+    Search *s = arg;
+    TrialGame *t = &s->t;
+    unsigned i = t->attempts - 1;
+    assert(i < 20 && timeout && "Stop after twenty inactivity periods");
+    unsigned *elapsed = &s->spacing[i];
+    if (!*elapsed)
+        assert(timeout >= 97656 && "Allow a full watch timeout for every probe");
+    unsigned delay = timeout < 17000 || !s->noise ? timeout : 17000;
+    *elapsed += delay;
+    t->host.now += delay;
+    wire[0] = 0x57;
+    return delay == timeout ? 0 : s->noise;
+}
+
+static Search search(int noise, unsigned id, uint32_t uptime) {
+    Search s = {.noise = noise, .uptime = uptime};
+    TrialGame *t = &s.t;
+    init(t, 33, 800); // Identical saved game before choosing the physical unit.
+    t->host.id = id;
+    t->host.context = &s;
+    t->host.start = start_search;
+    t->host.receive = distraction;
+    t->host.send = expect_probe;
+    enter(t);
+    unsigned expected = noise > 0 ? IR_RESULT_CONNECTION_ERROR : IR_RESULT_NO_RESPONSE;
+    assert(t->attempts == 20 && state(t)->view == VIEW_IR_RESULT &&
+           state(t)->irResult == expected && t->host.outcome == PW_IR_UNCHANGED &&
+           "Count idle periods, and distinguish a received byte from a rejected trigger");
+    unsigned duration = 0;
+    for (unsigned i = 0; i < 20; i++) {
+        assert(s.spacing[i] >= 97656 && "Give a late partner time to answer each probe");
+        duration += s.spacing[i];
+    }
+    assert(duration <= 20 * 97687 + 19 * 43946 + 97687 &&
+           "Bound the search even under continuous unrelated traffic");
+    if (noise > 0)
+        assert(s.spacing[0] > 142000 && "Let unrelated bytes refresh the watch clock");
+    return s;
+}
+
+static void check_search(void) {
+    // The players press together. Their local uptimes differ by 326 ms.
+    // The mixed words 767820d8 and a9e820d8 share their low twenty bits.
+    Search a = search(0, 33, 2200000), b = search(0, 44, 2525944);
+    assert(a.random == b.random && "Exercise two copies of the same game state");
+    assert(memcmp(a.spacing, b.spacing, 8 * sizeof(*a.spacing)) &&
+           "Use every bit of the device and uptime mix to separate synchronized probes");
+    Search electrical = search(PW_IR_INVALID, 33, 2200000);
+    assert(!memcmp(a.spacing, electrical.spacing, sizeof(a.spacing)) &&
+           "An electrical excursion alone must cost no extra probe or listening time");
+    search(1, 33, 2200000);
+}
+
+// A single spurious byte just before the cartridge's response, then
+// an electrical excursion between its acknowledgement and first request.
+static int distracted_console(void *arg, uint8_t *wire, unsigned timeout) {
+    TrialGame *t = arg;
+    if (!t->injected && t->ds.writes && t->heard < 2) {
+        t->host.now += 1500;
+        t->injected = true;
+        wire[0] = 0xff;
+        return t->heard ? PW_IR_INVALID : 1;
+    }
+    t->injected = false;
+    return receive(t, wire, timeout);
+}
+
+static void keep_listening(void) {
+    TrialGame t;
+    init(&t, 33, 800);
+    t.host.receive = distracted_console;
+    HgssJob j;
+    console_data(&j, 123, true);
+    operate(&t, &j, DS_SEND, 15, VIEW_WALK_START);
+    assert(state(&t)->flags.bits.registered && t.attempts == 1 &&
+           "Listen through stray traffic without asking HGSS to send another reply");
 }
 
 void check_game(void) {
+    check_search();
+    keep_listening();
     reject_joined_reply(CLEAN);
     reject_joined_reply(BAD_SUM);
     check_observer();

@@ -17,8 +17,10 @@
 enum {
   PROBE = 0xfc, RESPONSE = 0xfa, ACK = 0xf8, CLOSE = 0xf4,
   WAIT_US = 97687,
-  ATTEMPTS = 20
+  TIMEOUTS = 20
 };
+
+typedef enum { SEARCHING, ANSWERED, LINKED } Phase;
 
 typedef struct {
   u8 frame[PW_IR_CAPACITY];
@@ -29,6 +31,8 @@ typedef struct {
   bool finishing;
   bool partnerMayAct;
   bool saveFailed;
+  bool heard;
+  u32 grace;
   uint64_t start;
 } Link;
 
@@ -113,34 +117,65 @@ static bool closed_together(const Link *l, unsigned n)
   }
 }
 
-static int read_burst(Link *l, u32 wait_us, bool probing)
+static int decode(Link *l, int n, Phase phase)
 {
-  int n = pw_host_ir_receive(l->frame, wait_us);
-  if (!l->finishing && pw_host_ir_cancel()) n = PW_IR_CANCELLED;
-  if (n == PW_IR_CANCELLED) l->result = IR_RESULT_NONE;
-  if (n <= 0) return n;
-  if (n > PW_IR_CAPACITY) return PW_IR_INVALID;
+  if (n > PW_IR_CAPACITY) return 0;
   for (int i = 0; i < n; ++i) l->frame[i] ^= PW_IR_TRANSPORT_XOR;
-  if (n == 1 && l->frame[0] == PROBE) return n;
+  if (n == 1) return phase == SEARCHING && l->frame[0] == PROBE;
   // A walker can receive our probe during its random wait. It sends
   // its own probe before answering ours. Keep the complete FA/02 and
   // validate it just like a standalone response.
-  if (probing && n == 1 + IR_HEADER_BYTES && l->frame[0] == PROBE &&
+  if (phase == SEARCHING && n == 1 + IR_HEADER_BYTES && l->frame[0] == PROBE &&
       l->frame[1] == RESPONSE && l->frame[2] == IR_WALKER_PARAMETER) {
     memmove(l->frame, l->frame + 1, IR_HEADER_BYTES);
     n = IR_HEADER_BYTES;
   }
-  if (l->frame[0] == IR_CMD_PEER_ALREADY_RECORDED && n == 8 && intact(l->frame, n) &&
-      !memcmp(l->frame + 4, &l->token, 4)) l->result = IR_RESULT_PEER_ALREADY_SEEN;
-  if (closed_together(l, n)) n -= 8;
-  if (!intact(l->frame, n)) return PW_IR_INVALID;
+  if (phase == LINKED && closed_together(l, n)) n -= 8;
+  if (!intact(l->frame, n)) return 0;
+  if (phase == LINKED) {
+    if (memcmp(l->frame + 4, &l->token, 4)) return 0;
+    if (l->frame[0] == IR_CMD_PEER_ALREADY_RECORDED && n == 8)
+      l->result = IR_RESULT_PEER_ALREADY_SEEN;
+  } else if (n != IR_HEADER_BYTES || l->frame[0] != (phase == SEARCHING ? RESPONSE : ACK)) {
+    return 0;
+  }
   l->length = n - IR_HEADER_BYTES;
   return n;
 }
 
+// One inactivity period can contain many UART bursts. A rejected
+// electrical trigger costs only the time it used. Give an unrelated
+// byte the walker's fresh idle interval, with one interval of extra
+// time shared by the entire search so continuous traffic cannot trap it.
+static int listen(Link *l, u32 wait_us, Phase phase)
+{
+  uint64_t now = pw_host_now_us(), deadline = now + wait_us;
+  do {
+    int n = pw_host_ir_receive(l->frame, deadline - now);
+    if (n == PW_IR_CANCELLED || (!l->finishing && pw_host_ir_cancel())) {
+      l->result = IR_RESULT_NONE;
+      return PW_IR_CANCELLED;
+    }
+    if (!n) return 0;
+    if (n > 0) {
+      l->heard = true;
+      int size = decode(l, n, phase);
+      if (size) return size;
+    }
+    now = pw_host_now_us();
+    if (n > 0 && phase != LINKED && now + WAIT_US > deadline) {
+      u32 extra = now + WAIT_US - deadline;
+      if (extra > l->grace) extra = l->grace;
+      deadline += extra;
+      l->grace -= extra;
+    }
+  } while (now < deadline);
+  return 0;
+}
+
 static bool receive(Link *l)
 {
-  return read_burst(l, WAIT_US, false) >= IR_HEADER_BYTES && !memcmp(l->frame + 4, &l->token, 4);
+  return listen(l, WAIT_US, LINKED) >= IR_HEADER_BYTES;
 }
 
 static bool packet(const Link *l, u8 cmd, u8 arg, unsigned length)
@@ -455,21 +490,24 @@ static bool discover(Link *l)
   // between simultaneous probes without advancing the game's PRNG on success.
   u8 id[DEVICE_ID_BYTES];
   pw_host_device_id(id);
-  u32 phase = l->start;
+  u32 phase = l->start ^ (l->start >> 32);
   for (unsigned i = 0; i < sizeof(id); ++i) phase = (phase ^ id[i]) * 16777619u;
   l->token = __builtin_bswap32(g_state.randomState);
-  bool heard = false;
-  for (unsigned attempt = 0; attempt < ATTEMPTS; ++attempt) {
+  l->grace = WAIT_US;
+  for (unsigned expiry = 1; expiry <= TIMEOUTS; ++expiry) {
     const u8 probe = PROBE ^ PW_IR_TRANSPORT_XOR;
     DisplaySelectBank(((pw_host_now_us() - l->start) / 500000) & 1);
     if (!pw_host_ir_send(&probe, 1)) return false;
-    u32 backoff = attempt + 1 < ATTEMPTS ? ((phase >> 16) & 15u) * 96u : 0;
-    int n = read_burst(l, WAIT_US + (backoff * 1000000u >> 15), true);
+    // Rotate through the whole word. With identical saves, distinct
+    // words must yield a different wait within eight simultaneous ties.
+    u32 slot = (phase >> 28) ^ ((g_state.randomState >> 5) & 15u);
+    u32 backoff = expiry < TIMEOUTS ? slot * 96u : 0;
+    u32 wait = WAIT_US + (backoff * 1000000u >> 15);
+    int n = listen(l, wait, SEARCHING);
     if (n == PW_IR_CANCELLED) return false;
     if (n == 1) {
-      heard = true;
       if (!reply(l, RESPONSE)) return false;
-      n = read_burst(l, WAIT_US, false);
+      n = listen(l, wait, ANSWERED);
       if (n == PW_IR_CANCELLED) return false;
       if (n == 8 && packet(l, ACK, IR_WALKER_PARAMETER, 0)) {
         u32 theirs;
@@ -501,10 +539,12 @@ static bool discover(Link *l)
         return meet(l, false);
       return false;
     }
-    heard |= n != 0;
-    phase = RandomNext() ^ (phase * 1664525u + 1013904223u);
+    if (expiry < TIMEOUTS) {
+      RandomNext();
+      phase = (phase << 4) | (phase >> 28);
+    }
   }
-  l->result = heard ? IR_RESULT_CONNECTION_ERROR : IR_RESULT_NO_RESPONSE;
+  l->result = l->heard ? IR_RESULT_CONNECTION_ERROR : IR_RESULT_NO_RESPONSE;
   return false;
 }
 

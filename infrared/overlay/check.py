@@ -103,6 +103,7 @@ class Worker:
             m.reg_write(UC_ARM_REG_R0 + i, x)
         m.emu_start(0x021E0001 + addr, RETURN, count=100000000)
         assert m.reg_read(UC_ARM_REG_PC) == RETURN
+        return m.reg_read(UC_ARM_REG_R0)
 
     def stub(self, m, addr, size, context):
         name = self.calls[addr]
@@ -158,7 +159,11 @@ class Worker:
         self.now = tick
         self.src = data
         self.reads += 1
-        self.call(0x5B98)
+        # One iteration of the locked body of the worker at 7398.
+        expired = self.call(0x5B98) == 1
+        if expired:
+            self.call(0x5E18, 2)
+        return expired
 
     def check(self, b):
         assert self.pending, (
@@ -226,8 +231,40 @@ class Worker:
 Verify = c.CFUNCTYPE(c.c_bool, c.c_uint, c.c_uint64, c.c_void_p, c.c_uint)
 
 
+def check_search(code, calls):
+    # Keep the same foreground, worker and SPI buffers open. A lost FA
+    # leaves the cartridge waiting for F8. A second FC refreshes the
+    # pending timer, but only an expiry makes another FA available.
+    w = Worker(code, calls, 0, Job(mode=0x32))
+    probe = whiten(b"\xfc")
+    assert not w.spi(60000, b"") and not w.pending
+    assert not w.spi(62000, probe)
+    reply = w.pending.pop()
+    assert whiten(reply)[:2] == b"\xfa\x01"
+    assert not w.spi(90000, b"\x57")
+    assert not w.spi(114365, probe) and not w.pending
+    assert not w.spi(114365 + 52365, b"\x00\x00")
+    assert w.spi(114365 + 52366, b"") and not w.pending
+    pending_result = w.call(0x76A8)
+    assert pending_result == 1, "Keep looking when the response went unheard"
+    assert not w.call(0x7668)
+    assert not w.spi(170000, probe)
+    assert w.pending.pop() == reply, "Allow another probe after pending expiry"
+    # An intact ACK with token zero. Linking is what makes loss visible
+    # to the operation on screen.
+    assert not w.spi(174000, whiten(bytes.fromhex("f8 02 04 f8 00 00 00 00")))
+    assert whiten(w.pending.pop())[:2] == b"\x20\x01"
+    assert w.call(0x7668) == 1
+    w.call(0x76A8)
+    assert w.spi(174000 + 52366, b"\x57") and not w.pending
+    linked_result = w.call(0x76A8)
+    assert linked_result == 2, "Report a timeout after establishing the link"
+    print(f"HGSS search, same worker. Pending expiry {pending_result}, linked expiry {linked_result}")
+
+
 def check(tree):
     code, calls = assemble(tree)
+    check_search(code, calls)
     game(tree, ["-O2"])
     subprocess.run(
         [

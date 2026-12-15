@@ -89,6 +89,42 @@ a packet boundary, finish decoding, process a command, start transmitting
 and serialize one character all consume that budget. The cartridge has a
 different boundary.
 
+### How long do two people have to find each other?
+
+The walker's twenty quiet intervals buy 1.95 seconds. The nineteen
+random pauses add up to 835 ms, about 418 ms on average. Each device
+starts its own clock. A second player arriving a second later can still
+meet the first on their opening probe. If the two come into view partway
+through a search, either walker can start the conversation on its next
+probe. One complete interval plus jitter takes at most 142 ms.
+
+The [Stick foreground](../pokewalker/port/connect.c) listens through
+the jitter. In the H8 that interval is a busy wait with the UART still
+able to hold a character. On the Stick, G5 needs an active sampler.
+Spending the pause asleep would throw away exactly the probe that breaks
+a tie. Once the Stick answers it, the partner has a fresh interval to
+send the acknowledgement.
+
+A G5 trigger starts a measurement. Only a decoded byte counts as hearing
+someone. After an empty trigger the Stick keeps listening to the same
+deadline. After an unrelated byte it allows another 97.69 ms from that
+read, with up to one extra interval shared across the search. Continuous
+traffic can therefore neither spend twenty timeouts in a few milliseconds
+nor hold the player indefinitely. A stray byte between two packets does
+not end a linked exchange. The next packet still needs its checksum,
+session token and the command the game expects.
+
+When both people press together, their first flashes can overlap. The
+Stick mixes its device ID and opening time into a 32-bit word. Each wait
+uses the next four bits XORed with four bits of game randomness. With
+identical saves, two distinct words must give different delays within
+eight ties. The [game check](../infrared/bench/game.c) includes two
+devices whose words agree in all twenty low bits. Drawing repeatedly
+from those bits can keep them synchronized for an entire search.
+Selecting Connect again starts a new calibration, timing word and
+handshake. The game advances its random state on a timeout that leads
+to another probe.
+
 ## Two walkers
 
 [Status and finish](../pokewalker/upstream/src/support/ir.c#L479-L628) ·
@@ -183,13 +219,30 @@ remains a separate question.
 [Filtering and timeout][filter] run before application dispatch. Empty
 polls, filtered single bytes and lengths 2–3 check pending or connected
 inactivity. The first expired difference is 52366 OS ticks, from
-`floor(delta * 64 / 33514) >= 100`. A pending `FC` refreshes time without
-sending another `FA`. A quick retry can therefore be ignored. A later one
-may come after an empty poll closed the attempt. A valid checksum refreshes
+`floor(delta * 64 / 33514) >= 100`. A valid checksum refreshes
 time **before** the connection and token checks for commands below `F0`.
 A checksum failure while linked latches an error that blocks ordinary
 callbacks. Lengths 4–7 reach checksum code despite the incomplete header.
 [Normal passive close][close] writes `F4`. Timeout closes without it.
+
+**The first answer does not commit the cartridge to a meeting.** Suppose
+the DS saw the walker's `FC`, but the walker missed its `FA`.
+
+* If another `FC` reaches the pending worker, it refreshes the timer
+  without eliciting a second `FA`. Even an overdue `FC` wins if the
+  worker reads it before an empty poll can notice the expiry.
+* If a poll expires first, the worker clears the pending handshake.
+  The [foreground][result-reader] still reads 1 (searching). The next
+  `FC` gets another `FA` from the same worker with the same token.
+* After `F8` the foreground sees a link. Expiry now delivers result 2.
+  The [screen][search-screen] remembers whether it saw the link and
+  uses that distinction to decide when to stop looking.
+
+Run the [ARM check](#checking-the-cartridge-on-arm) to exercise both
+expiries in one worker. In the [paired check](../infrared/bench/exchange.c),
+losing the first answer costs either one or two additional probes
+depending on the walker's jitter. The cartridge can still send its status
+request during the same press of Connect.
 
 ### What the game asks the walker to save
 
@@ -380,6 +433,8 @@ buffers and result are the observable console outcome at the link boundary.
 [reads]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L1155-L1180
 [dispatch]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L2945-L3489
 [ping]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L3153-L3230
+[result-reader]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L3888-L3908
+[search-screen]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L15125-L15235
 [result]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L15126-L15179
 [pc]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L17457-L17583
 [return]: https://github.com/pret/pokeheartgold/blob/1bb969ba758933a0bc319bbf4017ea0a2ffda588/asm/overlay_112.s#L17680-L17728

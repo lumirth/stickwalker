@@ -64,6 +64,18 @@ static void check_discovery(void) {
             assert(a.tx.start == expected);
     }
     assert(a.done && !a.tx.size && a.state.irResult == IR_RESULT_NO_RESPONSE);
+
+    // At 95 ms, a wrong single byte is still activity. The next probe
+    // follows a whole quiet period measured from that byte, across wrap.
+    provision(&a, 1, RAM_CONTROL);
+    begin(&a, 65534 * COUNT + 103);
+    Burst stray = {.start = a.now + 3100 * COUNT, .size = 1, .wire = {0x57}};
+    deliver(&a, stray);
+    assert(!a.tx.size && !a.work.irc.work.timeoutRetryCount);
+    expire(&a, 5);
+    assert(a.work.irc.work.timeoutRetryCount == 1 && a.tx.size == 1 &&
+           a.tx.start >= stray.start + 3200 * COUNT &&
+           "Count inactivity from the last byte, including unrelated singletons");
 }
 
 static void check_limits(void) {
@@ -247,8 +259,8 @@ static void check_console(enum ConsoleCase test, u32 period) {
         assert(!ds.writes && ds.errors == 1 && !ds.steps);
         read_range(&ds, ds.last + 52365, 0, NULL);
         assert(ds.state == LINKED);
-        read_range(&ds, ds.last + 52366, 0, NULL);
-        assert(ds.state == TIMED_OUT && !ds.writes);
+        read_range(&ds, ds.last + 52366, 0xba, NULL); // Over B9 reads as empty.
+        assert(ds.state == TIMED_OUT && ds.result == 2 && !ds.writes);
         expire(&w, 0);
         assert(w.done && w.state.irResult == IR_RESULT_CONNECTION_ERROR);
     } else {
@@ -295,21 +307,28 @@ static void check_lost_response(u8 id, bool pending) {
     const u32 period = 29492;
     Burst lost = console_poll(&ds, w.tx, period);
     assert(command(lost) == 0xfa);
-    expire(&w, 0);
-    assert(command(w.tx) == 0xfc && w.work.irc.work.timeoutRetryCount == 1);
-    for (u32 t = period * 2; t < w.tx.start + CHAR_TIME; t += period) {
-        read_range(&ds, os_ticks(t), 0, NULL);
-        if (ds.state == TIMED_OUT)
-            break;
+    u32 t = period * 2;
+    for (unsigned expiry = 1; expiry <= 1u + pending; ++expiry) {
+        expire(&w, 0);
+        assert(command(w.tx) == 0xfc && w.work.irc.work.timeoutRetryCount == expiry);
+        for (; t < w.tx.start + CHAR_TIME; t += period)
+            read_range(&ds, os_ticks(t), 0, NULL);
+        bool early = pending && expiry == 1;
+        assert(ds.state == (early ? PENDING : LISTEN));
+        Burst response = console_poll(&ds, w.tx, period);
+        t += period;
+        if (early) {
+            assert(ds.state == PENDING && !ds.writes && ds.last == os_ticks(period * 25));
+        } else {
+            assert(command(response) == 0xfa && !memcmp(lost.wire, response.wire, 8) &&
+                   "Rearm the passive worker after an unacknowledged response");
+            deliver(&w, response);
+        }
     }
-    if (pending) {
-        // The repeated FC refreshes the timestamp but produces no second FA.
-        assert(ds.state == PENDING);
-        console_poll(&ds, w.tx, period);
-        assert(ds.state == PENDING && !ds.writes && ds.last == os_ticks(period * 25));
-        read_range(&ds, ds.last + 52366, 0xba, NULL);
-    }
-    assert(ds.state == TIMED_OUT && !ds.writes);
+    assert(command(w.tx) == 0xf8);
+    Burst status = console_poll(&ds, w.tx, period);
+    assert(command(status) == 0x20 && ds.state == LINKED &&
+           ds.token == w.work.irc.work.sessionToken);
 }
 
 static void check_wrong_token(void) {

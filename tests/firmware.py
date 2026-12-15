@@ -49,9 +49,9 @@ def check_reports(folder):
     assert resumed['listen'] == 2 and turns[1]['kind'] == 'invalid' and len(resumed['ring']) == 16384, (
         'Retain the failed decision across silent discovery rounds so it can be replayed.'
     )
-    assert [t['instrument']['action'] for t in turns[::2]] == ['centered', 'retuned', 'kept']
-    assert turns[2]['instrument'] == {'low': 0, 'high': 2, 'action': 'retuned'}
-    assert turns[3]['instrument'] == {'pulls': [1, 0, 2], 'stride': 5, 'shift': -2, 'limit': True}, (
+    assert [t['instrument']['action'] for t in turns if t['kind'] == 'sent'] == ['centered', 'retuned', 'kept']
+    assert turns[2]['kind'] == 'idle' and turns[3]['instrument'] == {'low': 0, 'high': 2, 'action': 'retuned'}
+    assert turns[4]['instrument'] == {'pulls': [1, 0, 2], 'stride': 5, 'shift': -2, 'limit': True}, (
         'Report the physical delay limit even when the starting delay is short.'
     )
 

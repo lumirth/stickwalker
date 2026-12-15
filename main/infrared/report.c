@@ -83,8 +83,12 @@ static bool parked(void) {
     return samples == turns + RESERVE;
 }
 
-void ir_report_resume_discovery(void) {
-    if (h.first >= h.end || parked() || h.bytes > RESERVE)
+void ir_report_keep_burst(void) {
+    // A probe starts its next listen immediately after transmission.
+    // Save before that send, or just before a consecutive receive. Never
+    // put the ring copy on the path between a request and its reply.
+    if (h.listen != h.tx + h.rx + h.idle + h.invalid ||
+        h.first >= h.end || parked() || h.bytes > RESERVE)
         return;
     memcpy(turns + RESERVE, samples, ring_bytes());
     samples = turns + RESERVE;

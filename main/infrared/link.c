@@ -118,7 +118,7 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count)
     if (!n) return false;
     // Keep the reason we're back in discovery. Do this while we own
     // the turn, before dispatching the next one-byte probe.
-    if (count == 1) ir_report_resume_discovery();
+    if (count == 1) ir_report_keep_burst();
     // Only this side has the turn. Render all dirty strips now, then give
     // the other tasks a tick while any optical duty allowance replenishes.
     display_flush();
@@ -144,5 +144,6 @@ bool pw_host_ir_send(const uint8_t *wire, unsigned count)
 
 int pw_host_ir_receive(uint8_t wire[PW_IR_CAPACITY], uint32_t timeout_us)
 {
+    ir_report_keep_burst();
     return receiver_read(wire, timeout_us);
 }

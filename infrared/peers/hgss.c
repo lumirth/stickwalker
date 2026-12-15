@@ -310,8 +310,17 @@ void read_range(Hgss *ds, uint64_t tick, unsigned count, const uint8_t *wire) {
         return;
     }
     if (count < 4) {
-        if (ds->state != LISTEN && (tick - ds->last) * 64 / 0x82ea >= 100)
-            ds->state = TIMED_OUT;
+        if (ds->state != LISTEN && (tick - ds->last) * 64 / 0x82ea >= 100) {
+            // 5AD0 closes this handshake. Until F8, 76A8 still reports
+            // search and the same worker can answer another FC.
+            if (ds->state == PENDING) {
+                ds->state = LISTEN;
+                ds->expected = 0;
+            } else {
+                ds->state = TIMED_OUT;
+                ds->result = 2;
+            }
+        }
         return;
     }
     uint16_t received = b[2] | b[3] << 8;
